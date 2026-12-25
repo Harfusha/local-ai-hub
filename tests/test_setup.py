@@ -23,6 +23,20 @@ setup = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(setup)
 
 
+def test_laya_openvino_setup_is_only_selected_for_explicit_qualified_npu_graph(tmp_path):
+    graph = tmp_path / 'decisions.onnx'; graph.touch()
+    runtime = {'openvino_npu': {'graph_path': str(graph), 'graph_sha256': 'a'*64,
+                               'qualified_shapes': [[64, 2], [128, 4]]}}
+    config = {'laya': {'runtime': runtime}, '_hardware': {'npus': [{'vendor': 'intel'}]}}
+    assert setup.needs_laya_openvino_for_setup(config)
+    runtime['cpu_only'] = True
+    assert not setup.needs_laya_openvino_for_setup(config)
+    runtime['cpu_only'] = False; runtime['disabled_devices'] = ['NPU']
+    assert not setup.needs_laya_openvino_for_setup(config)
+    runtime['disabled_devices'] = []; config['_hardware']['npus'] = []
+    assert not setup.needs_laya_openvino_for_setup(config)
+
+
 @pytest.fixture(autouse=True)
 def isolated_agent_config_roots(monkeypatch, tmp_path):
     """Host profile overrides must never redirect setup fixtures outside tmp_path."""

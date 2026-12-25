@@ -97,6 +97,175 @@ def test_explicit_openvino_device_and_named_outputs(modules):
         worker.OpenVINOSession(Compiled(["GPU.0", "CPU"]), "GPU")
     with pytest.raises(RuntimeError, match="Requested OpenVINO GPU.0"):
         worker.OpenVINOSession(Compiled(["GPU.1"]), "GPU.0")
+    assert worker.OpenVINOSession(Compiled("NPU"), "NPU").execution_devices == ("NPU",)
+    with pytest.raises(RuntimeError, match="Requested OpenVINO NPU"):
+        worker.OpenVINOSession(Compiled(["NPU", "CPU"]), "NPU")
+
+
+def test_npu_static_cache_is_bound_to_exact_graph_driver_and_shape(modules, tmp_path):
+    np = pytest.importorskip("numpy")
+    _, worker = modules
+    compiled = []
+
+    class Model:
+        def reshape(self, shapes):
+            self.shapes = shapes
+
+    class Compiled:
+        def get_property(self, key):
+            return "NPU" if key == "EXECUTION_DEVICES" else True
+        def output(self, name):
+            return name
+        def __call__(self, feeds):
+            return {"logits": feeds["marker_pos"], "act_logits": np.array([[.1, .2]])}
+
+    class Core:
+        driver = "1005540"
+        def get_property(self, device, key):
+            assert device == "NPU"
+            return {"DEVICE_ARCHITECTURE": "3720", "NPU_DRIVER_VERSION": self.driver,
+                    "NPU_COMPILER_VERSION": 524291}[key]
+        def set_property(self, values):
+            self.cache = Path(values["CACHE_DIR"])
+        def read_model(self, _):
+            return Model()
+        def compile_model(self, model, *, device_name, config):
+            assert device_name == "NPU" and config == {"PERFORMANCE_HINT": "LATENCY"}
+            compiled.append((self.cache, model.shapes))
+            blob = self.cache / "owned-compiled.blob"
+            if not blob.exists():
+                blob.write_bytes(b"fixture compiled artifact")
+            return Compiled()
+
+    core = Core()
+    graph = tmp_path / "graph.onnx"
+    cache = tmp_path / "cache"
+    kwargs = {"qualified_shapes": [(64, 2), (128, 4)], "cache_root": cache,
+              "graph_sha256": "a" * 64, "runtime_version": "2026.3.1"}
+    adapter = worker.StaticOpenVINOSession(core, graph, "NPU", 99, **kwargs)
+    assert adapter._compile(64, 2).execution_devices == ("NPU",)
+    assert adapter._compile(64, 2) is adapter.session and len(compiled) == 1
+    first_path = compiled[0][0]
+    assert adapter.cache_ready(64, 2)
+    fresh = worker.StaticOpenVINOSession(Core(), graph, "NPU", 99, **kwargs, require_cache=True)
+    fresh._compile(64, 2)
+    assert compiled[-1][0] == first_path
+    changed = Core(); changed.driver = "other"
+    different = worker.StaticOpenVINOSession(changed, graph, "NPU", 99, **kwargs, require_cache=True)
+    with pytest.raises(worker.UnqualifiedOpenVINOShape):
+        different._compile(64, 2)
+    assert len(compiled) == 2  # no unqualified recompilation on changed driver
+    feeds = {"input_ids": np.ones((1, 100), dtype=np.int64), "attention_mask": np.ones((1, 100), dtype=np.int64),
+             "marker_pos": np.array([[0, 1, 2, 3, 4]]), "marker_mask": np.ones((1, 5), dtype=bool),
+             "qtype": np.array([0])}
+    with pytest.raises(worker.UnqualifiedOpenVINOShape):
+        adapter.run(["logits", "act_logits"], feeds)
+    assert not adapter.inference_started
+    assert len(compiled) == 2
+    feeds['marker_pos'] = np.array([[0, 1, 2]])
+    feeds['marker_mask'] = np.ones((1, 3), dtype=bool)
+    logits, _ = adapter.run(['logits', 'act_logits'], feeds)
+    assert adapter.last_shape == (1, 128, 4) and logits.shape == (1, 3)
+    assert np.array_equal(logits, feeds['marker_pos'])
+    (first_path / 'owned-compiled.blob').write_bytes(b'changed compiled artifact')
+    stale = worker.StaticOpenVINOSession(Core(), graph, 'NPU', 99, **kwargs, require_cache=True)
+    assert not stale.cache_ready(64, 2)
+    with pytest.raises(worker.UnqualifiedOpenVINOShape):
+        stale._compile(64, 2)
+
+
+def test_openvino_agent_reuses_pinned_decoder_without_initializing_ort(monkeypatch, modules, tmp_path):
+    _, worker = modules
+    checkpoint = tmp_path / 'pinned'
+    (checkpoint / 'tokenizer').mkdir(parents=True)
+    (checkpoint / 'rl_agent_config.json').write_text(json.dumps({
+        'option_layout': 'sequential', 'temperature': [1.0, 2.0, 3.0],
+        'temperature_by_options': {'2': 1.5}, 'max_len': 1024}), encoding='utf-8')
+    class Agent:
+        def __init__(self, *_args, **_kwargs):
+            pytest.fail('must not initialize an ORT session')
+    class Tokenizer:
+        @staticmethod
+        def from_pretrained(path, *, local_files_only):
+            assert Path(path) == checkpoint / 'tokenizer' and local_files_only
+            return SimpleNamespace(pad_token_id=1)
+    monkeypatch.setitem(sys.modules, 'laya.onnx_agent', SimpleNamespace(ONNXAgent=Agent))
+    monkeypatch.setitem(sys.modules, 'laya.hooks', SimpleNamespace(normalise_hooks=lambda *_: ()))
+    monkeypatch.setitem(sys.modules, 'laya.common', SimpleNamespace(
+        clamp_temperature=float, resolve_lang_temperatures=lambda _, raw: {'raw': raw}))
+    monkeypatch.setitem(sys.modules, 'transformers', SimpleNamespace(AutoTokenizer=Tokenizer))
+    monkeypatch.setattr(worker.importlib.metadata, 'version', lambda _: '0.4.31')
+    agent = worker._decoder_without_ort(checkpoint)
+    assert isinstance(agent, Agent) and agent.session is None
+    assert agent.temperature == [1., 2., 3.] and agent.temperature_by_options == {'2': 1.5}
+    assert agent.lang_temperatures == {'raw': [1., 2., 3.]} and agent.binning_map is None
+    assert agent.tok.pad_token_id == 1 and agent.cfg['max_len'] == 1024
+    monkeypatch.setattr(worker.importlib.metadata, 'version', lambda _: 'other')
+    with pytest.raises(RuntimeError, match='version'):
+        worker._decoder_without_ort(checkpoint)
+
+
+def test_managed_graph_requires_exact_pinned_source_manifest_and_file_receipt(tmp_path):
+    import hashlib
+    from local_ai_hub.laya_openvino import configured_npu_graph, verified_npu_graph, recheck_npu_graph
+    graph = tmp_path / 'decisions.onnx'
+    graph.write_bytes(b'graph')
+    digest = hashlib.sha256(b'graph').hexdigest()
+    sources = {name: hashlib.sha256(name.encode()).hexdigest() for name in (
+        'model.safetensors', 'rl_agent_config.json', 'encoder/config.json',
+        'tokenizer/tokenizer.json', 'tokenizer/tokenizer_config.json')}
+    manifest = graph.with_suffix('.onnx.json')
+    manifest.write_text(json.dumps({'format': 'laya-decisions-fp32-v1',
+        'graph_sha256': digest, 'source_sha256': sources}), encoding='utf-8')
+    config = {'laya': {'runtime': {'openvino_npu': {'graph_path': str(graph), 'graph_sha256': digest,
+        'qualified_shapes': [[64, 2]]}}}}
+    settings = configured_npu_graph(config)
+    assert settings is not None
+    receipt = verified_npu_graph(settings, sources)
+    assert recheck_npu_graph(receipt) == graph
+    with pytest.raises(ValueError, match='selected checkpoint'):
+        verified_npu_graph(settings, {**sources, 'model.safetensors': 'b'*64})
+    graph.write_bytes(b'replaced graph')
+    with pytest.raises(ValueError, match='changed after verification'):
+        recheck_npu_graph(receipt)
+
+
+def test_cache_prewarm_uses_owned_worker_and_exact_qualified_shapes(tmp_path, monkeypatch):
+    import hashlib
+    import os
+    from local_ai_hub.laya_openvino import prepare_npu_caches
+    install = tmp_path / 'install'
+    python = install / 'tool-envs' / 'laya' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    python.parent.mkdir(parents=True)
+    python.touch()
+    worker = install / 'tools' / 'laya_openvino_worker.py'
+    worker.parent.mkdir(); worker.touch()
+    checkpoint = tmp_path / ('a' * 40)
+    names = ('model.safetensors', 'rl_agent_config.json', 'encoder/config.json',
+             'tokenizer/tokenizer.json', 'tokenizer/tokenizer_config.json')
+    sources = {}
+    for name in names:
+        path = checkpoint / name; path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(name.encode()); sources[name] = hashlib.sha256(name.encode()).hexdigest()
+    graph = tmp_path / 'decisions.onnx'; graph.write_bytes(b'graph')
+    digest = hashlib.sha256(b'graph').hexdigest()
+    graph.with_suffix('.onnx.json').write_text(json.dumps({'format': 'laya-decisions-fp32-v1',
+        'graph_sha256': digest, 'source_sha256': sources}), encoding='utf-8')
+    settings = {'graph_path': str(graph), 'graph_sha256': digest,
+                'qualified_shapes': [[64, 2], [128, 4]], 'cache_root': str(tmp_path / 'compiled-openvino')}
+    candidate = {'provider': 'openvino', 'device': 'NPU', 'device_class': 'npu', 'runtime_version': '2026.3.1',
+                 'device_name': 'fixture NPU', 'available': True, 'supports_laya': True}
+    calls = []
+    def run(command, **kwargs):
+        calls.append(command)
+        receipt = json.loads(kwargs['input'])
+        assert receipt['graph']['graph_sha256'] == digest and receipt['checkpoint']['hashes'] == sources
+        assert command.count('--qualified-shape') == 2 and '--managed-prepare-cache' in command
+        return SimpleNamespace(returncode=0, stdout='\n'.join(json.dumps({'success': True,
+            'shape': [1, *shape], 'cache_ready': True, 'candidate': candidate}) for shape in settings['qualified_shapes']))
+    monkeypatch.setattr('local_ai_hub.process_utils.run_hidden', run)
+    assert prepare_npu_caches(install, checkpoint, settings, sources, None) == candidate
+    assert len(calls) == 1 and calls[0][:3] == [str(python), '-I', str(worker)]
 
 
 def test_cpu_graph_verifier_rejects_probability_drift(monkeypatch, modules, tmp_path):

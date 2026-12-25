@@ -5135,6 +5135,17 @@ def needs_openvino_for_setup(cfg: dict[str, Any]) -> bool:
     )
 
 
+def needs_laya_openvino_for_setup(cfg: dict[str, Any]) -> bool:
+    from local_ai_hub.laya_openvino import configured_npu_graph
+
+    runtime = cfg.get("laya", {}).get("runtime", {})
+    excluded = runtime.get("disabled_devices", [])
+    return (runtime.get("cpu_only") is not True and not (isinstance(excluded, list) and "NPU" in excluded)
+            and configured_npu_graph(cfg) is not None
+            and any(str(npu.get("vendor", "")).lower() == "intel" for npu in
+                    cfg.get("_hardware", {}).get("npus", []) if isinstance(npu, dict)))
+
+
 def needs_onnx_reranker_for_setup(cfg: dict[str, Any]) -> bool:
     """Install the ONNX extra only when the configured reranker selects it."""
     models = cfg.get("models", {}) if isinstance(cfg.get("models"), dict) else {}
@@ -7423,6 +7434,9 @@ def install_managed_runtime(
         laya_runtime_ok, laya_gpu_device_verified = install_laya_requirements(
             laya_python, install_dir, cfg, allow_cpu=laya_runtime_cfg.get("allow_cpu", True) is True,
         )
+        if laya_runtime_ok and needs_laya_openvino_for_setup(cfg):
+            if not install_requirements(laya_python, install_dir / "requirements-laya-openvino.txt", optional=True):
+                log("Optional Laya NPU runtime could not be installed; other verified devices remain available.")
         if laya_runtime_ok:
             cleanup = run(
                 [str(hub_python), "-m", "pip", "uninstall", "-y", "laya", "vegaml"],

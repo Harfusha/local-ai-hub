@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import os
 import json
+import subprocess
+import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Mapping
@@ -83,6 +86,98 @@ class AppLayaRuntimeMixin:
         except Exception as exc:
             raise RuntimeError("pinned Laya checkpoint is unavailable locally or could not be verified") from exc
 
+    def _start_laya_npu_cache_warmup(self, settings: Mapping[str, Any] | None) -> None:
+        """Prepare selected qualified shapes in the existing idle startup lane, not a request."""
+        self._laya_npu_warmup_thread = None
+        self._laya_npu_cache_preference_pending = False
+        runtime_cfg = self.config.get("laya", {}).get("runtime", {})
+        excluded = runtime_cfg.get("disabled_devices", [])
+        if not settings or runtime_cfg.get("cpu_only") is True or isinstance(excluded, list) and "NPU" in excluded:
+            raw_npu = runtime_cfg.get("openvino_npu", {})
+            if not settings and isinstance(raw_npu, Mapping) and raw_npu.get("graph_path"):
+                self.laya_lifecycle.record_npu_cache_state("not_ready")
+            return
+        hardware = self.config.get("_hardware", self.config.get("hardware", {}))
+        if isinstance(hardware, Mapping) and isinstance(hardware.get("npus"), list) and not any(
+                isinstance(item, dict) and str(item.get("vendor", "")).casefold() == "intel" for item in hardware["npus"]):
+            self.laya_lifecycle.record_npu_cache_state("not_ready")
+            return
+        install = Path(self.config.get("setup", {}).get("install_dir", Path(__file__).resolve().parents[2])).resolve()
+        env = install / "tool-envs" / "laya"
+        self.laya_lifecycle.record_npu_cache_state("waiting_for_runtime")
+
+        def warm() -> None:
+            from .laya_openvino import prepare_npu_caches
+            from .trained_models import resolve_laya_checkpoint
+            from .gpu_monitor import get_system_power_status
+            from .background_gpu import _host_memory_admission
+            from .operational_mode import load_operational_mode
+            from .process_utils import ProcessCancelledError
+
+            def idle(*, preparing: bool = False) -> bool:
+                try:
+                    mode = load_operational_mode(self.config["server"]["state_dir"])
+                    hold = getattr(self, "background_admission_hold", None)
+                    return (mode.mode == "active" and not mode.degraded and not (hold and hold.active())
+                            and not self.laya_lifecycle.status["inflight"]
+                            and self.scheduler.background_allowed(require_switch_idle=True)
+                            and get_system_power_status().get("on_battery") is False
+                            and _host_memory_admission(1024**3 if preparing else 4 * 1024**3 + 256 * 1024**2) is None)
+                except (OSError, RuntimeError, TypeError, ValueError, AttributeError):
+                    return False
+
+            class IdleCancellation:
+                checked_at = 0.0
+                cancelled = False
+                def is_set(cancel_self) -> bool:
+                    if self._shutdown.is_set():
+                        return True
+                    now = time.monotonic()
+                    if now - cancel_self.checked_at >= 2.0:
+                        cancel_self.checked_at = now
+                        cancel_self.cancelled = not idle(preparing=True)
+                    return cancel_self.cancelled
+
+            while not self._shutdown.is_set():
+                # Optional provider setup can finish after the backend starts.
+                candidates = [env / "Lib" / "site-packages" / "openvino"] if os.name == "nt" else list(env.glob("lib/python*/site-packages/openvino"))
+                if not any(path.is_dir() for path in candidates):
+                    self.laya_lifecycle.record_npu_cache_state("waiting_for_runtime")
+                    if self._shutdown.wait(5.0):
+                        return
+                    continue
+                if not idle():
+                    self.laya_lifecycle.record_npu_cache_state("waiting_for_idle")
+                    if self._shutdown.wait(5.0):
+                        return
+                    continue
+                self.laya_lifecycle.record_npu_cache_state("preparing")
+                try:
+                    path, _revision, hashes = resolve_laya_checkpoint(runtime_cfg, {"allow_laya_downloads": False})
+                    completed = prepare_npu_caches(install, Path(path), settings, hashes, IdleCancellation())
+                except ProcessCancelledError:
+                    if self._shutdown.wait(5.0):
+                        return
+                    continue
+                except (OSError, RuntimeError, TypeError, ValueError, subprocess.SubprocessError):
+                    completed = None
+                if completed is not None:
+                    from .laya_runtime import DeviceCandidate
+                    try:
+                        candidate = DeviceCandidate(**completed)
+                        with self._laya_runtime_adapter_lock:
+                            adapter = self._laya_runtime_adapter
+                        if adapter is not None:
+                            adapter.publish_npu_cache_candidate(candidate)
+                    except (TypeError, ValueError, AttributeError):
+                        completed = None
+                self.laya_lifecycle.record_npu_cache_state("cache_ready" if completed else "not_ready")
+                self._laya_npu_cache_preference_pending = completed is not None
+                return
+
+        self._laya_npu_warmup_thread = threading.Thread(target=warm, name="local-ai-laya-npu-cache", daemon=True)
+        self._laya_npu_warmup_thread.start()
+
     def _get_laya_runtime_adapter(
         self,
         runtime_cfg: Mapping[str, Any],
@@ -96,6 +191,7 @@ class AppLayaRuntimeMixin:
             adapter = self._laya_runtime_adapter
             if adapter is None:
                 from .laya_runtime import managed_laya_adapter
+                from .laya_openvino import configured_npu_graph
 
                 config = getattr(self, "config", {})
                 install_dir = Path(config.get("setup", {}).get("install_dir", Path(__file__).resolve().parents[2]))
@@ -106,7 +202,8 @@ class AppLayaRuntimeMixin:
                     expected_sha256=expected_sha256,
                     allow_cpu=runtime_cfg.get("allow_cpu", True) is True,
                     cpu_only=(runtime_cfg.get("cpu_only", False) is True
-                              or config.get("_hardware", config.get("hardware", {})).get("profile") == "cpu"),
+                              or (config.get("_hardware", config.get("hardware", {})).get("profile") == "cpu"
+                                  and configured_npu_graph(config) is None)),
                     capacity_manager=self.scheduler,
                     config=config,
                 )

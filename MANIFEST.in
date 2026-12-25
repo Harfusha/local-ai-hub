@@ -13,6 +13,7 @@ include requirements-core.txt
 include requirements-token-economy.txt
 include requirements-local-nlp.txt
 include requirements-openvino.txt
+include requirements-laya-openvino.txt
 include install.ps1
 include install.sh
 recursive-include tools *.py *.js *.cjs *.ps1 *.json

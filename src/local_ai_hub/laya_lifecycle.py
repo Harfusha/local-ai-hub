@@ -51,6 +51,7 @@ class LayaSessionLifecycle:
             self._device_policy = "prefer_accelerator_allow_cpu" if allow_cpu else "accelerator_only"
         self._loaded_device_class: str | None = None
         self._device_fallback: str | None = None
+        self._npu_cache_state = "not_configured"
         source, self._missing_configuration_fields = laya_checkpoint_configuration(config)
         if not self._missing_configuration_fields:
             self._model_configuration = "configured_unverified"
@@ -93,11 +94,18 @@ class LayaSessionLifecycle:
                 "device_policy": self._device_policy,
                 "loaded_device_class": self._loaded_device_class if device_visible else None,
                 "device_fallback": self._device_fallback if device_visible else None,
+                "npu_cache_state": self._npu_cache_state,
             }
+
+    def record_npu_cache_state(self, state: str) -> None:
+        if state not in {"not_configured", "waiting_for_runtime", "waiting_for_idle", "preparing", "cache_ready", "not_ready"}:
+            raise ValueError("Invalid Laya NPU cache state")
+        with self._condition:
+            self._npu_cache_state = state
 
     def record_session_device(self, session: Any, device_class: str, fallback: str | None = None) -> bool:
         """Record only actual load-verified placement of this owned session, not quality."""
-        if device_class not in ("cpu", "igpu", "dgpu") or fallback not in (None, "EARLIER_DEVICE_UNAVAILABLE"):
+        if device_class not in ("cpu", "igpu", "dgpu", "npu") or fallback not in (None, "EARLIER_DEVICE_UNAVAILABLE"):
             return False
         with self._condition:
             if self._session is not session or not self._inflight or self._closing:

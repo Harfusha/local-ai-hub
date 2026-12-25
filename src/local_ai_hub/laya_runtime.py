@@ -25,6 +25,7 @@ import re
 import subprocess
 import threading
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -49,7 +50,7 @@ from .laya_decisions import (
     _CATEGORY_INSTRUCTIONS,
 )
 
-_DEVICE_PRIORITY = {"igpu": 0, "dgpu": 1, "cpu": 2, "npu": 3}  # NPU is reserved for retrieval.
+_DEVICE_PRIORITY = {"npu": 0, "dgpu": 1, "igpu": 2, "cpu": 3}
 _LOGGER = logging.getLogger(__name__)
 _WORKER = Path(__file__).resolve().parents[2] / "tools" / "laya_runtime_worker.py"
 
@@ -110,6 +111,7 @@ class _LayaWorkerSession:
         device: str,
         startup_timeout: float = 300.0,
         verified_checkpoint: Mapping[str, Any] | None = None,
+        openvino_graph: Mapping[str, Any] | None = None,
     ) -> None:
         if not python.is_absolute() or not python.is_file():
             raise LayaRuntimeUnavailable("isolated Laya Python environment is not installed")
@@ -143,6 +145,7 @@ class _LayaWorkerSession:
                 "expected_sha256": dict(expected_sha256),
                 "device": device,
                 **({"verified_checkpoint": dict(verified_checkpoint)} if verified_checkpoint is not None else {}),
+                **({"openvino_graph": dict(openvino_graph)} if openvino_graph is not None else {}),
             }, timeout=startup_timeout)
         except Exception as exc:
             if not self._terminate():
@@ -158,9 +161,13 @@ class _LayaWorkerSession:
                 raise _LayaCleanupUnconfirmed(
                     "isolated Laya worker cleanup after model load failure was unconfirmed"
                 ) from error
+            if openvino_graph is not None and response.get("error_code") == "laya_npu_cache_not_ready":
+                raise _LayaCapacityUnavailable("npu_cache_not_ready")
             raise LayaRuntimeUnavailable(str(response.get("error", "isolated Laya model load failed"))[:512])
         actual_device = response.get("device")
-        if not isinstance(actual_device, str) or not actual_device:
+        if (not isinstance(actual_device, str) or not actual_device
+                or (openvino_graph is not None and (actual_device != "NPU"
+                    or response.get("execution_devices") != ["NPU"]))):
             if not self._terminate():
                 raise _LayaCleanupUnconfirmed(
                     "isolated Laya worker cleanup after invalid device report was unconfirmed"
@@ -168,6 +175,7 @@ class _LayaWorkerSession:
             raise LayaRuntimeUnavailable("isolated Laya worker did not report device placement")
         self.device = actual_device
         self.runtime_version = str(response.get("version", "unreported"))[:160]
+        self._openvino_npu = openvino_graph is not None
 
     def _read_stdout(self) -> None:
         stream = self._process.stdout
@@ -271,7 +279,11 @@ class _LayaWorkerSession:
             {"action": "predict", "state": state, "questions": questions},
             timeout=300.0,
         )
-        if response.get("success") is not True or type(response.get("result")) is not dict:
+        if (getattr(self, "_openvino_npu", False) and response.get("error_code") == "laya_openvino_shape_unqualified"
+                and response.get("operation_not_started") is True):
+            raise _LayaUnqualifiedShape("Laya NPU shape is not cached and parity-qualified")
+        if (response.get("success") is not True or type(response.get("result")) is not dict
+                or (getattr(self, "_openvino_npu", False) and response.get("execution_devices") != ["NPU"])):
             raise LayaRuntimeUnavailable(str(response.get("error", "isolated Laya inference failed"))[:512])
         return response["result"]
 
@@ -317,7 +329,6 @@ def select_laya_device(candidates: Sequence[DeviceCandidate]) -> DeviceCandidate
         if isinstance(candidate, DeviceCandidate)
         and candidate.available
         and candidate.supports_laya
-        and candidate.device_class != "npu"
     ]
     if not usable:
         raise RuntimeError("no available device supports Laya")
@@ -405,6 +416,21 @@ def discover_torch_devices(
     return tuple(candidates)
 
 
+def discover_openvino_npu_devices(ov_module: Any | None = None) -> tuple[DeviceCandidate, ...]:
+    """Probe a qualified local OpenVINO route, without compiling or falling back to CPU."""
+    try:
+        if ov_module is None:
+            ov_module = importlib.import_module("openvino")
+        core = ov_module.Core()
+        if "NPU" not in core.available_devices:
+            return ()
+        return (DeviceCandidate(provider="openvino", device="NPU", device_class="npu",
+            device_name=str(core.get_property("NPU", "FULL_DEVICE_NAME"))[:160],
+            runtime_version=str(ov_module.get_version())[:160], available=True, supports_laya=True),)
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError, AttributeError):
+        return ()
+
+
 def managed_laya_adapter(
     install_dir: Path, *, checkpoint_path: str, revision: str,
     expected_sha256: Mapping[str, str], allow_cpu: bool, cpu_only: bool = False,
@@ -415,6 +441,8 @@ def managed_laya_adapter(
     bin_dir, executable = ("Scripts", "python.exe") if os.name == "nt" else ("bin", "python")
     python = install_root / "tool-envs" / "laya" / bin_dir / executable
     worker = install_root / "tools" / "laya_runtime_worker.py"
+    from .laya_openvino import configured_npu_graph
+    openvino_npu = None if cpu_only else configured_npu_graph(config)
     if cpu_only:
         # A CPU-only policy needs no accelerator inventory. Defer the real CPU
         # capability/placement check to the owned worker's load handshake, rather
@@ -427,7 +455,8 @@ def managed_laya_adapter(
         started = time.perf_counter()
         try:
             result = subprocess.run(
-                [str(python), "-I", str(worker), "--devices"], check=True, capture_output=True,
+                [str(python), "-I", str(worker), "--devices-openvino-npu" if openvino_npu else "--devices"],
+                check=True, capture_output=True,
                 encoding="utf-8", timeout=auxiliary_timeout(45), **hidden_run_kwargs(),
             )
             devices = tuple(DeviceCandidate(**device) for device in json.loads(result.stdout))
@@ -435,6 +464,11 @@ def managed_laya_adapter(
             raise LayaRuntimeUnavailable("isolated Laya runtime could not report its devices") from exc
         probe_ms = max(0.0, (time.perf_counter() - started) * 1000.0)
         devices = tuple(candidate for candidate in devices if allow_cpu or candidate.device_class != "cpu")
+        excluded = (config or {}).get("laya", {}).get("runtime", {}).get("disabled_devices", [])
+        if isinstance(excluded, list):
+            devices = tuple(candidate for candidate in devices if candidate.device not in excluded)
+        if (config or {}).get("_hardware", (config or {}).get("hardware", {})).get("profile") == "cpu":
+            devices = tuple(candidate for candidate in devices if candidate.device_class in {"npu", "cpu"})
     return LayaRuntimeAdapter(
         checkpoint_path=checkpoint_path, revision=revision, expected_sha256=expected_sha256,
         device_candidates=devices, runtime_python=python, runtime_worker=worker,
@@ -442,6 +476,7 @@ def managed_laya_adapter(
         config=config,
         deferred_managed_cpu=cpu_only and allow_cpu,
         adapter_device_probe_ms=probe_ms,
+        openvino_npu=openvino_npu,
     )
 
 
@@ -483,6 +518,10 @@ class LayaRuntimeUnavailable(RuntimeError):
     """The pinned local checkpoint or all eligible provider attempts failed."""
 
 
+class _LayaUnqualifiedShape(LayaRuntimeUnavailable):
+    """The owned NPU worker confirmed no inference was started for this input."""
+
+
 class _LayaCleanupUnconfirmed(LayaRuntimeUnavailable):
     """Stop fallback when a failed provider may still retain its session."""
 
@@ -494,7 +533,7 @@ class _LayaCapacityUnavailable(LayaRuntimeUnavailable):
         reasons = {
             "gpu_capacity_rejected", "gpu_capacity_store_unavailable", "gpu_capacity_unknown",
             "vram_telemetry_stale", "vram_telemetry_unavailable", "opencode_gpu_headroom",
-            "insufficient_capacity",
+            "insufficient_capacity", "system_memory_pressure", "system_memory_telemetry_unavailable", "npu_cache_not_ready",
         }
         self.reason = reason if isinstance(reason, str) and reason in reasons else "gpu_capacity_rejected"
         self.detail = detail if isinstance(detail, str) and detail in GPU_CAPACITY_SNAPSHOT_REASONS else None
@@ -547,6 +586,7 @@ class LayaRuntimeAdapter:
         clock: Callable[[], float] = time.perf_counter,
         deferred_managed_cpu: bool = False,
         adapter_device_probe_ms: float | None = None,
+        openvino_npu: Mapping[str, Any] | None = None,
     ) -> None:
         self.checkpoint_path = Path(checkpoint_path)
         if not self.checkpoint_path.is_absolute():
@@ -594,6 +634,7 @@ class LayaRuntimeAdapter:
             raise ValueError("deferred CPU discovery requires an isolated managed worker without probed devices")
         self._deferred_managed_cpu = deferred_managed_cpu
         self._adapter_device_probe_ms = adapter_device_probe_ms
+        self._openvino_npu = dict(openvino_npu) if openvino_npu else None
         if capacity_manager is not None and not callable(
             getattr(capacity_manager, "acquire_gpu_capacity_lease", None)
         ):
@@ -624,7 +665,19 @@ class LayaRuntimeAdapter:
         elapsed = max(0.0, (self._clock() - started) * 1000.0)
         return elapsed if math.isfinite(elapsed) else 0.0
 
-    def _load(self, *, stages: dict[str, float] | None = None) -> Any:
+    def publish_npu_cache_candidate(self, candidate: DeviceCandidate) -> None:
+        """Refresh an optional provider installed during startup, after cache preparation."""
+        excluded = self.config.get("laya", {}).get("runtime", {}).get("disabled_devices", [])
+        if (self._openvino_npu is None or candidate.provider != "openvino" or candidate.device != "NPU"
+                or candidate.device_class != "npu" or not candidate.available or not candidate.supports_laya
+                or isinstance(excluded, list) and candidate.device in excluded):
+            return
+        with self._call_lock:
+            self.device_candidates = tuple(item for item in self.device_candidates
+                                           if (item.provider, item.device) != (candidate.provider, candidate.device)) + (candidate,)
+
+    def _load(self, *, stages: dict[str, float] | None = None,
+              excluded_devices: frozenset[tuple[str, str]] = frozenset()) -> Any:
         if self._capacity_provider_cleanup_unconfirmed:
             raise _LayaCleanupUnconfirmed(
                 "previous Laya provider cleanup remains unconfirmed; refusing a second load"
@@ -654,10 +707,11 @@ class LayaRuntimeAdapter:
                 for candidate in self.device_candidates
                 if candidate.available
                 and candidate.supports_laya
-                and candidate.device_class != "npu"
-                and (not opencode_has_priority() or candidate.device_class in {"cpu", "igpu"}
+                and (candidate.device_class != "npu" or self._openvino_npu is not None or self._loader is not None)
+                and (not opencode_has_priority() or candidate.device_class in {"cpu", "igpu", "npu"}
                      or (candidate.device_class == "dgpu" and self._capacity_manager is not None))
                 and (candidate.provider, candidate.device) not in self._failed_devices
+                and (candidate.provider, candidate.device) not in excluded_devices
             ),
             key=lambda item: (_DEVICE_PRIORITY[item.device_class], item.provider, item.device),
         )
@@ -724,6 +778,19 @@ class LayaRuntimeAdapter:
                     self._shared_gpu_admitted = capacity_lease.get("opencode_shared") is True
                 if loader is None:
                     if self._runtime_python is not None:
+                        graph_receipt = None
+                        if selected.device_class == "npu":
+                            from .laya_openvino import verified_npu_graph
+                            from .background_gpu import _host_memory_admission
+                            if self._openvino_npu is None or verified_checkpoint is None:
+                                raise LayaRuntimeUnavailable("NPU Laya requires a verified local decision graph")
+                            # Cached native NPU qualification peaked at 2.54 GiB
+                            # owned RSS. Check actual physical / commit headroom,
+                            # not a percentage-used threshold, before loading.
+                            reason = _host_memory_admission(3 * 1024**3)
+                            if reason is not None:
+                                raise _LayaCapacityUnavailable(reason)
+                            graph_receipt = verified_npu_graph(self._openvino_npu, verified_hashes)
                         model = _LayaWorkerSession(
                             python=self._runtime_python,
                             worker=self._runtime_worker,
@@ -732,9 +799,12 @@ class LayaRuntimeAdapter:
                             expected_sha256=self.expected_sha256,
                             device=selected.device,
                             verified_checkpoint=verified_checkpoint,
+                            **({"openvino_graph": graph_receipt} if graph_receipt is not None else {}),
                         )
                         actual_device = model.device
                         runtime_version = model.runtime_version
+                        if graph_receipt is not None and runtime_version != selected.runtime_version:
+                            raise LayaRuntimeUnavailable("OpenVINO runtime changed after device discovery")
                     else:
                         model, agent = self._load_router_session(laya_module, path, selected)
                         actual_device = self._parameter_device(agent)
@@ -1061,7 +1131,8 @@ class LayaRuntimeAdapter:
                     raise RuntimeError("provider close callback unavailable")
                 bind_close_session(self._close_with_capacity)
             load_stages: dict[str, float] = {}
-            with session_lifecycle.inference_session(lambda: self._load(stages=load_stages)) as model:
+            with ExitStack() as session_scope:
+                model = session_scope.enter_context(session_lifecycle.inference_session(lambda: self._load(stages=load_stages)))
                 state, questions = self._decision_input(request, decision_input)
                 inference_started = self._clock()
                 try:
@@ -1071,9 +1142,32 @@ class LayaRuntimeAdapter:
                     record_device = getattr(session_lifecycle, "record_session_device", None)
                     if callable(record_device):
                         record_device(model, selected.device_class, self._loaded_device_fallback)
-                    with auxiliary_call(model="convaiinnovations/laya-multilingual", kind="laya",
-                            input_tokens=auxiliary_tokens({"state": state, "questions": questions, "options": {"advisory": True}})):
-                        result = model.predict(state, questions)
+                    def predict(session: Any) -> Any:
+                        with auxiliary_call(model="convaiinnovations/laya-multilingual", kind="laya",
+                                input_tokens=auxiliary_tokens({"state": state, "questions": questions, "options": {"advisory": True}})):
+                            return session.predict(state, questions)
+                    try:
+                        result = predict(model)
+                    except _LayaUnqualifiedShape:
+                        if selected.device_class != "npu":
+                            raise
+                        # The owned worker explicitly confirmed zero inference.
+                        # Close the exact session before the next eligible device,
+                        # holding the adapter lock throughout. No uncertain retry.
+                        excluded = frozenset({(selected.provider, selected.device)})
+                        session_scope.close()
+                        if session_lifecycle.poll_idle_unload(force=True) not in {"unloaded", "no_session"}:
+                            raise _LayaCleanupUnconfirmed("Laya NPU cleanup after shape admission was unconfirmed")
+                        model = session_scope.enter_context(session_lifecycle.inference_session(
+                            lambda: self._load(stages=load_stages, excluded_devices=excluded)))
+                        selected = self._selected_device
+                        if selected is None:
+                            raise LayaRuntimeUnavailable("Laya shape fallback device was not verified")
+                        self._loaded_device_fallback = "EARLIER_DEVICE_UNAVAILABLE"
+                        if callable(record_device):
+                            record_device(model, selected.device_class, self._loaded_device_fallback)
+                        inference_started = self._clock()
+                        result = predict(model)
                 except BudgetExceededError:
                     raise
                 except _LayaCleanupUnconfirmed:
@@ -1088,6 +1182,11 @@ class LayaRuntimeAdapter:
                     )
                     if selected is not None and selected.device_class == "igpu" and "no layout format available for gather" in failure_signature:
                         # Exact reported native compilation failure; quarantine this device, not the architecture.
+                        fatal_gpu_failure = True
+                    if selected is not None and selected.device_class == "npu":
+                        # A failure other than confirmed pre-inference shape
+                        # admission has an uncertain native outcome; retire it
+                        # only after the current request has ended.
                         fatal_gpu_failure = True
                     if fatal_gpu_failure:
                         failed_device = (selected.provider, selected.device)

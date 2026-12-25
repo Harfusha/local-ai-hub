@@ -482,16 +482,135 @@ def test_laya_worker_parent_receipt_mode_is_only_added_by_owned_launcher(tmp_pat
     assert all(payload["expected_sha256"] == HASHES for payload in load_payloads)
 
 
-def test_laya_prefers_igpu_and_keeps_npu_for_retrieval():
+def test_laya_prefers_qualified_npu_then_discrete_integrated_cpu():
     igpu = candidate("xpu:0", "igpu")
     dgpu = candidate("cuda:0", "dgpu")
     npu = candidate("npu:0", "npu")
     cpu = candidate("cpu", "cpu")
-    assert select_laya_device([npu, dgpu, cpu, igpu]) == igpu
-    assert select_laya_device([npu, dgpu, cpu]) == dgpu
-    assert select_laya_device([npu, cpu]) == cpu
+    assert select_laya_device([npu, dgpu, cpu, igpu]) == npu
+    assert select_laya_device([dgpu, cpu, igpu]) == dgpu
+    assert select_laya_device([cpu, igpu]) == igpu
+    assert select_laya_device([cpu]) == cpu
+    from dataclasses import replace
+    assert select_laya_device([replace(npu, supports_laya=False), cpu]) == cpu
     with pytest.raises(RuntimeError, match="no available device"):
-        select_laya_device([npu])
+        select_laya_device([replace(npu, supports_laya=False)])
+
+
+def test_openvino_npu_probe_only_reports_exact_available_device():
+    from types import SimpleNamespace
+    from local_ai_hub.laya_runtime import discover_openvino_npu_devices
+    core = SimpleNamespace(available_devices=['CPU', 'GPU', 'NPU'],
+                           get_property=lambda device, key: 'Intel NPU' if key == 'FULL_DEVICE_NAME' else '3720')
+    provider = SimpleNamespace(Core=lambda: core, get_version=lambda: '2026.3.1')
+    candidates = discover_openvino_npu_devices(provider)
+    assert len(candidates) == 1 and candidates[0].device == 'NPU' and candidates[0].device_class == 'npu'
+    core.available_devices = ['CPU', 'GPU']
+    assert discover_openvino_npu_devices(provider) == ()
+
+
+def test_unqualified_npu_shape_closes_only_owned_session_and_uses_next_device(tmp_path):
+    from local_ai_hub.laya_runtime import _LayaUnqualifiedShape
+    actions = []
+
+    class NPU(FakeAgent):
+        def predict(self, state, questions):
+            actions.append('npu-shape-not-started')
+            raise _LayaUnqualifiedShape('fixture shape not qualified')
+        def close(self):
+            actions.append('npu-closed')
+            return super().close()
+
+    def load(_path, *, device, expected_sha256):
+        actions.append('load:' + device)
+        return NPU(device) if device == 'NPU' else FakeAgent(device)
+
+    model = adapter(tmp_path, load, devices=[candidate('NPU', 'npu'), candidate('cuda:0'), candidate('cpu', 'cpu')])
+    request, evidence = request_and_evidence()
+    shared = LayaSessionLifecycle(0)
+    outcome = model.evaluate_decision(request, evidence, session_lifecycle=shared)
+    assert outcome.decision.success and outcome.runtime.device == 'cuda:0'
+    assert actions == ['load:NPU', 'npu-shape-not-started', 'npu-closed', 'load:cuda:0']
+    assert outcome.runtime.fallback_reason == 'EARLIER_DEVICE_UNAVAILABLE'
+    assert shared.status['loaded_device_class'] == 'dgpu'
+    assert not model._failed_devices
+
+
+def test_uncertain_npu_inference_never_replays_same_request_on_other_device(tmp_path):
+    loads = []
+    class NPU(FakeAgent):
+        def predict(self, *_):
+            raise RuntimeError('NPU device lost after submission')
+    def load(_path, *, device, expected_sha256):
+        loads.append(device)
+        return NPU(device) if device == 'NPU' else FakeAgent(device)
+    model = adapter(tmp_path, load, devices=[candidate('NPU', 'npu'), candidate('cuda:0')])
+    request, evidence = request_and_evidence()
+    shared = LayaSessionLifecycle(0)
+    first = model.evaluate_decision(request, evidence, session_lifecycle=shared)
+    assert not first.decision.success and loads == ['NPU']
+    second = model.evaluate_decision(request, evidence, session_lifecycle=shared)
+    assert second.decision.success and loads == ['NPU', 'cuda:0']
+
+
+def test_npu_worker_shape_fallback_requires_confirmed_predispatch_protocol(monkeypatch):
+    from local_ai_hub.laya_runtime import _LayaWorkerSession, _LayaUnqualifiedShape, LayaRuntimeUnavailable
+    session = _LayaWorkerSession.__new__(_LayaWorkerSession)
+    session._openvino_npu = True
+    response = {'success': False, 'error_code': 'laya_openvino_shape_unqualified', 'operation_not_started': True}
+    monkeypatch.setattr(session, '_request', lambda *_args, **_kwargs: response)
+    with pytest.raises(_LayaUnqualifiedShape):
+        session.predict('synthetic', {})
+    response['operation_not_started'] = False
+    with pytest.raises(LayaRuntimeUnavailable) as failure:
+        session.predict('synthetic', {})
+    assert not isinstance(failure.value, _LayaUnqualifiedShape)
+    response.clear(); response.update(success=True, result={}, execution_devices=['CPU'])
+    with pytest.raises(LayaRuntimeUnavailable):
+        session.predict('synthetic', {})
+
+
+def test_npu_startup_prepares_once_only_when_idle_with_real_runtime_available(tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+    from local_ai_hub.app_laya_runtime import AppLayaRuntimeMixin
+    env = tmp_path / 'tool-envs' / 'laya'
+    provider = env / ('Lib/site-packages/openvino' if os.name == 'nt' else 'lib/python3.13/site-packages/openvino')
+    provider.mkdir(parents=True)
+    app = AppLayaRuntimeMixin.__new__(AppLayaRuntimeMixin)
+    app.config = {'setup': {'install_dir': str(tmp_path)}, 'server': {'state_dir': str(tmp_path)},
+                  'laya': {'runtime': {}}}
+    app._shutdown = threading.Event()
+    app._laya_runtime_adapter_lock = threading.Lock()
+    published = []
+    app._laya_runtime_adapter = SimpleNamespace(publish_npu_cache_candidate=published.append)
+    app.laya_lifecycle = LayaSessionLifecycle(0)
+    app.scheduler = SimpleNamespace(background_allowed=lambda **_: True)
+    monkeypatch.setattr('local_ai_hub.gpu_monitor.get_system_power_status', lambda: {'on_battery': False})
+    monkeypatch.setattr('local_ai_hub.background_gpu._host_memory_admission', lambda *_: None)
+    monkeypatch.setattr('local_ai_hub.trained_models.resolve_laya_checkpoint', lambda _cfg, policy:
+        (str(tmp_path / REVISION), REVISION, HASHES) if policy == {'allow_laya_downloads': False} else pytest.fail('must stay local'))
+    preparations = []
+    def prepare(*args):
+        preparations.append(args)
+        assert not args[-1].is_set()
+        return {'provider': 'openvino', 'device': 'NPU', 'device_class': 'npu', 'device_name': 'fixture NPU',
+                'runtime_version': '2026.3.1', 'available': True, 'supports_laya': True}
+    monkeypatch.setattr('local_ai_hub.laya_openvino.prepare_npu_caches', prepare)
+    settings = {'qualified_shapes': [[64, 2], [128, 4]]}
+    app._start_laya_npu_cache_warmup(settings)
+    app._laya_npu_warmup_thread.join(2)
+    assert not app._laya_npu_warmup_thread.is_alive()
+    assert len(preparations) == 1 and published[0].device == 'NPU'
+    assert app.laya_lifecycle.status['npu_cache_state'] == 'cache_ready'
+    assert app._laya_npu_cache_preference_pending is True
+
+    app.laya_lifecycle = LayaSessionLifecycle(0)
+    app.scheduler.background_allowed = lambda **_: False
+    app._start_laya_npu_cache_warmup(settings)
+    app._shutdown.set()
+    app._laya_npu_warmup_thread.join(2)
+    assert not app._laya_npu_warmup_thread.is_alive() and len(preparations) == 1
 
 
 def test_laya_runs_on_available_device_without_quality_receipt(tmp_path):

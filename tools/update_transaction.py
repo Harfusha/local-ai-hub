@@ -23,7 +23,7 @@ PAYLOAD_DIRECTORIES = (*REQUIRED_PAYLOAD_DIRECTORIES, "desktop", "browser_bridge
 PAYLOAD_IGNORED = ("__pycache__", "*.pyc", ".pytest_cache", "target", "fixtures")
 PAYLOAD_FILES = (
     "requirements-core.txt", "requirements-token-economy.txt", "requirements-local-nlp.txt", "requirements-local-nlp-onnx.txt", "requirements-openvino.txt",
-    "requirements-laya-runtime.txt", "requirements-ast-index.txt", "requirements-performance.txt", "requirements-profiling.txt",
+    "requirements-laya-runtime.txt", "requirements-laya-openvino.txt", "requirements-ast-index.txt", "requirements-performance.txt", "requirements-profiling.txt",
     "defaults.toml", "config.toml.example", "pyproject.toml", "MANIFEST.in",
     "README.md", "FEATURES.md", "AGENTS.md", "LICENSE", "CHANGELOG.md", "THIRD_PARTY.md",
     "RELEASE.json", "CONTRIBUTING.md", "SECURITY.md", "install.ps1", "install.sh",

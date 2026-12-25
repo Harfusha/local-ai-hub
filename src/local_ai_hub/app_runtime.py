@@ -159,8 +159,11 @@ class AppRuntimeMixin:
             model_roles=self.config.get("models"),
             training_capture_enabled=training_capture_enabled,
         )
+        from .laya_openvino import configured_npu_graph
+        laya_npu_settings = configured_npu_graph(self.config)
         self.laya_lifecycle = _create_laya_lifecycle(laya_cfg, self._close_laya_runtime_session,
-            force_cpu_only=self.config.get("_hardware", self.config.get("hardware", {})).get("profile") == "cpu")
+            force_cpu_only=(self.config.get("_hardware", self.config.get("hardware", {})).get("profile") == "cpu"
+                            and laya_npu_settings is None))
         self._laya_runtime_adapter_lock = threading.Lock()
         self._laya_runtime_adapter = None
         self.scheduler.add_idle_maintenance_callback(self._poll_laya_idle_unload)
@@ -389,6 +392,7 @@ class AppRuntimeMixin:
                     target=warm_tasks, name="local-ai-task-warmup", daemon=True,
                 )
                 self._task_warmup_thread.start()
+        self._start_laya_npu_cache_warmup(laya_npu_settings)
         # Status snapshots are computed on demand and coalesced by realtime_status.
         # An idle server does not need to probe its dependencies every 30 seconds.
 
@@ -396,7 +400,19 @@ class AppRuntimeMixin:
         adapter = self._laya_runtime_adapter
         # A retained adapter does not imply a resident session. Avoid process
         # enumeration and GPU telemetry while there is nothing to unload.
-        resident = adapter is not None and self.laya_lifecycle.status["available"]
+        lifecycle = self.laya_lifecycle.status
+        resident = adapter is not None and lifecycle["available"]
+        if (getattr(self, "_laya_npu_cache_preference_pending", False)
+                and not lifecycle["inflight"] and not lifecycle["loading"]):
+            if not resident or lifecycle["loaded_device_class"] == "npu":
+                self._laya_npu_cache_preference_pending = False
+            else:
+                # The preferred device's cache became ready. Switch only an
+                # idle fallback session once, not every unsupported shape.
+                released = self.laya_lifecycle.poll_idle_unload(force=True)
+                if released in {"unloaded", "no_session"}:
+                    self._laya_npu_cache_preference_pending = False
+                return released
         force = bool(resident and adapter.gpu_session_should_yield())
         return self.laya_lifecycle.poll_idle_unload(force=force)
 
@@ -602,7 +618,7 @@ class AppRuntimeMixin:
                 wake = getattr(self, "_task_projection_wake", None)
                 if wake is not None:
                     wake.set()
-                for worker_name in ("_prewarm_thread", "_watchdog_thread", "_task_warmup_thread"):
+                for worker_name in ("_prewarm_thread", "_watchdog_thread", "_task_warmup_thread", "_laya_npu_warmup_thread"):
                     worker = getattr(self, worker_name, None)
                     if worker is None or worker is threading.current_thread():
                         continue

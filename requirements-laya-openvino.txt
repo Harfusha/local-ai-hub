@@ -1,0 +1,2 @@
+# Optional isolated Laya device runtime; no ORT CPU initializer is needed.
+openvino==2026.3.1

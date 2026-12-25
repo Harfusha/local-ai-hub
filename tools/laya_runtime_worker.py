@@ -68,6 +68,63 @@ def _check_parent_checkpoint(checkpoint: Path, revision: str, hashes: dict[str, 
         raise ValueError("managed Laya checkpoint changed after parent verification")
 
 
+class _OpenVINOCacheNotReady(RuntimeError):
+    pass
+
+
+class _OpenVINORouter:
+    def __init__(self, agent: Any):
+        self.agent = agent
+        self.loaded = {MODEL_NAME: agent}
+
+    @property
+    def execution_devices(self) -> tuple[str, ...]:
+        return self.agent.session.execution_devices if self.loaded else ()
+
+    def predict(self, state: str, questions: dict[str, Any], *, model: str) -> dict[str, Any]:
+        if model not in self.loaded:
+            raise RuntimeError("Laya OpenVINO agent is not resident")
+        self.agent.session.inference_started = False
+        return self.agent.predict(state, questions)
+
+    def unload(self, model: str) -> None:
+        self.agent.session = None
+        self.loaded.pop(model, None)
+
+
+def _open_npu(payload: dict[str, Any], checkpoint: Path, revision: str, hashes: dict[str, str], receipt: Any):
+    from local_ai_hub.laya_openvino import recheck_npu_graph
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from laya_openvino_worker import load_agent, UnqualifiedOpenVINOShape
+    import openvino as ov
+
+    graph_receipt = payload.get("openvino_graph")
+    if not isinstance(graph_receipt, dict):
+        raise ValueError("Managed NPU Laya requires a graph receipt")
+    graph = recheck_npu_graph(graph_receipt)
+    agent = load_agent(checkpoint, graph, "NPU", static=True, verified=True,
+        qualified_shapes=graph_receipt["qualified_shapes"], cache_root=Path(graph_receipt["cache_root"]),
+        graph_sha256=graph_receipt["graph_sha256"], require_cache=True)
+    router = _OpenVINORouter(agent)
+    try:
+        # A static uncompiled graph is not proof of actual NPU placement.
+        # Load an already-qualified cached shape before reporting the device.
+        for length, markers in graph_receipt["qualified_shapes"]:
+            try:
+                agent.session._compile(length, markers)
+                break
+            except UnqualifiedOpenVINOShape:
+                continue
+        if router.execution_devices != ("NPU",):
+            raise _OpenVINOCacheNotReady("No cached, parity-qualified Laya NPU shape is available")
+        _check_parent_checkpoint(checkpoint, revision, hashes, receipt)
+        recheck_npu_graph(graph_receipt)
+        return router, "NPU", ov.get_version()
+    except Exception:
+        router.unload(MODEL_NAME)
+        raise
+
+
 def _open(payload: dict[str, Any], *, managed_verified: bool = False) -> tuple[Any, str, str]:
     checkpoint = Path(payload.get("checkpoint_path", ""))
     revision = payload.get("revision")
@@ -84,6 +141,12 @@ def _open(payload: dict[str, Any], *, managed_verified: bool = False) -> tuple[A
         _check_parent_checkpoint(checkpoint, revision, hashes, receipt)
     elif "verified_checkpoint" in payload:
         raise ValueError("managed checkpoint receipt requires the owned worker mode")
+    if device == "NPU":
+        if not managed_verified:
+            raise ValueError("NPU Laya requires the managed checkpoint and graph receipts")
+        return _open_npu(payload, checkpoint, revision, hashes, receipt)
+    if "openvino_graph" in payload:
+        raise ValueError("OpenVINO graph receipt is restricted to the exact NPU route")
 
     module = importlib.import_module("laya")
     router_type = getattr(module, "Router", None)
@@ -178,15 +241,26 @@ def main(*, managed_verified: bool = False) -> int:
         try:
             if action == "load" and router is None:
                 router, device, version = (_open(request, managed_verified=True) if managed_verified else _open(request))
-                _reply({"success": True, "loaded": True, "device": device, "version": version})
+                _reply({"success": True, "loaded": True, "device": device, "version": version,
+                        **({"execution_devices": router.execution_devices} if isinstance(router, _OpenVINORouter) else {})})
             elif action == "predict" and router is not None:
                 state, questions = request.get("state"), request.get("questions")
                 if type(state) is not str or type(questions) is not dict:
                     raise ValueError("typed Laya input must contain serialized state and questions")
-                result = router.predict(state, questions, model=MODEL_NAME)
+                try:
+                    result = router.predict(state, questions, model=MODEL_NAME)
+                except Exception as exc:
+                    if isinstance(router, _OpenVINORouter):
+                        from laya_openvino_worker import UnqualifiedOpenVINOShape
+                        if isinstance(exc, UnqualifiedOpenVINOShape) and not router.agent.session.inference_started:
+                            _reply({"success": False, "error_code": "laya_openvino_shape_unqualified",
+                                    "operation_not_started": True})
+                            continue
+                    raise
                 if type(result) is not dict:
                     raise ValueError("Laya returned an invalid result")
-                _reply({"success": True, "result": result})
+                _reply({"success": True, "result": result,
+                        **({"execution_devices": router.execution_devices} if isinstance(router, _OpenVINORouter) else {})})
             elif action == "close" and router is not None:
                 router.unload(MODEL_NAME)
                 loaded = getattr(router, "loaded", None)
@@ -198,7 +272,8 @@ def main(*, managed_verified: bool = False) -> int:
             else:
                 raise ValueError("unsupported worker action")
         except Exception as exc:
-            _reply({"success": False, "error": f"{type(exc).__name__}: {str(exc)[:384]}"})
+            _reply({"success": False, "error": f"{type(exc).__name__}: {str(exc)[:384]}",
+                    **({"error_code": "laya_npu_cache_not_ready"} if isinstance(exc, _OpenVINOCacheNotReady) else {})})
             failed = True
             break
 
@@ -213,11 +288,14 @@ def main(*, managed_verified: bool = False) -> int:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--devices"]:
+    if sys.argv[1:] in (["--devices"], ["--devices-openvino-npu"]):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-        from local_ai_hub.laya_runtime import discover_torch_devices
+        from local_ai_hub.laya_runtime import discover_torch_devices, discover_openvino_npu_devices
 
-        protocol_stdout.write(json.dumps([asdict(device) for device in discover_torch_devices()]) + "\n")
+        devices = discover_torch_devices()
+        if sys.argv[1:] == ["--devices-openvino-npu"]:
+            devices += discover_openvino_npu_devices()
+        protocol_stdout.write(json.dumps([asdict(device) for device in devices]) + "\n")
         raise SystemExit(0)
     if sys.argv[1:] == ["--managed-verified-checkpoint"]:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))

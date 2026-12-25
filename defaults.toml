@@ -58,6 +58,15 @@ hf_revision = "e39264852ac9ba7c243ce33a0faa08eb647e54d4"
 allow_cpu = true
 # Explicit temporary fallback when an otherwise supported GPU runtime is unstable.
 cpu_only = false
+# Only a device with a demonstrated provider failure; requalify before removing.
+disabled_devices = []
+
+[laya.runtime.openvino_npu]
+# Optional local full-decision ONNX graph and exact parity-qualified static shapes.
+# An empty configuration or missing compiled cache leaves other devices eligible.
+graph_path = ""
+graph_sha256 = ""
+qualified_shapes = []
 
 [automation]
 enabled = false
