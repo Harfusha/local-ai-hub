@@ -8382,6 +8382,20 @@ Current SHA-256 values
 - `src/local_ai_hub/background_gpu.py`: `D1075A7C3630D529DAB5A322B7834A1A8DBF75C95B1ED13B752D2CAFC50798BF`
 - `tests/unit/test_preprocess_sycl_placement.py`: `016CA6871DE9D8B893E98E85826EF499A4EB64BB211232CE065A7B75A408F364`
 
+### Missing registered roots in operation history
+
+Read-only operation inventory includes historical rows for missing registered
+roots only when an existing ancestor passes the normal authorization policy.
+The scope revision includes missing-root availability, and the desktop disables
+opening details for those rows. Denied paths remain excluded. The isolated
+operation, real-store, scope and offline bridge checks passed 34/34 in 5.74 s.
+The new Rust change has not been compiled or exercised interactively.
+
+SHA-256 at verification:
+- `src/local_ai_hub/registered_operation_inventory.py`: `6F339011EA71FB1C8047B16AAA86F15948FE885E326B6E99AD27C0D3C0D0F77F`
+- `desktop/src/global_operations.rs`: `5F6B5B523B4D6DAC0470B81F46C351ECB9A30858592FA0D73DD38FEC408D73E4`
+- `tests/unit/test_desktop_offline_plan_catalog.py`: `E9A2CC8FDA5D9FFBF25EFFCF38C2B8A0B97BF88C65564B9B1248BD4B541E8D88`
+
 ### Missing registered roots in project catalogs
 
 Plan catalogs and the offline Projects snapshot now retain a missing root

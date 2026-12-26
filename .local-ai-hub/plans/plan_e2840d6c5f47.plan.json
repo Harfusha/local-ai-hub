@@ -400,7 +400,7 @@
       ],
       "description": "Resolve the release-copy/source mismatch using the supported service update path. Preserve state/config/provider and Active mode. Verify actual Hub process identity, background progress, file-card enrichment, RAG embedding space and a fresh query; restore cap 7 only after progress. Recheck Klinika SQLite write-budget/selector findings and endpoint reliability on current runtime.",
       "kind": "code",
-      "next_action": "Plan catalog and offline Projects retain missing registrations only when an existing ancestor passes normal authorization. Missing roots remain unavailable; offline pause/error state is preserved. Catalog and offline bridge tests 24/24. Continue full lifecycle and role-routing verification; interactive native UI and installed runtime unverified.",
+      "next_action": "Operation history now retains authorized missing-root records with unavailable status and scope fencing; native details navigation is disabled for these rows. Focused operation and offline checks 34/34. New Rust change awaits compilation and interactive UI remains unverified. Continue preprocessing and model-routing contracts.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
