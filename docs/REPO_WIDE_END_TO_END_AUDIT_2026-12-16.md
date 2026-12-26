@@ -8630,6 +8630,15 @@ Candidate SHA-256:
 
 ### Current source verification and plan synchronization
 
+An isolated real preprocessor and loopback HTTP/MCP test now checks two
+registered projects across inventory pages. The unavailable root projects as
+`missing` while its persisted state remains `waiting`; the other root remains
+paused. After restoring the root, an inventory request queues it without
+changing membership revision or resuming the other project. The focused test
+passed 1/1 in 9.17s. Test SHA-256
+`DDFA5B9FDC8D1A5014155C85E16462B414E49159F0466F72D28D0EB826DA05A6`.
+This does not establish installed desktop navigation.
+
 Idle cleanup now notices unavailable volumes and roots replaced by files,
 with a retry deadline to avoid repeated maintenance. The isolated lifecycle
 and cleanup lock tests passed 2/2 in 2.06s. `preprocess_storage.py` SHA-256

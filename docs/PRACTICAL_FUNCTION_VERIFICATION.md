@@ -3524,3 +3524,15 @@ Serial pytest on `tests/test_artifact_batch_transaction.py`, `tests/test_artifac
 ## Live bounded source retrieval (LAH-383)
 
 The live `local_ai_artifact` source action returned the requested slice of `tests/test_artifact_ttl_listing.py` from this checkout. Its SHA-256 `0597481a75b450cc0b4b8d1a9e8c163c6c85cd982323c5367287206d53ff0cff` matched a local file hash. A continuation at offset 256 with the expected hash returned the remaining requested lines. Both responses reported partial/truncated, and the continuation had no next offset for the requested range. This verifies bounded source retrieval and identity for this file only.
+
+Source review of `src/local_ai_hub/source_slice.py` confirms the continuation behavior is intentional. `truncated` describes an individual page with a nonzero offset or remaining content. `next_offset=null` identifies the end of the selected range. A client assembling pages should follow `next_offset` and retain the file hash. The final page alone remains incomplete.
+
+## Primary model foreground routing regression (LAH-384)
+
+The focused model-policy cohort initially failed **3 cases** in `tests/unit/test_primary_foreground_routing.py`. `ModelRouter.classify` chose configured role identities for code, review and reasoning even when `primary` was set. Updated `src/local_ai_hub/router.py` so implicit classification selects a valid primary identity when configured. Explicit model overrides and direct role lookup remain available. Serial pytest on the four targeted model-policy files plus `tests/test_router.py` passed **65/65** in 2.78 s. This verifies source policy and synthetic generation dispatch. The installed Hub and live inference have not adopted or verified this change.
+
+Follow-up serial pytest on `tests/test_model_fallback_scope.py`, `tests/test_generation_execution_policy.py` and `tests/unit/test_primary_foreground_routing.py` passed **190/190** in 44.36 s with the temporary router change. This result does not apply to the final candidate.
+
+## Correction to primary routing interpretation (LAH-385)
+
+Review of `config.py` confirmed explicit per-role selections take precedence over `primary`. The temporary LAH-384 router change would override those selections. It was reverted. The failing test had supplied explicit role values while expecting the default. Updated `tests/unit/test_primary_foreground_routing.py` to verify explicit role precedence and added five cases for primary fallback when roles are absent. Serial router tests passed **48/48** in 2.77 s. The router has no remaining diff. The earlier 190/190 run used the temporary candidate and cannot certify the restored one.
