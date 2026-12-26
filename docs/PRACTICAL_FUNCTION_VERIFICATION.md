@@ -5438,3 +5438,16 @@ rejected with terminal 400; live action arguments require `offset`. This
 confirms two bounded pages and revision-fenced continuation on the live route.
 The remaining 62 registered roots were not traversed; this is not full catalog
 coverage or desktop-rendered UI evidence.
+
+## Managed runtime regression slice on current source (LAH-541)
+
+At `HEAD 1e1e568d`, focused Python checks passed: **14 passed, 104 deselected,
+36 subtests passed** for managed preprocessing identity and one-hash reuse,
+SYCL qualification including truncated inventory rejection, explicit download
+consent, and runner-option handling. Two additional focused checks passed for
+unknown Windows commit-budget direct-I/O selection and bounded provision
+process output (**2/2**). The runtime and tests were clean in the worktree and
+unchanged between the preceding runtime commit `6a63ed47` and this HEAD.
+No model was provisioned, worker started, or inference run. This confirms
+isolated source behavior only; live preprocessing execution and physical
+placement remain unverified.
