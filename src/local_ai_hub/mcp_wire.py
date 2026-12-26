@@ -1953,7 +1953,7 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
         if isinstance(source.get("request_id"), str):
             recover["request_id"] = source["request_id"]
         recover["response_budget"] = {"requested_tokens": requested, "returned_tokens": 0, "truncated": True}
-        text_value = {"output_artifact_id": artifact_id}
+        text_value = {"output_artifact_id": artifact_id, "do_not_retry": True}
         content = [services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps(text_value))]
         wire = {"content": [item.model_dump(mode="json", exclude_none=True) for item in content],
                 "structuredContent": recover, "isError": False}

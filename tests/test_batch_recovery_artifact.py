@@ -95,6 +95,7 @@ def test_low_budget_batch_exposes_recovery_id_through_mcp_wire(tmp_path, monkeyp
     assert structured.get("retryable") is False, structured
     assert structured["request_id"] == "req_0123456789ab"
     assert json.loads(content[0].text)["output_artifact_id"] == artifact_id
+    assert json.loads(content[0].text)["do_not_retry"] is True
     wire = {"content": [item.model_dump(mode="json", exclude_none=True) for item in content],
             "structuredContent": structured, "isError": False}
     assert json_tokens(wire) <= 128
@@ -128,6 +129,16 @@ def test_artifact_failure_does_not_replace_real_batch_result(tmp_path):
     assert result["results"][0]["id"] == "ok"
     assert result["output_artifact_unavailable"] is True
     assert "output_artifact_id" not in result
+
+
+def test_missing_artifact_never_recommends_replaying_truncated_batch():
+    args = {"action": "batch", "max_response_tokens": 128}
+    result = {"success": True, "request_id": "req_0123456789ab",
+              "output_artifact_unavailable": True,
+              "results": [{"id": "done", "success": True, "text": "answer " * 250}]}
+    _, projected = mcp_server._mcp_budget_payload("local_ai_task", args, result)
+    assert projected["outcome_unknown"] is True
+    assert projected["retryable"] is False
 
 
 def test_recovery_keeps_cancelled_and_unsent_item_identity(tmp_path):

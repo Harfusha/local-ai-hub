@@ -312,7 +312,7 @@ def project_agent_response(
             }
             item = {"semantic_handoff": safe_handoff}
         aggregate_metric = _aggregate and key in {
-            "cache_hits", "coalesced_waiters", "net_cloud_token_delta_est", "token_efficiency",
+            "cache_hits", "cache_layers", "coalesced_waiters", "net_cloud_token_delta_est", "token_efficiency",
             "p50_duration_ms", "p95_duration_ms", "p99_duration_ms", "cloud_usage_scenario",
         }
         if not enabled and ((key in _DETAIL_FIELDS and not aggregate_metric and key not in {"routing", "response_budget"}
