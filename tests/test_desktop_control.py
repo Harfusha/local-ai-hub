@@ -573,6 +573,18 @@ def test_project_register_requires_confirmation_and_uses_explicit_root(tmp_path)
         "root": str(tmp_path.resolve()), "action": "register"})
 
 
+def test_project_cancel_requires_confirmation_and_keeps_cache(tmp_path):
+    control = MagicMock()
+    args = {"root": str(tmp_path), "action": "cancel"}
+    with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
+        with pytest.raises(ValueError, match="confirmation"):
+            desktop.dispatch(control, {"op": "project", "args": args})
+        post.assert_not_called()
+        desktop.dispatch(control, {"op": "project", "args": {**args, "confirmed": True}})
+        post.assert_called_once_with(control, "/api/preprocess", {
+            "root": str(tmp_path.resolve()), "action": "cancel"})
+
+
 def test_worktree_inventory_uses_selected_repository_root(tmp_path):
     control = MagicMock()
     with patch.object(desktop, "scoped_read", return_value={"worktrees": []}) as read:

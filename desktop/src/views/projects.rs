@@ -889,6 +889,7 @@ impl Desktop {
                     ("Register", "register"),
                     ("Reindex", "refresh"),
                     ("Pause", "pause"),
+                    ("Cancel indexing (keep cache)", "cancel"),
                     ("Resume", "resume"),
                     ("Unregister (keep data)", "unregister"),
                 ] {
@@ -2915,6 +2916,23 @@ mod project_context_tests {
                 ],
             );
         }
+    }
+
+    #[test]
+    fn cancel_indexing_requires_confirmation_for_selected_project() {
+        let mut app = fixture();
+        app.repo = "/repo/alpha/shared".into();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let size = egui::vec2(1000.0, 700.0);
+        click_project_button(&mut app, &ctx, size, "Indexing controls");
+        click_project_button(&mut app, &ctx, size, "Cancel indexing (keep cache)");
+        let pending = app.pending.as_ref().expect("Cancellation requires confirmation");
+        assert_eq!(pending.payload, json!({"op":"project", "args":{
+            "root":"/repo/alpha/shared", "action":"cancel", "confirmed":true
+        }}));
+        assert!(app.operations.is_empty());
     }
 
     #[test]

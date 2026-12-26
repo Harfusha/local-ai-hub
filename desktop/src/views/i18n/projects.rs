@@ -96,6 +96,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Register", "Registrovat"),
     ("Reindex", "Znovu indexovat"),
     ("Pause", "Pozastavit"),
+    ("Cancel indexing (keep cache)", "Zrušit indexování (zachovat mezipaměť)"),
     ("Resume", "Pokračovat"),
     ("Unregister (keep data)", "Zrušit registraci (zachovat data)"),
     ("Unregister and purge project data", "Zrušit registraci a smazat data projektu"),

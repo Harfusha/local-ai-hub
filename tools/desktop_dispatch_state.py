@@ -95,7 +95,7 @@ def dispatch_state(bridge: Any, control: Any, op: str, args: dict[str, Any]) -> 
         if args.get("confirmed") is not True:
             raise ValueError("Explicit confirmation required")
         action = bridge.text_field(args, "action", 30)
-        if action not in {"register", "refresh", "unregister", "pause", "resume"}:
+        if action not in {"register", "refresh", "unregister", "pause", "resume", "cancel"}:
             raise ValueError("Unsupported project action")
         purge = args.get("purge_data", False)
         if type(purge) is not bool or (purge and action != "unregister"):
