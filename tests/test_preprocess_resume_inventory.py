@@ -79,9 +79,11 @@ def test_resume_reconciles_changes_missed_while_paused(tmp_path, monkeypatch, gl
         (root / "new.py").write_text("new = 2\n", encoding="utf-8")
         prep.resume(None if global_resume else str(root))
         row = dict(prep._project_row(str(root)))
-        assert row["phase"] == "inventory" and row["force_refresh"]
+        assert row["phase"] == "inventory"
         assert row["inventory_request_generation"] > row["inventory_completed_generation"]
-        assert prep._step_inventory(row)
+        # Resume leaves the durable generation fence for the normal scheduler
+        # boundary to consume. Calling _step_inventory directly skips it.
+        assert prep._step(row)
         with closing(prep._connect()) as con:
             paths = {r[0] for r in con.execute("SELECT path FROM file_refs WHERE root=?", (str(root),))}
         assert paths == {"new.py"}

@@ -33,7 +33,7 @@ def _preprocessor(tmp_path: Path) -> ProjectPreprocessor:
     return ProjectPreprocessor(config, _Noop(), _Rag(), _Noop(), _Noop(), RepositoryTools(config))
 
 
-def test_per_root_resume_requeues_completed_inventory_only(tmp_path):
+def test_per_root_resume_requeues_incomplete_inventory_only(tmp_path):
     preprocessor = _preprocessor(tmp_path)
     projects = {
         "completed": ("complete", "complete", 0),
@@ -67,10 +67,13 @@ def test_per_root_resume_requeues_completed_inventory_only(tmp_path):
         stuck = preprocessor._project_row(roots["stuck"])
         rag = preprocessor._project_row(roots["rag"])
 
-        assert (completed["status"], completed["phase"], completed["paused"]) == ("queued", "inventory", 0)
+        assert (completed["status"], completed["phase"], completed["paused"]) == ("complete", "complete", 0)
         assert (stuck["status"], stuck["phase"], stuck["paused"]) == ("queued", "inventory", 0)
-        assert (rag["status"], rag["phase"], rag["paused"]) == ("queued", "rag", 0)
-        for row in (completed, stuck, rag):
+        assert (rag["status"], rag["phase"], rag["paused"]) == ("queued", "inventory", 0)
+        assert (completed["generation"], completed["force_refresh"], completed["inventory_hash"],
+                completed["structural_hash"], completed["next_check_at"], completed["retry_after"]) == (
+                    7, 0, "inventory-cache", "structure-cache", 99, 88)
+        for row in (stuck, rag):
             assert row["generation"] == 7
             assert row["force_refresh"] == 0
             assert row["inventory_hash"] == "inventory-cache"

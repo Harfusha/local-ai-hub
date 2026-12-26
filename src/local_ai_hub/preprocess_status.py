@@ -312,6 +312,8 @@ def fetch_file_and_external_counts(
     enrichment_model: str,
     enrichment_pipeline: str,
     file_card_max_bytes: int,
+    *,
+    inventory_observations: dict[str, tuple[Any, ...]] | None = None,
 ) -> tuple[
     dict[str, tuple[int, int, int, int]],
     dict[str, dict[str, dict[str, Any]]],
@@ -330,52 +332,74 @@ def fetch_file_and_external_counts(
 
     for batch in root_batches(roots):
         placeholders = ",".join("?" for _ in batch)
-        count_rows = con.execute(
-            f"""SELECT root, COUNT(*),
-                SUM(CASE WHEN card_key IS NOT NULL THEN 1 ELSE 0 END),
-                SUM(CASE WHEN needs_hash=0 AND content_hash<>'' THEN 1 ELSE 0 END),
-                SUM(CASE WHEN COALESCE(rag_hash,'')=content_hash AND content_hash<>'' THEN 1 ELSE 0 END)
-            FROM file_refs WHERE root IN ({placeholders}) GROUP BY root""",
-            batch,
-        ).fetchall()
+        count_sql = f"""SELECT root, COUNT(*) AS n,
+                SUM(CASE WHEN card_key IS NOT NULL THEN 1 ELSE 0 END) AS cards,
+                SUM(CASE WHEN needs_hash=0 AND content_hash<>'' THEN 1 ELSE 0 END) AS hashed,
+                SUM(CASE WHEN COALESCE(rag_hash,'')=content_hash AND content_hash<>'' THEN 1 ELSE 0 END) AS ragged
+            FROM file_refs WHERE root IN ({placeholders}) GROUP BY root"""
+        count_rows = None
+        if inventory_observations is not None:
+            # Keep the existing covering count pass; join only its bounded
+            # aggregate rows to the same-read registration identity. No
+            # source_index/card payload join on passive status.
+            try:
+                count_rows = con.execute(
+                    f"""WITH counted AS ({count_sql})
+                    SELECT p.root,COALESCE(c.n,0),COALESCE(c.cards,0),
+                        COALESCE(c.hashed,0),COALESCE(c.ragged,0),
+                        p.registered_at,p.workspace,p.status,p.generation,
+                        p.inventory_request_generation,p.inventory_completed_generation,
+                        p.inventory_hash,p.phase
+                    FROM projects p LEFT JOIN counted c ON p.root=c.root
+                    WHERE p.root IN ({placeholders})""",
+                    (*batch,*batch),
+                ).fetchall()
+            except sqlite3.Error:
+                # A legacy registry/schema keeps existing diagnostics;
+                # no authoritative inventory observation is manufactured.
+                pass
+            if count_rows is not None:
+                for item in count_rows:
+                    inventory_observations[str(item[0])] = (*item[5:],int(item[1]))
+        if count_rows is None:
+            count_rows = con.execute(count_sql, batch).fetchall()
         file_counts.update({
             str(count_row[0]): tuple(int(value or 0) for value in count_row[1:5])
             for count_row in count_rows
         })
         if enrich_stubs:
-            stub_rows = con.execute(
-                f"""SELECT f.root, COUNT(*) FROM file_refs f
-                    JOIN content_cards c ON c.card_key=f.card_key
-                    WHERE f.root IN ({placeholders})
-                      AND c.model IN ({ENRICHABLE_MODEL_PLACEHOLDERS})
-                      AND f.size<=? AND NOT EXISTS (
-                          SELECT 1 FROM file_card_enrichment e
-                          WHERE e.content_hash=f.content_hash AND e.model=? AND e.pipeline_version=?
-                            AND e.status IN ('outcome_unknown','terminal_failure')
-                      ) GROUP BY f.root""",
-                (*batch, *ENRICHABLE_DETERMINISTIC_MODELS, file_card_max_bytes, enrichment_model, enrichment_pipeline),
-            ).fetchall()
-            pending_stub_counts.update({str(item[0]): int(item[1]) for item in stub_rows})
+            # One root-scoped enrichment pass. The canonical composite PK
+            # (content_hash, model, pipeline_version) guarantees at most one
+            # outcome per eligible path. Keep the separate cheap covering
+            # index file-total count above (no outer enrichment join for
+            # unrelated/noneligible references).
             outcome_rows = con.execute(
                 f"""SELECT f.root,
+                    SUM(CASE WHEN e.status IS NULL OR e.status='failed' THEN 1 ELSE 0 END),
                     COUNT(DISTINCT CASE WHEN e.status IN ('failed','terminal_failure') THEN f.content_hash END),
                     SUM(CASE WHEN e.status='outcome_unknown' THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN e.status='terminal_failure' THEN 1 ELSE 0 END)
+                    SUM(CASE WHEN e.status='terminal_failure' THEN 1 ELSE 0 END),
+                    COUNT(e.content_hash)
                     FROM file_refs f
                     JOIN content_cards c ON c.card_key=f.card_key
-                    JOIN file_card_enrichment e ON e.content_hash=f.content_hash
-                      AND e.model=? AND e.pipeline_version=?
-                      AND e.status IN ('failed','outcome_unknown','terminal_failure')
+                    LEFT JOIN file_card_enrichment e ON e.content_hash=f.content_hash
+                        AND e.model=? AND e.pipeline_version=?
+                        AND e.status IN ('failed','outcome_unknown','terminal_failure')
                     WHERE f.root IN ({placeholders})
                       AND c.model IN ({ENRICHABLE_MODEL_PLACEHOLDERS})
                       AND f.size<=? GROUP BY f.root""",
                 (enrichment_model, enrichment_pipeline, *batch, *ENRICHABLE_DETERMINISTIC_MODELS, file_card_max_bytes),
             ).fetchall()
             for item in outcome_rows:
-                root = str(item[0])
-                failed_enrichment_counts[root] = int(item[1] or 0)
-                unknown_enrichment_counts[root] = int(item[2] or 0)
-                terminal_enrichment_counts[root] = int(item[3] or 0)
+                project_root = str(item[0])
+                # Keep the original sparse maps: only positive pending rows
+                # or actual failed/unknown/terminal outcomes create entries.
+                if item[1]:
+                    pending_stub_counts[project_root] = int(item[1])
+                if item[5]:
+                    failed_enrichment_counts[project_root] = int(item[2] or 0)
+                    unknown_enrichment_counts[project_root] = int(item[3] or 0)
+                    terminal_enrichment_counts[project_root] = int(item[4] or 0)
         external_rows = con.execute(
             f"SELECT root,backend,status,error,updated_at FROM external_index_state WHERE root IN ({placeholders})",
             batch,
@@ -417,6 +441,82 @@ def fetch_derived_index_counts(
             ).fetchall()
             target.update({str(count_row[0]): int(count_row[1] or 0) for count_row in count_rows})
     return source_counts, module_counts, project_card_counts
+
+
+_INVENTORY_OBSERVATION_FIELDS = (
+    "registered_at", "workspace", "status", "generation",
+    "inventory_request_generation", "inventory_completed_generation",
+    "inventory_hash", "phase",
+)
+
+
+def _passive_content_coverage(row, root_available, metadata_only, status, observations, *, checkpoint_readable):
+    """Report observed inventory, not unmeasured source/card content readiness."""
+    if root_available is False:
+        eligibility = "missing"
+    elif root_available is not True or metadata_only is None:
+        eligibility = "uninspectable"
+    elif metadata_only:
+        eligibility = "metadata_only"
+    else:
+        eligibility = "checkout_candidate"
+    result = {
+        "scope": "inventory_metadata_only",
+        "state": "not_measured" if eligibility == "checkout_candidate" else "unavailable",
+        "preprocessing_eligibility": eligibility,
+        "configured_phases_complete": eligibility == "checkout_candidate" and status == "complete",
+        "inventory_state": "unknown",
+        "observed_inventory_files": None,
+        "source_index_current_files": None,
+        "linked_current_card_files": None,
+        "content_ready": None,
+    }
+    if eligibility != "checkout_candidate" or not checkpoint_readable:
+        return result
+    recorded = observations.get(str(row["root"]))
+    if recorded is None or len(recorded) != len(_INVENTORY_OBSERVATION_FIELDS) + 1:
+        return result
+    try:
+        identity = tuple(row[key] for key in _INVENTORY_OBSERVATION_FIELDS)
+    except (KeyError, IndexError, TypeError):
+        return result
+    if tuple(recorded[:-1]) != identity:
+        return result
+    registered_at, workspace, recorded_status, generation, requested, completed, digest, phase = identity
+    total = recorded[-1]
+    if (_wall_timestamp(registered_at) is None or type(workspace) is not str or not workspace
+            or type(recorded_status) is not str or not recorded_status
+            or type(generation) is not int or generation < 0
+            or type(requested) is not int or type(completed) is not int or not 0 <= completed == requested
+            or type(digest) is not str or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)
+            or type(phase) is not str or not phase or phase == "inventory"
+            or type(total) is not int or total < 0):
+        return result
+    result.update(inventory_state="known_empty" if total == 0 else "known_nonempty",
+                  observed_inventory_files=total)
+    return result
+
+
+def _registered_content_summary(projects, *, scope):
+    coverage = [project["content_coverage"] for project in projects]
+    checkout = [item for item in coverage if item["preprocessing_eligibility"] == "checkout_candidate"]
+    known = [item for item in checkout if item["inventory_state"] != "unknown"]
+    empty = sum(item["inventory_state"] == "known_empty" for item in known)
+    return {
+        "scope": scope, "registered_projects": len(projects),
+        "checkout_candidates": len(checkout),
+        "metadata_only_projects": sum(item["preprocessing_eligibility"] == "metadata_only" for item in coverage),
+        "missing_projects": sum(item["preprocessing_eligibility"] == "missing" for item in coverage),
+        "uninspectable_projects": sum(item["preprocessing_eligibility"] == "uninspectable" for item in coverage),
+        "configured_phases_complete": sum(item["configured_phases_complete"] for item in checkout),
+        "inventory_known_empty": empty, "inventory_known_nonempty": len(known) - empty,
+        "inventory_unknown": len(checkout) - len(known),
+        "observed_inventory_files": sum(item["observed_inventory_files"] for item in known) if known or not checkout else None,
+        "observed_inventory_projects": len(known),
+        "observed_file_totals_scope": "known_inventory_only",
+        "content_coverage_state": "not_measured",
+        "source_index_current_files": None, "linked_current_card_files": None, "content_ready_projects": None,
+    }
 
 
 def _index_file_count_snapshot(
@@ -928,6 +1028,7 @@ def _derive_preprocess_status(
         cfg = getattr(preprocessor, "cfg", {}) or {}
         file_card_max_bytes = int(cfg.get("file_card_max_bytes", 180000))
 
+        inventory_observations: dict[str, tuple[Any, ...]] = {}
         (
             file_counts,
             external_by_root,
@@ -942,6 +1043,7 @@ def _derive_preprocess_status(
             enrichment_model=enrichment_model,
             enrichment_pipeline=enrichment_pipeline,
             file_card_max_bytes=file_card_max_bytes,
+            inventory_observations=inventory_observations,
         )
         failure_roots = [root for root in roots if failed_enrichment_counts.get(root)
                          or unknown_enrichment_counts.get(root) or terminal_enrichment_counts.get(root)]
@@ -1357,6 +1459,10 @@ def _derive_preprocess_status(
             else:
                 content_state = "pending"
 
+            content_coverage = _passive_content_coverage(
+                row, root_available, metadata_only, status_str, inventory_observations,
+                checkpoint_readable=not stats_unreadable,
+            )
             measured = observed_progress if root_available is True and not metadata_only and not stats_unreadable else None
             if root_available is not True or metadata_only:
                 progress_age_seconds = None
@@ -1367,6 +1473,7 @@ def _derive_preprocess_status(
                 "root": row["root"], "project": Path(row["root"]).name, "workspace": row["workspace"],
                 "root_available": root_available,
                 "content_state": content_state, "content_ready": content_state == "indexed",
+                "content_coverage": content_coverage,
                 "git_common_dir": git_common_dir, "is_worktree": is_worktree,
                 "status": projected_status, "index_status": status_str, "phase": phase_str,
                 "paused": is_paused_row, "waiting": is_waiting_row or projected_status == "waiting",
@@ -1490,6 +1597,12 @@ def _derive_preprocess_status(
             "retry_cooldown_projects": sum(not p["paused"] and (p["retry_in_seconds"] or 0) > 0 for p in projects),
             "recheck_scheduled_projects": sum(not p["paused"] and (p["next_check_in_seconds"] or 0) > 0 for p in projects),
         },
+        "registered_content_summary": _registered_content_summary(
+            projects, scope="page" if selected_roots is not None else "single_project" if root is not None else "all_registered",
+        ),
+        # Legacy readiness is a checkpoint/pointer diagnostic, not measured
+        # current source/link coverage. Existing clients retain that meaning.
+        "legacy_content_ready_scope": "checkpoint_and_card_pointer_only",
         "scheduler_background_allowed": scheduler_background_allowed,
         "preprocessing_route_error": route_error,
         "cpu_background_allowed": bool(enabled and not is_paused and bg_allowed),

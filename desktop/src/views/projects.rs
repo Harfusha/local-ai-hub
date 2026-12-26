@@ -11,19 +11,141 @@ fn rag_stage_permitted(route: &Value) -> bool {
 }
 
 
+fn passive_content_coverage(project: &Value) -> Option<(&str, &str, Option<u64>, bool)> {
+    let coverage = project.get("content_coverage")?;
+    if coverage["scope"].as_str()? != "inventory_metadata_only"
+        || !["source_index_current_files", "linked_current_card_files", "content_ready"]
+            .iter().all(|key| coverage.get(*key).is_some_and(Value::is_null)) {
+        return None;
+    }
+    let eligibility = coverage["preprocessing_eligibility"].as_str()?;
+    let inventory = coverage["inventory_state"].as_str()?;
+    let files = coverage.get("observed_inventory_files")?;
+    let complete = coverage["configured_phases_complete"].as_bool()?;
+    let available = project["root_available"].as_bool();
+    match eligibility {
+        "checkout_candidate" if available == Some(true)
+            && coverage["state"] == "not_measured" => {
+            let count = match inventory {
+                "known_empty" if files.as_u64() == Some(0) => Some(0),
+                "known_nonempty" => Some(files.as_u64().filter(|count| *count > 0)?),
+                "unknown" if files.is_null() => None,
+                _ => return None,
+            };
+            Some((eligibility, inventory, count, complete))
+        }
+        "metadata_only" | "missing" | "uninspectable"
+            if coverage["state"] == "unavailable" && inventory == "unknown"
+                && files.is_null() && !complete
+                && (match eligibility {
+                    "metadata_only" => available == Some(true),
+                    "missing" => available == Some(false),
+                    _ => available != Some(false),
+                }) => Some((eligibility, inventory, None, false)),
+        _ => None,
+    }
+}
+
+fn project_passive_inventory_label(project: &Value, locale: crate::settings::Locale) -> Option<String> {
+    project.get("content_coverage")?;
+    let Some((eligibility, inventory, files, _)) = passive_content_coverage(project) else {
+        return Some(translations::text(locale, "Recorded inventory unavailable").to_owned());
+    };
+    let label = match (eligibility, inventory, files) {
+        ("checkout_candidate", "known_nonempty", Some(files)) =>
+            return Some(translations::text(locale, "Recorded inventory: {files} files")
+                .replace("{files}", &files.to_string())),
+        ("checkout_candidate", "known_empty", Some(0)) => "Recorded inventory empty",
+        ("checkout_candidate", _, _) => "Recorded inventory unavailable",
+        ("metadata_only", _, _) => "Metadata-only registration",
+        ("missing", _, _) => "Folder missing",
+        _ => "Folder inspection unavailable",
+    };
+    Some(translations::text(locale, label).to_owned())
+}
+
 fn project_content_summary(snapshot: &Value, locale: crate::settings::Locale) -> Option<String> {
-    let ready = snapshot["content_ready_projects"].as_u64()?;
-    let empty = snapshot["empty_projects"].as_u64()?;
-    let aliases = snapshot["metadata_only_aliases"].as_u64()?;
-    let mut parts = vec![translations::text(locale, "{ready} content ready")
-        .replace("{ready}", &ready.to_string())];
-    if empty > 0 {
-        parts.push(translations::text(locale, "{empty} empty").replace("{empty}", &empty.to_string()));
+    let rows = snapshot["projects"].as_array();
+    let typed = snapshot.get("registered_content_summary").is_some()
+        || rows.is_some_and(|rows| rows.iter().any(|row| row.get("content_coverage").is_some()));
+    if !typed {
+        // The legacy counters describe phase checkpoints and linked card
+        // pointers, not verified current source/card coverage.
+        let (Some(ready), Some(empty), Some(aliases)) = (
+            snapshot["content_ready_projects"].as_u64(), snapshot["empty_projects"].as_u64(),
+            snapshot["metadata_only_aliases"].as_u64(),
+        ) else {
+            return rows.map(|_| translations::text(locale, "Current source/card coverage not measured").to_owned());
+        };
+        return Some(translations::text(locale,
+            "Checkpoint report: {ready} linked · {empty} reported empty · {aliases} metadata only · current source/card coverage not measured")
+            .replace("{ready}", &ready.to_string())
+            .replace("{empty}", &empty.to_string())
+            .replace("{aliases}", &aliases.to_string()));
     }
-    if aliases > 0 {
-        parts.push(translations::text(locale, "{aliases} metadata only").replace("{aliases}", &aliases.to_string()));
-    }
-    Some(parts.join(" · "))
+    let unavailable = || translations::text(locale, "Loaded inventory coverage unavailable · current source/card coverage not measured").to_owned();
+    let Some(rows) = rows else { return Some(unavailable()); };
+    // Aggregate exactly the loaded rows, not a single page summary that may
+    // have been retained while the bridge assembled several pages.
+    let parsed = (|| {
+        let mut seen = std::collections::BTreeSet::new();
+        let (mut checkout, mut metadata, mut missing, mut uninspectable) = (0usize, 0usize, 0usize, 0usize);
+        let (mut complete, mut nonempty, mut empty, mut unknown) = (0usize, 0usize, 0usize, 0usize);
+        let mut observed_files = 0u64;
+        for row in rows {
+            let root = row["root"].as_str().filter(|value| !value.trim().is_empty())?;
+            if !seen.insert(root) { return None; }
+            let (eligibility, inventory, files, configured_complete) = passive_content_coverage(row)?;
+            match eligibility {
+                "checkout_candidate" => {
+                    checkout += 1;
+                    if configured_complete { complete += 1; }
+                    match inventory {
+                        "known_empty" => empty += 1,
+                        "known_nonempty" => nonempty += 1,
+                        _ => unknown += 1,
+                    }
+                    if let Some(files) = files {
+                        observed_files = observed_files.checked_add(files)?;
+                    }
+                }
+                "metadata_only" => metadata += 1,
+                "missing" => missing += 1,
+                "uninspectable" => uninspectable += 1,
+                _ => return None,
+            }
+        }
+        let mut parts = vec![translations::text(locale, "Loaded coverage: {checkout}/{loaded} checkout candidates · {complete} phases complete")
+            .replace("{checkout}", &checkout.to_string()).replace("{loaded}", &rows.len().to_string())
+            .replace("{complete}", &complete.to_string())];
+        if snapshot["scope"] == "all_projects" {
+            if let (Some(registered), Some(total), Some(revision)) = (
+                snapshot["registered_count"].as_u64(), snapshot["total_projects"].as_u64(),
+                snapshot["inventory_revision"].as_str(),
+            ) {
+                if registered >= total && total >= rows.len() as u64 && revision.len() == 64
+                    && revision.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
+                    parts.push(translations::text(locale, "{registered} registrations reported by Hub")
+                        .replace("{registered}", &registered.to_string()));
+                }
+            }
+        }
+        parts.push(translations::text(locale, "Inventory: {nonempty} nonempty · {empty} known empty · {unknown} unknown")
+            .replace("{nonempty}", &nonempty.to_string()).replace("{empty}", &empty.to_string())
+            .replace("{unknown}", &unknown.to_string()));
+        if nonempty + empty > 0 {
+            parts.push(translations::text(locale, "Known inventories: {files} files")
+                .replace("{files}", &observed_files.to_string()));
+        }
+        if metadata + missing + uninspectable > 0 {
+            parts.push(translations::text(locale, "Excluded: {metadata} metadata only · {missing} missing · {uninspectable} uninspectable")
+                .replace("{metadata}", &metadata.to_string()).replace("{missing}", &missing.to_string())
+                .replace("{uninspectable}", &uninspectable.to_string()));
+        }
+        parts.push(translations::text(locale, "Current source/card coverage not measured").to_owned());
+        Some(parts.join(" · "))
+    })();
+    Some(parsed.unwrap_or_else(unavailable))
 }
 
 fn project_card_failure_summary(project: &Value, locale: crate::settings::Locale) -> Option<String> {
@@ -133,6 +255,17 @@ fn project_status_display(
             )),
         ),
     }
+}
+
+fn inventory_project_status_display(
+    locale: crate::settings::Locale,
+    state: &str,
+    project: &Value,
+) -> (String, Option<String>) {
+    if state == "ready" && passive_content_coverage(project).is_some_and(|(_, _, _, complete)| complete) {
+        return (translations::text(locale, "Phases complete").to_owned(), None);
+    }
+    project_status_display(locale, state)
 }
 
 fn project_root_recovered(project: &Value) -> bool {
@@ -416,10 +549,6 @@ impl Desktop {
             summary.push_str(" · ");
             summary.push_str(translations::text(locale, "Status counts unavailable"));
         } else {
-            if let Some(content) = project_content_summary(&snapshot, locale) {
-                summary.push_str(" · ");
-                summary.push_str(&content);
-            }
             if running > 0
                 || project_states_unknown
                 || !matches!(
@@ -478,6 +607,13 @@ impl Desktop {
                 );
             });
         }
+        if !status_stale {
+            // Keep coverage visible even when the compact toolbar hides its
+            // general status summary. No refresh or additional request.
+            if let Some(content) = project_content_summary(&snapshot, locale) {
+                ui.add(egui::Label::new(egui::RichText::new(content).size(12.0).color(theme::muted(ui))).wrap());
+            }
+        }
         if !status_stale
             && !projects.is_empty()
             && indexing == (Some(true), Some(false))
@@ -506,10 +642,15 @@ impl Desktop {
             }
         }
         if projects.is_empty() {
+            let other_registrations = snapshot["scope"] == "all_projects"
+                && snapshot["registered_count"].as_u64().is_some_and(|count| count > 0);
+            let (title, description) = if other_registrations {
+                ("No projects loaded on this page", "Reload projects to return to the registered inventory.")
+            } else {
+                ("No registered projects yet", "Open a folder to use its plans, tasks and knowledge. Register it to index its files.")
+            };
             theme::empty_state(
-                ui,
-                translations::text(locale, "No registered projects yet"),
-                translations::text(locale, "Open a folder to use its plans, tasks and knowledge. Register it to index its files."),
+                ui, translations::text(locale, title), translations::text(locale, description),
             );
             if !self.repo.trim().is_empty()
                 && theme::primary_button(
@@ -1096,7 +1237,7 @@ impl Desktop {
                             response.widget_info(|| egui::WidgetInfo::labeled(
                                 egui::Role::Label, ui.is_enabled(), label.clone(),
                             ));
-                            let (status, _) = project_status_display(locale, state);
+                            let (status, _) = inventory_project_status_display(locale, state, project);
                             let width = ((status.chars().count() as f32 * 7.0) + 18.0).clamp(64.0, 150.0);
                             project_badge(ui, &status, project_status_color(ui, state), width);
                         });
@@ -1182,7 +1323,7 @@ impl Desktop {
                             ));
                         let expanded = ui.data_mut(|d| d.get_temp::<bool>(full_root_id).unwrap_or(false));
                         let path = if expanded { root.as_str() } else { preview };
-                        let (status_label, _) = project_status_display(locale, state);
+                        let (status_label, _) = inventory_project_status_display(locale, state, project);
                         let compact_progress = if actions_inline && !aligned_columns {
                             progress.map(|progress| {
                                 let (phase_label, detail) =
@@ -1263,7 +1404,7 @@ impl Desktop {
                             ui.is_enabled(),
                             format!("{}: {root}", translations::text(locale, "Project root")),
                         ));
-                        let (_, detail) = project_status_display(locale, state);
+                        let (_, detail) = inventory_project_status_display(locale, state, project);
                         let badge = project_badge(
                             ui,
                             display_status_label,
@@ -1476,6 +1617,9 @@ impl Desktop {
                     ui.small(&root).on_hover_text(&root);
                 }
                 if !status_stale {
+                    if let Some(inventory) = project_passive_inventory_label(project, self.locale) {
+                        ui.add(egui::Label::new(egui::RichText::new(inventory).size(12.0).color(theme::muted(ui))).wrap());
+                    }
                     if project["paused"] == true && project["step_activity"]["state"] == "executing" {
                         ui.small(translations::text(self.locale,
                             "Finishing the current checkpoint. No new work will be scheduled."));
@@ -1534,8 +1678,136 @@ impl Desktop {
                         );
                     }
                 }
+                egui::CollapsingHeader::new(translations::text(self.locale, "Preprocessing details"))
+                    .id_salt(("preprocessing-details", &root))
+                    .default_open(root == self.repo)
+                    .show(ui, |ui| self.project_preprocessing_details(ui, ctx, project, &root, status_stale));
                 ui.add_space(2.0);
         });
+    }
+
+    fn project_preprocessing_details(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        project: &Value,
+        root: &str,
+        status_stale: bool,
+    ) {
+        if status_stale {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                translations::text(self.locale, "Indexing status stale"),
+            );
+        }
+        ui.add(
+            egui::Label::new(format!(
+                "{}: {root}",
+                translations::text(self.locale, "Project root")
+            ))
+            .wrap(),
+        );
+        if let Some(phase) = project["phase"].as_str() {
+            let (label, _) = preprocessing_phase_display(self.locale, phase);
+            if let Some(count) = (!status_stale).then(|| phase_files(project)).flatten() {
+                ui.label(format!("{label} · {count}"));
+            } else {
+                ui.label(label);
+            }
+        }
+        if !status_stale {
+            if let Some(position) = preprocessing_phase_position(project, self.locale) {
+                ui.small(position);
+            }
+            if let Some(step) = preprocessing_step_detail(project, self.locale) {
+                ui.add(egui::Label::new(step).wrap());
+            }
+        }
+        for (label, key) in [
+            ("Files", "files"),
+            ("File summaries", "file_cards"),
+            ("Hashed files", "hashed_files"),
+            ("Files in document search (RAG)", "rag_indexed_files"),
+            ("Files with indexed code symbols", "code_index_files"),
+            ("Search chunks", "rag_chunks"),
+            ("Speed", "speed_str"),
+            ("Time remaining", "eta_str"),
+            ("Progress age (seconds)", "progress_age_seconds"),
+            ("Last completed (timestamp)", "last_complete_at"),
+        ] {
+            let value = if project[key].is_null()
+                || (status_stale && matches!(key, "speed_str" | "eta_str" | "progress_age_seconds")) {
+                translations::text(self.locale, "Not reported").into()
+            } else {
+                records::display(&project[key])
+            };
+            ui.add(
+                egui::Label::new(format!(
+                    "{}: {value}",
+                    translations::text(self.locale, label)
+                ))
+                .wrap(),
+            );
+        }
+        ui.separator();
+        if ui.button(translations::text(self.locale, "Measure stored vectors")).clicked() {
+            self.submit(ctx, "Measure stored vectors".into(),
+                request("preprocess_vector_coverage", json!({"root":root})));
+        }
+        if let Some(measurement) = self.project_vector_coverage.get(root) {
+            if measurement["state"] == "measured" {
+                ui.label(format!("{} · {}: {} · {}: {}",
+                    translations::text(self.locale, "Last workspace measurement"),
+                    translations::text(self.locale, "With vectors"),
+                    measurement["vectors"],
+                    translations::text(self.locale, "Empty vectors"),
+                    measurement["empty"]));
+            } else {
+                ui.small(translations::text(self.locale, "Stored vector coverage unknown"));
+            }
+        }
+        ui.small(translations::text(self.locale, "Counts describe stored workspace chunks, not live retrieval."));
+        if let Some(branch) =
+            project["branch"].as_str().filter(|v| !v.is_empty())
+        {
+            ui.label(format!(
+                "{}: {branch}",
+                translations::text(self.locale, "Branch")
+            ));
+        }
+        if project["is_worktree"] == true {
+            ui.label(translations::text(self.locale, "Worktree"));
+        }
+        if let Some(common_dir) = project["git_common_dir"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+        {
+            ui.add(
+                egui::Label::new(format!(
+                    "{}: {common_dir}",
+                    translations::text(self.locale, "Repository directory")
+                ))
+                .wrap(),
+            );
+        }
+        if let Some(indexes) = project["external_indexes"].as_object() {
+            for (index, item) in indexes {
+                let (status, detail) = item["status"]
+                    .as_str()
+                    .map(|state| project_status_display(self.locale, state))
+                    .unwrap_or_else(|| {
+                        (
+                            translations::text(self.locale, "Not reported")
+                                .into(),
+                            None,
+                        )
+                    });
+                let response = ui.label(format!("{index}: {status}"));
+                if let Some(detail) = detail {
+                    response.on_hover_text(detail);
+                }
+            }
+        }
     }
 
     fn project_entry_actions(
@@ -1710,127 +1982,6 @@ impl Desktop {
                         ui.close();
                     }
                 }
-                ui.separator();
-                ui.menu_button(translations::text(self.locale, "Indexing details"), |ui| {
-                    ui.set_max_width(480.0);
-                    if root_recovered
-                        || self.response_error.is_some()
-                        || self
-                            .snapshot
-                            .as_ref()
-                            .is_some_and(records::preprocessing_status_stale)
-                    {
-                        ui.colored_label(
-                            ui.visuals().warn_fg_color,
-                            translations::text(self.locale, "Indexing status stale"),
-                        );
-                    }
-                    egui::ScrollArea::vertical()
-                        .max_height(280.0)
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::Label::new(format!(
-                                    "{}: {root}",
-                                    translations::text(self.locale, "Project root")
-                                ))
-                                .wrap(),
-                            );
-                            if let Some(phase) = project["phase"].as_str() {
-                                let (label, _) = preprocessing_phase_display(self.locale, phase);
-                                let current = !root_recovered && self.response_error.is_none()
-                                    && !self.snapshot.as_ref().is_some_and(records::preprocessing_status_stale);
-                                if let Some(count) = current.then(|| phase_files(project)).flatten() {
-                                    ui.label(format!("{label} · {count}"));
-                                } else {
-                                    ui.label(label);
-                                }
-                            }
-                            for (label, key) in [
-                                ("Files", "files"),
-                                ("File summaries", "file_cards"),
-                                ("Hashed files", "hashed_files"),
-                                ("Files in document search (RAG)", "rag_indexed_files"),
-                                ("Files with indexed code symbols", "code_index_files"),
-                                ("Search chunks", "rag_chunks"),
-                                ("Speed", "speed_str"),
-                                ("Time remaining", "eta_str"),
-                                ("Progress age (seconds)", "progress_age_seconds"),
-                                ("Last completed (timestamp)", "last_complete_at"),
-                            ] {
-                                let value = if project[key].is_null() {
-                                    translations::text(self.locale, "Not reported").into()
-                                } else {
-                                    records::display(&project[key])
-                                };
-                                ui.add(
-                                    egui::Label::new(format!(
-                                        "{}: {value}",
-                                        translations::text(self.locale, label)
-                                    ))
-                                    .wrap(),
-                                );
-                            }
-                            ui.separator();
-                            if ui.button(translations::text(self.locale, "Measure stored vectors")).clicked() {
-                                self.submit(ctx, "Measure stored vectors".into(),
-                                    request("preprocess_vector_coverage", json!({"root":root})));
-                            }
-                            if let Some(measurement) = self.project_vector_coverage.get(root) {
-                                if measurement["state"] == "measured" {
-                                    ui.label(format!("{} · {}: {} · {}: {}",
-                                        translations::text(self.locale, "Last workspace measurement"),
-                                        translations::text(self.locale, "With vectors"),
-                                        measurement["vectors"],
-                                        translations::text(self.locale, "Empty vectors"),
-                                        measurement["empty"]));
-                                } else {
-                                    ui.small(translations::text(self.locale, "Stored vector coverage unknown"));
-                                }
-                            }
-                            ui.small(translations::text(self.locale, "Counts describe stored workspace chunks, not live retrieval."));
-                            if let Some(branch) =
-                                project["branch"].as_str().filter(|v| !v.is_empty())
-                            {
-                                ui.label(format!(
-                                    "{}: {branch}",
-                                    translations::text(self.locale, "Branch")
-                                ));
-                            }
-                            if project["is_worktree"] == true {
-                                ui.label(translations::text(self.locale, "Worktree"));
-                            }
-                            if let Some(common_dir) = project["git_common_dir"]
-                                .as_str()
-                                .filter(|value| !value.is_empty())
-                            {
-                                ui.add(
-                                    egui::Label::new(format!(
-                                        "{}: {common_dir}",
-                                        translations::text(self.locale, "Repository directory")
-                                    ))
-                                    .wrap(),
-                                );
-                            }
-                            if let Some(indexes) = project["external_indexes"].as_object() {
-                                for (index, item) in indexes {
-                                    let (status, detail) = item["status"]
-                                        .as_str()
-                                        .map(|state| project_status_display(self.locale, state))
-                                        .unwrap_or_else(|| {
-                                            (
-                                                translations::text(self.locale, "Not reported")
-                                                    .into(),
-                                                None,
-                                            )
-                                        });
-                                    let response = ui.label(format!("{index}: {status}"));
-                                    if let Some(detail) = detail {
-                                        response.on_hover_text(detail);
-                                    }
-                                }
-                            }
-                        });
-                });
             });
         });
     }
@@ -2230,6 +2381,38 @@ fn preprocessing_phase_display(
     }
 }
 
+fn preprocessing_phase_position(project: &Value, locale: crate::settings::Locale) -> Option<String> {
+    let index = project["phase_index"].as_u64()?;
+    let total = project["total_phases"].as_u64()?;
+    if index == 0 || total == 0 || index > total { return None; }
+    Some(translations::text(locale, "Configured step {step}/{total}")
+        .replace("{step}", &index.to_string()).replace("{total}", &total.to_string()))
+}
+
+fn preprocessing_step_detail(project: &Value, locale: crate::settings::Locale) -> Option<String> {
+    let activity = project.get("step_activity")?;
+    let state = activity["state"].as_str()?;
+    let label = match state {
+        "executing" => "Worker executing admitted step",
+        "reserved" => "Worker slot reserved",
+        "idle" => "No admitted step observed",
+        _ => "Worker activity unknown",
+    };
+    let mut parts = vec![translations::text(locale, label).to_owned()];
+    if matches!(state, "executing" | "reserved") {
+        if let Some(phase) = activity["phase"].as_str().filter(|value| !value.trim().is_empty()) {
+            let (phase_label, _) = preprocessing_phase_display(locale, phase);
+            let key = if state == "executing" { "Observed step entry: {phase}" } else { "Reserved phase: {phase}" };
+            parts.push(translations::text(locale, key).replace("{phase}", &phase_label));
+        }
+        if let Some(age) = activity["age_seconds"].as_f64().filter(|age| age.is_finite() && *age >= 0.0) {
+            let key = if state == "executing" { "Observed step age: {seconds} s" } else { "Reservation age: {seconds} s" };
+            parts.push(translations::text(locale, key).replace("{seconds}", &format!("{age:.1}")));
+        }
+    }
+    Some(parts.join(" · "))
+}
+
 fn project_filter_label(locale: crate::settings::Locale, value: &str) -> &'static str {
     match value {
         "running" => translations::text(locale, "Indexing"),
@@ -2318,7 +2501,70 @@ mod project_context_tests {
             &json!({"content_ready_projects": 1, "empty_projects": 2, "metadata_only_aliases": 7}),
             locale,
         ).unwrap();
-        assert_eq!(summary, "Obsah připraven: 1 · Prázdné: 2 · Pouze metadata: 7");
+        assert_eq!(summary, "Kontrolní stav: 1 s odkazy · 2 hlášené prázdné · 7 pouze metadata · aktuální pokrytí zdrojů a karet neměřeno");
+    }
+
+    #[test]
+    fn passive_content_coverage_uses_loaded_rows_and_not_raw_ready_counts() {
+        let row = |root: &str, available: bool, eligibility: &str, inventory: &str,
+                   files: Value, complete: bool| json!({
+            "root":root,"root_available":available,
+            "content_coverage":{"scope":"inventory_metadata_only",
+                "state":if eligibility=="checkout_candidate" {"not_measured"} else {"unavailable"},
+                "preprocessing_eligibility":eligibility,"configured_phases_complete":complete,
+                "inventory_state":inventory,"observed_inventory_files":files,
+                "source_index_current_files":null,"linked_current_card_files":null,"content_ready":null}
+        });
+        let locale = crate::settings::Locale::English;
+        let mut snapshot = json!({
+            "scope":"all_projects","inventory_revision":"a".repeat(64),"registered_count":61,"total_projects":60,
+            "content_ready_projects":99,"empty_projects":99,"metadata_only_aliases":99,
+            "registered_content_summary":{"scope":"page","registered_projects":1},
+            "projects":[row("a",true,"checkout_candidate","known_nonempty",json!(5),true),
+                row("b",true,"checkout_candidate","known_empty",json!(0),false),
+                row("c",true,"checkout_candidate","unknown",Value::Null,false),
+                row("d",true,"metadata_only","unknown",Value::Null,false),
+                row("e",false,"missing","unknown",Value::Null,false)]
+        });
+        let summary=project_content_summary(&snapshot,locale).unwrap();
+        assert!(summary.contains("Loaded coverage: 3/5 checkout candidates · 1 phases complete"));
+        assert!(summary.contains("61 registrations reported by Hub"));
+        assert!(summary.contains("1 nonempty · 1 known empty · 1 unknown"));
+        assert!(summary.contains("Known inventories: 5 files"));
+        assert!(summary.contains("Current source/card coverage not measured"));
+        assert!(!summary.contains("99"));
+        assert_eq!(project_passive_inventory_label(&snapshot["projects"][0],locale).as_deref(),Some("Recorded inventory: 5 files"));
+        assert_eq!(project_passive_inventory_label(&snapshot["projects"][1],locale).as_deref(),Some("Recorded inventory empty"));
+        assert_eq!(project_passive_inventory_label(&snapshot["projects"][2],locale).as_deref(),Some("Recorded inventory unavailable"));
+        assert_eq!(inventory_project_status_display(locale,"ready",&snapshot["projects"][0]).0,"Phases complete");
+        assert_eq!(inventory_project_status_display(locale,"waiting",&snapshot["projects"][0]).0,"Waiting");
+        assert_eq!(inventory_project_status_display(locale,"ready",&json!({})).0,"Ready");
+        snapshot["projects"][1]["content_coverage"]["source_index_current_files"]=json!(0);
+        let unavailable=project_content_summary(&snapshot,locale).unwrap();
+        assert!(unavailable.contains("Loaded inventory coverage unavailable"));
+        assert!(!unavailable.contains("99"));
+        snapshot["projects"][1]["content_coverage"]["source_index_current_files"]=Value::Null;
+        snapshot["projects"][1]["root"]=json!("a");
+        assert!(project_content_summary(&snapshot,locale).unwrap().contains("Loaded inventory coverage unavailable"));
+    }
+
+    #[test]
+    fn preprocessing_details_position_and_observed_worker_are_not_model_readiness() {
+        let locale = crate::settings::Locale::English;
+        let mut row = json!({"phase_index":3,"total_phases":12,
+            "step_activity":{"state":"executing","phase":"hash","age_seconds":2.5}});
+        assert_eq!(preprocessing_phase_position(&row,locale).as_deref(),Some("Configured step 3/12"));
+        assert_eq!(preprocessing_step_detail(&row,locale).as_deref(),
+            Some("Worker executing admitted step · Observed step entry: File hashing · Observed step age: 2.5 s"));
+        row["phase_index"]=json!(13);
+        assert!(preprocessing_phase_position(&row,locale).is_none());
+        row["step_activity"]["state"]=json!("reserved");
+        row["step_activity"]["age_seconds"]=json!(-1);
+        assert_eq!(preprocessing_step_detail(&row,locale).as_deref(),
+            Some("Worker slot reserved · Reserved phase: File hashing"));
+        row["step_activity"]["state"]=json!("unknown");
+        assert_eq!(preprocessing_step_detail(&row,locale).as_deref(),Some("Worker activity unknown"));
+        assert!(preprocessing_step_detail(&json!({}),locale).is_none());
     }
 
     #[test]

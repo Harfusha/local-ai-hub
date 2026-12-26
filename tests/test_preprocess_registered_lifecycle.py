@@ -75,7 +75,7 @@ def test_registered_projects_finish_and_recheck_changed_source(tmp_path, monkeyp
                              (old_hashes[str(roots[1])], "terminal_failure")])
             con.commit()
         (roots[0] / "order.py").write_text("def paid():\n    return 'updatedmarker'\n", encoding="utf-8")
-        assert prep.resume(str(roots[0]))["success"]
+        assert prep.refresh(str(roots[0]))["success"]
         with closing(prep._connect()) as con:
             states = dict(con.execute("SELECT content_hash,status FROM file_card_enrichment"))
         assert states[old_hashes[str(roots[0])]] == "outcome_unknown"

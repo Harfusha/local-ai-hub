@@ -85,7 +85,7 @@ def test_deleted_source_leaves_all_indexes_and_can_be_recreated(tmp_path, monkey
         assert any("fastuniquemarker" in item["text"] for item in search("fastuniquemarker")["results"])
         assert not any("olduniquemarker" in item["text"] for item in search("olduniquemarker")["results"])
         source.unlink()
-        assert prep.resume(str(root))["success"]
+        assert prep.refresh(str(root))["success"]
         finish()
         with closing(prep._connect()) as con:
             assert con.execute("SELECT COUNT(*) FROM file_refs WHERE root=?", (str(root),)).fetchone()[0] == 0
@@ -95,7 +95,7 @@ def test_deleted_source_leaves_all_indexes_and_can_be_recreated(tmp_path, monkey
         assert not any("fastuniquemarker" in item["text"] for item in search("fastuniquemarker")["results"])
 
         source.write_text("def calculate():\n    return 'newuniquemarker'\n", encoding="utf-8")
-        assert prep.resume(str(root))["success"]
+        assert prep.refresh(str(root))["success"]
         finish()
         assert any("newuniquemarker" in item["text"] for item in search("newuniquemarker")["results"])
         assert not any("olduniquemarker" in item["text"] for item in search("olduniquemarker")["results"])
