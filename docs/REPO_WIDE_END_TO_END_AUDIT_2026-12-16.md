@@ -8348,6 +8348,22 @@ evidence with a fixture. Installed interactive navigation remains unverified.
 SHA-256 at verification:
 - `desktop/src/global_scope.rs`: `255E45353860B949184F46455AA3E924927B742963BED90FCD750F7DB0EAD6E7`
 
+### Scoped preprocessing cancellation
+
+The HTTP lifecycle regression now cancels a resumed project, checks its
+durable paused state and unchanged inventory generation, verifies the other
+project remains active, and resumes the cancelled project. The focused test
+passed 1/1 in 10.16 s against isolated stores. Cancellation preserves reusable
+cache and is implemented as a resumable stop. This does not verify installed
+desktop controls or live workers.
+
+Test SHA-256 `E29FDE605CAEC0F2982E627179B50AF3F23BF9212FBC838C41DDD412DC35AEE6`
+for `tests/test_http_preprocess_pause_lifecycle.py`.
+
+The native goal API exposes status updates only. Its original objective stays
+active. Expanded acceptance and model-routing boundaries are recorded in the
+existing canonical plan description and task updates.
+
 The supported `task_runtime` update was acknowledged as `req_cfed91ef4983`;
 the stored next action was read back.
 

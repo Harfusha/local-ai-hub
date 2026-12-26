@@ -1885,3 +1885,8 @@ The first clean wheel exposed a startup rejection of the two swarm inventory ind
 
 - Switched Hub to active and resumed the Hub root. The previous failure was a tensor creation error from the embedding backend. A local CPU model check succeeded on mixed and long inputs and tokenized 2,607 chunks from 64 candidate files without reproducing the error.
 - The root returned to inventory and then code indexing. Latest observation reported 2,888/4,107 RAG-synced files and no current error. Counts changed during inventory reconciliation. The original failing batch was not identified. Full readiness remains pending.
+### Code index recovery
+
+- The code-index database approached the default 512 MiB cap. The local `config.toml` override now allows 1 GiB. Free space was about 55 GB. The database and sidecars subsequently reached about 544 MiB.
+- Increased the code-index allowlist cache from 4 to 16 roots to reduce repeated path resolution across scheduled projects. The 14 focused demand tests passed. Installed the updated wheel and restarted the Hub.
+- Restart marked an unacknowledged code-index checkpoint as unknown. Read-only inspection found 2,859 committed rows, 2,779 matching inventory hashes and 80 stale rows. The supported root resume rechecked inventory. Latest status was running in hash with no error. Full readiness and the performance improvement remain unverified.
