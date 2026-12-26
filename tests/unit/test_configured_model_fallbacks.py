@@ -27,3 +27,9 @@ def test_preprocessing_and_disabled_fallback_remain_separate():
     assert LocalAIServices._fallback_models(service, "draft") == ["prep"]
     service.config["resilience"]["model_fallback_enabled"] = False
     assert LocalAIServices._fallback_models(service, "heavy") == []
+
+
+def test_preprocessing_draft_fallback_respects_retirement(monkeypatch):
+    service = SimpleNamespace(config={"preprocessing": {"model": "retired", "draft_model": "draft"}})
+    monkeypatch.setattr("local_ai_hub.model_retirement.is_retired_model_on_host", lambda model: model == "retired")
+    assert LocalAIServices._fallback_models(service, "draft") == []

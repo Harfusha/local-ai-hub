@@ -1013,7 +1013,7 @@ class LocalAgentPipeline:
 
             # If heavy and fast intentionally share one model, an optional bounded second pass
             # can improve quality without introducing another model load.
-            same_fast_model = worker_model == self.config.get("models", {}).get("fast_code")
+            same_fast_model = bool(worker_model) and worker_model == fast_model
             do_refine = same_fast_model and self.same_model_worker_passes > 1 and (
                 mode == "quality" or int(route.get("complexity_score", 0) or 0) >= self.second_pass_min_complexity_score
             )

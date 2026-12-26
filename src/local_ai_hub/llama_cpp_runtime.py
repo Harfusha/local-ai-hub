@@ -881,7 +881,7 @@ class LlamaCppManagedRuntime:
                 raise ValueError("llama.cpp preprocessing runner does not advertise --cache-ram")
             sections.append(f"cache-ram = {cache_ram}")
         sections.extend(["models-max = 1", ""])
-        default_alias = aliases[0][0]
+        default_alias = self._default_alias_for_routes(aliases)
         configured = self.llama_config.get("models", {})
         # Context recovery is text-only. A shared vision alias must never be
         # replaced by a smaller preset without its multimodal projector.
@@ -893,9 +893,6 @@ class LlamaCppManagedRuntime:
         } if isinstance(configured, dict) else set()
         recoveries: dict[str, dict[str, Any]] = {}
         alias_contexts: dict[str, int] = {}
-        fast_model = str((self.config.get("models", {}) or {}).get("fast_code") or "").strip()
-        if isinstance(configured, dict) and isinstance(configured.get(fast_model), dict) and any(logical == fast_model for _, logical in aliases):
-            default_alias = str(configured[fast_model].get("served_model", fast_model))
         for alias, logical in aliases:
             entry = configured.get(logical, {}) if isinstance(configured, dict) else {}
             if not isinstance(entry, dict):
@@ -1180,15 +1177,24 @@ class LlamaCppManagedRuntime:
         port, _ = self._configured_routes()
         return port, f"http://127.0.0.1:{port}"
 
-    def _default_alias(self) -> str:
-        _port, aliases = self._configured_routes()
+    def _default_alias_for_routes(self, aliases: list[tuple[str, str]]) -> str:
         if not aliases:
             raise RuntimeError("No managed llama.cpp model route is configured")
-        configured = self.llama_config.get("models", {})
-        fast_model = str((self.config.get("models", {}) or {}).get("fast_code") or "").strip()
-        if isinstance(configured, dict) and isinstance(configured.get(fast_model), dict) and any(logical == fast_model for _, logical in aliases):
-            return str(configured[fast_model].get("served_model", fast_model))
+        # Startup identity follows the foreground selection, not a task tier.
+        # Match the actual route so custom served aliases remain intact.
+        from .router import ModelRouter
+        router = ModelRouter(self.config)
+        models = self.config.get("models", {})
+        general = models.get("general") if isinstance(models, dict) else None
+        for logical_model in (router.model_for_role("primary"), general):
+            for alias, logical in aliases:
+                if logical == logical_model:
+                    return alias
         return aliases[0][0]
+
+    def _default_alias(self) -> str:
+        _port, aliases = self._configured_routes()
+        return self._default_alias_for_routes(aliases)
 
     def _device_attempts(self, intel_windows_gpu: bool) -> list[tuple[str, float]]:
         timeout = float(self.llama_config.get("startup_timeout_seconds", self.llama_config.get("model_load_timeout_seconds", 600)))

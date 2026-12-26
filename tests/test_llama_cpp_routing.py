@@ -112,6 +112,11 @@ def _connected_socket(*_args, **_kwargs):
 
 class LlamaCppRoutingTests(unittest.TestCase):
     def setUp(self):
+        # Transport fixtures use historical model names. Host retirement is
+        # covered separately and must not prevent these simulated requests.
+        retirement_patch = patch("local_ai_hub.model_retirement.is_retired_model_on_host", return_value=False)
+        retirement_patch.start()
+        self.addCleanup(retirement_patch.stop)
         # Patch only this module's socket reference. Other HTTP servers and
         # background threads share the standard-library socket module.
         socket_patch = patch.object(llama_cpp_module, "socket", _SocketProxy())

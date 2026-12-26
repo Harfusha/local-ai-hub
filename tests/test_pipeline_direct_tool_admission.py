@@ -44,6 +44,24 @@ def test_installed_pipeline_honors_explicit_same_model_refinement(tmp_path):
     assert result["success"] is True
     assert calls == ["worker", "worker"]
 
+def test_refinement_uses_resolved_primary_identity(tmp_path):
+    from local_ai_hub.router import ModelRouter
+
+    pipeline = _pipeline(tmp_path, {"success": True, "text": "answer", "model": "chosen"})
+    pipeline.config["models"]["primary"] = "chosen"
+    pipeline.config["models"].pop("fast_code")
+    pipeline.services.router.model_for_role = ModelRouter(pipeline.config).model_for_role
+    pipeline.config["_execution_manifest"] = {"tasks": {}}
+    pipeline.planner.plan = lambda *_: {"explorer": False, "worker": True, "critic": False, "confidence": 0.0}
+    pipeline._select_worker_model = lambda *_args, **_kwargs: "chosen"
+    pipeline.same_model_worker_passes = 2
+    calls = []
+    run = pipeline.tool_agent.run
+    pipeline.tool_agent.run = lambda *args, **kwargs: (calls.append(args[1]) or run(*args, **kwargs))
+    assert pipeline.solve_repo({"root": str(tmp_path), "task": "find symbol", "mode": "quality"})["success"]
+    assert calls == ["worker", "worker"]
+
+
 def test_refinement_does_not_repeat_unrelated_tool_failure(tmp_path):
     import pytest
     pipeline = _pipeline(tmp_path, {})

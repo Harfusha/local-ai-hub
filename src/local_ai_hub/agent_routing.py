@@ -210,9 +210,8 @@ class ToolObservation:
 class RoutingEngine:
     def __init__(self, cfg: dict[str, Any] | None = None, state_store: Any | None = None) -> None:
         self.state_store = state_store
-        self._fast_model: str = (
-            str((cfg or {}).get("models", {}).get("fast_code") or "").strip()
-        )
+        from .router import ModelRouter
+        self._fast_model: str = ModelRouter(cfg).model_for_role("fast_code")
         self._known_flakes: set[str] = set()
         self._observations: list[ToolObservation] = []
 

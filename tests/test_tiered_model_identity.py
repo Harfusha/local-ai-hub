@@ -56,6 +56,16 @@ def test_explicit_primary_owns_identity_even_without_legacy_role_aliases():
     assert tiered._runtime_for_model("other", "fast")[1] is tiered.smart
 
 
+def test_legacy_general_does_not_hide_explicit_sidecar():
+    tiered = _tiered_fixture()
+    tiered.config = {"models": {"primary": "chosen", "general": "sidecar"},
+                     "smart_ollama": {"enabled": True, "model": "sidecar"}}
+    tiered.fast, tiered.smart = object(), object()
+    assert tiered._sidecar_model() == "sidecar"
+    assert tiered._runtime_for_model("sidecar", "fast")[1] is tiered.smart
+    assert tiered._runtime_for_model("chosen", "smart")[1] is tiered.fast
+
+
 def test_legacy_roles_do_not_implicitly_select_sidecar():
     tiered = _tiered_fixture()
     tiered.config = {"models": {"primary": "primary", "fast_code": "legacy-fast", "heavy_code": "legacy-heavy"},

@@ -487,8 +487,8 @@ class ServiceCommandMixin:
         from .model_retirement import is_model_unload, retired_inference_response
         model_unload = is_model_unload(endpoint, payload)
         model_load = model_unload or _pure_model_load(endpoint, payload)
-        models = self.config.get("models", {})
-        model = explicit_model or models.get("general") or models.get("primary")
+        from .router import ModelRouter
+        model = explicit_model or ModelRouter(self.config).model_for_role("general")
         if not isinstance(model, str) or not model.strip():
             return {"success": False, "error_code": "model_not_configured", "operation_not_started": True}
         if rejection := retired_inference_response(endpoint, {**payload, "model": model}):

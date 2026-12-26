@@ -999,17 +999,17 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
         if requested == preprocessing_model:
             return []
         preprocessing_draft_model = preprocessing.get("draft_model") if isinstance(preprocessing, dict) else None
-        if (
+        draft_fallback = (
             requested == preprocessing_draft_model
             and isinstance(preprocessing_model, str)
             and preprocessing_model.strip()
             and preprocessing_model != requested
-        ):
-            return [preprocessing_model][: int(cfg.get("max_model_fallbacks", 2))]
+        )
         # Role names do not establish model compatibility. Only an explicit
         # model-to-model mapping authorizes a foreground fallback.
         configured = cfg.get("model_fallbacks", {})
-        candidates = configured.get(requested, []) if isinstance(configured, dict) else []
+        candidates = ([preprocessing_model] if draft_fallback else
+                      configured.get(requested, []) if isinstance(configured, dict) else [])
         if not isinstance(candidates, list):
             return []
         out: list[str] = []

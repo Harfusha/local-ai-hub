@@ -766,6 +766,33 @@ class IdleGPUWorker:
         return (gpu[0]["model_bytes"] > 0 and gpu_bytes <= plan.gpu_required_bytes - GPU_RESERVE
                 and host_bytes <= plan.host_required_bytes)
 
+    @staticmethod
+    def _measured_sycl_placement(row: dict[str, Any], device: Any) -> bool:
+        memory = row.get("runner_memory_effective")
+        devices = memory.get("devices") if isinstance(memory, dict) else None
+        gpu = [item for item in devices if isinstance(item, dict) and item.get("kind") == "device"] if isinstance(devices, list) else []
+        return (isinstance(device, str) and device.startswith("SYCL")
+                and row.get("runner_memory_effective_state") == "observed"
+                and row.get("placement_observed") is True and len(gpu) == 1
+                and gpu[0].get("name") == device
+                and type(gpu[0].get("model_bytes")) is int and gpu[0]["model_bytes"] > 0)
+
+    def _igpu_placement_verified(self, rows: list[dict[str, Any]], model: str) -> bool:
+        if not (getattr(self, "_bg_config", {}) or {}).get("_preprocessing_igpu"):
+            return True
+        device = self.runtime.qualified_preprocessing_device()
+        return (len(rows) == 1 and rows[0].get("name") == model
+                and self._measured_sycl_placement(rows[0], device))
+
+    def _reject_igpu_placement(self) -> None:
+        self._defer_gpu_start("native preprocessing SYCL allocation is unverified", self.profile_retry_cooldown)
+        with self._lock:
+            active = self._active
+        # An existing request may still own the server. Its normal idle
+        # release handles cleanup after completion.
+        if not active:
+            self._stop_and_release_gpu()
+
     def _igpu_preprocessing_fit(self, model: str, *, resident: bool) -> bool:
         config = getattr(self, "_bg_config", {})
         marker = config.get("_preprocessing_igpu")
@@ -866,6 +893,11 @@ class IdleGPUWorker:
         if len(rows) != 1:
             return False, None
         row = rows[0]
+        if config.get("_preprocessing_igpu"):
+            # A selected SYCL launch device is not proof of model placement.
+            # Require the runner's measured allocation on that exact device.
+            if not self._measured_sycl_placement(row, device):
+                return False, None
         context = row.get("context_length")
         memory = row.get("runner_memory_effective")
         if (row.get("runner_memory_effective_state") == "observed"
@@ -932,6 +964,14 @@ class IdleGPUWorker:
                 if not self.scheduler.acquire_background_gpu(0.0) or self._foreground_requested():
                     return False
                 if getattr(self, "_resident_model", self.model) == model:
+                    if getattr(self, "_bg_config", {}).get("_preprocessing_igpu"):
+                        try:
+                            verified = self._igpu_placement_verified(self._verified_background_model_details(model), model)
+                        except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+                            verified = False
+                        if not verified:
+                            self._reject_igpu_placement()
+                            return False
                     return True
                 # The dedicated lease stays owned, but never switch a model
                 # while a previous stage still has a physical call in flight.
@@ -946,6 +986,9 @@ class IdleGPUWorker:
                     details = self._verified_background_model_details(model)
                     if not any(str(row.get("name", "")) == model for row in details):
                         raise RuntimeError("background stage model load could not be verified")
+                    if not self._igpu_placement_verified(details, model):
+                        self._reject_igpu_placement()
+                        return False
                     with self._lock:
                         self._resident_model = model
                         self._model_details = [dict(item) for item in details]
@@ -1035,6 +1078,9 @@ class IdleGPUWorker:
                 with self._lock:
                     self._model_details = [dict(item) for item in details]
                 row = next((x for x in details if str(x.get("name", "")) == model), None)
+                if not self._igpu_placement_verified(details, model):
+                    self._reject_igpu_placement()
+                    return False
                 if row is None or not self._verify_shared_fit_placement(row):
                     with self._lock:
                         self._stats["profile_rejections"] += 1

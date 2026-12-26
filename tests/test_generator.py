@@ -174,8 +174,10 @@ class TestSkillGeneration:
         assert "for ordinary local reasoning" not in policy
 
     def test_general_model_matches_router_fallback(self):
-        features = FeatureSet({"models": {"fast_code": "fast", "heavy_code": "smart"}})
-        assert features.general_model == "fast"
+        ambiguous = FeatureSet({"models": {"fast_code": "fast", "heavy_code": "smart"}})
+        assert ambiguous.general_model == ""
+        selected = FeatureSet({"models": {"primary": "chosen", "fast_code": "fast", "heavy_code": "smart"}})
+        assert selected.general_model == "chosen"
 
     def test_skill_without_coord(self):
         cfg = {"features": {"coord": False}}
@@ -486,6 +488,7 @@ class TestMcpSchemasGeneration:
         assert actions == {
             "evaluation_record", "evaluation_report", "submit", "status", "wait", "result", "cancel", "retry",
             "candidate_create", "candidate_advance", "candidate_promote", "transcribe", "browser",
+            "prompt_eval", "compress", "route",
         }
         work = set(schemas["local_ai_work"]["parameters"]["properties"]["action"]["enum"])
         assert work == {"submit", "continue", "status", "wait", "get", "cancel"}

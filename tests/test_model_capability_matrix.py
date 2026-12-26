@@ -492,7 +492,8 @@ def test_advisory_semantic_endpoints_do_not_require_quality_evidence(monkeypatch
         "semantic_analysis": {"state": "grey", "routes": []},
     }}
     monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _cfg: manifest)
-    cfg = {**config("high"), "features": {"local_semantic_analysis": True, "bounded_local_work": True}}
+    cfg = {**config("high"), "models": {"general": "fixture-text:1"},
+           "features": {"local_semantic_analysis": True, "bounded_local_work": True}}
 
     assert _http_hardware_capability_error("/api/solve/repo", {}, cfg) is None
     assert _http_hardware_capability_error("/api/reason", {}, cfg) is None
@@ -523,7 +524,7 @@ def test_file_evidence_is_revalidated_not_trusted_as_a_green_flag(tmp_path):
 def test_generated_assist_action_stays_available_without_quality_evidence(tmp_path):
     from local_ai_hub.generator import generate_mcp_tool_schemas
 
-    cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
+    cfg = {**config(), "models": {"general": "fixture-text:1"}, "server": {"state_dir": str(tmp_path)}}
     path = tmp_path / "model-capability-evidence.json"
     cfg["_assist_evidence_path"] = str(path)
     cfg["_assist_manifest"] = load_assist_manifest(cfg)
@@ -975,7 +976,7 @@ def test_generated_assist_action_is_independent_of_quality_evidence(tmp_path):
     from local_ai_hub.generator import generate_mcp_tool_schemas
     from local_ai_hub.model_capability_matrix import load_assist_manifest
 
-    cfg = {**config("cpu"), "server": {"state_dir": str(tmp_path)}}
+    cfg = {**config("cpu"), "models": {"general": "fixture-text:1"}, "server": {"state_dir": str(tmp_path)}}
     path = tmp_path / "model-capability-evidence.json"
     cfg["_assist_evidence_path"] = str(path)
     cfg["_assist_manifest"] = load_assist_manifest(cfg)

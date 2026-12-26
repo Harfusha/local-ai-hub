@@ -653,7 +653,7 @@ def test_mini_explicit_plain_long_proxy_does_not_get_native_output_fit(tmp_path)
     assert limited['error_code']=='context_budget_exceeded' and limited['request_not_sent']
     assert len(runtime.calls)==len(scheduler.calls)==1
 
-def test_proxy_implicit_model_preserves_effective_general_role(tmp_path):
+def test_proxy_implicit_model_preserves_explicit_general_role(tmp_path):
     service, runtime, _, request = proxy_service(tmp_path)
     service.config["_execution_manifest"] = {}
     service.config["models"].update(primary="other", general=MODEL)

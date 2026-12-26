@@ -27,6 +27,14 @@ class _IdentityDispatchRejected(RuntimeError):
         self.result = result
 
 
+def _foreground_identity(models: Mapping[str, Any]) -> str:
+    for role in ("primary", "general", "fast_code"):
+        value = models.get(role)
+        if isinstance(value, str) and value.strip() == value and value and "\x00" not in value:
+            return value
+    return ""
+
+
 def configured_sidecar_model(config: Mapping[str, Any]) -> str:
     settings = config.get("smart_ollama", {})
     models = config.get("models", {})
@@ -35,10 +43,7 @@ def configured_sidecar_model(config: Mapping[str, Any]) -> str:
     model = settings.get("model")
     if not isinstance(model, str) or not model.strip():
         return ""
-    primary = {str(models.get(key) or "").strip() for key in ("primary", "general")}
-    if not any(primary):
-        primary.add(str(models.get("fast_code") or "").strip())
-    return model.strip() if model.strip() not in primary else ""
+    return model.strip() if model.strip() != _foreground_identity(models) else ""
 
 
 class TieredOllamaRuntime:
@@ -124,12 +129,9 @@ class TieredOllamaRuntime:
         # owning a model identity. The sidecar may not have arbitrary models.
         config = self.config
         models = config.get("models", {})
-        primary = ({str(models.get(key) or "").strip() for key in ("primary", "general")}
-                   if isinstance(models, Mapping) else set())
-        if not any(primary) and isinstance(models, Mapping):
-            primary.add(str(models.get("fast_code") or "").strip())
+        primary = _foreground_identity(models) if isinstance(models, Mapping) else ""
         smart_model = self._sidecar_model()
-        if model and model == smart_model and model not in primary:
+        if model and model == smart_model and model != primary:
             return "smart", self.smart, self.fast
         return "fast", self.fast, self.smart
 
