@@ -78,7 +78,13 @@ class OllamaModelsMixin:
         router = self.llama_cpp
         if router.moe_replan_reserve_mib(model) is None:
             raise ModelPreparationNotStarted("native MoE replan unavailable")
-        limit = min(time.monotonic() + 300, deadline) if deadline is not None else time.monotonic() + 300
+        config = getattr(self, "config", {})
+        duration = float(config.get("llama_cpp", {}).get("model_load_timeout_seconds", 300))
+        if not math.isfinite(duration) or (deadline is not None and not math.isfinite(deadline)):
+            raise ValueError("MoE replan deadline must be finite")
+        limit = time.monotonic() + max(0.05, duration)
+        if deadline is not None:
+            limit = min(limit, deadline)
         with router._managed_slot(limit, should_stop) as acquired:
             if not acquired or _stop_requested(should_stop):
                 raise ModelPreparationCancelled("MoE replan cancelled", operation_not_started=True)
@@ -90,7 +96,8 @@ class OllamaModelsMixin:
                 return self.prepare_model(model, unload_others=False, should_stop=should_stop,
                                           deadline=limit, task_strategy=task_strategy)
 
-            if selected is None or managed.current_device() != "CUDA0" or not router._owned_exclusive_inventory_route(selected[1]):
+            owner = router._owned_exclusive_inventory_route(selected[1]) if selected is not None else None
+            if selected is None or managed.current_device() != "CUDA0" or not owner:
                 return keep_existing()
             snapshot = router.loaded_model_inventory(should_stop=should_stop, deadline=limit, force_refresh=True)
             rows = snapshot.get("models") if isinstance(snapshot, dict) and snapshot.get("complete") is True else None
@@ -99,15 +106,20 @@ class OllamaModelsMixin:
                         and r.get("endpoint_url") == selected[1] and r.get("status") == "loaded"), None) if isinstance(rows, list) else None
             if row is None or not measured_cuda_resident_bytes(row, selected[0].get("context_length")):
                 return keep_existing()
+            expected_digest = router.model_digest(model, force_refresh=True)
+            if (not isinstance(expected_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_digest)
+                    or row.get("digest") != expected_digest):
+                return keep_existing()
             cap = None
             old_plan = getattr(managed, "_moe_ram_cache_plan", None)
             planner = getattr(managed, "_plan_moe_ram_cache", None)
             if isinstance(old_plan, dict) and callable(planner):
                 previous = old_plan.get("effective_mib")
-                if type(previous) is int and previous > 0:
-                    new_plan = planner(previous)
+                requested = old_plan.get("requested_mib")
+                if type(previous) is int and previous >= 0 and type(requested) is int and requested > 0:
+                    new_plan = planner(requested)
                     effective = new_plan.get("effective_mib")
-                    if type(effective) is int and 0 <= effective < previous:
+                    if type(effective) is int and 0 <= effective <= requested and effective != previous:
                         cap = effective
             if not router._quiesce_for_recovery(model, selected[1], limit, should_stop):
                 raise RuntimeError("native MoE unload unconfirmed")
@@ -119,14 +131,65 @@ class OllamaModelsMixin:
             if _stop_requested(should_stop) or time.monotonic() >= limit:
                 raise ModelPreparationCancelled("MoE replan cancelled after unload")
             previous_cap = getattr(managed, "_moe_ram_cache_cap_mib", None)
-            # Preserve a host-pressure reduction across unload. Freed cache pages
-            # would otherwise make the startup planner immediately allocate them again.
+            # The RAM cache is a process environment setting. Reloading only the
+            # model cannot change it. Recycle only our verified exclusive router
+            # after confirming no other model remains loaded.
             if cap is not None:
                 managed._moe_ram_cache_cap_mib = cap
             try:
+                if cap is not None:
+                    remaining = router.loaded_model_inventory(should_stop=should_stop, deadline=limit, force_refresh=True)
+                    process_identity = getattr(managed, "process_identity", None)
+                    if (not isinstance(remaining, dict) or remaining.get("complete") is not True
+                            or remaining.get("models") != []
+                            or router._owned_exclusive_inventory_route(selected[1]) != owner
+                            or not callable(process_identity) or process_identity() != owner[0]):
+                        raise RuntimeError("native MoE router recycle ownership unconfirmed")
+                    if _stop_requested(should_stop) or time.monotonic() >= limit:
+                        raise ModelPreparationCancelled("MoE replan cancelled before router recycle")
+                    if not managed.stop():
+                        raise RuntimeError("native MoE router stop unconfirmed")
+                    if _stop_requested(should_stop) or time.monotonic() >= limit:
+                        raise ModelPreparationCancelled("MoE replan cancelled after router stop")
+                    if not managed.ensure_running(should_stop=lambda: _stop_requested(should_stop) or time.monotonic() >= limit):
+                        if _stop_requested(should_stop) or time.monotonic() >= limit:
+                            raise ModelPreparationCancelled("MoE replan cancelled during router startup")
+                        raise RuntimeError("native MoE router restart unconfirmed")
+                    if _stop_requested(should_stop) or time.monotonic() >= limit:
+                        raise ModelPreparationCancelled("MoE replan cancelled after router startup")
+                    new_owner = router._owned_exclusive_inventory_route(selected[1])
+                    new_plan = getattr(managed, "_moe_ram_cache_plan", None)
+                    if (not new_owner or new_owner == owner or new_owner[1] != owner[1]
+                            or process_identity() != new_owner[0]
+                            or managed.current_device() != "CUDA0" or not isinstance(new_plan, dict)
+                            or type(new_plan.get("effective_mib")) is not int
+                            or not 0 <= new_plan["effective_mib"] <= cap):
+                        raise RuntimeError("native MoE router cache configuration unconfirmed")
+                    # Do not let readiness or inventory cached for the old
+                    # listener survive the new process generation.
+                    router.refresh_owned_startup_cache()
+                    self._invalidate_loaded_cache()
+                    for key in ("online", "version"):
+                        self._meta_cache.pop(key, None)
+                    # Process startup changes available memory. Re-admit the
+                    # model against the new process before requesting its load.
+                    admission = post_unload_admission()
+                    if not isinstance(admission, dict) or admission.get("state") != "admitted":
+                        raise ModelPreparationAdmissionRejected(
+                            {**(admission if isinstance(admission, dict) else {}), "state": "rejected",
+                             "reason": "moe_refit_admission_rejected"}, [model])
                 if not router.ensure_model(model, timeout=max(0.05, limit - time.monotonic()),
                                            should_stop=should_stop, deadline=limit):
                     raise RuntimeError("native MoE refit load unconfirmed")
+                observed = router.loaded_model_inventory(should_stop=should_stop, deadline=limit, force_refresh=True)
+                matches = ([r for r in observed["models"] if isinstance(r, dict)
+                            and r.get("name") == model and r.get("endpoint_url") == selected[1]
+                            and r.get("status") == "loaded"]
+                           if isinstance(observed, dict) and observed.get("complete") is True
+                           and isinstance(observed.get("models"), list) else [])
+                if (len(matches) != 1 or matches[0].get("digest") != expected_digest
+                        or not measured_cuda_resident_bytes(matches[0], selected[0].get("context_length"))):
+                    raise RuntimeError("native MoE refit residency unconfirmed")
             finally:
                 managed._moe_ram_cache_cap_mib = previous_cap
             return [model]

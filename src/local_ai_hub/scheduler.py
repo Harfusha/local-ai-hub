@@ -792,7 +792,7 @@ class AffinityScheduler:
             if not isinstance(row, dict):
                 continue
             name = str(row.get("name", row.get("model", "")) or "").strip()
-            key = name.casefold()
+            key = name
             size = row.get("vram_bytes")
             if not key:
                 continue
@@ -843,7 +843,7 @@ class AffinityScheduler:
         should_stop: Callable[[], bool] | None = None,
         deadline: float | None = None,
     ) -> int | None:
-        model_key = str(model or "").strip().casefold()
+        model_key = str(model or "").strip()
         provider = getattr(self.runtime, "loaded_model_details", None)
         if not model_key or not callable(provider):
             return None
@@ -871,30 +871,34 @@ class AffinityScheduler:
         estimates = scheduler_config.get("model_vram_estimates_bytes", {}) if isinstance(scheduler_config, dict) else {}
         if not isinstance(estimates, dict):
             return None
-        for model, value in estimates.items():
-            if (
-                str(model or "").strip().casefold() == model_key
-                and isinstance(value, int)
-                and not isinstance(value, bool)
-                and value > 0
-            ):
-                return value
-        return None
+        value = estimates.get(model_key)
+        return value if type(value) is int and value > 0 else None
 
     def _admission_estimates(
         self, model_key: str, *, background: bool = False, task_strategy: str | None = None,
     ) -> tuple[int | None, int | None, bool]:
         """Keep observed bytes for diagnostics even when the profile cannot use them."""
         measured = getattr(self, "_model_vram_bytes", {}).get(model_key)
-        gap = getattr(self, "_vram_context_gaps", {}).get(model_key)
+        gaps = getattr(self, "_vram_context_gaps", {})
+        gap = gaps.get(model_key)
+        if gap is None and measured is None:
+            # A differently cased observation may disprove context coverage,
+            # but must never grant a measured memory credit.
+            gap = "short" if any(isinstance(key, str) and key.casefold() == model_key.casefold()
+                                 and value == "short" for key, value in gaps.items()) else None
         if gap or type(measured) is not int or measured <= 0:
             measured = None
         configured = self._configured_model_vram_estimate(model_key)
         config = getattr(self, "config", {})
         scheduler = config.get("scheduler", {}) if isinstance(config, dict) else {}
+        estimates = scheduler.get("model_vram_estimates_bytes", {}) if isinstance(scheduler, dict) else {}
+        ambiguous_case = (configured is None and isinstance(estimates, dict) and any(
+            isinstance(key, str) and key.casefold() == model_key.casefold() for key in estimates
+        ))
+        if ambiguous_case and measured is None:
+            return None, None, True
         table = scheduler.get("model_vram_estimate_calibrations") if isinstance(scheduler, dict) else None
-        entry = next((value for name, value in table.items()
-                      if str(name).strip().casefold() == model_key), None) if isinstance(table, dict) else None
+        entry = table.get(model_key) if isinstance(table, dict) else None
         profile = getattr(getattr(self, "model_policy", None), "profile", None)
         if (configured is not None and isinstance(entry, dict)
                 and type(entry.get("bytes")) is int and entry["bytes"] == configured
@@ -991,6 +995,9 @@ class AffinityScheduler:
             and row["vram_bytes"] + row["cpu_bytes"] == row["size_bytes"]
             and type(row.get("context_length")) is int
             and row["context_length"] >= required_context
+            # Ollama preparation requests the policy's exact num_ctx. A larger
+            # resident context can still trigger a runner replacement.
+            and (row.get("backend") != "ollama" or row["context_length"] == profile_context)
         )] if isinstance(rows, list) and target else []
         if not candidates:
             return False
@@ -1063,7 +1070,7 @@ class AffinityScheduler:
                 "vram_estimate_source": "unknown",
             }
         capacity = _gpu_capacity_bytes(resource)
-        model_key = str(model or "").strip().casefold()
+        model_key = str(model or "").strip()
         measured, configured, _ = self._admission_estimates(
             model_key, background=background, task_strategy=task_strategy,
         )
@@ -1302,8 +1309,8 @@ class AffinityScheduler:
                 vram_fields["vram_admission_budget_bytes"] = min(
                     vram_fields["vram_available_bytes"], shared_capacity,
                 )
-        model_key = str(model or "").strip().casefold()
-        active_key = str(getattr(self, "_active_model", None) or "").strip().casefold()
+        model_key = str(model or "").strip()
+        active_key = str(getattr(self, "_active_model", None) or "").strip()
         strategy_changed = (
             not self._same_strategy_route(model or "", task_strategy, getattr(self, "_active_task_strategy", None),
                 isolated=bool(background or resource is not None or getattr(self, "_active_execution_resource", None) is not None))

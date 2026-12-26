@@ -115,7 +115,8 @@ def test_dispatcher_refits_adaptive_moe_before_next_request(tmp_path):
 
 def test_fixed_gpu_placement_can_refit_owned_ram_cache_only():
     router = object.__new__(LlamaCppRouter)
-    router.settings = {"mode": "on"}
+    router.settings = {"mode": "on", "backend": "cuda", "lazy_load_models": True,
+                       "managed_model_logical": "model"}
     router.config = {"ollama": {"enabled": False}}
     router.managed_runtime = SimpleNamespace(_moe_ram_cache_plan={
         "requested_mib": 1024, "effective_mib": 1024, "reserve_mib": 4096})
@@ -127,6 +128,9 @@ def test_fixed_gpu_placement_can_refit_owned_ram_cache_only():
     assert router.moe_ram_replan_budget("model")["effective_mib"] == 1024
     assert not router.moe_gpu_replan_enabled("model")
     assert router.moe_replan_reserve_mib("other") is None
+    router.settings["lazy_load_models"] = False
+    assert router.moe_ram_replan_budget("model") is None
+    router.settings["lazy_load_models"] = True
     router._owned_exclusive_inventory_route = lambda _: None
     assert router.moe_ram_replan_budget("model") is None
 
@@ -257,6 +261,7 @@ def test_pressure_refit_is_fresh_device_specific_and_hysteretic():
 def make_runtime():
     row = {
         "name": "model", "endpoint_url": "http://127.0.0.1:1234", "status": "loaded",
+        "digest": "a" * 64,
         "placement_observed": True, "context_length": 8192, "runner_memory_effective_state": "observed",
         "runner_memory_effective": {"context_length": 8192, "devices": [
             {"kind": "device", "name": "CUDA0", "model_bytes": 100, "context_bytes": 20,
@@ -268,12 +273,16 @@ def make_runtime():
         _managed_slot=lambda *_args: nullcontext(True),
         _entry=lambda _model: ({"context_length": 8192}, "http://127.0.0.1:1234"),
         managed_runtime=SimpleNamespace(current_device=lambda: "CUDA0"),
+        model_digest=lambda *_args, **_kwargs: "a" * 64,
         _owned_exclusive_inventory_route=lambda _url: True,
+        refresh_owned_startup_cache=Mock(return_value=True),
         loaded_model_inventory=lambda **_kw: {"complete": True, "models": [row]},
         _quiesce_for_recovery=Mock(return_value=True), ensure_model=Mock(return_value=True),
     )
     runtime = object.__new__(OllamaModelsMixin)
     runtime.llama_cpp = router
+    runtime._invalidate_loaded_cache = Mock()
+    runtime._meta_cache = {}
     return runtime, router, row
 
 
@@ -289,19 +298,92 @@ def test_refit_requires_unload_then_admission_then_reload():
     assert events == ["unload", "admit", "load"]
 
 
-def test_refit_preserves_host_pressure_cap_during_reload():
-    runtime, router, _ = make_runtime()
+@pytest.mark.parametrize(("previous", "effective"), [(1024, 0), (0, 1024)])
+def test_refit_preserves_host_pressure_cap_during_reload(previous, effective):
+    runtime, router, row = make_runtime()
     managed = router.managed_runtime
-    managed._moe_ram_cache_plan = {"effective_mib": 1024}
-    managed._plan_moe_ram_cache = lambda _: {"effective_mib": 0}
+    managed._moe_ram_cache_plan = {"effective_mib": previous, "requested_mib": 1024}
+    managed._plan_moe_ram_cache = lambda _: {"effective_mib": effective}
     managed._moe_ram_cache_cap_mib = None
+    managed.stop = Mock(return_value=True)
+    old_owner, new_owner = ((1, 10), ()), ((2, 20), ())
+    managed.process_identity = Mock(side_effect=[old_owner[0], new_owner[0]])
+    def restart(**_kwargs):
+        assert managed._moe_ram_cache_cap_mib == effective
+        managed._moe_ram_cache_plan = {"effective_mib": effective, "requested_mib": 1024}
+        return True
+    managed.ensure_running = Mock(side_effect=restart)
+    router._owned_exclusive_inventory_route = Mock(side_effect=[old_owner, old_owner, new_owner])
+    router.loaded_model_inventory = Mock(side_effect=[
+        {"complete": True, "models": [row]}, {"complete": True, "models": []},
+        {"complete": True, "models": [row]},
+    ])
     def load(*_args, **_kwargs):
-        assert managed._moe_ram_cache_cap_mib == 0
+        assert managed._moe_ram_cache_cap_mib == effective
         return True
     router.ensure_model.side_effect = load
     runtime.replan_moe_model("model", post_unload_admission=lambda: {"state": "admitted"},
                              should_stop=lambda: False)
+    managed.stop.assert_called_once()
+    managed.ensure_running.assert_called_once()
+    router.refresh_owned_startup_cache.assert_called_once()
     assert managed._moe_ram_cache_cap_mib is None
+
+
+def test_host_refit_never_recycles_with_other_loaded_models():
+    runtime, router, row = make_runtime()
+    managed = router.managed_runtime
+    managed._moe_ram_cache_plan = {"effective_mib": 1024, "requested_mib": 1024}
+    managed._plan_moe_ram_cache = lambda _: {"effective_mib": 0}
+    managed.stop = Mock(return_value=True)
+    managed.process_identity = lambda: (1, 10)
+    router.loaded_model_inventory = Mock(side_effect=[
+        {"complete": True, "models": [row]}, {"complete": True, "models": [{"name": "other"}]},
+    ])
+    with pytest.raises(RuntimeError, match="ownership unconfirmed"):
+        runtime.replan_moe_model("model", post_unload_admission=lambda: {"state": "admitted"},
+                                 should_stop=lambda: False)
+    managed.stop.assert_not_called()
+    router.ensure_model.assert_not_called()
+    assert managed._moe_ram_cache_cap_mib is None
+
+
+def test_host_refit_never_loads_after_unverified_restart():
+    runtime, router, row = make_runtime()
+    managed = router.managed_runtime
+    managed._moe_ram_cache_plan = {"effective_mib": 1024, "requested_mib": 1024}
+    managed._plan_moe_ram_cache = lambda _: {"effective_mib": 0}
+    managed.stop = Mock(return_value=True)
+    managed.process_identity = lambda: (1, 10)
+    router._owned_exclusive_inventory_route = lambda _: ((1, 10), ())
+    managed.ensure_running = Mock(return_value=True)
+    router.loaded_model_inventory = Mock(side_effect=[
+        {"complete": True, "models": [row]}, {"complete": True, "models": []},
+    ])
+    with pytest.raises(RuntimeError, match="configuration unconfirmed"):
+        runtime.replan_moe_model("model", post_unload_admission=lambda: {"state": "admitted"},
+                                 should_stop=lambda: False)
+    router.ensure_model.assert_not_called()
+
+
+def test_host_refit_cancelled_after_stop_does_not_restart():
+    runtime, router, row = make_runtime()
+    managed = router.managed_runtime
+    managed._moe_ram_cache_plan = {"effective_mib": 1024, "requested_mib": 1024}
+    managed._plan_moe_ram_cache = lambda _: {"effective_mib": 0}
+    managed.process_identity = lambda: (1, 10)
+    router._owned_exclusive_inventory_route = lambda _: ((1, 10), ())
+    router.loaded_model_inventory = Mock(side_effect=[
+        {"complete": True, "models": [row]}, {"complete": True, "models": []},
+    ])
+    cancelled = []
+    managed.stop = Mock(side_effect=lambda: cancelled.append(True) or True)
+    managed.ensure_running = Mock()
+    with pytest.raises(ModelPreparationCancelled, match="after router stop"):
+        runtime.replan_moe_model("model", post_unload_admission=lambda: {"state": "admitted"},
+                                 should_stop=lambda: bool(cancelled))
+    managed.ensure_running.assert_not_called()
+    router.ensure_model.assert_not_called()
 
 
 def test_refit_rejection_does_not_reload():
@@ -320,6 +402,36 @@ def test_refit_unknown_placement_uses_ordinary_preparation():
     assert runtime.replan_moe_model("model", post_unload_admission=Mock(), should_stop=lambda: False) == []
     router._quiesce_for_recovery.assert_not_called()
     runtime.prepare_model.assert_called_once()
+
+
+def test_refit_does_not_unload_an_unverified_artifact():
+    runtime, router, row = make_runtime()
+    row["digest"] = "b" * 64
+    runtime.prepare_model = Mock(return_value=["model"])
+    assert runtime.replan_moe_model("model", post_unload_admission=Mock(), should_stop=lambda: False) == ["model"]
+    router._quiesce_for_recovery.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["digest", "context", "placement", "incomplete", "route"])
+def test_refit_requires_fresh_observed_residency_after_load(failure):
+    runtime, router, row = make_runtime()
+    loaded = dict(row)
+    if failure == "digest":
+        loaded["digest"] = "b" * 64
+    elif failure == "context":
+        loaded["context_length"] = 4096
+    elif failure == "placement":
+        loaded["placement_observed"] = False
+    elif failure == "route":
+        loaded["endpoint_url"] = "http://127.0.0.1:9999"
+    router.loaded_model_inventory = Mock(side_effect=[
+        {"complete": True, "models": [row]},
+        {"complete": failure != "incomplete", "models": [loaded]},
+    ])
+    with pytest.raises(RuntimeError, match="residency unconfirmed"):
+        runtime.replan_moe_model("model", post_unload_admission=lambda: {"state": "admitted"},
+                                 should_stop=lambda: False)
+    router.ensure_model.assert_called_once()
 
 
 def test_refit_cancelled_before_unload():

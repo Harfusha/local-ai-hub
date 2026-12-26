@@ -12,6 +12,7 @@ from .managed_routes import managed_model_names, managed_model_scope, managed_cu
 import base64
 import ipaddress
 import json
+import math
 import queue
 import select
 import socket
@@ -1083,6 +1084,7 @@ class LlamaCppRouter:
 
     def _owned_moe_cache_plan(self, model: str) -> dict[str, Any] | None:
         if (self.managed_runtime is None or self.settings.get("mode") != "on"
+                or not managed_cuda_admission(self.settings)
                 or self.settings.get("managed_with_ollama") is True
                 or self.config.get("ollama", {}).get("enabled") is True):
             return None
@@ -1243,14 +1245,19 @@ class LlamaCppRouter:
         if required_device is not None and self.cpu_route_device_for_model(model) != required_device:
             _MODEL_PREPARATION_DEFER.set("route_identity_pending")
             return False
-        limit = time.monotonic() + min(300.0, max(0.05, float(timeout if timeout is not None else 60.0)))
+        # Model loading has its own configured budget. The caller's deadline
+        # still bounds it, including time spent waiting for the managed slot.
+        duration = float(timeout if timeout is not None else self.settings.get("model_load_timeout_seconds", 60.0))
+        if not math.isfinite(duration) or (deadline is not None and not math.isfinite(float(deadline))):
+            raise ValueError("model load timeout and deadline must be finite")
+        limit = time.monotonic() + max(0.05, duration)
         if deadline is not None:
             limit = min(limit, float(deadline))
         with self._managed_slot(limit, should_stop) as acquired:
             if not acquired:
                 _MODEL_PREPARATION_DEFER.set("route_admission_pending")
                 return False
-            return self._ensure_model_once(model, timeout, should_stop, deadline=limit,
+            return self._ensure_model_once(model, duration, should_stop, deadline=limit,
                                             **({"resident_only": True} if resident_only else {}))
 
     def _ensure_model_once(
@@ -1274,7 +1281,9 @@ class LlamaCppRouter:
         if required_device is not None and self.cpu_route_device_for_model(model) != required_device:
             return False
         entry, url = selected
-        total_timeout = min(max(0.05, float(timeout if timeout is not None else 60.0)), 300.0)
+        total_timeout = max(0.05, float(timeout if timeout is not None else self.settings.get("model_load_timeout_seconds", 60.0)))
+        if not math.isfinite(total_timeout):
+            raise ValueError("model load timeout must be finite")
         started = time.monotonic()
         deadline = min(started + total_timeout, float(deadline)) if deadline is not None else started + total_timeout
 

@@ -376,7 +376,7 @@ def test_t12_scheduler_uses_explicit_cold_model_vram_estimate() -> None:
     estimate = 3 * 1024 * 1024 * 1024
     accepted_scheduler = _scheduler(Runtime(available_mb=4096.0))
     accepted_scheduler.config = {
-        "scheduler": {"model_vram_estimates_bytes": {"Target-Model": estimate}},
+        "scheduler": {"model_vram_estimates_bytes": {"target-model": estimate}},
     }
     accepted_scheduler._model_vram_bytes = {}
     accepted_scheduler._active_model = None
@@ -475,7 +475,8 @@ def test_t12_scheduler_observes_loaded_model_vram_bytes() -> None:
 
     measured = scheduler._observe_model_vram_bytes("target-model", should_stop=None, deadline=None)
 
-    assert measured == 3072
+    assert measured == 1024
+    assert scheduler._observe_model_vram_bytes("TARGET-MODEL") == 2048
 
 
 def test_t12_scheduler_observes_vram_from_facade_without_optional_keywords() -> None:

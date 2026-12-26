@@ -767,6 +767,7 @@ class LlamaCppManagedRuntime:
         self, device: str | None = None, *, supported_options: frozenset[str] | None = None,
         require_capabilities: bool = False,
     ) -> None:
+        self._adaptive_direct_io_selected = False
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         _, aliases = self._configured_routes()
         if not aliases:
@@ -990,6 +991,15 @@ class LlamaCppManagedRuntime:
                 ("spec_draft_n_max", "spec-draft-n-max"),
             ):
                 value = entry.get(config_key)
+                if (config_key == "load_mode" and device is not None and device.startswith("CUDA")
+                        and len(aliases) > 1 and entry.get("moe_cache_fit") is True
+                        and value in (None, "auto") and "--load-mode" in available_options
+                        and "--moe-cache-fit" in available_options
+                        and self._model_prefers_direct_io(model_path)):
+                    # A shared router can host different models. Select the
+                    # load mode in the exact model's preset.
+                    value = "dio"
+                    self._adaptive_direct_io_selected = True
                 if value is not None:
                     if not require_option(config_key, "--" + preset_key, logical, value):
                         continue
@@ -1263,6 +1273,12 @@ class LlamaCppManagedRuntime:
         if filename is not None and (not isinstance(filename, str) or Path(filename).name != filename):
             return False
         model_path = self.model_dir / filename if isinstance(filename, str) else self.model_path
+        return self._model_prefers_direct_io(model_path)
+
+    def _model_prefers_direct_io(self, model_path: Path) -> bool:
+        """Use current host headroom for this exact managed model's I/O plan."""
+        if os.name != "nt":
+            return False
         try:
             if model_path.is_symlink() or model_path.resolve().parent != self.model_dir.resolve():
                 return False
@@ -1339,6 +1355,9 @@ class LlamaCppManagedRuntime:
         if not isinstance(models, dict):
             return None
         names = managed_model_names(self.llama_config)
+        if names:
+            # Only routes actually served by this process share its environment.
+            models = {name: models.get(name) for name in names}
         logical = names[0] if len(names) == 1 else None
         if isinstance(logical, str):
             entry = models.get(logical)
@@ -1388,6 +1407,12 @@ class LlamaCppManagedRuntime:
                     if child_env is None:
                         child_env = os.environ.copy()
                     child_env.pop("LLAMA_MOE_CACHE_DIRECT_IO", None)
+        if (device.startswith("CUDA") and getattr(self, "_adaptive_direct_io_selected", False)
+                and os.environ.get("LLAMA_MOE_CACHE_DIRECT_IO", "").strip().casefold() in {"0", "false", "off", "no"}):
+            if child_env is None:
+                child_env = os.environ.copy()
+            # Do not let an inherited disable override the selected auto route.
+            child_env.pop("LLAMA_MOE_CACHE_DIRECT_IO", None)
         ram_cache_mib = self._configured_moe_ram_cache_mib()
         if (ram_cache_mib is not None and ram_cache_mib > 0 and device.startswith("CUDA")
                 and supported_options is not None

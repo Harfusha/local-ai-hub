@@ -3,10 +3,46 @@ import json
 import os
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from local_ai_hub import model_file_identity
 from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
+
+
+def test_concurrent_managed_model_verification_shares_one_hash(tmp_path, monkeypatch):
+    runtime = object.__new__(LlamaCppManagedRuntime)
+    runtime.model_dir = tmp_path
+    path = tmp_path / "model.gguf"
+    path.write_bytes(b"small test weights")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    entered, release = threading.Event(), threading.Event()
+    start = threading.Barrier(4)
+    calls = []
+    real_hash = LlamaCppManagedRuntime._sha256
+
+    def counted_hash(asset):
+        calls.append(asset)
+        entered.set()
+        assert release.wait(5)
+        return real_hash(asset)
+
+    def verify():
+        start.wait(timeout=5)
+        return runtime._verify_model_asset_once(path, digest)
+
+    monkeypatch.setattr(runtime, "_sha256", counted_hash)
+    monkeypatch.setattr(model_file_identity, "MODEL_VERIFICATION_CACHE",
+                        model_file_identity.ProcessModelVerificationCache())
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(verify) for _ in range(4)]
+        try:
+            assert entered.wait(5)
+        finally:
+            release.set()
+        assert all(future.result(timeout=5) for future in futures)
+    assert calls == [path]
 
 
 def test_managed_model_hashes_once_per_process_and_rechecks_replacement(tmp_path, monkeypatch):

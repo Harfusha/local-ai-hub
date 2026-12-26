@@ -258,6 +258,36 @@ def test_switch_does_not_credit_configured_vram_as_reclaimed():
         scheduler.close()
 
 
+def test_case_distinct_active_model_can_defer_until_unload():
+    scheduler = _scheduler(None, fresh_gpu_resource(vram_total_mb=8192, vram_available_mb=512))
+    scheduler._model_vram_bytes = {"fast": 3 * 1024**3}
+    scheduler._active_model = "FAST"
+    scheduler.unload_others = True
+    scheduler._supports_post_unload_admission = lambda *args, **kwargs: True
+    try:
+        admission = scheduler._admission(background=False, model="fast")
+        assert admission["vram_admission"] == "deferred", admission
+    finally:
+        scheduler.close()
+
+
+def test_vram_estimates_do_not_merge_case_distinct_models():
+    scheduler = _scheduler(None, model_vram_estimates_bytes={"FAST": 9000, "fast": 1000})
+    scheduler.model_policy = SimpleNamespace(profile=lambda *_a, **_kw: SimpleNamespace(num_ctx=8192))
+    try:
+        rows = [{"name": name, "vram_bytes": size, "placement_observed": True, "context_length": 8192}
+                for name, size in (("FAST", 9000), ("fast", 1000))]
+        assert scheduler._record_profile_vram(rows) == {"FAST": 9000, "fast": 1000}
+        assert scheduler._admission_estimates("FAST")[:2] == (9000, 9000)
+        assert scheduler._admission_estimates("fast")[:2] == (1000, 1000)
+        assert scheduler._admission_estimates("Fast") == (None, None, True)
+        scheduler._record_profile_vram([{**rows[0], "context_length": 4096}, rows[1]])
+        assert scheduler._admission_estimates("fast")[:2] == (1000, 1000)
+        assert scheduler._admission_estimates("FAST") == (None, None, True)
+    finally:
+        scheduler.close()
+
+
 def test_gpu_profile_rejects_inference_when_capacity_telemetry_is_missing(tmp_path) -> None:
     scheduler = _scheduler(tmp_path, {
         "available": False,
@@ -1452,6 +1482,21 @@ def test_resident_budget_accepts_other_alias_only_for_same_artifact(digest, cont
     scheduler.runtime.model_digest = lambda *_a, **_kw: "a" * 64
     try:
         assert scheduler._is_gpu_resident_for_model("requested-alias") is expected
+    finally:
+        scheduler.close()
+
+
+def test_ollama_resident_budget_requires_prepared_context_size():
+    scheduler = _scheduler(None)
+    scheduler.runtime.model_policy = SimpleNamespace(profile=lambda *_a, **_kw: SimpleNamespace(num_ctx=8192))
+    scheduler.runtime.loaded_model_details = lambda **_kw: [{
+        "backend": "ollama", "name": "previous-alias", "size_bytes": 100,
+        "vram_bytes": 80, "cpu_bytes": 20, "context_length": 16384,
+        "placement_observed": True, "digest": "a" * 64,
+    }]
+    scheduler.runtime.model_digest = lambda *_a, **_kw: "a" * 64
+    try:
+        assert not scheduler._is_gpu_resident_for_model("requested-alias", request_context_tokens=4096)
     finally:
         scheduler.close()
 
