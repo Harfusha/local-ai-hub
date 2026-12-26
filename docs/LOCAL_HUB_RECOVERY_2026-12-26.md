@@ -346,3 +346,11 @@ benchmark does not establish a successful current preprocessing inference.
 Earlier CUDA preprocessing logs show Qwen3.5 generation, but predate this
 installation. The current native desktop is still obscured by the unrelated
 `map77.exe` firewall prompt.
+
+Commit `dd6abf1e` adds the exception type for unclassified preparation
+failures, using a fixed allowlist and omitting native exception messages.
+The focused scheduler regression passed 1/1. The offline wheel
+SHA-256 `9acb110259e085491dd92f97ce7f6b60559bbfea7497a3956b02774aa9873e7d`
+was installed through a supported service stop/start. The service reported
+ready and all 680 installed Python files matched. The staging root remained
+queued without a current error. The previous benchmark was not replayed.
