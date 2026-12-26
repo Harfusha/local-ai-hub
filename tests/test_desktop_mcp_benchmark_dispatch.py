@@ -128,6 +128,26 @@ def test_hardware_benchmark_mcp_dispatches_supported_controls(
     }
 
 
+def test_hardware_benchmark_mcp_preserves_preparation_failure(
+    configured_mcp_text_route, mcp_diagnostics_enabled,
+):
+    failure = {
+        "stage": "model_preparation", "reason": "unclassified_failure",
+        "exception_type": "ValueError", "generation_dispatched": False,
+    }
+    response = {
+        "success": False, "error_code": "model_preparation_failed",
+        "error": "model_preparation: unclassified_failure",
+        "preparation_failure": failure, "terminal": True, "retryable": False,
+    }
+    with patch("local_ai_hub.mcp_server.CLIENT.post", return_value=response):
+        result = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {
+            "action": "hardware_benchmark", "model": "fixture-model", "prompt": "test",
+            "response_profile": "compact",
+        }))
+    assert result[1]["preparation_failure"] == failure
+
+
 def test_benchmark_continues_only_after_confirmed_unstarted_model():
     class Service(hub_services.ServiceDelegationMixin):
         config = {"models": {"fast_code": "a", "heavy_code": "b"}}

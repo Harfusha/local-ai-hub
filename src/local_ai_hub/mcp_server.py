@@ -666,6 +666,7 @@ _STATUS_PROTECTED_KEYS = (
     "enabled", "active_tasks", "tasks_count", "incidents_count", "candidates_count", "status",
 )
 _HARDWARE_BENCHMARK_PROTECTED_KEYS = (
+    "preparation_failure",
     "model", "model_digest", "model_digest_status",
     "loaded_model_vram_bytes", "loaded_model_vram_status",
     "tokens_generated", "token_count_estimated", "token_count_method",

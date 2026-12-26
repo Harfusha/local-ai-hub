@@ -68,3 +68,36 @@ def test_invalid_benchmark_context_reports_http_failure(running_http_hub, tmp_pa
     assert result["status_code"] == 400 and not result.get("outcome_unknown")
     assert result["operation_not_started"] and result["terminal"] and not result["retryable"]
     assert not runtime.mock_calls and not scheduler.mock_calls
+
+
+def test_benchmark_preparation_diagnostics_reach_http(running_http_hub, tmp_path):
+    base_url, app = running_http_hub
+    enable = request.Request(base_url + "/api/config/update", data=b'{"settings":{"telemetry.mode":"full"}}',
+                             headers={"Content-Type": "application/json"})
+    with request.urlopen(enable, timeout=15):
+        pass
+    failure = {
+        "stage": "model_preparation", "reason": "unclassified_failure",
+        "exception_type": "ValueError", "generation_dispatched": False,
+    }
+    scheduler = Mock()
+    scheduler.submit.return_value = {
+        "success": False, "error_code": "model_preparation_failed",
+        "error": "model_preparation: unclassified_failure", "preparation_failure": failure,
+        "terminal": True, "retryable": False,
+    }
+    app.benchmark_runner = HardwareBenchmarkRunner(
+        tmp_path / "bench.json", runtime=Mock(), scheduler=scheduler, config={},
+    )
+    req = request.Request(base_url + "/api/benchmark/run",
+                          data=json.dumps({"model": "fixture-model", "prompt": "test", "num_tokens": 4}).encode(),
+                          headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        response = request.urlopen(req, timeout=15)
+    except HTTPError as exc:
+        response = exc
+    with response:
+        body = json.load(response)
+    assert body["success"] is False
+    assert body["preparation_failure"] == failure
+    scheduler.submit.assert_called_once()
