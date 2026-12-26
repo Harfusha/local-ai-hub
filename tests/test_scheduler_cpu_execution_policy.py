@@ -264,6 +264,28 @@ def test_confirmed_unstarted_preparation_is_reported_to_caller(tmp_path):
         scheduler.close()
 
 
+def test_native_ram_refusal_defers_card_without_spending_an_attempt(tmp_path):
+    from local_ai_hub.basalt_runtime import _safe_preparation_error
+    from local_ai_hub.preprocess_card_store import PreprocessCardStoreMixin
+
+    def prepare(_model, _kwargs):
+        error = _safe_preparation_error("native_plan", RuntimeError("Basalt RAM reserve low"))
+        error.operation_not_started = True
+        raise error
+
+    scheduler, resource, _prepared, _source, _path = _fixture(tmp_path, prepare=prepare)
+    try:
+        result = scheduler.submit(resource["model"], source="test",
+            execute=lambda: pytest.fail("resource-refused preparation dispatched"),
+            wait_timeout=2, execution_resource=resource)
+        assert result["operation_not_started"] and result["retryable"]
+        assert result["last_admission_reason"] == "native_plan_ram_reserve_low"
+        assert PreprocessCardStoreMixin._file_card_deferral_delay(result) >= 60
+        assert PreprocessCardStoreMixin._file_card_deferral_delay({**result, "outcome_unknown": True}) is None
+    finally:
+        scheduler.close()
+
+
 def test_prewarm_uses_installed_model_and_live_gpu_capacity_without_evaluation_receipt(tmp_path, monkeypatch):
     monkeypatch.setattr("local_ai_hub.scheduler.opencode_has_priority", lambda: False)
     scheduler, _resource, prepared, _source, _path = _fixture(tmp_path)

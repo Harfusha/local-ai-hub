@@ -14,6 +14,8 @@ _RESOURCE_REJECTIONS = frozenset({
     "target_vram_estimate_unavailable", "vram_telemetry_unavailable",
     "post_unload_vram_unavailable", "resource_telemetry_invalid",
     "gpu_capacity_store_unavailable", "gpu_capacity_unknown",
+    "native_plan_ram_reserve_low", "system_physical_ram_reserve_low",
+    "system_commit_reserve_low", "device_vram_reserve_low", "resource_telemetry_unavailable",
 })
 
 ENRICHABLE_DETERMINISTIC_MODELS = ("deterministic", "deterministic-stub", "deterministic-barrel")

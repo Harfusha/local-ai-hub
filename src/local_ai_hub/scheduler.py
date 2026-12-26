@@ -2113,6 +2113,15 @@ class AffinityScheduler:
                 result.update(outcome_unknown=True, terminal=True, retryable=False)
             elif job.preparation_failure is not None and job.preparation_failure.get("operation_not_started") is True:
                 result.update(operation_not_started=True, request_not_sent=True)
+                reason = job.preparation_failure.get("reason")
+                if reason in {"native_plan_ram_reserve_low", "system_physical_ram_reserve_low",
+                              "system_commit_reserve_low", "device_vram_reserve_low",
+                              "resource_telemetry_unavailable"}:
+                    # This attempt ended before dispatch. A later request can
+                    # be admitted after resources recover, without consuming
+                    # the preprocessing card's inference attempts.
+                    result.update(last_admission_state="rejected", last_admission_reason=reason,
+                                  retryable=True, retry_after_seconds=max(60.0, self.switch_failure_cooldown))
             elif (not job.started_at and admission.get("state") == "rejected"
                   and admission.get("retryable") is False):
                 result.update(operation_not_started=True, terminal=True, retryable=False,
