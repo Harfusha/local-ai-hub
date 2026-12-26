@@ -37,6 +37,34 @@ def test_ollama_load_state_requires_fresh_digest_and_context(rows, complete, exp
     assert _ollama_load_state(runtime, "requested", 4096, 123.0) == expected
 
 
+def test_ollama_load_state_uses_native_origin_through_tiered_runtime():
+    from local_ai_hub.ollama import OllamaRuntime
+    from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+
+    native = object.__new__(OllamaRuntime)
+    native.config = {"ollama": {"enabled": True}}
+    native.basalt = SimpleNamespace(supports=lambda _: True, model_digest=lambda _: "b" * 64)
+    native.request = lambda endpoint, **_: {"models": [{"name": "requested", "digest": "a" * 64}]}
+    tiered = object.__new__(TieredOllamaRuntime)
+    tiered._runtime_for_model = lambda _: ("fast", native, None)
+    tiered.loaded_model_inventory = lambda **_: {"complete": True, "models": [
+        {"backend": "ollama", "name": "warm-alias", "digest": "a" * 64, "context_length": 4096}
+    ]}
+    assert tiered.model_digest("requested", force_refresh=True) == "b" * 64
+    assert _ollama_load_state(tiered, "requested", 4096, 123.0) == "warm"
+
+
+def test_ollama_load_state_rejects_rebinding_during_inventory():
+    digests = iter(("a" * 64, "b" * 64))
+    runtime = SimpleNamespace(
+        model_digest=lambda *_, **__: next(digests),
+        loaded_model_inventory=lambda **_: {"complete": True, "models": [
+            {"backend": "ollama", "name": "warm-alias", "digest": "a" * 64, "context_length": 4096}
+        ]},
+    )
+    assert _ollama_load_state(runtime, "requested", 4096, 123.0) == "unknown"
+
+
 def suite(count=20, *, latency_budget_ms=30_000):
     scope = {"task_kind": "classify", "purpose": "log_level", "language": "en",
              "domain": "general", "modality": "text", "output_schema_id": "bounded_assist.classify.v1",

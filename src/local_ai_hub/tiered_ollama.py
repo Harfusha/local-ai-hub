@@ -207,12 +207,17 @@ class TieredOllamaRuntime:
         finally:
             self._lock.release()
 
-    def model_digest(self, model: str, *, force_refresh: bool = False, single_attempt: bool = False) -> str | None:
+    def model_digest(self, model: str, *, force_refresh: bool = False, single_attempt: bool = False,
+                     native_ollama: bool = False) -> str | None:
         """Read identity from the serving tier without initiating a handoff."""
         _, runtime, _ = self._runtime_for_model(model)
         reader = getattr(runtime, "model_digest", None)
         if not callable(reader):
             return None
+        if native_ollama:
+            if not isinstance(runtime, OllamaRuntime):
+                return None
+            return reader(model, force_refresh=force_refresh, single_attempt=single_attempt, native_ollama=True)
         options = {"force_refresh": True} if force_refresh else {}
         if single_attempt and isinstance(runtime, OllamaRuntime):
             options["single_attempt"] = True

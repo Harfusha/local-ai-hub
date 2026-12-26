@@ -299,13 +299,17 @@ def _ollama_load_state(runtime: Any, model: str, context: Any, deadline: float) 
     if type(context) is not int or context <= 0:
         return "unknown"
     try:
-        digest = runtime.model_digest(model, force_refresh=True, single_attempt=True)
+        digest = runtime.model_digest(model, force_refresh=True, single_attempt=True, native_ollama=True)
         digest = digest.removeprefix("sha256:").lower() if isinstance(digest, str) else ""
         if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
             return "unknown"
         inventory = runtime.loaded_model_inventory(force_refresh=True, deadline=deadline)
         rows = inventory.get("models")
         if inventory.get("complete") is not True or not isinstance(rows, list):
+            return "unknown"
+        confirmed = runtime.model_digest(model, force_refresh=True, single_attempt=True, native_ollama=True)
+        confirmed = confirmed.removeprefix("sha256:").lower() if isinstance(confirmed, str) else ""
+        if confirmed != digest:
             return "unknown"
         uncertain = False
         for row in rows:
