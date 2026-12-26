@@ -1,4 +1,5 @@
 from contextlib import closing
+import threading
 from types import SimpleNamespace
 
 from local_ai_hub.preprocess import ProjectPreprocessor
@@ -27,7 +28,30 @@ def test_registered_root_replaced_by_file_remains_visible_and_waiting(tmp_path):
         assert row["next_check_at"] > 0
         root.unlink()
         root.mkdir()
-        assert prep.pause(str(root))["success"]
+        maintenance_lock = prep._db_maintenance_lock
+        entering = threading.Event()
+        results = []
+
+        class ObservedLock:
+            def __enter__(self):
+                entering.set()
+                maintenance_lock.acquire()
+
+            def __exit__(self, *_args):
+                maintenance_lock.release()
+
+        prep._db_maintenance_lock = ObservedLock()
+        try:
+            with maintenance_lock:
+                worker = threading.Thread(target=lambda: results.append(prep.pause(str(root))))
+                worker.start()
+                assert entering.wait(5)
+                assert not results
+            worker.join(5)
+            assert not worker.is_alive()
+            assert results[0]["success"]
+        finally:
+            prep._db_maintenance_lock = maintenance_lock
         paused = prep._project_row(str(root.resolve()))
         root.rmdir()
         root.write_text("temporarily replaced", encoding="utf-8")

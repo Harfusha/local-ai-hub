@@ -1333,14 +1333,17 @@ class PreprocessRegistryMixin:
                 return self.status()
             def _pause_all(con: sqlite3.Connection) -> None:
                 con.execute("UPDATE projects SET paused=1, status=CASE WHEN status='running' THEN 'paused' ELSE status END, updated_at=?", (services_module.time.time(),))
-            self._write_retry(_pause_all, actor_priority=0)
+            # Serialize the durable pause with automatic missing-root cleanup.
+            with self._db_maintenance_lock:
+                self._write_retry(_pause_all, actor_priority=0)
             self._wake_all()
             return self.status()
         resolved = self._root(root)
-        self._write_retry(
-            lambda con: con.execute("UPDATE projects SET paused=1,status='paused',updated_at=? WHERE root=?", (services_module.time.time(), resolved)),
-            actor_priority=0,
-        )
+        with self._db_maintenance_lock:
+            self._write_retry(
+                lambda con: con.execute("UPDATE projects SET paused=1,status='paused',updated_at=? WHERE root=?", (services_module.time.time(), resolved)),
+                actor_priority=0,
+            )
         self._wake_all(); return self.status(resolved)
 
     @staticmethod
