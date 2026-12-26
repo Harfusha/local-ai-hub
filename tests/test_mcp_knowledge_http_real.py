@@ -35,10 +35,10 @@ def test_repository_knowledge_query_through_mcp_and_http(running_http_hub, tmp_p
     monkeypatch.setattr(mcp_server, "CLIENT", client)
     monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda _event: None)
 
-    async def query(project):
+    async def query(project, query_text="payment retries"):
         request = mcp_types.CallToolRequest(method="tools/call", params=mcp_types.CallToolRequestParams(
             name="local_ai_repo", arguments={"action": "knowledge_query", "root": str(project),
-                                             "query": "payment retries", "limit": 4}))
+                                             "query": query_text, "limit": 4}))
         return (await mcp_server.mcp._mcp_server.request_handlers[mcp_types.CallToolRequest](request)).root
 
     try:
@@ -53,5 +53,29 @@ def test_repository_knowledge_query_through_mcp_and_http(running_http_hub, tmp_p
         denied = asyncio.run(query(tmp_path.parent)).structuredContent
         assert denied["success"] is False, denied
         assert not denied.get("records"), denied
+
+        child = {**record, "id": "rule-billing-child"}
+        assert store.save(child, expected_revision="", owner="fixture",
+                          idempotency_key="fixture-child", authorize_write=lambda: True)["success"]
+        child_revision = store.get("business_rule", child["id"])["revision"]
+        parent = {**record, "id": "rule-billing-parent", "relations": [{
+            "type": "depends_on", "target_kind": "business_rule", "target_id": child["id"],
+            "target_revision": child_revision}]}
+        assert store.save(parent, expected_revision="", owner="fixture",
+                          idempotency_key="fixture-parent", authorize_write=lambda: True)["success"]
+        original_catalog = RepoKnowledgeStore.catalog
+
+        def partial_catalog(self, **kwargs):
+            catalog = original_catalog(self, **kwargs)
+            catalog["records"] = [row for row in catalog["records"] if row["record"]["id"] != child["id"]]
+            catalog["complete"] = False
+            catalog["issues"].append({"kind": "business_rule", "code": "inventory_limit"})
+            return catalog
+
+        monkeypatch.setattr(RepoKnowledgeStore, "catalog", partial_catalog)
+        graph = asyncio.run(query(root, "graph: business_rule/rule-billing-parent")).structuredContent
+        assert graph["success"] and not graph["graph"]["catalog_complete"], graph
+        assert graph["graph"]["edges"][0]["target_status"] == "matching_revision", graph
+        assert {row["record"]["id"] for row in graph["records"]} == {parent["id"], child["id"]}
     finally:
         client.close()

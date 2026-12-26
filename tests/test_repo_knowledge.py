@@ -1079,6 +1079,39 @@ def test_native_graph_query_checks_sources_for_every_selected_record(tmp_path):
     assert query_repository_knowledge({}, {"root": str(root), "query": "graph: invalid"})["status_code"] == 400
 
 
+def test_native_graph_resolves_outgoing_target_outside_catalog(tmp_path, monkeypatch):
+    from local_ai_hub.repo_knowledge import query_repository_knowledge
+
+    root = tmp_path / "repo"
+    _setup(root)
+    store = RepoKnowledgeStore(root)
+    child = {**_rule(root), "id": "order-refund"}
+    assert _save(store, child, key="child")["success"]
+    revision = store.get("business_rule", "order-refund")["revision"]
+    parent = _rule(root)
+    parent["relations"] = [{"type": "depends_on", "target_kind": "business_rule",
+                            "target_id": "order-refund", "target_revision": revision}]
+    assert _save(store, parent)["success"]
+    original_catalog = RepoKnowledgeStore.catalog
+
+    def partial_catalog(self, **kwargs):
+        catalog = original_catalog(self, **kwargs)
+        catalog["records"] = [row for row in catalog["records"] if row["record"]["id"] != "order-refund"]
+        catalog["complete"] = False
+        catalog["issues"].append({"kind": "business_rule", "code": "inventory_limit"})
+        return catalog
+
+    monkeypatch.setattr(RepoKnowledgeStore, "catalog", partial_catalog)
+    query = {"root": str(root), "query": "graph: business_rule/order-paid", "limit": 4}
+    result = query_repository_knowledge({}, query)
+    assert result["success"] and not result["graph"]["catalog_complete"]
+    assert result["graph"]["edges"][0]["target_status"] == "matching_revision"
+    assert [row["record"]["id"] for row in result["records"]] == ["order-paid", "order-refund"]
+    limited = query_repository_knowledge({}, {**query, "limit": 1})
+    assert len(limited["records"]) == 1
+    assert limited["graph"]["edges"][0]["target_status"] == "unobserved_target"
+
+
 def test_native_query_reuses_authorized_root_and_preserves_declaration(tmp_path):
     from local_ai_hub.repo_knowledge import query_repository_knowledge
 

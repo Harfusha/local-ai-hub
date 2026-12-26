@@ -757,6 +757,36 @@ def _graph_query_target(query: str) -> tuple[str, str] | None:
     return match[1].lower(), match[2]
 
 
+def _include_graph_targets(store: RepoKnowledgeStore, catalog: dict[str, Any],
+                           target: tuple[str, str], limit: int) -> None:
+    """Resolve outgoing graph targets omitted by the bounded catalog.
+
+    Incoming edges outside the catalog remain unknown. Reads are bounded by
+    the requested graph node budget, independently of catalog completeness.
+    """
+    from .repo_knowledge_graph import traverse_declared_graph
+
+    attempted: set[tuple[str, str]] = set()
+    while len(attempted) < limit:
+        _, graph = traverse_declared_graph(catalog, *target, node_limit=limit)
+        if not graph["root_found"] or len(graph["nodes"]) >= limit:
+            return
+        pending = [(edge["target"]["kind"], edge["target"]["id"])
+                   for edge in graph["edges"] if edge["target_status"] == "unobserved_target"]
+        candidate = next((key for key in pending if key not in attempted), None)
+        if candidate is None:
+            return
+        attempted.add(candidate)
+        try:
+            revisions: dict[tuple[str, str], str] = {}
+            item = store.get(*candidate, verify_sources=False, _checkout_revisions=revisions)
+        except (OSError, RepoPlanValidationError):
+            continue
+        catalog["records"].append(item)
+        catalog["checkout_revisions"].update({f"{kind}/{record_id}": rev
+                                               for (kind, record_id), rev in revisions.items()})
+
+
 def _history_query_target(query: str) -> tuple[str, str, str | None] | None:
     if not query.strip().casefold().startswith("history:"):
         return None
@@ -1184,6 +1214,8 @@ def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, 
                     else:
                         catalog["records"].append(exact)
                         catalog["checkout_revisions"].update({f"{k}/{i}": rev for (k, i), rev in alternate.items()})
+            if graph_target is not None and not catalog["complete"]:
+                _include_graph_targets(store, catalog, graph_target, limit)
             if page_target is not None and any(issue.get("code") == "inventory_limit" for issue in catalog["issues"]):
                 from .business_inventory_pages import paged_business_inventory
 
