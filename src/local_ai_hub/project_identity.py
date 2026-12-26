@@ -10,6 +10,8 @@ import subprocess
 import uuid
 
 _GIT_PROJECT_ID_KEY = "local-ai-hub.project-id"
+MAX_SOURCE_PATH_INVENTORY_BYTES = 8_000_000
+MAX_SOURCE_PATH_INVENTORY_ENTRIES = 100_000
 
 # Task/plan publication changes execution progress, not the source being proved.
 # Keep both snapshot implementations on the same precise path boundary; the
@@ -260,7 +262,7 @@ def repository_snapshot_id(repo_root: str | Path) -> str:
     root = Path(repo_root).expanduser().resolve(strict=True)
     from .repo_knowledge import _git_checkout_generation
     from .repo_git_identity import cached_git_checkout_generation
-    from .process_utils import clean_git_env, hidden_run_kwargs
+    from .process_utils import clean_git_env, hidden_run_kwargs, run_hidden
     from .repo_plan.schema_validation import RepoPlanValidationError
 
     generation = cached_git_checkout_generation(root, _git_checkout_generation)
@@ -271,34 +273,39 @@ def repository_snapshot_id(repo_root: str | Path) -> str:
     base = ["git", "-C", str(root)]
     canonical_state_exclusions = CANONICAL_PROGRESS_GIT_EXCLUSIONS
     untracked_exclusions = [*canonical_state_exclusions, ":(exclude).serena/**"]
+
+    def run_path_inventory(args: list[str]):
+        return run_hidden(
+            args, capture_output=True, timeout=10.0,
+            max_output_bytes=MAX_SOURCE_PATH_INVENTORY_BYTES,
+            env=clean_git_env(), **hidden_run_kwargs(),
+        )
+
     try:
         diff_args = [*base, "diff", "--name-only", "--no-renames", "-z", "--ignore-submodules=none"]
         if revision and revision != "unborn":
             diff_args.append("HEAD")
         else:
             diff_args.append("--cached")
-        diffs = [subprocess.run(
-            [*diff_args, "--", ".", *canonical_state_exclusions], capture_output=True, timeout=10.0,
-            env=clean_git_env(), **hidden_run_kwargs(),
-        )]
+        diffs = [run_path_inventory([*diff_args, "--", ".", *canonical_state_exclusions])]
         if revision == "unborn":
-            diffs.append(subprocess.run(
-                [*base, "diff", "--name-only", "--no-renames", "-z", "--", ".", *canonical_state_exclusions],
-                capture_output=True, timeout=10.0, env=clean_git_env(), **hidden_run_kwargs(),
+            diffs.append(run_path_inventory(
+                [*base, "diff", "--name-only", "--no-renames", "-z", "--", ".", *canonical_state_exclusions]
             ))
-        untracked = subprocess.run(
-            [*base, "ls-files", "--others", "--exclude-standard", "-z", "--", ".", *untracked_exclusions],
-            capture_output=True, timeout=10.0, env=clean_git_env(), **hidden_run_kwargs(),
+        untracked = run_path_inventory(
+            [*base, "ls-files", "--others", "--exclude-standard", "-z", "--", ".", *untracked_exclusions]
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise RepoPlanValidationError("Cannot verify repository source snapshot") from exc
+    if any(getattr(diff, "stdout_truncated", False) for diff in diffs) or getattr(untracked, "stdout_truncated", False):
+        raise RepoPlanValidationError("Repository source path inventory exceeded its capture limit")
     if any(diff.returncode != 0 for diff in diffs) or untracked.returncode != 0:
         raise RepoPlanValidationError("Cannot verify repository source snapshot")
     untracked_paths = {path for path in untracked.stdout.split(b"\0") if path}
     dirty_paths = untracked_paths | {
         path for diff in diffs for path in diff.stdout.split(b"\0") if path
     }
-    if len(dirty_paths) > 100_000:
+    if len(dirty_paths) > MAX_SOURCE_PATH_INVENTORY_ENTRIES:
         raise RepoPlanValidationError("Dirty repository source inventory exceeds its bound")
     # One scratch buffer for the entire scan. Allocating a MiB for each
     # short read (and again for EOF) dominates large dirty Windows trees.

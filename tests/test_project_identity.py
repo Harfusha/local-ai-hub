@@ -160,6 +160,33 @@ def test_snapshot_streams_exact_bytes_across_files_and_short_final_reads(tmp_pat
     assert repository_snapshot_id(tmp_path) == expected.hexdigest()
 
 
+@pytest.mark.parametrize("truncated_command", ["diff", "ls-files"])
+def test_repository_snapshot_rejects_truncated_git_path_inventory(monkeypatch, tmp_path, truncated_command):
+    from local_ai_hub import process_utils, repo_git_identity
+    from local_ai_hub.project_identity import repository_snapshot_id
+    from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
+
+    monkeypatch.setattr(repo_git_identity, "cached_git_checkout_generation",
+                        lambda _root, _fallback: (str(tmp_path), ".git", "a" * 40, "main"))
+    calls = []
+
+    def run_hidden(argv, *, capture_output, timeout, max_output_bytes, **_kwargs):
+        calls.append((tuple(argv), capture_output, timeout, max_output_bytes))
+        command = "ls-files" if "ls-files" in argv else "diff"
+        result = subprocess.CompletedProcess(argv, 0, stdout=b"path.py\0")
+        result.stdout_truncated = command == truncated_command
+        return result
+
+    monkeypatch.setattr(process_utils, "run_hidden", run_hidden)
+
+    with pytest.raises(RepoPlanValidationError, match="source path inventory exceeded its capture limit"):
+        repository_snapshot_id(tmp_path)
+
+    assert len(calls) == 2
+    assert all(capture and timeout == 10.0 and max_bytes == 8_000_000
+               for _, capture, timeout, max_bytes in calls)
+
+
 @pytest.mark.parametrize("cancel_case", ["staged_edit_then_restore", "staged_delete_then_restore"])
 def test_repository_snapshot_matches_head_diff_when_index_change_is_cancelled_by_worktree(
     tmp_path, cancel_case,
