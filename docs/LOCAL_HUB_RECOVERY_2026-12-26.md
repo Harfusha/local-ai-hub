@@ -516,3 +516,14 @@ the earlier overlay blocker. The screenshot showed 0 content-ready projects;
 this is the UI's displayed classification at that instant. Full interactive
 restore and GPU generation remain unverified. A later screenshot showed an
 unrelated foreground application, so further UI interaction was stopped.
+
+### Live MiniCPM compression
+
+Installed MCP `compress` request `req_30dcbbef8d81` succeeded with
+`minicpm5:15b-a2.5b-q4-k-m`. It returned the requested summary. The execution
+budget reported one physical call, one model call, 595 input tokens, 195 output
+tokens, no retries and no model switches. Cloud fallback was disabled. This
+proves a completed local model route. The response did not establish exact
+GPU placement, so no CUDA placement claim is made. A subsequent GPU sample
+showed 13,218 MiB used and 19% utilization, with multiple llama-server processes;
+it cannot attribute those measurements to this request.
