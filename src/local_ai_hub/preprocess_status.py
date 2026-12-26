@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import closing
 import json
+import errno
 from itertools import islice
 import logging
 import math
@@ -23,6 +24,32 @@ def _safe_error_class(value: Any) -> str | None:
             or not 1 <= len(value) <= 64):
         return None
     return value
+
+
+def _preprocess_error_code(error: Exception) -> str | None:
+    """Classify known failures without exposing paths or exception messages."""
+    explicit = _safe_error_class(getattr(error, "error_code", None))
+    if explicit:
+        return explicit
+    if isinstance(error, sqlite3.Error):
+        code = getattr(error, "sqlite_errorcode", None)
+        if type(code) is int:
+            return {
+                sqlite3.SQLITE_FULL: "storage_full",
+                sqlite3.SQLITE_BUSY: "storage_busy",
+                sqlite3.SQLITE_LOCKED: "storage_busy",
+                sqlite3.SQLITE_CORRUPT: "storage_corrupt",
+                sqlite3.SQLITE_NOTADB: "storage_corrupt",
+            }.get(code & 255)
+    if isinstance(error, PermissionError):
+        return "access_denied"
+    if isinstance(error, FileNotFoundError):
+        return "file_not_found"
+    if isinstance(error, TimeoutError):
+        return "operation_timeout"
+    if isinstance(error, OSError) and error.errno == errno.ENOSPC:
+        return "storage_full"
+    return None
 
 
 def _project_recovery_action(status: str, paused: bool, error_code: str | None,
