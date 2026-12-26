@@ -57,6 +57,12 @@ class _NestedRequestBudgetRejected(RuntimeError):
     """Reject admission while rolling back both budget reservations."""
 
 
+class _ResourceReleaseDeferred(Exception):
+    def __init__(self, result: dict[str, Any]):
+        super().__init__("resource release in progress")
+        self.result = result
+
+
 class AsyncJobManager:
     """Durable single-owner orchestration whose model calls use the scheduler."""
 
@@ -733,6 +739,7 @@ class AsyncJobManager:
                     "error_code": "resource_release_in_progress",
                     "status_code": 423,
                     "operational_mode": snapshot["mode"],
+                    "operation_not_started": True,
                     "terminal": False,
                     "retryable": True,
                     "retry_after_seconds": 5,
@@ -1876,6 +1883,7 @@ class AsyncJobManager:
                 )
                 if attempt_count == 0 or recover_unused_rag_budget:
                     request_budget = self._new_request_budget(action, stored_payload)
+            request_budget_before_attempt = request_budget.snapshot() if request_budget is not None else None
             budget_admission = request_budget.reserve_attempt(now=now) if request_budget is not None else {
                 "accepted": False, "reason": "stored_budget_invalid",
             }
@@ -1922,6 +1930,7 @@ class AsyncJobManager:
             daemon=True,
         )
         budget = None
+        release_deferred = False
         try:
             heartbeat_thread.start()
             snapshot = stored_payload.get(self.EXECUTION_BUDGET_STATE)
@@ -1974,6 +1983,9 @@ class AsyncJobManager:
                     "outcome_unknown": True,
                     "retryable": False,
                 }
+        except _ResourceReleaseDeferred as exc:
+            release_deferred = True
+            result = exc.result
         except BudgetExceededError as exc:
             result = exc.result()
         except QueueFullError as exc:
@@ -2174,16 +2186,22 @@ class AsyncJobManager:
                 stats_counter = "cancelled"
                 if task_id and self.task_store is not None:
                     task_failure_reason = final["error"][:500]
-            elif result.get("error_code") == "resource_release_in_progress":
+            elif release_deferred:
                 final = {
                     **result,
                     "state": "queued",
                     "terminal": False,
                     "retryable": True,
                 }
+                # Admission prevented executor entry. Undo only this attempt's
+                # reservation, preserving the original deadline and prior use.
+                current = con.execute("SELECT payload_json FROM async_jobs WHERE job_id=?", (job_id,)).fetchone()
+                resumed_payload = json.loads(current[0])
+                resumed_payload[self.REQUEST_BUDGET_FIELD] = request_budget_before_attempt
                 con.execute(
-                    "UPDATE async_jobs SET state='queued',attempts=CASE WHEN attempts>0 THEN attempts-1 ELSE 0 END,result_json=?,error=?,lease_until=0,dispatch_not_before=0,updated_at=? WHERE job_id=?",
-                    (json_dumps(final, ensure_ascii=False, separators=(",", ":")), str(final.get("error", "resource release in progress"))[:500], time.time(), job_id),
+                    "UPDATE async_jobs SET state='queued',attempts=CASE WHEN attempts>0 THEN attempts-1 ELSE 0 END,payload_json=?,result_json=?,error=?,lease_until=0,dispatch_not_before=0,updated_at=? WHERE job_id=?",
+                    (json_dumps(resumed_payload, ensure_ascii=False, separators=(",", ":")),
+                     json_dumps(final, ensure_ascii=False, separators=(",", ":")), str(final.get("error", "resource release in progress"))[:500], time.time(), job_id),
                 )
                 deferred_for_resource_release = True
             elif (
@@ -2405,7 +2423,7 @@ class AsyncJobManager:
         with self.inference_admission(action, job_id=job_id) as rejection:
             if rejection is not None:
                 if rejection.get("error_code") == "resource_release_in_progress":
-                    return {**rejection, "state": "queued"}
+                    raise _ResourceReleaseDeferred(rejection)
                 return {
                     "success": False,
                     "error": "async job cancelled before executor start",

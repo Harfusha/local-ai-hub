@@ -347,6 +347,42 @@ def test_resource_release_pauses_dispatch_until_the_last_token(manager_factory, 
         pool.close()
 
 
+def test_release_race_does_not_consume_execution_attempt(manager_factory, monkeypatch):
+    executions = []
+    manager = manager_factory(lambda *_: executions.append(True) or {"success": True})
+    submitted = manager.submit("reason", {"task": "fixture"}, dispatch_delay_seconds=30)
+    job_id = submitted["job_id"]
+    _cancel_delayed_dispatch(manager, job_id)
+    before = json.loads(manager._row(job_id)["payload_json"])[manager.REQUEST_BUDGET_FIELD]
+    token = manager.begin_resource_release()
+    try:
+        for _ in range(2):
+            result = manager._execute(job_id)
+            row = manager._row(job_id)
+            assert result["state"] == row["state"] == "queued"
+            assert row["attempts"] == 0
+            assert json.loads(row["payload_json"])[manager.REQUEST_BUDGET_FIELD] == before
+        assert not executions
+    finally:
+        with monkeypatch.context() as patch:
+            patch.setattr(manager, "_dispatch_background", lambda _: None)
+            manager.end_resource_release(token)
+    assert manager._execute(job_id)["success"] is True
+    assert executions == [True]
+
+
+def test_executor_cannot_refund_attempt_with_release_error_code(manager_factory):
+    manager = manager_factory(lambda *_: {"success": False, "retryable": True,
+                                         "error_code": "resource_release_in_progress"})
+    submitted = manager.submit("reason", {"task": "fixture"}, dispatch_delay_seconds=30)
+    _cancel_delayed_dispatch(manager, submitted["job_id"])
+    manager._execute(submitted["job_id"])
+    row = manager._row(submitted["job_id"])
+    assert row["state"] == "outcome_unknown" and row["attempts"] == 1
+    budget = json.loads(row["payload_json"])[manager.REQUEST_BUDGET_FIELD]
+    assert budget["calls_reserved"] > 0
+
+
 def test_submit_does_not_persist_after_shutdown(manager_factory, monkeypatch) -> None:
     manager = manager_factory(lambda *_: pytest.fail("closed manager executed a job"))
     safe_payload = manager._safe_payload
