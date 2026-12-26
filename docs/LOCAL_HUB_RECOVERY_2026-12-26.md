@@ -505,3 +505,14 @@ The effective runtime configuration disables CPU background fallback and
 selects CUDA for preprocessing. GPU readiness does not prove a new successful
 Qwen file-card inference; the latest recorded Qwen attempt predates this install.
 Installed interactive navigation and full recovery acceptance remain open.
+
+### Installed desktop navigation follow-up
+
+The installed native desktop navigated from Repository knowledge to Projects
+and Models overview. Projects displayed 62 loaded, 26 metadata-only, six
+missing folders, and live file hashing progress (Hub online). Models overview
+displayed no loaded models at observation time. Navigation now worked despite
+the earlier overlay blocker. The screenshot showed 0 content-ready projects;
+this is the UI's displayed classification at that instant. Full interactive
+restore and GPU generation remain unverified. A later screenshot showed an
+unrelated foreground application, so further UI interaction was stopped.
