@@ -381,6 +381,15 @@ def local_ai_coord(
             no_op = result.get("no_op")
             if isinstance(no_op, bool):
                 result = {**result, "mutation_applied": not no_op}
+        if (action == "plan_update" and isinstance(result, dict) and result.get("success") is True
+                and isinstance(result.get("mutation_applied"), bool)
+                and result.get("plan_id") == plan_id and isinstance(result.get("file_revision"), str)
+                and result["file_revision"]):
+            # A write acknowledgement must survive response budgeting. The
+            # full plan can be read separately after the committed revision.
+            return {key: result[key] for key in (
+                "success", "mutation_applied", "plan_id", "file_revision", "no_op"
+            ) if key in result}
         if action == "plan_board_view" and isinstance(result, dict) and result.get("success") is True:
             raw_columns = result.get("columns", {})
             compact_columns = {}

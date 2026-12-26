@@ -1920,6 +1920,12 @@ def operation_input_schema(tool: str, action: str, features: Any = None) -> dict
         schema["properties"]["limit"]["default"] = 20
     if tool == "local_ai_coord" and action == "plan_list":
         schema["properties"]["limit"]["default"] = 50
+    if tool == "local_ai_coord" and action in {"plan_catalog", "operations_inventory"}:
+        schema["properties"]["limit"] = {
+            "type": "integer", "minimum": 1,
+            "maximum": 32 if action == "plan_catalog" else 100,
+            "default": 32 if action == "plan_catalog" else 50,
+        }
     if tool == "local_ai_coord" and action == "plan_board_view":
         schema["properties"]["limit"] = {
             "type": "integer", "minimum": 1, "maximum": 100, "default": 50,
@@ -2058,6 +2064,13 @@ def operation_tool_input_schema(
             constraints.append({"if": {"properties": {"action": {"const": "search"}, "summarize_results": {"const": True}},
                                        "required": ["action", "summarize_results"]},
                                 "then": {"not": {"required": ["execution_budget"]}}})
+        if tool == "local_ai_coord":
+            for action, maximum, default in (("plan_catalog", 32, 32), ("operations_inventory", 100, 50)):
+                constraints.append({
+                    "if": {"properties": {"action": {"const": action}}, "required": ["action"]},
+                    "then": {"properties": {"limit": {"type": "integer", "minimum": 1,
+                                                     "maximum": maximum, "default": default}}},
+                })
         if constraints:
             schema["if"], schema["then"] = {}, {"allOf": constraints}
         return schema
@@ -2118,6 +2131,12 @@ def operation_tool_input_schema(
             }
             then["properties"]["offset"] = {
                 "type": "integer", "minimum": 0, "maximum": MAX_REGISTRY_OFFSET, "default": 0,
+            }
+        if tool == "local_ai_coord" and action in {"plan_catalog", "operations_inventory"}:
+            then.setdefault("properties", {})["limit"] = {
+                "type": "integer", "minimum": 1,
+                "maximum": 32 if action == "plan_catalog" else 100,
+                "default": 32 if action == "plan_catalog" else 50,
             }
         if tool == "local_ai_artifact" and action == "list" and "artifact_id" in disallowed:
             then["not"] = {"required": ["artifact_id"]}

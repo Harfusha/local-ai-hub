@@ -577,6 +577,14 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
         value = services_module._agent_output(value, name, arguments)
         services_module._restore_checkpoint_projection_fields(projection_source, value)
     if isinstance(original_value, dict) and isinstance(value, dict):
+        if (name == "local_ai_coord" and arguments.get("action") == "plan_update"
+                and original_value.get("success") is True
+                and isinstance(original_value.get("mutation_applied"), bool)
+                and isinstance(original_value.get("plan_id"), str)
+                and isinstance(original_value.get("file_revision"), str)):
+            for field in ("plan_id", "file_revision", "mutation_applied", "no_op"):
+                if field in original_value:
+                    value[field] = original_value[field]
         for field in ("request_id", "context_id", "evidence_id", "artifact_id"):
             if isinstance(original_value.get(field), str):
                 value[field] = original_value[field]
@@ -2257,6 +2265,14 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
     services_module._restore_checkpoint_projection_fields(checkpoint_source, safe)
     def restore_wire_fields(source: dict[str, Any], target: dict[str, Any]) -> None:
         hide_response_budget(target)
+        if (name == "local_ai_coord" and arguments.get("action") == "plan_update"
+                and source.get("success") is True
+                and isinstance(source.get("mutation_applied"), bool)
+                and isinstance(source.get("plan_id"), str)
+                and isinstance(source.get("file_revision"), str)):
+            for field in ("plan_id", "file_revision", "mutation_applied", "no_op"):
+                if field in source:
+                    target[field] = source[field]
         if budget_enabled and isinstance(source.get("response_budget"), dict):
             target["response_budget"] = services_module.copy.deepcopy(source["response_budget"])
         for field in ("request_id", "context_id", "evidence_id", "artifact_id"):

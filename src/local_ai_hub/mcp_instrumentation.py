@@ -519,7 +519,7 @@ def _agent_output(
 
     # local_ai_status already has a dedicated compact projection above. The
     # generic minimal projection drops its required readiness identity fields.
-    source_slice = tool == "local_ai_artifact" and arguments.get("action") == "source"
+    source_slice = tool in {"local_ai_artifact", "local_ai_repo"} and arguments.get("action") == "source"
     if profile == "minimal" and tool != "local_ai_status" and not source_slice and isinstance(result, dict) and result.get("success") is True:
         result = _project_minimal_agent_response(result, tool=tool, action=str(arguments.get("action", "")))
 
@@ -847,6 +847,14 @@ def _instrumented_tool(services_module: Any = None):
             )
             if isinstance(identity_source, dict) and isinstance(clean, dict):
                 services_module._restore_checkpoint_projection_fields(identity_source, clean)
+                if (fn.__name__ == "local_ai_coord" and arguments.get("action") == "plan_update"
+                        and identity_source.get("success") is True
+                        and isinstance(identity_source.get("mutation_applied"), bool)
+                        and isinstance(identity_source.get("plan_id"), str)
+                        and isinstance(identity_source.get("file_revision"), str)):
+                    for field in ("plan_id", "file_revision", "mutation_applied", "no_op"):
+                        if field in identity_source:
+                            clean[field] = identity_source[field]
                 for field in ("request_id", "context_id", "evidence_id", "artifact_id"):
                     if isinstance(identity_source.get(field), str):
                         clean.setdefault(field, identity_source[field])

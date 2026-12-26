@@ -5,6 +5,30 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from local_ai_hub import mcp_server
 
 
+def test_repo_source_minimal_preserves_identity_and_continuation(tmp_path, mcp_diagnostics_enabled):
+    (tmp_path / "sample.py").write_bytes(b"first\nsecond\nthird\nfourth\n")
+
+    async def read():
+        async with create_connected_server_and_client_session(mcp_server.mcp) as session:
+            result = await session.call_tool("local_ai_repo", {
+                "action": "source", "root": str(tmp_path), "path": "sample.py",
+                "line_start": 2, "line_end": 3, "max_chars": 8,
+                "response_profile": "minimal", "max_response_tokens": 1024,
+            })
+            assert not result.isError
+            return result.structuredContent
+
+    body = asyncio.run(read())
+    assert body["success"] is True, body.get("error")
+    assert body["action"] == "source"
+    assert body["text"] == "second\nt"
+    assert body["relative_path"] == "sample.py"
+    assert len(body["file_sha256"]) == 64
+    assert body["requested_line_end"] == 3
+    assert body["truncated"] is True
+    assert body["next_offset"] == 8
+
+
 def test_repo_source_honors_character_and_line_bounds(tmp_path, mcp_diagnostics_enabled):
     (tmp_path / "sample.py").write_bytes("first\nsecond\nthird\nfourth\n".encode("utf-8"))
 

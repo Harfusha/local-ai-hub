@@ -13,6 +13,25 @@ from local_ai_hub.repo_plan.workspace import RepoPlanWorkspace
 from local_ai_hub.services import LocalAIServices
 
 
+@pytest.mark.parametrize("action,maximum,default,extra", [
+    ("plan_catalog", 32, 32, {}),
+    ("operations_inventory", 100, 50, {"kind": "work_orders"}),
+])
+def test_registered_inventory_schema_limits_match_validation(action, maximum, default, extra):
+    from local_ai_hub.operation_contracts import operation_tool_input_schema
+
+    schema = operation_input_schema("local_ai_coord", action)["properties"]["limit"]
+    assert schema == {"type": "integer", "minimum": 1, "maximum": maximum, "default": default}
+    for compact in (False, True):
+        combined = operation_tool_input_schema("local_ai_coord", compact=compact)
+        branch = next(item["then"] for item in combined["then"]["allOf"]
+                      if item.get("if", {}).get("properties", {}).get("action", {}).get("const") == action)
+        assert branch["properties"]["limit"] == schema
+    arguments = {"action": action, **extra}
+    assert validate_operation_arguments("local_ai_coord", action, {**arguments, "limit": maximum}) is None
+    assert validate_operation_arguments("local_ai_coord", action, {**arguments, "limit": maximum + 1})
+
+
 def test_plan_list_does_not_count_file_removed_after_read(tmp_path, monkeypatch):
     workspace = RepoPlanWorkspace(tmp_path)
     workspace.plans_dir.mkdir(parents=True, exist_ok=True)
@@ -27,6 +46,21 @@ def test_plan_list_does_not_count_file_removed_after_read(tmp_path, monkeypatch)
 
     monkeypatch.setattr(workspace.storage, "read_plan_file", read_plan)
     assert [plan["id"] for plan in workspace.list_plans(offset=1, limit=1)] == ["plan_c"]
+
+
+def test_plan_list_skips_file_missing_before_read(tmp_path, monkeypatch):
+    workspace = RepoPlanWorkspace(tmp_path)
+    workspace.plans_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("a", "b"):
+        (workspace.plans_dir / f"plan_{name}.plan.json").write_text("{}", encoding="utf-8")
+
+    def read_plan(rel_path):
+        if rel_path.endswith("plan_a.plan.json"):
+            raise FileNotFoundError(rel_path)
+        return {"id": "plan_b"}, "revision"
+
+    monkeypatch.setattr(workspace.storage, "read_plan_file", read_plan)
+    assert [row["id"] for row in workspace.list_plans(limit=1)] == ["plan_b"]
 
 
 def test_plan_list_reports_stat_failure_without_aborting(tmp_path, monkeypatch):

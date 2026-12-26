@@ -361,6 +361,8 @@ class RepoPlanWorkspace:
             rel_path = path.relative_to(self.repo_root).as_posix()
             try:
                 data, rev = self.storage.read_plan_file(rel_path)
+            except FileNotFoundError:
+                continue
             except Exception as exc:
                 logger.warning("Failed to load plan %s: %s", path, exc)
                 if matched >= offset:
