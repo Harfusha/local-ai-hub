@@ -285,7 +285,7 @@ class PreprocessInventoryMixin:
         new_files.update(self._forced_preprocess_files(root, settings))
         with self._db_lock, services_module.closing(self._connect()) as con:
             old_rows = con.execute(
-                "SELECT path,content_hash,size,mtime_ns,card_key,rag_hash FROM file_refs WHERE root=?", (root,)
+                "SELECT path,content_hash,size,mtime_ns,card_key,rag_hash,needs_hash FROM file_refs WHERE root=?", (root,)
             ).fetchall()
             old = {r["path"]: r for r in old_rows}
         changed = {
@@ -325,11 +325,11 @@ class PreprocessInventoryMixin:
             "solution_path": getattr(settings, "solution_path", None),
             "language_overrides": getattr(settings, "language_overrides", {}),
         })
-        force = bool(row.get("force_refresh")) or request_pending
+        force = bool(row.get("force_refresh"))
         now = services_module.time.time()
         if (
             not changed
-            and not force
+            and not force and not request_pending
             and row.get("last_complete_at")
             and row.get("structural_hash") == structural_hash
         ):
@@ -408,7 +408,9 @@ class PreprocessInventoryMixin:
                 self._delete_fts_rows(con, "root=? AND path=?", (root, path))
             for path, item in new_files.items():
                 existing = old.get(path)
-                stat_changed = force or path in changed
+                # Inventory requests require a fresh scan, not a full content
+                # rehash. Preserve unfinished hashes across interrupted scans.
+                stat_changed = force or path in changed or bool(existing and existing["needs_hash"])
                 old_hash = str(existing["content_hash"] or "") if existing else ""
                 old_rag_hash = str(existing["rag_hash"] or "") if existing else ""
                 old_card = existing["card_key"] if existing else None
@@ -445,17 +447,13 @@ class PreprocessInventoryMixin:
         updated_at = services_module.time.time()
 
         def finish_inventory(con: Any) -> None:
-            latest = con.execute(
-                "SELECT inventory_request_generation FROM projects WHERE root=?", (root,),
-            ).fetchone()
-            latest_request_generation = int(latest[0] or 0) if latest else request_generation
             con.execute(
                 """UPDATE projects SET phase='hash',status=CASE WHEN paused=1 THEN status ELSE 'running' END,generation=?,
                        force_refresh=?,inventory_completed_generation=MAX(inventory_completed_generation,?),
                        inventory_hash=?,structural_hash=?,last_error=NULL,retry_after=0,
                        stats_json=?,updated_at=? WHERE root=?""",
                 (
-                    generation, int(force or latest_request_generation > request_generation),
+                    generation, int(force),
                     request_generation, inventory_hash, structural_hash, stats_json, updated_at, root,
                 ),
             )

@@ -757,7 +757,6 @@ class PreprocessRegistryMixin:
             cursor = con.execute(
                 """UPDATE projects SET
                        inventory_request_generation=inventory_request_generation+1,
-                       force_refresh=1,
                        status=CASE WHEN status IN ('complete','paused','waiting') THEN 'queued' ELSE status END,
                        phase=CASE WHEN status IN ('complete','paused','waiting') THEN 'inventory' ELSE phase END,
                        next_check_at=CASE WHEN status IN ('complete','paused','waiting') THEN 0 ELSE next_check_at END,
@@ -1401,7 +1400,6 @@ class PreprocessRegistryMixin:
             reset_schedule = "1" if recheck_completed else "NOT (status='complete' AND phase='complete')"
             con.execute(
                 f"UPDATE projects SET inventory_request_generation=inventory_request_generation+CASE WHEN {resume_pending} THEN 1 ELSE 0 END, "
-                f"force_refresh=CASE WHEN {resume_pending} THEN 1 ELSE force_refresh END, "
                 f"phase=CASE WHEN {resume_pending} THEN 'inventory' ELSE phase END, "
                 f"paused=0, status=CASE WHEN {resume_pending} OR status='paused' THEN 'queued' ELSE status END, "
                 f"retry_after=CASE WHEN {reset_schedule} THEN 0 ELSE retry_after END, "
@@ -1455,7 +1453,6 @@ class PreprocessRegistryMixin:
             # Resume must not relabel an already-running step as queued.
             con.execute("""UPDATE projects SET
                 inventory_request_generation=inventory_request_generation+paused,
-                force_refresh=CASE WHEN paused=1 THEN 1 ELSE force_refresh END,
                 paused=0,
                 status=CASE WHEN status='running' AND paused=0 THEN status ELSE 'queued' END,
                 phase=CASE WHEN paused=1 OR phase='complete' THEN 'inventory' ELSE phase END,

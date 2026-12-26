@@ -93,7 +93,7 @@ def test_global_pause_resume_preserves_completed_inventory(tmp_path):
     with closing(sqlite3.connect(registry.path)) as con:
         rows = con.execute("SELECT root,paused,status,phase,retry_after,next_check_at,inventory_request_generation,force_refresh FROM projects ORDER BY root").fetchall()
     assert rows[0][:5] == ("active", 0, "queued", "inventory", 0)
-    assert rows[0][-2:] == (1, 1)
+    assert rows[0][-2:] == (1, 0)
     assert rows[1] == ("done", 0, "complete", "complete", 7, 123, 0, 0)
     with closing(sqlite3.connect(registry.path)) as con, con:
         con.execute("UPDATE projects SET status='error',retry_after=999,next_check_at=999 WHERE root='active'")

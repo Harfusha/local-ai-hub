@@ -262,6 +262,38 @@ def _insert_project_for_inventory(pre: ProjectPreprocessor, root: Path):
         con.commit()
 
 
+def test_inventory_request_reuses_unchanged_hashes_and_preserves_pending_work(tmp_path: Path):
+    config = _config(tmp_path)
+    root = tmp_path / "repo"
+    root.mkdir()
+    for name in ("a.py", "b.py", "c.py"):
+        (root / name).write_text("value = 1\n", encoding="utf-8")
+    pre = ProjectPreprocessor(config, _Noop(), _Rag(), _Noop(), _Noop(), RepositoryTools(config))
+    try:
+        _insert_project_for_inventory(pre, root)
+        assert pre._step_inventory(dict(pre._project_row(str(root))))
+        while True:
+            with closing(pre._connect()) as con:
+                pending = con.execute("SELECT count(*) FROM file_refs WHERE root=? AND needs_hash=1", (str(root),)).fetchone()[0]
+            if not pending:
+                break
+            assert pre._step_hash(dict(pre._project_row(str(root))))
+        with closing(pre._connect()) as con:
+            con.execute("UPDATE file_refs SET needs_hash=1 WHERE root=? AND path='b.py'", (str(root),))
+            con.execute("UPDATE projects SET phase='inventory',inventory_request_generation=inventory_request_generation+1,force_refresh=0 WHERE root=?", (str(root),))
+            con.commit()
+        assert pre._step_inventory(dict(pre._project_row(str(root))))
+        with closing(pre._connect()) as con:
+            assert [r[0] for r in con.execute("SELECT path FROM file_refs WHERE root=? AND needs_hash=1", (str(root),))] == ["b.py"]
+            con.execute("UPDATE projects SET phase='inventory',force_refresh=1 WHERE root=?", (str(root),))
+            con.commit()
+        assert pre._step_inventory(dict(pre._project_row(str(root))))
+        with closing(pre._connect()) as con:
+            assert con.execute("SELECT count(*) FROM file_refs WHERE root=? AND needs_hash=1", (str(root),)).fetchone()[0] == 3
+    finally:
+        pre.close()
+
+
 def test_worktree_discovery_preserves_a_manual_pause(tmp_path: Path):
     config = _config(tmp_path)
     parent, sibling = tmp_path / "repo", tmp_path / "repo-wt"

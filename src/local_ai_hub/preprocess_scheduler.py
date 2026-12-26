@@ -93,7 +93,6 @@ class PreprocessSchedulerMixin:
                     """UPDATE projects SET
                            status=CASE WHEN status IN ('complete','paused','waiting') THEN 'queued' ELSE status END,
                            phase=CASE WHEN status IN ('complete','paused','waiting') THEN 'inventory' ELSE phase END,
-                           force_refresh=1,
                            next_check_at=CASE WHEN status IN ('complete','paused','waiting') THEN 0 ELSE next_check_at END,
                            retry_after=CASE WHEN status IN ('complete','paused','waiting') THEN 0 ELSE retry_after END
                        WHERE paused=0
@@ -103,7 +102,6 @@ class PreprocessSchedulerMixin:
                     cursor = con.execute(
                         """UPDATE projects SET
                                inventory_request_generation=inventory_request_generation+?,
-                               force_refresh=1,
                                status=CASE WHEN status IN ('complete','paused','waiting') THEN 'queued' ELSE status END,
                                phase=CASE WHEN status IN ('complete','paused','waiting') THEN 'inventory' ELSE phase END,
                                next_check_at=CASE WHEN status IN ('complete','paused','waiting') THEN 0 ELSE next_check_at END,
