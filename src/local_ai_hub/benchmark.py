@@ -29,6 +29,20 @@ from .model_retirement import retired_benchmark_response as _retired_benchmark_r
 _T12_EVALUATOR_ID = "model_quality.evaluate_case:t12.v1"
 
 
+def _preparation_failure_projection(value: Any) -> dict[str, Any]:
+    """Keep only bounded scheduler diagnostics, never native exception messages."""
+    if not isinstance(value, Mapping):
+        return {}
+    result: dict[str, Any] = {}
+    for key in ("stage", "reason", "exception_type"):
+        item = value.get(key)
+        if isinstance(item, str) and item.isascii() and len(item) <= 80 and item.isidentifier():
+            result[key] = item
+    if type(value.get("generation_dispatched")) is bool:
+        result["generation_dispatched"] = value["generation_dispatched"]
+    return result if "stage" in result and "reason" in result else {}
+
+
 _T12_TASK_MODEL_KEYS = {
     "reason": "reasoning",
     "review": "heavy_code",
@@ -738,6 +752,9 @@ class HardwareBenchmarkRunner:
         error = submit_error or str(scheduler_result.get("error", "") or "")
         if error:
             case_result["error"] = error
+        preparation_failure = _preparation_failure_projection(scheduler_result.get("preparation_failure"))
+        if preparation_failure:
+            case_result["preparation_failure"] = preparation_failure
         if timeout_details:
             for key in ("quality_score_pct", "structured_json_valid", "quality_schema_pass",
                         "quality_expected_match", "quality_paths_grounded"):
@@ -1431,6 +1448,9 @@ class HardwareBenchmarkRunner:
                             "output_truncated", "retryable", "terminal"):
                     if key in scheduled:
                         result[key] = scheduled[key]
+                preparation_failure = _preparation_failure_projection(scheduled.get("preparation_failure"))
+                if preparation_failure:
+                    result["preparation_failure"] = preparation_failure
                 if incomplete_schedule:
                     result["retryable"] = False
                     if (scheduled.get("cleanup_unconfirmed") or scheduled.get("in_progress") or

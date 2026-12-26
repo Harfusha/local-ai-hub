@@ -8,6 +8,35 @@ from local_ai_hub.scheduler import SchedulerTimeoutError
 from tools.benchmark_surfaces import _run_t12_matrix
 
 
+@pytest.mark.parametrize("hardware", [True, False])
+def test_benchmark_preserves_bounded_preparation_diagnostics(tmp_path, hardware):
+    class Scheduler:
+        def submit(self, *args, **kwargs):
+            return {
+                "success": False, "error_code": "model_preparation_failed",
+                "error": "model_preparation: unclassified_failure",
+                "preparation_failure": {
+                    "stage": "model_preparation", "reason": "unclassified_failure",
+                    "exception_type": "ValueError", "generation_dispatched": False,
+                    "native_message": "private command details",
+                },
+                "terminal": True, "retryable": False,
+            }
+
+    runner = HardwareBenchmarkRunner(tmp_path / "benchmark.json", runtime=object(), scheduler=Scheduler())
+    if hardware:
+        result = runner.run(model="example", prompt="x", num_tokens=4)
+    else:
+        result = runner.run_t12_case(task="reason", model="example", prompt="x", num_tokens=4,
+                                     expected={}, evidence_paths=[])
+    assert result["success"] is False
+    assert result["preparation_failure"] == {
+        "stage": "model_preparation", "reason": "unclassified_failure",
+        "exception_type": "ValueError", "generation_dispatched": False,
+    }
+    assert "private command details" not in str(result)
+
+
 @pytest.mark.parametrize("state", ["pending", "dispatching", "running"])
 def test_benchmark_preserves_scheduler_timeout_state(tmp_path, state):
     class Scheduler:
