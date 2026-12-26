@@ -8386,6 +8386,47 @@ SHA-256 at verification:
 
 The supported `task_runtime` update was acknowledged as `req_2ab1fa7f85a8`;
 the stored next action was read back.
+
+### Interrupted checkpoints at startup
+
+Startup now pauses previously running checkpoints with
+`checkpoint_outcome_unknown` and requires explicit resume with inventory
+reconciliation. Graceful close releases running rows only after workers stop
+and no unconfirmed writes remain. If registry repair fails, global admission
+stays closed; battery recovery cannot reopen it. Explicit manual resume
+reconciles running rows before reopening admission.
+
+The isolated durability suite passed 6/6 in 2.50 s, including simulated crash,
+clean close and failed startup repair. Desktop cargo check exited 0 with three
+unrelated warnings. Real installed restart and interactive UI remain unverified.
+
+SHA-256 at verification:
+- `preprocess.py`: `C0C3551E547A3AFFDEFFF23E33FFE45D92ED8213BC81854E20C84E5FEF4C4D85`
+- `preprocess_controls.py`: `D146EF55776063E43560A3EBF6FA23C8D4B4537B5E633A38D988D4EE6C45C550`
+- `preprocess_storage.py`: `4E4244C91244EC277098F8FA40F6E50FCEA515A20130DADDF007C49B187C51D8`
+- `preprocess_registry.py`: `314AAE513A20B5215378C6C74ED90B524151A97BF41A438EAC0210CEDFB671E2`
+- `preprocess_status.py`: `8E6036EB8E309ACC3309C4BC0DDB3DFEF04BE3013639832842E3835AF40B8574`
+- `desktop/src/views/projects.rs`: `134813098D753A2C96B7A4A3E4CFE4917029FA42691FF8DCB8A3EC35B689BFC2`
+- `desktop/src/views/i18n/projects.rs`: `4AD29AE1D2337A39188D50B823604CB822CB739C5ECA13605AB96B5C699BAE23`
+- `tests/test_preprocess_resume_durability.py`: `45016E4354D4AED3AF8D5CFD100DD9508C39CE4E51D6B570627015FF03BDEF15`
+
+The supported `task_runtime` update was acknowledged as `req_e7788de67ed6`;
+the stored next action was read back.
+
+### Native checkpoint guidance rendering
+
+The focused egui frame test renders interrupted-checkpoint guidance in English
+and Czech for paused and waiting cards. It passed 1/1 after correcting the test
+to account for the visible “Last indexing error” prefix. This is headless
+native rendering evidence. Installed interactive navigation remains unverified.
+`cargo test --offline -j 1 --manifest-path desktop/Cargo.toml interrupted_checkpoint_guidance_renders_in_project_card`
+exited 0 with seven unrelated warnings.
+
+`desktop/src/views/projects.rs` SHA-256 at verification:
+`373A50008D1C15EBC36C5951B43546B8AF751B29D44BE70D01947D176DBA6E9A`.
+
+The supported `task_runtime` update was acknowledged as `req_f623e6e45818`;
+the stored next action was read back.
 - `src/local_ai_hub/rag.py`: `428EB986A3915409E17BF40D71FBD1602BAD8D79C144E3EFCD28281073FA748C`
 - `src/local_ai_hub/mcp_tools_repo.py`: `3606E0945DC69895380576487E65C4EF3CC4354E0923570738C4CEA25A4D5065`
 - `src/local_ai_hub/mcp_server.py`: `95D92A2AA9D9DFA698F5D194706D6DCA7B0B02C932FA708F37A67AC5F90FA585`

@@ -3957,3 +3957,67 @@ an asserted test linked by the static scanner. These counts describe linkage,
 not execution coverage. The new HTTP test uses a helper and a path loop, so
 its evidence is recorded here independently of scanner linkage. No generated
 inventory files were written.
+
+## Operational log HTTP lifecycle (LAH-421)
+
+`tests/test_http_operational_logs_live.py` passed 1/1 against a real loopback
+HTTP server and temporary logs. Disabled diagnostics returned 409. With the
+isolated trace store enabled, the catalog and tail returned 200, pagination
+excluded a later append, a replaced log rejected the old cursor with 409, and
+a traversal selector returned 400. This does not verify installed log UI or
+production log retention.
+
+## Read-only database URI with special characters (LAH-422)
+
+Real loopback HTTP reproduced a failure opening a valid state directory
+containing `#` and `%`. The SQLite URI was constructed without escaping the
+path. `http_api_request.py` now uses `Path.as_uri()` before adding `mode=ro`.
+The HTTP regression verifies SELECT, rejected writes and multi-statements,
+rejected unknown database names, and unchanged stored data. Together with
+`tests/test_db_query_bounds_t18.py`, serial pytest passed 4/4. The installed
+service has not been changed.
+
+## Commit journal SQLite URI and update migration (LAH-423)
+
+Found three unescaped read-only SQLite URIs in `change_commit_journal.py`.
+With `#` and `%` in the state directory, verification could inspect the wrong
+file and incorrectly accept an old schema. All three connections now use
+resolved file URIs. The regression creates a real journal, reopens it,
+removes the attempt column to simulate the old schema, verifies rejection,
+migrates it and verifies the current schema. It also checks that no stray
+file was created beside the state directory. Focused commit-journal tests
+passed 4/4. No installed journal was opened or migrated.
+
+## Relative state directories in diagnostics (LAH-424)
+
+Reopening `DebugTraceStore` with a relative state directory failed because
+`Path.as_uri()` requires an absolute path. Telemetry used the same pattern.
+Both stores now resolve their database path at construction. A temporary
+relative directory containing `#` and `%` was opened twice for both stores.
+The focused regression plus debug-trace and cache-telemetry tests passed 80/80.
+
+A live MCP artifact source request failed at transport send to
+`127.0.0.1:11436/mcp`. No response or terminal action status was returned;
+the request was not repeated or treated as a successful installed-MCP check.
+
+The relative-path regression now also starts and closes a complete isolated
+`LocalAIApp` twice with a relative state directory containing `#` and `%`.
+Both tests passed. The fixture disables prewarming and optional installation
+and points the model backend at an inert loopback address. This is checkout
+startup/restart evidence, not an installed-service restart.
+
+## Live compression preparation and RAM diagnostics (LAH-425)
+
+A single bounded live `compress` request (`req_da6223186640`, no cloud fallback,
+one model call, no retries or model switches) returned 500
+`model_preparation_failed`, `native_plan_ram_budget_exceeded`, with
+`outcome_unknown=true`. It was not repeated. The preceding 64-token request
+was rejected before start because compression requires at least 128.
+At a later OS sample, available physical RAM was 7.3 GiB of 31.66 GiB.
+The original response did not distinguish the configured RAM cap from the
+system reserve; the exact cause remains unknown.
+
+The checkout now reports separate safe reasons for cap exceeded and reserve
+low without relaxing either guard. The focused Basalt suite passed 42/42.
+No model was downloaded or reloaded for the regression. The installed Hub has
+not been updated with these diagnostic changes.
