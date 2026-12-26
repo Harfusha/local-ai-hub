@@ -8630,6 +8630,11 @@ Candidate SHA-256:
 
 ### Current source verification and plan synchronization
 
+Idle cleanup now notices unavailable volumes and roots replaced by files,
+with a retry deadline to avoid repeated maintenance. The isolated lifecycle
+and cleanup lock tests passed 2/2 in 2.06s. `preprocess_storage.py` SHA-256
+`19011547E3FC1AD025544DBFE8FCD0986FE780BBE8EDFF7FA1A8AC0F48F64FA0`.
+
 Preprocessing cleanup now retains a registered root replaced by a file and
 marks it waiting with a specific reason. Previously it could remain marked
 complete while unavailable. Cleanup also preserves operator-paused registrations
@@ -8639,7 +8644,7 @@ lifecycle tests passed in 2.96s, and four cleanup and lifecycle cases passed in
 10.89s before the pause serialization change. A deterministic lock-order
 regression then passed 1/1 in 1.38s. Source SHA-256
 `FCF67CE5869C79BFB6A8C5A4737873D30702ACC36891FD185E3A01363232E442` and test SHA-256
-`21AF5D9287488AA162A59270EAD4DF0D129545A89924526E5B15B35626BADAF3`.
+`DFA58094B12E94BF0D7A0576A67CDCA9780D8EC608AA16CD0A4384B46C19BDEF`.
 Installed recovery remains unverified.
 
 Release workflow now runs rendering smoke on the signed Windows setup binary
