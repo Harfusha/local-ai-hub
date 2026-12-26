@@ -10024,3 +10024,83 @@ HTTP route fixtures. Source SHA-256
 SHA-256 `29B6E63A20B74162A5A2C207BF53E95B5369B9D45582E536A1F59CEBFFFF6477`.
 The adapter did not exercise the selected production runtime object or Hub HTTP
 route. Live `/api/ps` identity and completed inference remain open.
+
+### Supervisor post-ready health hysteresis — 26 December, 23:26 UTC
+
+At master HEAD `e82ae954dca2ab19699fb400971b5478eb3efcd5`, three focused
+regressions passed serially: startup failure gracefully reaps before respawn,
+a transient post-ready `/health` failure recovers without recycling the child,
+and a persistent failure recycles only after `unhealthy_grace_seconds` and
+gracefully reaps before respawn. Command:
+`.venv/Scripts/python.exe -B -m pytest -n 0 -q --tb=short tests/test_shared_runtime_security_lifecycle.py::test_supervisor_restart_gracefully_reaps_owned_hub_before_respawn tests/test_shared_runtime_security_lifecycle.py::test_supervisor_transient_post_ready_health_failure_recovers_without_recycle tests/test_shared_runtime_security_lifecycle.py::test_supervisor_persistent_post_ready_health_failure_recycles_after_runtime_grace`
+Result: 3 passed in 6.14 s. Source SHA-256
+`73801009FF86D881AC127E4C9EF5355EA8B912195C6993B2B63465E2F1939E0B`;
+test SHA-256 `A78E399E2E3DF324FD0470D9D25839D902817008B970A5910C9C37F61B90008F`.
+These are deterministic supervisor source tests; installed-service recovery
+and actual outage behavior remain unverified.
+
+### Native Ollama metadata snapshot — 26 December, 23:28 UTC
+
+Direct read-only native API requests to `127.0.0.1:11434` returned 14
+`/api/tags` entries, including `minicpm5:15b-a2.5b-q4-k-m` with digest
+`e39397b489201415d6161ce853674d83f30cb78fa39d3a461f387a9d3c04b026`.
+`/api/show` returned metadata and a template but no digest; a second `/api/tags`
+read returned the same digest, fencing that show snapshot. `/api/ps` returned
+zero resident models. No model was loaded or inference submitted. This verifies
+native metadata availability only; Hub route selection, warm residency,
+execution placement and completed chat remain unverified.
+
+### Native resident state recheck — 26 December, 23:30 UTC
+
+After the installed desktop refresh note recorded a resident
+`gemma4:12b-it-q4_K_M`, one direct read-only `GET /api/ps` at 23:30:51 UTC
+returned zero resident models. This is a later empty snapshot, not evidence of
+why the earlier residency changed or of a stable execution identity. No model
+was loaded and no further status polling was performed.
+
+### Retired 3B model routing and benchmark guard — 26 December, 23:35 UTC
+
+At HEAD `e82ae954dca2ab19699fb400971b5478eb3efcd5`, tracked `defaults.toml`
+has empty model route slots. Remaining `qwen2.5-coder:3b` source entries are
+footprint estimates and prompt-capability metadata, not defaults. A focused
+serial run of `tests/unit/test_retired_benchmark_models.py`,
+`tests/test_http_retired_benchmark.py::test_http_retired_benchmark_never_calls_backend`,
+and `tests/test_audit_model_routes.py::test_benchmark_default_skips_retired_primary`
+passed 22/22 in 8.43 s. It covers AdamPC implicit role filtering and explicit
+hardware benchmark rejection before runtime/scheduler dispatch; the isolated
+HTTP route returned 409 and made no backend calls. No model was pulled or
+loaded. This is source and mocked/isolated HTTP evidence, not proof of installed
+provider dispatch or inference.
+
+Source SHA-256: `C97B85306C4D083D546A651A5C8370DE5ED6DA8E3227E624F1D4ADC29C60EC50`
+(`benchmark.py`), `4A238A225BD9A362C79B771C0FA4B145B1D3B2F2B3D4A91452A9DEA38C43897F`
+(`model_retirement.py`), `528463A502CA53E13B614A3C937CE1DCB7BFB4C39ADD4071DF490ACE50C04074`
+(`router.py`), and `F34BCCF866E3462CF63477441663519AE22FDB2C8F047F7586DA948EC73A9033`
+(`service_commands.py`). Test SHA-256: `6441A4453239A026C046378EC65504D514DADF97D3FCEEC03B111C05AADA9710`
+(`test_retired_benchmark_models.py`), `017C082A7C98844D122FD44E3B85148046BD0ED58FCB2A04A7CEC355AE164646`
+(`test_http_retired_benchmark.py`), and `29A3F4051712E22C99C85C961E63E22AA842F224075BCA603B4318D553E98F2D`
+(`test_audit_model_routes.py`).
+
+### Installed Hub Ollama tags/show identity — 26 December, 23:46 UTC
+
+At current master HEAD `1f6571e2927f787a662b7367c4fd1424cbd5908f`, one
+read-only request set to the installed Hub at `127.0.0.1:11435` returned 17
+`/api/tags` entries with `complete=true`, `identity_complete=false`, and a null
+digest for installed `minicpm5:15b-a2.5b-q4-k-m`. `/api/show` for that same tag
+returned status 200 and digest
+`e39397b489201415d6161ce853674d83f30cb78fa39d3a461f387a9d3c04b026`; `/api/ps`
+was complete with zero resident models. No model was loaded or inference
+submitted. This exposes an installed Hub tags/show identity discrepancy, not
+proof of a source defect: the Hub response uses the selected production runtime
+while the isolated compatibility fixtures pass. Three focused regressions
+passed serially (3 passed in 2.62 s):
+`test_tags_preserves_known_identity_and_unknown_metadata`,
+`test_tags_prefers_digest_from_the_inventory_snapshot_row`, and
+`test_show_binds_metadata_to_current_installed_identity`.
+`http_ollama_compat.py` SHA-256 is
+`DAD10D7AEC2E25F1DCDFB980AC3E1834AC743A0F7E3B4075873880E19870DF2E`;
+`test_http_ollama_compat.py` SHA-256 is
+`29B6E63A20B74162A5A2C207BF53E95B5369B9D45582E536A1F59CEBFFFF6477`.
+The production-runtime inventory path still needs direct diagnosis before this
+gap can be closed; resident alias acceptance and completed inference remain
+unverified.

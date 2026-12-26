@@ -5320,6 +5320,21 @@ name matching for a verified nonresident deletion, and retryable refusal while
 inference admission remains active. All provider HTTP calls were intercepted;
 no installed model was deleted or provider contacted.
 
+## Managed Qwen3.5 4B artifact and worker availability (LAH-532)
+
+Current `config.runtime.toml` selects `qwen3.5:4b-q4_K_M` for high-profile
+preprocessing. Source registers `Qwen3.5-4B-Q4_K_M.gguf` as a managed GGUF
+asset, separate from Ollama tags. The canonical file exists at
+`C:/AI/models/local-ai-hub/preprocessing/Qwen3.5-4B-Q4_K_M.gguf`, size
+3,032,091,584 bytes; its SHA-256
+`217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14` matches
+the source manifest. A same-name, same-size file also exists under
+`C:/AI/models/research/small-profile-models`; byte identity was not checked.
+Read-only Ollama inventory has no 4B tag, which is expected for this managed
+llama.cpp route. No process listened on managed CUDA port 12441 or iGPU port
+12439 at the check. No download, worker start or inference was performed;
+artifact availability is proven, active preprocessing execution is not.
+
 ## Follow-up refresh of Loaded models
 
 A later read-only refresh in the installed native desktop reported
@@ -5327,3 +5342,99 @@ A later read-only refresh in the installed native desktop reported
 memory, context 8192 tokens. This later observation supersedes the earlier
 empty-list snapshot for current state. It proves one loaded GPU-resident model,
 not Qwen3.5 4B preprocessing or its GPU route.
+
+## Historical preprocessing-CUDA server log evidence (LAH-533)
+
+The installed state log `llama.cpp-preprocessing-cuda.log` (17,781,865 bytes,
+last modified 2026-12-26 23:12:26 local) ends with a completed llama.cpp slot:
+323 prompt tokens, 291 generated tokens, 2,172.90 ms total, `truncated=0`.
+This establishes that a preprocessing-CUDA log captured a completed generation
+at that time. The log tail does not identify the model digest or request; it
+cannot prove this was the pinned Qwen3.5 4B asset. At the separate current
+socket/PID snapshot, ports 12439 and 12441 had no listener and the CUDA PID
+marker was absent. Historical generation is not current worker readiness or
+route acceptance.
+
+## Managed preprocessing model and route selection contracts (LAH-534)
+
+At `HEAD e82ae954`, 14 selected cases from
+`tests/test_llama_cpp_runtime.py` passed (101 unrelated cases deselected), and
+`tests/test_managed_routes.py` passed **5/5**. Coverage checks that managed
+preprocessing uses its own runtime, does not claim Ollama ownership, hashes
+assets once across presets and roles, requires separate model-download consent,
+rejects ambiguous/retired managed defaults and keeps multiple CUDA routes
+distinct. These are isolated source fixtures; no model provision, server start
+or inference occurred.
+
+## Managed low-profile Gemma E2B artifact identity (LAH-535)
+
+The documented `gemma4:e2b-it-qat-q4_0` low/integrated preprocessing asset is
+present at `C:/AI/models/research/small-profile-models/gemma-4-E2B_q4_0-it.gguf`,
+size 3,349,516,256 bytes. Its SHA-256
+`fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634` matches
+the pinned source manifest. Other searched managed preprocessing roots did not
+contain this exact filename. This verifies asset identity only; no CPU/iGPU
+worker, actual fallback, or inference was exercised.
+
+## Native background residency test fixture reconciliation (LAH-536)
+
+The first current run of `tests/unit/test_background_gpu_result_integrity.py`
+and `tests/unit/test_background_gpu_idle_release.py` found 2 failures among 88
+cases: the positive iGPU opaque-residency fixture reported only `loaded`, while
+production code correctly required observed SYCL memory placement. The source
+fail-closed check was preserved. The fixture now supplies measured `SYCL0`
+device placement for the positive case and adds `igpu_unverified` cases that
+must be rejected. Focused parameterized cases passed **20/20**; both complete
+modules then passed **90/90** in 1.62 seconds on `HEAD e82ae954`. No real GPU or
+worker was used.
+
+## Model-task feature gates preserve deterministic diff review (LAH-537)
+
+The first run of the agent-routing, default-dispatch and evaluation-route
+selection cohort found one contradictory test expectation: `review_diff` was
+asserted both discoverable with semantic/code-generation features disabled and
+hidden when model tasks were disabled. Source explicitly treats AST diff review
+as model-independent and keeps it available while model-backed actions are
+hidden. The stale test was renamed and corrected; source behavior was unchanged.
+The three modules then passed **13/13** in 1.48 seconds on `HEAD e82ae954`.
+
+## Managed runtime revalidation on updated shared worktree (LAH-538)
+
+After HEAD advanced to `1f6571e2` and shared WIP appeared in
+`src/local_ai_hub/llama_cpp_runtime.py` and `tests/test_llama_cpp_runtime.py`,
+the same focused runtime selection passed **14/14 selected** (108 deselected)
+in 2.56 seconds, and `tests/test_managed_routes.py` passed **5/5** in 0.94
+seconds. The selection includes provisioning-consent, managed preprocessing
+identity, one-hash reuse and SYCL qualification cases. Results apply to that
+observed dirty worktree, not a clean commit. No model was provisioned, worker
+started or inference executed.
+
+## Live operations inventory budget and partial-scope behavior (LAH-539)
+
+Read-only `local_ai_coord(action="operations_inventory")` calls returned
+`work_orders` known_total=0 (request `req_f35ef1c95910`) and `swarms`
+known_total=0 (request `req_bfaec008c064`). Both reported `total_complete=false`
+and `complete=false`; their scope covered 64 registered and checked roots, with
+6 unavailable and `partial=true`. Treat zero as known observed items, not a
+complete production-wide total. The first async-jobs page at a 700-token
+response budget was rejected because one complete entry exceeded the budget.
+A narrower `limit=1` request at 2400 tokens succeeded (`req_67e91a0bfc03`),
+reported known_total=102 with incomplete scope, and exposed first item
+`f4bfc0b69dd94a6d96ae4aba2d51c6fc` in `outcome_unknown` for `review_diff`.
+That entry was not polled or retried. This verifies live read routes and the
+budget response; it does not establish exact global totals or settle the job.
+
+## Live plan catalog bounded page (LAH-540)
+
+A read-only `local_ai_coord(action="plan_catalog", limit=1, offset=0)` request
+succeeded (`req_fa1f0e984fc5`). Installed route returned metadata only, one
+checked root, `next_root_offset=1`, registry revision
+`4e7fd3d18e1c2b87a0b78441a72d44f71e63744b06cb25cd0acb8970968ef8bc`, and a
+loaded project with no plans. A continuation using `offset=1` and
+`state_revision` equal to that returned registry revision succeeded
+(`req_9d2c93baacd0`), returned one loaded root with one active plan and
+`next_root_offset=2`. The first continuation attempt used `root_offset` and was
+rejected with terminal 400; live action arguments require `offset`. This
+confirms two bounded pages and revision-fenced continuation on the live route.
+The remaining 62 registered roots were not traversed; this is not full catalog
+coverage or desktop-rendered UI evidence.
