@@ -3762,3 +3762,133 @@ The HTTP boundary was checked separately using a temporary local HTTP Hub
 and the real benchmark runner with a stub scheduler. The focused test passed
 **1/1**. The preparation diagnostic survived the HTTP response. No actual
 model preparation or generation was performed.
+
+## Native operations continuation (LAH-406)
+
+The native registered-operations view previously compared the returned scope
+revision only after fetching the next page. It now sends the observed revision
+with continuation requests, so the backend can reject a changed scope before
+returning rows. The cursor validator now matches the backend's signed 32-bit
+maximum instead of the former 100,000 limit. An orphaned continuation resets
+to the first page.
+
+`cargo test --offline --manifest-path desktop/Cargo.toml -j 1 global_operations::tests`
+passed **7/7**, including request revision and high-offset regressions. Seven
+compiler warnings in other desktop modules remain. This is native source and
+headless rendering evidence. Installed executable and interactive navigation
+were not verified for this change.
+
+Installed desktop accessibility navigation opened Work orders via the view
+finder. It displayed `Inventory unavailable or scope changed` and then
+`Hub offline`. One direct read of the same installed inventory endpoint
+succeeded: 0 known orders, 62 registered, 56 authorized, partial scope.
+The UI failure cause remains unconfirmed. The source now displays unavailable
+and invalid registration counts alongside excluded and unchecked counts, so
+partial scope remains explainable. Headless native tests passed 7/7 again.
+No installed executable was replaced.
+
+## Desktop inventory bridge and rendering (LAH-407)
+
+The checkout's actual JSON desktop bridge successfully read installed Work
+orders inventory. It returned 0 known orders, 62 registered, 56 authorized,
+6 unavailable and a partial scope. `/ready` returned HTTP 200 at the time
+of diagnosis. These observations do not establish why the installed window
+reported offline earlier.
+
+The standalone renderer check now uses the observed partial response shape
+(`total=null`, `known_total=0`) and asserts the unavailable count. It passed
+1/1 with cached egui. The native cargo tests passed 7/7 separately. Existing
+global failure feedback already renders sanitized request details, so no
+second error banner was added. Installed UI acceptance remains open.
+
+## Hash proof across real processes (LAH-408)
+
+Added a subprocess lifecycle regression using two small GGUF fixtures. Each
+of two fresh Python processes hashes each artifact once despite alternating
+between them. `tests/unit/test_model_hash_switch_lifecycle.py` passed 2/2 with
+`PYTHONPATH=src`. This exercises process-local proof lifetime and file identity;
+it does not measure actual production weight hashing or model loading.
+
+## Effective route inventory on current checkout (LAH-409)
+
+`tools/audit_model_routes.py --config config.toml` completed against the
+merged configuration. The configured STQ3 pack is currently present at its
+configured path (28,511,192,485 bytes); executable, Python and proof files are
+also present. This supersedes the earlier missing-file observation only.
+The audit explicitly reports identity and runtime verification false. It did
+not read weight contents or perform inference.
+
+The configured benchmark default is STQ3. Fast, background, draft and context
+relevance select MiniCPM5; heavy, OpenCode, general and reasoning select STQ3;
+vision selects Qwen 9B NVFP4. No audited role selected a retired model.
+Preprocessing remains Qwen 3.5 4B Q4. Passing the runtime overlay itself as
+`--config` failed validation; it is an overlay, and the successful command
+uses the base configuration with its automatically merged overlay.
+
+## Business catalog continuation (LAH-410)
+
+The local `hubctl knowledge query` was run with `--no-auto-start` for
+`business logic records page 0`, then the returned revision-bound next query
+at offset 2. The second page returned two records and a next query at offset
+4 with the same revision. Both commands exited 1 because the catalog marks
+coverage incomplete; the second response reported `inventory_incomplete`,
+`complete=false`, and 128 candidate files. This is a working continuation,
+not proof of complete business semantics or full source freshness. No records
+were changed and no inference was requested.
+
+## Exact history beyond catalog limit (LAH-411)
+
+An exact history query could omit the current record when the bounded catalog
+excluded it, even though its Git history was queried. The query now checks the
+specified record directly when the catalog is incomplete. Deleted or invalid
+records still permit history inspection; catalog completeness remains false.
+A focused omitted-record regression and the existing Git history test passed
+2/2 using temporary repositories. Installed Hub behavior was not changed.
+
+## Exact graph root beyond catalog limit (LAH-412)
+
+Extended exact-record recovery to graph queries. A known root is loaded directly
+when the bounded catalog omitted it; the graph still reports
+`catalog_complete=false`, so missing incoming edges remain possible. The
+parameterized history/graph regression and existing Git history test passed
+3/3 with temporary repositories. No installed service was changed.
+
+## Live desktop plan catalog bridge (LAH-413)
+
+The checkout JSON desktop bridge successfully read the installed plan catalog
+at root offset 0, then at returned root offset 19 with its registry revision.
+The second response reported a further plan offset 25 and `partial=true`.
+This verifies bridge-to-installed-service access for those two pages only.
+Plan board access, further continuation and interactive desktop rendering were
+not established by this check. No plan was modified.
+
+The live desktop bridge continuation was extended through root offset 19,
+plan offset 25, then root offsets 27 and 36. Three bounded calls succeeded with
+the same registry revision; the plan continuation used the returned plan
+revision. The catalog remained partial. Full traversal and UI interaction
+were not tested.
+
+## Unknown graph targets in partial catalogs (LAH-414)
+
+Graph edges now report `unobserved_target` when the target is absent from an
+incomplete catalog. Complete catalogs retain `missing_target`. The focused
+knowledge graph suite passed 5/5, including both cases. This is source-level
+behavior; the installed service was not changed.
+
+The combined history and graph regression selection passed 6/6 in 7.88 s
+(`tests/test_repo_knowledge.py`, `tests/test_declared_knowledge_graph.py`,
+serial pytest). This checks the exact-root and incomplete-target changes
+together with existing traversal and Git history cases.
+
+The full focused catalog and declared-graph test files completed serially:
+**75/75 passed in 130.12 s**. This includes the history, exact-root,
+partial-target and existing graph cases. Temporary repositories and fixtures
+were used; no installed-service acceptance is implied.
+
+## Retired benchmark admission (LAH-415)
+
+With host identity set to AdamPC in the test process, the focused benchmark
+retirement, HTTP rejection and scheduler scenario selection passed 34/34
+(1 deselected). Tests cover explicit names, aliases, configured role selection
+and no backend dispatch on rejection. No live retired-model request was sent.
+This is source and isolated HTTP evidence.

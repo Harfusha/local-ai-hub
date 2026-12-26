@@ -8868,15 +8868,109 @@ only checks it after the response. The updated SHA-256 values are
 
 ### Native Ollama qualification residency origin
 
-The qualification load-state check now explicitly reads the native Ollama
-artifact digest through the tiered runtime. A same-named managed Basalt model
-can no longer supply the digest for an Ollama `/api/ps` observation. The digest
-is checked again after inventory, so rebinding during the read yields unknown.
-The focused load-state cases passed 8/8 in 0.95 s, including conflicting provider
-digests, a same-digest resident alias and rebinding. This is a source contract test with synthetic
-inventory, without inference or installed-service verification.
+Qualification now explicitly reads native Ollama metadata and artifact digests
+through the selected tier. A same-named managed Basalt model cannot supply
+`/api/show` metadata or the digest for an Ollama `/api/ps` observation. The
+resident check reads `/api/ps` from the same selected origin instead of an
+aggregate tier inventory. The digest is checked again after inventory, so
+rebinding during the read yields unknown. Qualification dispatch and its final
+digest explicitly select Ollama, with one transport attempt. Focused load-state,
+dispatch and identity-recheck cases passed 16/16 in 1.22 s, including conflicting
+providers, a same-digest resident alias and rebinding.
+
+A loopback HTTP dispatch test then exposed that the pre-dispatch Ollama
+inventory fence still required unrelated Basalt inventory to be available.
+The fence now excludes managed inventories. The native HTTP fixture reached
+Ollama once despite the same-named managed route. The updated focused suite
+passed 17/17 in 1.65 s; two existing inventory safety cases passed in 2.54 s.
+The HTTP server was synthetic and no model inference was performed.
+This is source contract evidence with synthetic inventory, without inference
+or installed-service verification.
 
 SHA-256 at verification:
-- `src/local_ai_hub/task_qualification.py`: `5082216CD9C72CEB9D2CA182B7BB25A74307BBD9AC8876C85A8FC143C681CC85`
-- `src/local_ai_hub/tiered_ollama.py`: `41996216AAF96C2C8F79FAE98ADE152C1166DB1BF722781AA8CDE720AE3FEC5B`
-- `tests/test_task_qualification.py`: `E001A0414BE07D536178A7DA085E637411734F3F088C335A33B8CC69B6150F98`
+- `src/local_ai_hub/ollama.py`: `8BF194B9965042DF358711228763B85E658A82E0F39FBBE419196AFC6E4A1874`
+- `src/local_ai_hub/ollama_models.py`: `8EE2DECF9B0DF3CCBCEC14FFEA4CF8001D07D4A1728B899BFB4F57AE49C34F14`
+- `src/local_ai_hub/task_qualification.py`: `8702D4B50EA12816FDA312DD709A3ECDEE0D88B727E2280DE33D118F44DBAE12`
+- `src/local_ai_hub/tiered_ollama.py`: `68ADBB04F9526DD12B6C06825DE47F242AEE2C163C65B671E30B98D03208C395`
+- `tests/test_task_qualification.py`: `ED1A7116238AE6D74DF070F6202BA0A3997179095DF41013AC2C199A0DB6545A`
+
+The new metadata reader also returned real Ollama origin responses for the
+configured MiniCPM alias. `/api/tags` listed 14 models and digest
+`e39397b489201415d6161ce853674d83f30cb78fa39d3a461f387a9d3c04b026`;
+`/api/show` returned Q4_K_M and a template, `/api/version` returned 0.40.16,
+and `/api/ps` returned zero residents. This read-only check did not establish
+warm placement. The supported plan update was acknowledged as
+`req_84b8e1cfc47a` and the stored task text was read back after a transient
+plan-board transport failure.
+The subsequent inventory-isolation update was acknowledged as
+`req_3fb0c9817a85` and its task text was read back.
+
+### Qualification placement for resident aliases
+
+The qualification benchmark now projects placement from the selected native
+Ollama `/api/ps` response when digest and context match. It fences the digest
+again after the read and rejects conflicting placement, malformed sizes and
+incomplete snapshots. The requested name is retained for benchmark matching
+alongside the observed resident alias. A focused benchmark/placement run passed
+10/10 in 1.53 s, including synthetic CPU and GPU placements. Physical device
+placement and iGPU performance remain unverified.
+
+SHA-256 at verification:
+- `src/local_ai_hub/task_qualification.py`: `D8A731162C85FC731B5A7466E1F8493801FEB074E72F13A9C85C99CDD90F371C`
+- `tests/test_task_qualification.py`: `741C52E9A1B6F06C73813DCB1C218E4BB5DA6FB9037C841B5B93706A398189A1`
+
+### Paused preprocessing refresh
+
+An explicit refresh previously cleared a project's operator pause. Refresh now
+records the requested inventory generation while preserving the pause and
+avoids rebalancing other projects until the paused project is resumed. The
+isolated HTTP lifecycle test covers pause, refresh, battery recovery and explicit
+resume. Four focused lifecycle and registration-fence cases passed in 28.31 s.
+The HTTP test then added an assertion against rebalancing and passed 1/1 in 9.80 s.
+No installed service or live project was modified.
+
+SHA-256 at verification:
+- `src/local_ai_hub/preprocess_registry.py`: `3A9F0493EDD8957ABCE47605AE1E119D4DF82AF13C90F1643C1949D594F89EFC`
+- `tests/test_http_preprocess_pause_lifecycle.py`: `F0E7EB60EC12AD66F9D70CA8E4FBE4B9B4E5868EA18D60A8AE60596A478BF49F`
+
+The supported `task_runtime` update was acknowledged as `req_8d5ae9356d12`;
+its stored task text was read back.
+
+### Concurrent preprocessing controls
+
+Global pause and resume could interleave marker and database writes, leaving
+admission and persisted project state inconsistent. The control lock now
+serializes pause, resume and explicit recheck across their durable changes.
+A deterministic threaded regression holds the pause write while resume waits,
+then checks the marker, admission gate and project row. Six focused durability
+and registration cases passed in 2.89 s. Six additional exclusive and HTTP
+lifecycle cases passed in 12.97 s. These use isolated state, with no live restart.
+
+SHA-256 at verification:
+- `src/local_ai_hub/preprocess.py`: `A11F680A258E60F5600B94DEE2BB32A8FB4AD7862E7C78E638FAE20232A0CDA2`
+- `src/local_ai_hub/preprocess_registry.py`: `79BE62FC78332BD96172C3FAA0179E71D645931A96AF2623E1B6561E5B8E24F4`
+- `tests/test_preprocess_resume_durability.py`: `9FBADBA3CFF68D79046FD8C40326B3E9A7A979A345AE0D2C424CF5BF6184597C`
+- `tests/unit/test_preprocess_exclusive_resume.py`: `3A1075E4C8E3A16FA10AC10DC85F912EC7A95A36520EB718A061E40A63332EF5`
+- `tests/test_preprocessing_activity_mode.py`: `158B2D193EDEE47E218AF5BC218C0EE48B98B98318E0EEB3324960BA715F3CB2`
+
+The supported `task_runtime` update was acknowledged as `req_a94c4928625a`
+and the stored task text was read back. The source changes entered shared
+commits `621b9a68` and `a6ab3d8c` during coordination.
+
+### Global resume and completed inventories
+
+Manual global pause marks every project paused, including completed ones.
+Ordinary resume now preserves completed inventory generations, refresh flags
+and scheduled check times. Scoped resume also leaves an unpaused completed
+project unchanged. Explicit recheck still queues completed projects.
+The isolated SQLite regression exercises global pause and resume with both
+running and completed projects. `tests/unit/test_preprocess_exclusive_resume.py`
+passed 6/6 in 2.09 s, including reset of error retry schedules on resume.
+No live service was changed.
+
+SHA-256 at verification:
+- `src/local_ai_hub/preprocess_registry.py`: `E4DBFCB7EF9DE3459D22CA19576F4E3D5FE8A2BDFA50C79442A2048F1E7427BE`
+- `tests/unit/test_preprocess_exclusive_resume.py`: `EC979FC7722E5DDC8BC069E571AF53753A524831216D92E5EC6AFE6575458173`
+
+The supported `task_runtime` updates were acknowledged as `req_ba5fc7dbe158`
+and `req_de09387077e3`. The latest stored next action was read back.
