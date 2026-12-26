@@ -21,12 +21,12 @@ def test_unsupported_profile_does_not_invent_managed_candidate(profile,vram,ram,
 
 
 @pytest.mark.parametrize("profile,vram,expected_fast,expected_reason", [
-    ("balanced",6144,"qwen3.5:4b-q4_K_M",""),
-    ("balanced",9216,"qwen3.5:4b-q4_K_M",""),
+    ("balanced",6144,"qwen3.5:4b-q4_K_M","qwen3.5:4b-q4_K_M"),
+    ("balanced",9216,"qwen3.5:4b-q4_K_M","qwen3.5:4b-q4_K_M"),
     ("medium",10240,"minicpm5:15b-a2.5b-iq3-m","minicpm5:15b-a2.5b-iq3-m"),
     ("medium",12288,"minicpm5:15b-a2.5b-q4-k-m","minicpm5:15b-a2.5b-q4-k-m"),
-    ("high",16384,"minicpm5:15b-a2.5b-q4-k-m","qwen3.8:27b-iq3-s"),
-    ("max",24576,"minicpm5:15b-a2.5b-q4-k-m","qwen3.8:27b-iq3-s"),
+    ("high",16384,"minicpm5:15b-a2.5b-q4-k-m","minicpm5:15b-a2.5b-q4-k-m"),
+    ("max",24576,"minicpm5:15b-a2.5b-q4-k-m","minicpm5:15b-a2.5b-q4-k-m"),
 ])
 def test_native_plan_contains_only_exact_registered_candidates(profile,vram,expected_fast,expected_reason):
     plan=native_only_text_profile(inventory(profile,vram))
@@ -35,9 +35,10 @@ def test_native_plan_contains_only_exact_registered_candidates(profile,vram,expe
     cfg=plan["configuration"]
     assert cfg["models"]["fast_code"] == expected_fast
     assert cfg["models"]["reasoning"] == expected_reason
+    assert cfg["models"]["heavy_code"] == cfg["models"]["fast_code"] == expected_reason
     assert not cfg["models"]["vision"] and not cfg["features"]["vision"]
     assert cfg["scheduler"]["max_loaded_models"] == 1
-    assert cfg["models"]["opencode"] == (expected_reason if profile in {"high","max"} else "")
+    assert cfg["models"]["opencode"] == expected_fast
     names=set(cfg["llama_cpp"]["managed_model_logicals"])
     assert names == set(cfg["llama_cpp"]["models"]) == set(plan["assets"])
     assert set(value for value in cfg["models"].values() if value) <= names

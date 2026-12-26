@@ -846,12 +846,7 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
             if (dedicated_mb >= 10 * 1024 or unified_mb >= 24 * 1024) and ram_gb >= 12:
                 fast = (_GEMMA_12 if dedicated_mb >= 12 * 1024 or unified_mb >= 24 * 1024
                         else _QWEN_9)
-                smart = (_QWEN_27 if profile_name == "max" and ram_gb >= 24
-                         and (dedicated_mb >= 24 * 1024 or unified_mb >= 64 * 1024) else fast)
-                advanced = profile_name in {"high", "max"} and (
-                    dedicated_mb >= 15 * 1024 or unified_mb >= 32 * 1024)
-                models = _text_roles(fast, fast, smart, draft=fast, vision=_QWEN_9,
-                                     opencode=smart if advanced else "")
+                models = _text_roles(fast, fast, fast, draft=fast, vision=_QWEN_9, opencode=fast)
             else:
                 models = _text_roles(affordable)
     # A forced workstation tier does not create physical GPU capacity. Keep
@@ -861,6 +856,12 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
     if observed and profile_name in {"balanced", "medium", "high", "max"} and not cuda_preprocessing:
         result["preprocessing"]["model"] = _GEMMA_E2B_PREPROCESS
         result["background_gpu"].update(enabled=False, cpu_fallback_enabled=True)
+    # Hardware selects a candidate identity, while the request selects its
+    # strategy. Explicit user/runtime role overrides are merged afterward.
+    primary = models.get("fast_code", "")
+    if primary:
+        for role in ("general", "heavy_code", "reasoning", "draft_code", "opencode", "background_code"):
+            models[role] = primary
     result["models"] = models
     result["features"]["vision"] = bool(models["vision"])
     # Do not keep named legacy subagent models in the provisioning list.
@@ -987,8 +988,7 @@ def native_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
     full = vram >= 15 * 1024 and ram >= 24 and profile in {"high", "max"}
     max_q4 = full and profile == "max" and vram >= 24 * 1024
     mini = _MINI_IQ3 if compact else _MINI_Q4
-    smart = (_QWEN_27_NATIVE_Q4 if max_q4 else _QWEN_27_IQ3 if full
-             else mini if compact else _GEMMA_12)
+    smart = _QWEN_27_NATIVE_Q4 if max_q4 else _QWEN_27_IQ3 if full else mini
     mini_ctx = 131072 if full else 16384 if compact else 32768
     mini_file = "MiniCPM5-15B-A2.5B.i1-IQ3_M.gguf" if compact else "MiniCPM5-15B-A2.5B-Q4_K_M.gguf"
     def route(filename: str, alias: str, context: int) -> dict[str, Any]:
@@ -1004,8 +1004,7 @@ def native_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
     # alternate route available for explicit model selection on supported hosts.
     variants = detected.get("fp4_model_routes", {})
     vision = variants.get(_QWEN_9, _QWEN_9) if isinstance(variants, dict) else _QWEN_9
-    text = _text_roles(mini, mini, mini, draft=mini, vision=vision,
-                       opencode=mini if full else "")
+    text = _text_roles(mini, mini, mini, draft=mini, vision=vision, opencode=mini)
     estimate = {mini: int((11 if full else 8 if compact else 10) * 1024**3),
                 vision: int(6.5 * 1024**3)}
     if smart != mini:
@@ -1050,21 +1049,18 @@ def native_only_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
     full = profile in {"high", "max"} and vram >= 15 * 1024 and ram >= 24
     if vram < 10 * 1024 or profile == "balanced":
         fast = _QWEN_4
-        smart = ""
         context = 8192 if vram < 8 * 1024 else 16384
     elif vram < 12 * 1024 or ram < 16:
-        fast = smart = _MINI_IQ3
+        fast = _MINI_IQ3
         context = 16384
     else:
         fast = _MINI_Q4
-        smart = _QWEN_27_IQ3 if full else fast
         context = 32768 if full else 16384
-    # Even on Max, IQ3 is the known reference; Q4 requires its own physical fit.
-    named_roles = _text_roles(fast, fast, smart, draft=fast if smart else "", opencode=smart if full else "")
-    logicals = list(dict.fromkeys([fast] + ([smart] if smart else [])))
+    named_roles = _text_roles(fast, fast, fast, draft=fast, opencode=fast)
+    logicals = [fast]
     assets = {}
     routes = {}
-    estimates = {_QWEN_4: 4.0, _MINI_IQ3: 8.0, _MINI_Q4: 10.0, _QWEN_27_IQ3: 12.5}
+    estimates = {_QWEN_4: 4.0, _MINI_IQ3: 8.0, _MINI_Q4: 10.0}
     for index, logical in enumerate(logicals):
         asset = MANAGED_MODEL_ASSETS.get(logical)
         if asset is None:
@@ -1092,7 +1088,7 @@ def native_only_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
                 "scheduler": {"max_parallel": 1, "max_loaded_models": 1,
                     "model_vram_estimates_bytes": {name: int(estimates[name] * 1024**3) for name in logicals}},
                 "model_execution": {role: dict(execution) for role in ("background", "fast", "smart", "generic", "opencode")},
-                "ollama_subagents": _advisory_profiles(fast, fast, smart)}}
+                "ollama_subagents": _advisory_profiles(fast, fast, fast)}}
 
 
 def _deep_merge_dict(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:

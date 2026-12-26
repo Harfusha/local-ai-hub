@@ -64,11 +64,11 @@ def test_native_http_identity_rebinds_only_stable_matching_alias(final_digest, c
         identity = runtime.execution_identity("requested:latest", provider="ollama",
                                               payload={"options": {"num_ctx": 4096}})
         assert (identity is not None) is accepted
-        assert calls[:4] == ["/api/tags", "/api/show", "/api/version", "/api/tags"]
+        assert calls[:5] == ["/api/tags", "/api/show", "/api/version", "/api/ps", "/api/tags"]
         if accepted:
             assert identity["model_digest"] == "a" * 64
             assert identity["device_kind"] == "cpu"
-            assert calls[-1] == "/api/ps"
+            assert calls[-1] == "/api/tags"
     finally:
         server.shutdown()
         server.server_close()
@@ -205,6 +205,7 @@ def test_execution_identity_rejects_alias_rebound_during_show(final_digest):
     responses = {
         "/api/show": {"template": "old template", "model_info": {}, "details": {}},
         "/api/version": {"version": "test-runtime"},
+        "/api/ps": {"models": []},
     }
     runtime._request_json_interruptible = lambda endpoint, _payload, **_kwargs: responses[endpoint]
     assert runtime.execution_identity(
@@ -225,3 +226,18 @@ def test_execution_identity_requires_matching_context_for_other_alias(options):
     }
     runtime._request_json_interruptible = lambda endpoint, _payload, **_kwargs: responses[endpoint]
     assert runtime.execution_identity("requested:latest", provider="ollama", payload={"options": options}) is None
+
+
+@pytest.mark.parametrize("options,row", [
+    (None, {"name": "warm", "digest": "a" * 64, "context_length": 4096}),
+    ({"num_ctx": 4096}, {"digest": "a" * 64, "context_length": 4096}),
+    ({"num_ctx": 4096}, {"name": " ", "digest": "a" * 64, "context_length": 4096}),
+])
+def test_execution_identity_rejects_malformed_options_or_unnamed_resident(options, row):
+    runtime = object.__new__(OllamaRuntime)
+    runtime.config = {"ollama": {"enabled": True}}
+    runtime.model_digest = lambda _model, **_kwargs: "a" * 64
+    responses = {"/api/show": {"template": "template", "model_info": {}, "details": {}},
+                 "/api/version": {"version": "fixture"}, "/api/ps": {"models": [row]}}
+    runtime._request_json_interruptible = lambda endpoint, _payload, **_kwargs: responses[endpoint]
+    assert runtime.execution_identity("requested", provider="ollama", payload={"options": options}) is None

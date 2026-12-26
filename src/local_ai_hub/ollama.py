@@ -2468,15 +2468,19 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             return None
         details = self._request_json_interruptible("/api/show", {"model": model}, **options)
         version = self._request_json_interruptible("/api/version", None, **options)
-        digest = self.model_digest(model, force_refresh=True)
-        if (digest != initial_digest or not isinstance(details, dict) or type(details.get("template")) is not str
+        if (not isinstance(details, dict) or type(details.get("template")) is not str
                 or not details["template"] or not isinstance(version, dict) or not version.get("version")):
+            return None
+        placement = self._request_json_interruptible("/api/ps", None, **options)
+        # Fence the entire show/version/ps observation, including alias changes
+        # while the resident inventory is being read.
+        digest = self.model_digest(model, force_refresh=True)
+        if digest != initial_digest:
             return None
         info = details.get("model_info", {})
         if not isinstance(info, dict) or not isinstance(details.get("details"), dict):
             return None
         tokenizer = {"artifact": digest, "metadata": {key: value for key, value in info.items() if "tokenizer" in key}}
-        placement = self._request_json_interruptible("/api/ps", None, **options)
         rows = placement.get("models") if isinstance(placement, dict) else None
         if not isinstance(rows, list):
             return None
@@ -2488,7 +2492,10 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             return normalized if re.fullmatch(r"[0-9a-f]{64}", normalized) else None
 
         normalized_digest = digest.removeprefix("sha256:").lower()
-        expected_context = payload.get("options", {}).get("num_ctx") if isinstance(payload, dict) else None
+        request_options = payload.get("options", {}) if isinstance(payload, dict) else {}
+        if not isinstance(request_options, dict):
+            return None
+        expected_context = request_options.get("num_ctx")
         if expected_context is not None and (type(expected_context) is not int or expected_context <= 0):
             return None
 
@@ -2500,6 +2507,8 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             return bool(canonical(model)) and canonical(item.get("name", item.get("model"))) == canonical(model)
 
         row = next((item for item in rows if isinstance(item, dict)
+                    and isinstance(item.get("name", item.get("model")), str)
+                    and bool(item.get("name", item.get("model")).strip())
                     and loaded_digest(item) == normalized_digest
                     and type(item.get("context_length")) is int
                     and item["context_length"] > 0

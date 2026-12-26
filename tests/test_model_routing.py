@@ -39,7 +39,7 @@ class ReviewDiffRoutingTests(unittest.TestCase):
         overridden = router.apply_model_override(route, "qwen2.5-coder:7b")
         self.assertEqual(overridden["model"], "qwen2.5-coder:7b")
         self.assertEqual(overridden["original_model"], "qwen2.5-coder:1.5b")
-        with self.assertRaisesRegex(ValueError, "configured model tier"):
+        with self.assertRaisesRegex(ValueError, "configured text model"):
             router.apply_model_override(route, "qwen2.5-coder:9b")
         background_override = router.apply_model_override(route, "qwen2.5-coder:0.5b")
         self.assertEqual(background_override["model"], "qwen2.5-coder:0.5b")

@@ -996,11 +996,15 @@ def test_missing_project_root_is_unregistered_from_any_preprocessing_phase(tmp_p
     tools = RepositoryTools(cfg)
     pre = ProjectPreprocessor(cfg, _Noop(), _Rag(), _Noop(), _Noop(), tools)
     try:
-        repo.mkdir()
-        pre.register(str(repo))
-        repo.rmdir()
+        purged = []
+        pre.rag.remove_project = lambda *args, **kwargs: purged.append(args[0])
+        with closing(pre._connect()) as con:
+            con.execute("INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at) VALUES(?,?,?,?,?,?)",
+                        (str(repo), "test", "queued", "rag", 0, 0))
+            con.commit()
         assert pre._step({"root": str(repo), "workspace": "test", "phase": "rag"}) is True
         assert pre._project_row(str(repo)) is None
+        assert purged == [str(repo)]
     finally:
         pre.close()
 

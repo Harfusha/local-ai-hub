@@ -263,7 +263,7 @@ def test_second_opinion_allows_configured_model_and_rejects_unknown_model():
     assert result["success"] is True and result["model"] == "qwen2.5-coder:1.5b"
     assert calls == ["qwen2.5-coder:7b", "qwen2.5-coder:1.5b"]
     result = service.second_opinion({**args, "model": "unconfigured:latest"})
-    assert result["success"] is False and "configured model tier" in result["error"]
+    assert result["success"] is False and "configured text model" in result["error"]
     assert calls == ["qwen2.5-coder:7b", "qwen2.5-coder:1.5b"]
 
 
