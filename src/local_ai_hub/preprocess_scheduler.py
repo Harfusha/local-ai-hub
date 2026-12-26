@@ -1069,12 +1069,15 @@ class PreprocessSchedulerMixin:
                 "SELECT paused,inventory_request_generation,inventory_completed_generation "
                 "FROM projects WHERE root=?", (root,),
             ).fetchone()
-        if request is not None and not bool(request["paused"]):
-            request_generation = int(request["inventory_request_generation"] or 0)
-            completed_generation = int(request["inventory_completed_generation"] or 0)
-            if request_generation > completed_generation and phase != "inventory":
-                self._set_project(root, phase="inventory", status="queued", force_refresh=1, next_check_at=0)
-                return True
+        # A pause can arrive after the scheduler selected the project but before
+        # this step starts. Only an already-running step may finish its checkpoint.
+        if request is None or bool(request["paused"]):
+            return False
+        request_generation = int(request["inventory_request_generation"] or 0)
+        completed_generation = int(request["inventory_completed_generation"] or 0)
+        if request_generation > completed_generation and phase != "inventory":
+            self._set_project(root, phase="inventory", status="queued", force_refresh=1, next_check_at=0)
+            return True
         if self._preprocessing_root_was_removed(root):
             self.unregister(root, purge_data=True)
             return True
@@ -1082,7 +1085,15 @@ class PreprocessSchedulerMixin:
             if str(row.get("status")) == "running":
                 self._set_project(str(row["root"]), status="queued")
             return False
-        self._set_project(root, status="running")
+        # Claim the phase atomically with respect to pause and phase changes.
+        # A pause after this point may let this one step reach its checkpoint.
+        claimed = self._write_retry(lambda con: con.execute(
+            "UPDATE projects SET status='running',updated_at=? WHERE root=? AND paused=0 AND phase=?",
+            (services_module.time.time(), root, phase),
+        ).rowcount, actor_priority=0)
+        if not claimed:
+            return False
+        self._invalidate_status_cache()
         optional_phase = {
             "code_index": ("call_graph", "deterministic"),
             "rag": ("rag", "files"),

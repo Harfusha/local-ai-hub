@@ -63,6 +63,20 @@ def test_mcp_catalog_dispatch_and_mode_classification():
         assert mcp_server._classify_mcp_operation("local_ai_coord", {"action": action}) == (action, False)
 
 
+def test_inventory_filters_reach_http_from_mcp():
+    from local_ai_hub import mcp_server, mcp_tools_coord
+
+    client = HubClient.__new__(HubClient)
+    filters = {"state": "running", "sort": "updated_at", "descending": False, "since_seconds": 3600}
+    with patch.object(client, "get", return_value={"success": True}) as get, \
+            patch.object(mcp_server, "CLIENT", client), patch.object(mcp_server, "FEATURES", SimpleNamespace(coord=True)):
+        assert mcp_tools_coord.local_ai_coord(action="operations_inventory", kind="async_jobs",
+                                             inventory_filters=filters)["success"]
+        query = parse_qs(urlsplit(get.call_args.args[0]).query)
+        assert query["state"] == ["running"] and query["descending"] == ["false"]
+        assert query["since_seconds"] == ["3600"] and query["sort"] == ["updated_at"]
+
+
 def test_desktop_catalog_continuation_requires_directory_and_registry_revisions():
     import pytest
     from tools import desktop_dispatch_coordination as dispatch

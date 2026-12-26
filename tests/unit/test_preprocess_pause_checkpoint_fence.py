@@ -42,6 +42,35 @@ def test_inflight_checkpoint_cannot_clear_operator_pause(tmp_path):
         assert tuple(row) == ("queued", 0)
 
 
+def test_pause_between_selection_and_phase_claim_prevents_new_work(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    root.mkdir()
+    config = {"server": {"state_dir": str(tmp_path / "state")}, "preprocessing": {"enabled": False}}
+    prep = ProjectPreprocessor(config, services=MagicMock(), rag=MagicMock(), scheduler=MagicMock(),
+                               runtime=MagicMock(), repo_tools=RepositoryTools(config))
+    prep.enabled = True
+    prep.register(str(root))
+    prep._set_project(str(root), status="queued", phase="inventory")
+    selected = dict(prep._project_row(str(root)))
+    monkeypatch.setattr(prep, "_background_work_allowed", lambda: True)
+    calls = []
+
+    def pause_before_claim():
+        prep.pause(str(root))
+        return False
+
+    monkeypatch.setattr(prep, "_yield", pause_before_claim)
+    monkeypatch.setattr(prep, "_step_inventory", lambda row: calls.append(row) or True)
+    assert prep._step(selected) is False
+    assert calls == []
+    assert prep._project_row(str(root))["status"] == "paused"
+
+    prep.resume(str(root))
+    monkeypatch.setattr(prep, "_yield", lambda: False)
+    assert prep._step(dict(prep._project_row(str(root)))) is True
+    assert len(calls) == 1
+
+
 def test_paused_parent_cannot_release_discovered_worktree(tmp_path, monkeypatch):
     parent, child = tmp_path / "parent", tmp_path / "child"
     parent.mkdir()

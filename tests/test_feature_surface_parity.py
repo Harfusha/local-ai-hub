@@ -152,9 +152,11 @@ def test_profile_contract_matches_generated_action_surfaces(profile):
     assert repo == set(features.supported_repo_actions())
     assert work == set(features.supported_work_actions())
 
-    review = profile in {"balanced", "medium", "high", "max"}
-    complex_tasks = profile in {"medium", "high", "max"}
-    whole_work = profile in {"high", "max"}
+    # Discovery follows configured capabilities; actual resource admission is
+    # performed for the selected request on every hardware profile.
+    review = features.repo and features.tasks
+    complex_tasks = features.tasks
+    whole_work = features.bounded_work_enabled
     for action in ("review", "explore"):
         assert (action in task) == review
     for action in ("delegate", "reason", "second_opinion", "complete_code", "scaffold"):
@@ -420,7 +422,7 @@ def test_async_submit_retry_projection_requires_a_legal_configured_job(flags, li
     ("external", {"local_models": False}, "high", False),
     ("external", {"tasks": False}, "high", False),
     ("external", {"vision": False}, "high", False),
-    ("external", {}, "low", False),
+    ("external", {}, "low", True),
     ("unmapped", {}, "high", False),
     ("managed_unpinned", {}, "high", False),
     ("basalt_text", {}, "high", False),
@@ -459,7 +461,7 @@ def test_specialist_vision_only_route_independent_of_text_role(route, flags, pro
     # neither execution nor readiness is being claimed from configuration.
     assert select_vision_model({}, cfg) == ("image", None)
     assert not fs.tasks and not fs.has_any_model()
-    assert fs.model_task_available("vision") is (expected or (route == "external" and profile == "low"))
+    assert fs.model_task_available("vision") is expected
     assert fs.operation_enabled("local_ai_task", "vision") is expected
     assert ("vision" in fs.supported_task_actions()) is expected
     assert fs.capability_status()["vision"]["available"] is expected
