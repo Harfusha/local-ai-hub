@@ -42,6 +42,91 @@ class _EmbeddingStub:
         }
 
 
+def test_unstable_embedding_retry_preserves_existing_index(tmp_path):
+    class ChangingEmbedding(_EmbeddingStub):
+        changing = False
+        calls = 0
+
+        def embed(self, texts, **kwargs):
+            result = super().embed(texts, **kwargs)
+            if self.changing:
+                self.calls += 1
+                result["embedding_space_id"] = "space-b" if self.calls % 2 else "space-c"
+            return result
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for name in ("existing", "one", "two"):
+        (repo / f"{name}.md").write_text((name + " document. ") * 20, encoding="utf-8")
+    embedder = ChangingEmbedding()
+    store = RAGStore(
+        {"server": {"state_dir": str(tmp_path / "state")},
+         "models": {"embedding": "test-embedding", "embedding_dimension": 3},
+         "rag": {"dedup_near_duplicates": False}}, services=embedder,
+    )
+    workspace = store.workspace_id(str(repo))
+    assert store.index_paths_step(str(repo), workspace=workspace, paths=["existing.md"])["success"]
+
+    def snapshot():
+        with closing(sqlite3.connect(store.db_path)) as con:
+            return tuple(con.execute(
+                f"SELECT * FROM {table} WHERE workspace=? ORDER BY rowid", (workspace,)
+            ).fetchall() for table in ("files", "chunks"))
+
+    before = snapshot()
+    assert before[0] and before[1]
+    embedder.changing = True
+    result = store.index_paths_step(
+        str(repo), workspace=workspace, paths=["one.md", "two.md"],
+        document_languages={"one.md": "en", "two.md": "cs"},
+    )
+    assert result["error_code"] == "embedding_identity_changed"
+    assert snapshot() == before
+
+
+def test_settled_embedding_retry_tracks_existing_index_migration(tmp_path):
+    class SwitchingEmbedding(_EmbeddingStub):
+        switched = False
+        calls = 0
+
+        def embed(self, texts, **kwargs):
+            result = super().embed(texts, **kwargs)
+            if self.switched:
+                self.calls += 1
+                result["embedding_space_id"] = "space-b" if self.calls == 1 else "space-c"
+            return result
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for name in ("existing", "one", "two"):
+        (repo / f"{name}.md").write_text((name + " document. ") * 20, encoding="utf-8")
+    embedder = SwitchingEmbedding()
+    store = RAGStore(
+        {"server": {"state_dir": str(tmp_path / "state")},
+         "models": {"embedding": "test-embedding", "embedding_dimension": 3},
+         "rag": {"dedup_near_duplicates": False}}, services=embedder,
+    )
+    workspace = store.workspace_id(str(repo))
+    assert store.index_paths_step(str(repo), workspace=workspace, paths=["existing.md"])["success"]
+    embedder.switched = True
+    result = store.index_paths_step(
+        str(repo), workspace=workspace, paths=["one.md", "two.md"],
+        document_languages={"one.md": "en", "two.md": "cs"},
+    )
+    assert result["success"]
+    with closing(store._connect()) as con:
+        assert store._stored_workspace_embedding_space(con, workspace) == "test-embedding-space"
+        assert store._stored_workspace_reindex_target(con, workspace) == "space-c"
+        assert {row[0] for row in con.execute(
+            "SELECT DISTINCT embedding_space FROM chunks WHERE workspace=?", (workspace,)
+        )} == {"test-embedding-space", "space-c"}
+
+    assert store.index_paths_step(str(repo), workspace=workspace, paths=["existing.md"])["success"]
+    with closing(store._connect()) as con:
+        assert store._stored_workspace_embedding_space(con, workspace) == "space-c"
+        assert not store._stored_workspace_reindex_target(con, workspace)
+
+
 @pytest.mark.parametrize("stabilizes", [True, False])
 def test_index_resolves_one_successful_embedding_identity_change(tmp_path, stabilizes):
     class ChangingEmbedding(_EmbeddingStub):
