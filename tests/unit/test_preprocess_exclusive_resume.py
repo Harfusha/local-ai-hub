@@ -95,6 +95,12 @@ def test_global_pause_resume_preserves_completed_inventory(tmp_path):
     assert rows[0][:5] == ("active", 0, "queued", "inventory", 0)
     assert rows[0][-2:] == (1, 1)
     assert rows[1] == ("done", 0, "complete", "complete", 7, 123, 0, 0)
+    with closing(sqlite3.connect(registry.path)) as con, con:
+        con.execute("UPDATE projects SET status='error',retry_after=999,next_check_at=999 WHERE root='active'")
+    assert registry.resume()["success"]
+    with closing(sqlite3.connect(registry.path)) as con:
+        retry, check = con.execute("SELECT retry_after,next_check_at FROM projects WHERE root='active'").fetchone()
+    assert retry == 0 and check != 999
 
 
 def test_scoped_resume_leaves_unpaused_complete_project_unchanged(tmp_path):

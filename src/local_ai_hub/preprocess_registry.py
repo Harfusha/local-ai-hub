@@ -1390,13 +1390,14 @@ class PreprocessRegistryMixin:
             # A global pause also marks completed projects paused. Ordinary
             # resume must preserve their inventory and scheduled check time.
             resume_pending = "paused=1" if recheck_completed else "(paused=1 AND NOT (status='complete' AND phase='complete'))"
+            reset_schedule = "1" if recheck_completed else "NOT (status='complete' AND phase='complete')"
             con.execute(
                 f"UPDATE projects SET inventory_request_generation=inventory_request_generation+CASE WHEN {resume_pending} THEN 1 ELSE 0 END, "
                 f"force_refresh=CASE WHEN {resume_pending} THEN 1 ELSE force_refresh END, "
                 f"phase=CASE WHEN {resume_pending} THEN 'inventory' ELSE phase END, "
                 f"paused=0, status=CASE WHEN {resume_pending} OR status='paused' THEN 'queued' ELSE status END, "
-                f"retry_after=CASE WHEN {resume_pending} OR status='paused' THEN 0 ELSE retry_after END, "
-                f"next_check_at=CASE WHEN {resume_pending} OR status='paused' THEN ? ELSE next_check_at END, updated_at=?", (now, now),
+                f"retry_after=CASE WHEN {reset_schedule} THEN 0 ELSE retry_after END, "
+                f"next_check_at=CASE WHEN {reset_schedule} THEN ? ELSE next_check_at END, updated_at=?", (now, now),
             )
             if source == "manual":
                 self._retry_exhausted_card_failures(con, now)
