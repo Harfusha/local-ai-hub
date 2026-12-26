@@ -1,7 +1,7 @@
 import threading
 from contextlib import closing
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 
 import pytest
 
@@ -12,8 +12,9 @@ from local_ai_hub.preprocess import ProjectPreprocessor
 def test_pause_reports_durable_marker_failure(tmp_path):
     paused = threading.Event()
     wakes = []
-    state = SimpleNamespace(_paused=paused, pause_marker=tmp_path / "missing" / "paused",
+    state = SimpleNamespace(_control_lock=threading.RLock(), _paused=paused, pause_marker=tmp_path / "missing" / "paused",
                             battery_pause_marker=tmp_path / "battery", _wake_all=lambda: wakes.append(True))
+    state._pause_owned = MethodType(PreprocessRegistryMixin._pause_owned, state)
     result = PreprocessRegistryMixin.pause(state, source="manual")
     assert result["success"] is False
     assert paused.is_set() and wakes == [True]
@@ -76,4 +77,56 @@ def test_manual_resume_commits_project_state_and_clears_pause(tmp_path):
             row = con.execute("SELECT paused,status FROM projects WHERE root=?", (str(root),)).fetchone()
         assert row["paused"] == 0 and row["status"] == "queued"
     finally:
+        prep.close()
+
+
+def test_global_pause_and_resume_serialize_marker_and_database(tmp_path, monkeypatch):
+    root = tmp_path / "project"
+    root.mkdir()
+    prep = ProjectPreprocessor(
+        {"server": {"state_dir": str(tmp_path / "state"), "auto_start_ollama": False},
+         "preprocessing": {"enabled": False, "reject_temp_projects": False, "fs_watcher_enabled": False}},
+        None, SimpleNamespace(workspace_id=lambda _root: "fixture"),
+        SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False), None, None,
+    )
+    prep.enabled = True
+    entered, release, resume_entered = threading.Event(), threading.Event(), threading.Event()
+    results = {}
+    workers = []
+    try:
+        assert prep.register(str(root))["success"]
+        write = prep._write_retry
+        resume_owned = prep._resume_owned
+
+        def delayed_write(*args, **kwargs):
+            if threading.current_thread().name == "pause-owner":
+                entered.set()
+                assert release.wait(5)
+            return write(*args, **kwargs)
+
+        def observed_resume(*args, **kwargs):
+            resume_entered.set()
+            return resume_owned(*args, **kwargs)
+
+        monkeypatch.setattr(prep, "_write_retry", delayed_write)
+        monkeypatch.setattr(prep, "_resume_owned", observed_resume)
+        workers = [threading.Thread(name="pause-owner", target=lambda: results.update(pause=prep.pause())),
+                   threading.Thread(name="resume-owner", target=lambda: results.update(resume=prep.resume()))]
+        workers[0].start()
+        assert entered.wait(5)
+        workers[1].start()
+        assert not resume_entered.wait(0.1)
+        release.set()
+        for worker in workers:
+            worker.join(5)
+            assert not worker.is_alive()
+        assert results["pause"]["success"] and results["resume"]["success"]
+        assert not prep._paused.is_set() and not prep.pause_marker.exists()
+        with closing(prep._connect()) as con:
+            assert con.execute("SELECT paused FROM projects WHERE root=?", (str(root),)).fetchone()[0] == 0
+    finally:
+        release.set()
+        for worker in workers:
+            if worker.ident is not None:
+                worker.join(5)
         prep.close()

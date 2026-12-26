@@ -542,6 +542,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         self._preprocess_db_preexisting = self.db_path.exists()
         self._db_lock = threading.RLock()
         self._db_maintenance_lock = threading.Lock()
+        self._control_lock = threading.RLock()
         self._stop = threading.Event()
         self._cpu_wakeup = threading.Event()
         self._gpu_wakeup = threading.Event()
