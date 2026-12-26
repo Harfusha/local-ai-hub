@@ -2111,6 +2111,8 @@ class AffinityScheduler:
                               preparation_failure=dict(job.preparation_failure), terminal=True, retryable=False)
             if job.gpu_outcome_unknown or job.cpu_outcome_unknown:
                 result.update(outcome_unknown=True, terminal=True, retryable=False)
+            elif job.preparation_failure is not None and job.preparation_failure.get("operation_not_started") is True:
+                result.update(operation_not_started=True, request_not_sent=True)
             elif (not job.started_at and admission.get("state") == "rejected"
                   and admission.get("retryable") is False):
                 result.update(operation_not_started=True, terminal=True, retryable=False,
@@ -4337,6 +4339,8 @@ class AffinityScheduler:
                     preparation_failure = {
                         "model": target, "stage": stage, "reason": reason, "generation_dispatched": False,
                     }
+                    if bool(getattr(exc, "operation_not_started", False)):
+                        preparation_failure["operation_not_started"] = True
                     if reason == "unclassified_failure":
                         # Preserve a bounded diagnostic without exposing native messages,
                         # paths, command lines or credentials.

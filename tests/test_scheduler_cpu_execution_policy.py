@@ -246,6 +246,24 @@ def test_preparation_failure_after_cpu_load_retains_lease_and_unknown_result(tmp
         scheduler.close()
 
 
+def test_confirmed_unstarted_preparation_is_reported_to_caller(tmp_path):
+    from local_ai_hub.ollama_models import ModelPreparationNotStarted
+
+    def prepare(_model, _kwargs):
+        raise ModelPreparationNotStarted("admission declined")
+
+    scheduler, resource, _prepared, _source, _path = _fixture(tmp_path, prepare=prepare)
+    try:
+        result = scheduler.submit(resource["model"], source="test",
+            execute=lambda: pytest.fail("unstarted preparation dispatched"),
+            wait_timeout=2, execution_resource=resource)
+        assert result["operation_not_started"] and result["request_not_sent"]
+        assert not result.get("outcome_unknown")
+        assert not scheduler._background_cpu_leases
+    finally:
+        scheduler.close()
+
+
 def test_prewarm_uses_installed_model_and_live_gpu_capacity_without_evaluation_receipt(tmp_path, monkeypatch):
     monkeypatch.setattr("local_ai_hub.scheduler.opencode_has_priority", lambda: False)
     scheduler, _resource, prepared, _source, _path = _fixture(tmp_path)
