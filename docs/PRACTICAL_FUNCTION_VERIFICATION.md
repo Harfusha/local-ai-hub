@@ -3555,7 +3555,7 @@ At HEAD `78bb53bb`, `python -B tools/surface_inventory.py --check-source` return
 
 ## Reviewable surface inventory (LAH-389)
 
-Generated the current inventory using `collect_inventory`, `render_coverage` and `render_coverage_artifact` into a new ignored directory. The [Markdown inventory](../build/api-coverage/verification-78bb53bb/API_COVERAGE.md) and [JSON inventory](../build/api-coverage/verification-78bb53bb/API_COVERAGE.json) contain **680 coverage rows** and **42 contract-gap entries** in JSON. Existing `build/api-coverage/API_COVERAGE.*` files were preserved. These generated files describe source contracts and linked evidence. They do not prove execution of every operation. The working tree may change after generation.
+Generated the current inventory using `collect_inventory`, `render_coverage` and `render_coverage_artifact` into a new ignored directory. The locally generated, untracked `build/api-coverage/verification-78bb53bb/API_COVERAGE.md` and `build/api-coverage/verification-78bb53bb/API_COVERAGE.json` contain **680 coverage rows** and **42 contract-gap entries** in JSON. Existing `build/api-coverage/API_COVERAGE.*` files were preserved. These generated files describe source contracts and linked evidence. They do not prove execution of every operation. The working tree may change after generation.
 
 ## Repository source under minimal response profile (LAH-390)
 
