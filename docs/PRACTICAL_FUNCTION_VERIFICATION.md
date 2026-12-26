@@ -4056,3 +4056,18 @@ Installed project configuration read (LAH-429): one bounded GET for the
 current checkout returned 200, success, a present configuration revision and
 settings object. No settings values were recorded or changed. This does not
 establish installed rejection of other roots; LAH-420 covers isolated HTTP.
+
+Installed repository state (LAH-430): one bounded GET for the checkout
+returned HTTP 200, `kind=git`, `degraded=false`, `stale=false`, with nonempty
+fingerprint and HEAD fields. Values and changed paths were not recorded;
+exact equality with a separately observed Git snapshot was not established.
+
+Live MCP Git status (LAH-431): `local_ai_repo/git_status` returned success,
+master, 1 modified path, 0 staged, 0 untracked and 0 conflicts
+(`req_0a604744db1c`). Native Git immediately afterward reported the same
+branch and modified path, with no staged paths. This is a point-in-time
+comparison; concurrent changes can invalidate it.
+
+Live MCP Git diff (LAH-432): `git_diff` scoped to the verification document
+returned success with `truncated=true` (`req_bdf0ae81af53`). The response
+proves the route returned a bounded result, not that the full patch was read.
