@@ -5451,3 +5451,26 @@ unchanged between the preceding runtime commit `6a63ed47` and this HEAD.
 No model was provisioned, worker started, or inference run. This confirms
 isolated source behavior only; live preprocessing execution and physical
 placement remain unverified.
+
+## Native provider catalog and fallback-policy cohort (LAH-542)
+
+A single read-only `GET http://127.0.0.1:11434/api/tags` returned 14 Ollama
+entries. It includes `minicpm5:15b-a2.5b-q4-k-m` with digest
+`e39397b489201415d6161ce853674d83f30cb78fa39d3a461f387a9d3c04b026`, plus
+Qwen3.5 2B and 9B tags. It has no Qwen3.5 4B Ollama tag. Workspace
+`config.runtime.toml` (Hub source SHA-256
+`72eeb62f881794196d832875a528e9bf7f40f5c806c8721dba2768841dcb417c`) selects
+Qwen3.5 4B for high-profile preprocessing via the managed GGUF route, and
+selects `basalt:qwen4-35b-a3b-stq3` for heavy/general/reasoning/OpenCode roles.
+The Ollama tag list therefore does not establish
+availability of either managed Qwen4B execution or the missing STQ3 pack. The
+provider still lists Qwen2.5 Coder 7B and 14B tags; catalog presence alone does
+not establish Hub route selection or qualification.
+
+`tests/test_model_fallback_scope.py`,
+`tests/unit/test_configured_model_fallbacks.py`, and
+`tests/unit/test_native_fallback_transport.py` passed **85/85** in 4.41 seconds
+on `HEAD 1d9a0405`; these source and test paths remained unchanged through
+`HEAD 84953d21`. These isolate fallback scope and transport contracts; they do
+not prove successful live fallback inference. No provider model was loaded,
+downloaded, or removed.
