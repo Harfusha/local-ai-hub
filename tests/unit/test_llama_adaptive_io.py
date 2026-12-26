@@ -48,6 +48,27 @@ def test_direct_io_uses_exact_file_and_current_commit(tmp_path, monkeypatch):
     assert runtime._model_prefers_direct_io(large)
 
 
+def test_unknown_windows_commit_uses_direct_io_for_auto_fit_moe(tmp_path, monkeypatch):
+    import local_ai_hub.hardware as hardware
+    import local_ai_hub.llama_cpp_runtime as module
+
+    runtime = LlamaCppManagedRuntime({
+        "server": {"state_dir": str(tmp_path)},
+        "llama_cpp": {"backend": "cuda", "managed_model_logical": "large", "models": {
+            "large": {"model_filename": "large.gguf", "moe_cache_fit": True, "load_mode": "auto"},
+        }},
+    })
+    runtime.model_dir.mkdir(parents=True, exist_ok=True)
+    model = runtime.model_dir / "large.gguf"
+    model.write_bytes(b"fixture")
+    monkeypatch.setattr(module, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(hardware, "available_memory_mb", lambda: 64 * 1024)
+
+    for unknown in (None, -1, True, "unknown"):
+        monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda value=unknown: value)
+        assert runtime._model_prefers_direct_io(model) is True
+
+
 def test_refit_cap_reaches_owned_child_environment(tmp_path, monkeypatch):
     runtime = LlamaCppManagedRuntime({
         "server": {"state_dir": str(tmp_path)},

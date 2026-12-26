@@ -1292,6 +1292,11 @@ class LlamaCppManagedRuntime:
             commit_available = _windows_commit_available_bytes()
         except Exception:
             commit_available = None
+        if type(commit_available) is not int or commit_available < 0:
+            # Auto-pinning mapped experts can consume Windows commit even when
+            # physical pages look plentiful. Unknown commit must choose the
+            # supported direct-I/O route instead of guessing from RAM alone.
+            return True
         if self._memory_budget_requires_direct_io(model_bytes, commit_available):
             return True
         try:
