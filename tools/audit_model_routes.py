@@ -56,7 +56,7 @@ def audit_preprocessing_candidate(config, model):
             "scope": "single_model_file_presence_only"}
 
 
-def audit_basalt_readiness(config):
+def audit_basalt_readiness(config, *, verify_receipts=False):
     """Report configured native assets without loading or hashing weights."""
     routes = configured_basalt_routes(config)
     result = {}
@@ -73,10 +73,37 @@ def audit_basalt_readiness(config):
                 files[key] = "unknown"
         result[model] = {"files": files, "missing": [key for key, state in files.items() if state == "missing"],
                          "identity_verified": False, "runtime_verified": False}
+        if verify_receipts:
+            from types import SimpleNamespace
+            from local_ai_hub.basalt_identity import valid_basalt_artifact_proof
+            from local_ai_hub.basalt_distribution import WINDOWS_X64_V011
+
+            row = result[model]
+            row.update(receipt_stat_valid=False, pinned_identity_matches=None)
+            try:
+                proof_path = route.get("identity_proof")
+                if isinstance(proof_path, str) and proof_path:
+                    with Path(proof_path).open("rb") as handle:
+                        raw = handle.read(262145)
+                    if len(raw) > 262144:
+                        raise ValueError("oversized receipt")
+                    proof = json.loads(raw)
+                    native = SimpleNamespace(pack=Path(route["pack"]), executable=Path(route["executable"]),
+                                             native_profile=route.get("native_profile", "stable"))
+                    row["receipt_stat_valid"] = valid_basalt_artifact_proof(native, proof)
+                    if model == STQ3_REFERENCE["logical_model"]:
+                        row["pinned_identity_matches"] = bool(
+                            row["receipt_stat_valid"] and proof.get("runtime_version") == WINDOWS_X64_V011["version"]
+                            and proof.get("pack", {}).get("sha256") == STQ3_REFERENCE["sha256"]
+                            and proof.get("engine", {}).get("sha256") == WINDOWS_X64_V011["engine_sha256"])
+                    elif route.get("native_profile") == MINICPM_PROFILE:
+                        row["pinned_identity_matches"] = row["receipt_stat_valid"]
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                pass
     return result
 
 
-def audit_routes(config):
+def audit_routes(config, *, verify_receipts=False):
     router = ModelRouter(config)
     roles = ("primary", "fast_code", "heavy_code", "opencode", "general", "reasoning",
              "background_code", "draft_code", "context_relevance_model", "vision")
@@ -104,7 +131,7 @@ def audit_routes(config):
         benchmark_roles[role] = {"model": model or None,
                                  "retired_on_host": is_retired_model_on_host(model) if model else False}
     return {"roles": selected, "foreground": foreground, "basalt_assets": assets,
-            "basalt_readiness": audit_basalt_readiness(config),
+            "basalt_readiness": audit_basalt_readiness(config, verify_receipts=verify_receipts),
             "benchmark_default": default_evaluation_model(models) or None,
             "benchmark_configured_roles": benchmark_roles,
             "preprocessing_model": config.get("preprocessing", {}).get("model"),
@@ -118,11 +145,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config")
     parser.add_argument("--preprocessing-model", help="Inspect one alternative model without changing configuration")
+    parser.add_argument("--verify-receipts", action="store_true", help="Check existing Basalt receipts against file identity without hashing weights")
     args = parser.parse_args()
     source = Path(retirement.__file__).resolve()
     source.relative_to((Path(__file__).resolve().parents[1] / "src").resolve())
     config = load_config(args.config, probe_hardware=False, include_capability_evidence=False)
-    report = audit_routes(config)
+    report = audit_routes(config, verify_receipts=args.verify_receipts)
     if args.preprocessing_model:
         report["preprocessing_candidate"] = audit_preprocessing_candidate(config, args.preprocessing_model)
     report["source_module"] = str(source)

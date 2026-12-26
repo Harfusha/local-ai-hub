@@ -441,8 +441,8 @@ def test_general_resident_projection_requires_exact_owned_warm_identity() -> Non
 def test_general_resident_projection_refuses_cold_mismatch_and_unverified_identity() -> None:
     from local_ai_hub.resident_model_projection import resident_general_route
     cases = [
-      (dict(inventory={"complete": True, "models": []}), "resident_unavailable"),
-      (dict(inventory={"complete": False, "models": []}), "resident_unavailable"),
+      (dict(inventory={"complete": True, "models": []}), "resident_not_loaded"),
+      (dict(inventory={"complete": False, "models": []}), "resident_inventory_incomplete"),
       (dict(inventory={"complete": True, "models": [{"name": "basalt:other", "model": "basalt:other",
              "backend": "basalt-cuda", "status": "loaded", "context_length": 32768}]}), "resident_mismatch"),
       (dict(digest=None), "identity_unverified"),

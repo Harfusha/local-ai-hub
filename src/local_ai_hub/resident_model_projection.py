@@ -202,8 +202,11 @@ def resident_general_route(app: Any) -> dict[str, Any]:
                 route["reason"] = "deadline_exceeded"
                 return result
             rows = snapshot.get("models")
-            if snapshot.get("complete") is not True or not isinstance(rows, list) or not rows:
-                route["reason"] = "resident_unavailable"
+            if snapshot.get("complete") is not True or not isinstance(rows, list):
+                route["reason"] = "resident_inventory_incomplete"
+                return result
+            if not rows:
+                route["reason"] = "resident_not_loaded"
                 return result
             row = rows[0]
             if (len(rows) != 1 or not isinstance(row, dict)

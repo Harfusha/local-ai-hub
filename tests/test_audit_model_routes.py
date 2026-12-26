@@ -1,7 +1,32 @@
 import os
+import json
 
 from tools import audit_model_routes
 from tools.audit_model_routes import audit_routes
+
+
+def test_basalt_receipt_audit_distinguishes_stat_validity_and_pins(tmp_path, monkeypatch):
+    from local_ai_hub.basalt_distribution import STQ3_REFERENCE, WINDOWS_X64_V011
+
+    proof = tmp_path / "proof.json"
+    proof.write_text(json.dumps({"runtime_version": WINDOWS_X64_V011["version"],
+                                 "pack": {"sha256": STQ3_REFERENCE["sha256"]},
+                                 "engine": {"sha256": WINDOWS_X64_V011["engine_sha256"]}}), encoding="utf-8")
+    config = {"basalt": {"enabled": True, "executable": str(tmp_path / "engine"),
+                         "python": str(tmp_path / "python"), "models": {
+        STQ3_REFERENCE["logical_model"]: {"pack": str(tmp_path / "pack"), "alias": "fixture", "identity_proof": str(proof)},
+    }}}
+    monkeypatch.setattr("local_ai_hub.basalt_identity.valid_basalt_artifact_proof", lambda *_: True)
+    def audit():
+        return audit_model_routes.audit_basalt_readiness(config, verify_receipts=True)[STQ3_REFERENCE["logical_model"]]
+    assert audit()["receipt_stat_valid"] and audit()["pinned_identity_matches"]
+    assert not audit()["identity_verified"] and not audit()["runtime_verified"]
+    data = json.loads(proof.read_text(encoding="utf-8"))
+    data["pack"]["sha256"] = "0" * 64
+    proof.write_text(json.dumps(data), encoding="utf-8")
+    assert audit()["receipt_stat_valid"] and audit()["pinned_identity_matches"] is False
+    proof.write_bytes(b"x" * 262145)
+    assert audit()["receipt_stat_valid"] is False
 
 
 def test_basalt_readiness_checks_exact_configured_assets(tmp_path):
