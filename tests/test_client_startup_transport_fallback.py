@@ -130,7 +130,7 @@ def test_mutating_post_never_retries_when_write_may_have_started(tmp_path, monke
     assert len(attempts) == 1
     assert starts == []
     assert result["outcome_unknown"] is True
-    assert result["terminal"] is True
+    assert result["terminal"] is False
     assert result["retryable"] is False
 
 

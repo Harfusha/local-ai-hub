@@ -4861,6 +4861,18 @@ display and evidence handling. They do not prove that the configured Qwen
 preprocessing endpoint is online or that any model executes on the reported
 device.
 
+## Native fallback cancellation and attribution (LAH-497)
+
+The three focused fallback and attribution modules passed 32/32 after two
+targeted corrections. The configured-model override fixture now declares
+Ollama available while keeping auto-start disabled, so it tests explicit
+configured overrides without starting a provider. The loopback cancellation
+regression found that cancelled GETs returned `terminal=true`, which could
+authorize a native fallback. GET cancellation now returns the shared
+non-terminal cancelled response. The isolated regression passed 1/1 and the
+combined loopback, transport and attribution selection passed 32/32. This
+verifies bounded tests, not fallback behavior against a live unavailable Hub.
+
 ### Resumed installed runtime and admission snapshot — 26 December 20:03 UTC
 
 A fresh read of installed `/api/live/status?light=1` showed Hub 8.2.1 and
@@ -4906,3 +4918,20 @@ Their parent worktree directories exist, but the registered source roots do
 not. Registrations and any available worktree data were preserved; no roots
 were rebound, recreated, or removed. Full indexing cannot pass while these
 source trees are unavailable.
+## Profile routes and gaming-mode gates (LAH-498)
+
+Focused source-level profile tests passed 70/70 in 1.19 seconds on the current checkout. Coverage includes observed-capacity route selection across all declared hardware profiles, low-profile bounded foreground routing, exact safe-action availability in gaming mode, rejection of malformed action/boolean inputs, and disabled implicit subagent models on CPU, integrated and low profiles. These are isolated Python tests over fixtures; they do not prove behavior on each physical host profile or live UI interaction. The installed Hub readiness call `req_9dd29d688942` returned HTTP 200 with a stale cached snapshot (22,994 ms old), `degraded=true`, and capability states `grey`; it cannot upgrade source tests into runtime evidence. GPU admission and nominal VRAM were reported, but no inference or device placement was tested.
+
+## Managed model hash lifecycle (LAH-499)
+
+`tests/unit/test_model_hash_switch_lifecycle.py` passed 3/3 in 0.83 seconds. Fixture checks cover one shared hash under concurrent verification, one hash per distinct model per process across role switches, fresh proof in a new process, and same-size/same-mtime replacement detection followed by verification of the new digest. Evidence is isolated with tiny fixture files and a runtime object constructed without provider startup. It does not measure hashing cost on installed multi-gigabyte weights or prove the live service uses this path during actual model switches.
+
+## Installed architecture inventory refresh (LAH-500)
+
+In the running Local AI Hub desktop 8.2.1 window, the Architecture connections view exposed `Refresh` with `Analyze recorded links` disabled at 0/12 selected. Clicking `Refresh` entered `Reading…`; the operation then completed, the project list was repopulated, `Refresh` returned to enabled, and selection remained 0/12. This is a real installed native UI refresh path. It does not prove that link analysis works, that project roots are fresh, or that any model route executes.
+
+Fresh serial rerun after the non-terminal cancellation contract was finalized:
+`python -m pytest -q tests/unit/test_native_fallback_loopback.py tests/test_client_startup_transport_fallback.py tests/test_adoption_endpoint_attribution.py`
+passed **38/38** in 17.51 seconds. `tests/test_client_retry_cancellation.py`
+separately passed **2/2**. The fixtures are loopback and temporary-service tests;
+no installed provider request was made.
