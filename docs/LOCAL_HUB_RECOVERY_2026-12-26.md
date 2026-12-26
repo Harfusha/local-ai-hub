@@ -354,3 +354,12 @@ SHA-256 `9acb110259e085491dd92f97ce7f6b60559bbfea7497a3956b02774aa9873e7d`
 was installed through a supported service stop/start. The service reported
 ready and all 680 installed Python files matched. The staging root remained
 queued without a current error. The previous benchmark was not replayed.
+
+The committed master through `71525ae9` adds benchmark diagnostic
+projection over HTTP and MCP, native Ollama identity checks, and desktop
+registry pagination fixes. Four focused diagnostic/identity tests and 80
+catalog, coordination, inventory and feature-gate tests passed on source.
+The offline wheel SHA-256
+`08117f650d192c09f45d4b66e153a8155825f1d11ea06d3a59b3178f04e82354`
+installed successfully and the service reported ready. No new benchmark
+was dispatched. New uncommitted changes remain outside the wheel.
