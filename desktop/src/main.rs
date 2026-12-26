@@ -6,6 +6,8 @@ mod drafts;
 mod execution;
 mod feedback;
 mod global_tasks;
+mod global_scope;
+mod global_operations;
 mod architecture;
 mod retrieval_review;
 mod history;
@@ -587,6 +589,8 @@ fn request_operation_key(payload: &Value) -> (String, bool) {
             | "incident_find"
             | "session_briefing"
             | "plans"
+            | "plan_catalog"
+            | "registered_operations"
             | "plan_board"
             | "plan_detail"
             | "plan_validate"
@@ -975,6 +979,12 @@ struct Desktop {
     plan_lifecycle: String,
     plan_limit: i64,
     plan_offset: i64,
+    global_plan_registry_revision: Option<String>,
+    global_plan_item_offset: i64,
+    global_plan_item_revision: Option<String>,
+    global_operation_offset: i64,
+    global_operation_kind: String,
+    global_operation_revision: Option<String>,
     plan_page_offsets: Vec<i64>,
     plan_request_query: String,
     plan_request_lifecycle: String,
@@ -1272,6 +1282,12 @@ impl Desktop {
             plan_lifecycle: String::new(),
             plan_limit: 100,
             plan_offset: 0,
+            global_plan_registry_revision: None,
+            global_plan_item_offset: 0,
+            global_plan_item_revision: None,
+            global_operation_offset: 0,
+            global_operation_kind: String::new(),
+            global_operation_revision: None,
             plan_page_offsets: vec![0],
             plan_request_query: String::new(),
             plan_request_lifecycle: String::new(),
@@ -2262,6 +2278,10 @@ impl Desktop {
             }
         }
         self.pending_archive_result_auto_open = None;
+        if operation.key.starts_with("plan_catalog:") {
+            self.accept_plan_catalog(&done.label, done.result);
+            return;
+        }
         if done.label == "Plan detail" || operation.mutating {
             self.plan_observed_draft = None;
         }
@@ -2821,6 +2841,12 @@ impl Desktop {
         self.plan_query.clear();
         self.plan_lifecycle.clear();
         self.plan_offset = 0;
+        self.global_plan_registry_revision = None;
+        self.global_plan_item_offset = 0;
+        self.global_plan_item_revision = None;
+        self.global_operation_offset = 0;
+        self.global_operation_kind.clear();
+        self.global_operation_revision = None;
         self.plan_page_offsets = vec![0];
         self.plan_request_query.clear();
         self.plan_request_lifecycle.clear();
@@ -3341,6 +3367,14 @@ impl Desktop {
         let view = self.current();
         if view == "Architecture connections" {
             self.refresh_architecture(ctx);
+            return;
+        }
+        if global_scope::plan_view(view) && self.repo.trim().is_empty() {
+            self.refresh_plan_catalog(ctx);
+            return;
+        }
+        if global_operations::kind(view).is_some() && self.repo.trim().is_empty() {
+            self.refresh_global_operations(ctx);
             return;
         }
         if view == "Tasks" && self.repo.trim().is_empty() {

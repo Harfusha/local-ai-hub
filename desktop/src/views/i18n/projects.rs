@@ -92,6 +92,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("All projects", "Všechny projekty"),
     ("Pause all", "Pozastavit vše"),
     ("Resume all", "Pokračovat u všech"),
+    ("Recheck all inventories", "Znovu zkontrolovat inventáře všech projektů"),
     ("Cleanup missing", "Odstranit chybějící"),
     ("Project path unavailable", "Cesta k projektu není dostupná"),
     ("The Hub did not report this project's path. Reload the inventory before opening it.", "Hub neoznámil cestu k projektu. Před otevřením znovu načtěte seznam."),

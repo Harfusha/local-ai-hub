@@ -49,6 +49,10 @@ impl Failure {
         &self.detail
     }
 
+    pub(super) fn outcome_unknown(&self) -> bool {
+        self.unknown
+    }
+
     pub(super) fn new(label: &str, error: &str) -> Self {
         let safe = |text: &str, limit| {
             let value = inspector::sanitized_record(&json!(text));
@@ -236,6 +240,9 @@ impl Failure {
     }
 
     fn explanation(&self, locale: crate::settings::Locale) -> Option<&'static str> {
+        if self.detail.contains("system_commit_reserve_low") {
+            return Some(translations::text(locale, "Model preparation stopped because Windows had too little available commit memory. Check memory usage before starting another model."));
+        }
         if self.unknown {
             return None;
         }
@@ -363,6 +370,14 @@ impl Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commit_reserve_failure_explains_memory_without_hiding_unknown_outcome() {
+        let failure = Failure::new("Reason", "native_readiness: system_commit_reserve_low; outcome unknown");
+        assert!(failure.outcome_unknown());
+        assert!(failure.explanation(crate::settings::Locale::English).unwrap().contains("commit memory"));
+        assert!(failure.explanation(crate::settings::Locale::Czech).unwrap().contains("paměti Windows"));
+    }
 
     #[test]
     fn recovery_links_are_scoped_to_failed_reads() {

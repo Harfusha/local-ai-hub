@@ -518,10 +518,6 @@ impl Desktop {
         }
         if root == self.repo {
             self.shell.project_open = false;
-            if root.is_empty() {
-                let (page, view) = view_destination("Projects").unwrap();
-                self.open_destination(ctx, page, view);
-            }
             return;
         }
         self.note_restore_project_switch(ctx, &root);
@@ -539,6 +535,7 @@ impl Desktop {
         ctx: &egui::Context,
         root: String,
         destination: Option<&'static str>,
+        item: Option<String>,
     ) {
         // Carry only the global list query across a project boundary. Never
         // restore a cached response, draft or earlier project-local history.
@@ -570,13 +567,20 @@ impl Desktop {
         self.repo = root;
         self.shell.remember_repository(&self.repo);
         self.shell.project_open = false;
-        if let Some(target) = destination.or_else(|| self.repo.is_empty().then_some("Overview")) {
+        if let Some(target) = destination {
             let (page, view) = view_destination(target).unwrap();
             self.page = page;
             self.view = view;
             if let Some((from, query)) = origin {
                 self.history.record(from, (page, view));
                 self.history.project_list_filter = Some(query);
+            }
+        }
+        if let Some(id) = item {
+            match destination {
+                Some("Plan execution") => self.plan_execution_id = id,
+                Some("Plan board") => self.board_plan_filter = id,
+                _ => {}
             }
         }
         self.refresh(ctx);
@@ -2134,6 +2138,11 @@ impl Desktop {
                     if using_cached_projects {
                         ui.small(localized(self.locale, "Showing the last loaded project list. Refresh Projects for current data."));
                     }
+                    if ui.selectable_label(
+                        self.repo.is_empty(), localized(self.locale, "All projects"),
+                    ).clicked() {
+                        selected = Some(String::new());
+                    }
                     let mut matching_projects = Vec::new();
                     if !registered_projects.is_empty() {
                         let label = ui.label(localized(self.locale, "Filter registered projects"));
@@ -2311,12 +2320,6 @@ impl Desktop {
                         .clicked()
                         {
                             browse_registered_projects = true;
-                        }
-                        if !self.repo.is_empty()
-                            && theme::quiet_button(ui, localized(self.locale, "All projects"))
-                                .clicked()
-                        {
-                            selected = Some(String::new());
                         }
                     });
                     if self.shell.project_folder_mode {
@@ -3203,19 +3206,21 @@ mod tests {
     }
 
     #[test]
-    fn browsing_projects_from_unscoped_home_opens_the_project_library() {
+    fn selecting_current_all_projects_keeps_the_current_view() {
         let ctx = egui::Context::default();
         let mut app = Desktop::ready_for_test();
         app.installation_open = false;
         app.repo.clear();
+        (app.page, app.view) = view_destination("Plan execution").unwrap();
         app.choose_repository();
         app.select_repository(&ctx, String::new());
-        assert_eq!(app.current(), "Projects");
+        assert_eq!(app.current(), "Plan execution");
         assert!(!app.shell.project_open);
+        assert!(app.operations.is_empty());
     }
 
     #[test]
-    fn returning_to_all_projects_restores_aggregate_home_and_clears_project_filters() {
+    fn returning_to_all_projects_keeps_the_view_and_clears_project_filters() {
         let ctx = egui::Context::default();
         let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
@@ -3231,7 +3236,7 @@ mod tests {
         app.select_repository(&ctx, String::new());
 
         assert!(app.repo.is_empty());
-        assert_eq!(app.current(), "Overview");
+        assert_eq!(app.current(), "Trace index");
         assert!(app.trace_kind.is_empty());
         assert!(app.trace_state.is_empty());
         assert!(app.trace_action.is_empty());

@@ -1280,6 +1280,11 @@ pub(super) enum Transition {
         root: String,
         destination: Option<&'static str>,
     },
+    ProjectItem {
+        root: String,
+        destination: &'static str,
+        id: String,
+    },
     Installation {
         root: String,
         python: String,
@@ -2235,7 +2240,10 @@ impl Desktop {
     fn perform_workspace_transition(&mut self, ctx: &egui::Context, transition: Transition) {
         match transition {
             Transition::Project { root, destination } => {
-                self.apply_repository(ctx, root, destination)
+                self.apply_repository(ctx, root, destination, None)
+            }
+            Transition::ProjectItem { root, destination, id } => {
+                self.apply_repository(ctx, root, Some(destination), Some(id))
             }
             Transition::Installation {
                 root,
@@ -2313,7 +2321,7 @@ impl Desktop {
                 ui.set_width((ctx.input(|i|i.content_rect().width())-48.0).clamp(260.0,520.0));
                 ui.heading(translations::text(locale, "Keep your unsaved work?"));
                 let (description,action)=match &self.drafts.pending.as_ref().unwrap().transition {
-                    Transition::Project {root,..} => (translations::text(locale, "Opening {} will discard these drafts.").replace("{}", shell::repository_name(root)),translations::text(locale, "Discard and switch")),
+                    Transition::Project {root,..} | Transition::ProjectItem {root,..} => (translations::text(locale, "Opening {} will discard these drafts.").replace("{}", shell::repository_name(root)),translations::text(locale, "Discard and switch")),
                     Transition::Installation {..} => (translations::text(locale, "Changing the Hub installation will discard these drafts.").into(),translations::text(locale, "Discard and change")),
                     Transition::Close => (translations::text(locale, "These changes have not been saved. Closing this window will discard them.").into(),translations::text(locale, "Discard and close")),
                 };

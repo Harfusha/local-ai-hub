@@ -291,6 +291,14 @@ impl Desktop {
 
     pub(super) fn read_after_navigation(&mut self, ctx: &egui::Context) {
         let view = self.current();
+        if self.repo.trim().is_empty()
+            && (global_scope::plan_view(view) || global_operations::kind(view).is_some())
+        {
+            if !self.current_read_is_pending() {
+                self.refresh(ctx);
+            }
+            return;
+        }
         if needs_repository(view) && self.repo.is_empty() {
             return;
         }

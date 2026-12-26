@@ -1901,7 +1901,7 @@ mod tests {
         assert!(labels.iter().any(|label| label == "Current work"));
         assert!(labels.iter().any(|label| label == "Hub overview"));
         assert!(labels.iter().any(|label| {
-            label.starts_with("Overview not loaded · Refresh to load registered projects")
+            label == "Overview not loaded. Refresh to try again."
         }));
         assert!(!labels.iter().any(|label| label == "Project inventory not reported"));
         assert!(!labels

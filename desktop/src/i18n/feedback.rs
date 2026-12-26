@@ -1,6 +1,10 @@
 use crate::settings::Locale;
 
 const CATALOG: &[(&str, &str)] = &[
+    (
+        "Model preparation stopped because Windows had too little available commit memory. Check memory usage before starting another model.",
+        "Příprava modelu skončila kvůli nedostatku dostupné potvrzené paměti Windows. Před spuštěním dalšího modelu zkontrolujte využití paměti.",
+    ),
     ("The current task list timed out. Run history shows recorded attempts and may be out of date.", "Načtení úloh překročilo časový limit. Historie běhů obsahuje zaznamenané pokusy a nemusí být aktuální."),
     ("The Hub did not respond in time. Check the queue and running jobs.", "Hub neodpověděl včas. Zkontrolujte frontu a běžící úlohy."),
     (

@@ -203,7 +203,11 @@ impl Desktop {
         }
 
         let mut selection_changed = false;
-        let selector = ui.horizontal(|ui| {
+        let client_status_running = self.operations.iter().any(|operation| {
+            operation.label == "Client status" && operation.scope_id == self.scope_id
+                && self.operation_views.get(&operation.request_id) == Some(&self.view_id)
+        });
+        let selector = ui.add_enabled_ui(!client_status_running, |ui| ui.horizontal(|ui| {
             let label = ui.label(translations::text(self.locale, "Agent client"));
             egui::ComboBox::from_id_salt("client_integration_target")
                 .selected_text(if self.client_name.is_empty() {
@@ -235,9 +239,10 @@ impl Desktop {
                 })
                 .response
                 .labelled_by(label.id)
-        });
+        }));
         if selection_changed {
-            selector.inner.request_focus();
+            self.clear_client_status_selection();
+            selector.inner.inner.request_focus();
         }
         let root_ready = !self.repo.trim().is_empty();
         if !root_ready {
@@ -314,7 +319,11 @@ impl Desktop {
                 if client_status_running {
                     ui.label(translations::text(self.locale, "Client status check is running."));
                 } else if let Some(failure) = client_status_failure {
-                    ui.label(translations::text(self.locale, "Client status check failed."));
+                    ui.label(translations::text(self.locale, if failure.outcome_unknown() {
+                        "Client status outcome needs checking."
+                    } else {
+                        "Client status check failed."
+                    }));
                     ui.small(failure.detail());
                 } else if let Some(result) = client_status_result {
                     ui.label(translations::text(self.locale, "Client status check completed."));
@@ -331,8 +340,27 @@ impl Desktop {
         }
     }
 
+    fn clear_client_status_selection(&mut self) {
+        if self.snapshot_view == "Client status" {
+            self.snapshot = None;
+            self.snapshot_view.clear();
+            self.rows.clear();
+            self.visible.clear();
+        }
+        if self.response_error.as_ref().is_some_and(|failure| failure.has_label("Client status")) {
+            self.response_error = None;
+        }
+    }
+
     fn client_status_summary(locale: settings::Locale, value: &Value) -> Option<String> {
         let value = value.get("result").unwrap_or(value);
+        let report = value.get("report").unwrap_or(value);
+        let value = if let Some(clients) = report.get("clients").and_then(Value::as_object) {
+            let client_id = report.get("detected_client").and_then(Value::as_str)?;
+            clients.get(client_id)?
+        } else {
+            report
+        };
         let display_name = value["display_name"].as_str();
         let client_id = value["client_id"].as_str();
         let support = value["support_level"].as_str();
@@ -1488,10 +1516,16 @@ mod activity_mode_tests {
         app.snapshot_view = "Client status".into();
         app.snapshot = Some(json!({
             "success": true,
-            "client_id": "codex",
-            "display_name": "Codex",
-            "support_level": "advisory",
-            "instructions_integrated": true
+            "exit_code": 0,
+            "report": {
+                "success": true,
+                "detected_client": "codex",
+                "clients": {
+                    "codex": {"client_id": "codex", "display_name": "Codex",
+                        "support_level": "advisory", "instructions_integrated": true},
+                    "other": {"client_id": "other", "display_name": "Other"}
+                }
+            }
         }));
 
         let ctx = egui::Context::default();
@@ -1516,6 +1550,23 @@ mod activity_mode_tests {
         assert!(labels.contains(&"Kontrola klienta byla dokončena."));
         assert!(labels.contains(&"Codex · advisory · Pokyny klienta jsou integrovány."));
         assert!(!labels.contains(&"View result"));
+    }
+
+    #[test]
+    fn client_status_selection_clears_only_its_previous_result() {
+        let mut app = Desktop::ready_for_test();
+        app.snapshot_view = "Client status".into();
+        app.snapshot = Some(json!({"success":true}));
+        app.response_error = Some(feedback::Failure::new("Client status", "Unavailable"));
+        app.clear_client_status_selection();
+        assert!(app.snapshot.is_none());
+        assert!(app.response_error.is_none());
+        app.snapshot_view = "Projects".into();
+        app.snapshot = Some(json!({"success":true}));
+        app.response_error = Some(feedback::Failure::new("Projects", "Unavailable"));
+        app.clear_client_status_selection();
+        assert!(app.snapshot.is_some());
+        assert!(app.response_error.is_some());
     }
 
     #[test]
@@ -1582,6 +1633,10 @@ mod activity_mode_tests {
         assert!(failure_labels.iter().any(|label| label == "Client status check failed."));
         assert!(failure_labels.iter().any(|label| label == "Client status service unavailable"));
         assert!(!failure_labels.iter().any(|label| label == "Client status check completed."));
+        app.response_error = Some(feedback::Failure::new("Client status", "Outcome unknown after timeout"));
+        let unknown_labels = render(&mut app);
+        assert!(unknown_labels.iter().any(|label| label == "Client status outcome needs checking."));
+        assert!(!unknown_labels.iter().any(|label| label == "Client status check failed."));
     }
 
     #[test]

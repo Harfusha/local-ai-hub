@@ -29,6 +29,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Client status check is running.", "Kontrola klienta právě probíhá."),
     ("Client status check completed.", "Kontrola klienta byla dokončena."),
     ("Client status check failed.", "Kontrola klienta selhala."),
+    ("Client status outcome needs checking.", "Výsledek kontroly klienta je třeba ověřit."),
     (
         "Client instructions are integrated.",
         "Pokyny klienta jsou integrovány.",

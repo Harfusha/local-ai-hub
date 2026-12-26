@@ -6,7 +6,6 @@ use std::collections::BTreeSet;
 mod translations;
 
 const PAGE: i64 = 25;
-const MAX_ROOTS: usize = 64;
 const MAX_ROWS: usize = 250;
 type Key = (u64, u64);
 
@@ -158,8 +157,6 @@ fn inventory(
         };
         if let Some(reason) = reason {
             excluded.push((display, reason));
-        } else if projects.len() >= MAX_ROOTS {
-            excluded.push((display, "Batch limit; open project separately"));
         } else if let Some(root) = root {
             let label = text(&row["project"], 160);
             projects.insert(
@@ -704,6 +701,17 @@ fn global_task_search_button_distinguishes_new_filters_from_refresh() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn global_inventory_keeps_every_available_project() {
+        let projects: Vec<_> = (0..91).map(|i| json!({
+            "root": format!("project-{i}"), "project": format!("Project {i}"),
+            "root_available": true, "content_state": "indexed"
+        })).collect();
+        let (included, excluded) = inventory(&json!({"projects": projects})).unwrap();
+        assert_eq!(included.len(), 91);
+        assert!(excluded.is_empty());
+    }
 
     fn task_page(root: &str, id: &str, offset: i64, more: bool, partial: bool) -> Value {
         json!({"success":true,"root":root,"offset":offset,"limit":PAGE,

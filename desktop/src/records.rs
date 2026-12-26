@@ -979,8 +979,16 @@ pub fn project_current_detail(project: &Value) -> Option<(&'static str, &str)> {
             .as_str()
             .filter(|value| !value.trim().is_empty())
     };
+    let active_error_code = || {
+        nonempty("error_code").filter(|code| {
+            code.len() <= 64 && code.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        })
+    };
     match project_state(project) {
-        "error" => nonempty("last_error_short")
+        "paused" if matches!(project["status"].as_str(), Some("error" | "failed")) => {
+            active_error_code().map(|detail| ("Last indexing error", detail))
+        }
+        "error" => active_error_code().or_else(|| nonempty("last_error_short"))
             .or_else(|| nonempty("active_detail"))
             .or_else(|| nonempty("last_error"))
             .map(|detail| ("Last indexing error", detail)),
@@ -2039,6 +2047,11 @@ mod tests {
 
     #[test]
     fn project_state_preserves_preprocessing_status_priority() {
+        assert_eq!(project_current_detail(&json!({"status":"error","paused":true,"error_code":"rag_outcome_unknown"})),
+                   Some(("Last indexing error", "rag_outcome_unknown")));
+        assert_eq!(project_current_detail(&json!({"status":"paused","error_code":"old_error"})), None);
+        assert_eq!(project_current_detail(&json!({"status":"error","error_code":"unsafe/path","last_error_short":"Index failed"})),
+                   Some(("Last indexing error", "Index failed")));
         assert_eq!(project_state(&json!({"status":"stale","phase":"inventory","overall_progress_pct":0})), "stale");
         assert_eq!(project_current_detail(&json!({"status":"stale","active_detail":"Checkout unavailable"})), Some(("", "Checkout unavailable")));
         assert_eq!(project_state(&json!({"status":"running"})), "running");

@@ -884,6 +884,7 @@ impl Desktop {
             for (title, action) in [
                 ("Pause all", "pause"),
                 ("Resume all", "resume"),
+                ("Recheck all inventories", "recheck_all"),
                 ("Cleanup missing", "cleanup_deleted"),
             ] {
                 let title = translations::text(self.locale, title);

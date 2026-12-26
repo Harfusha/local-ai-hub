@@ -1403,6 +1403,18 @@ impl Desktop {
                 });
                 return;
             }
+            if self.repo.trim().is_empty() && global_scope::plan_view(self.current()) {
+                egui::ScrollArea::vertical().id_salt("global_plan_catalog").show(ui, |ui| {
+                    self.render_plan_catalog(ui, ctx);
+                });
+                return;
+            }
+            if self.repo.trim().is_empty() && global_operations::kind(self.current()).is_some() {
+                egui::ScrollArea::vertical().id_salt("global_operation_inventory").show(ui, |ui| {
+                    self.render_global_operations(ui, ctx);
+                });
+                return;
+            }
             if needs_repository(self.current()) && self.repo.trim().is_empty() {
                 let short_window = ctx.input(|i| i.content_rect().height() < 650.0);
                 theme::card(ui).inner_margin(if short_window { 8 } else { 16 }).show(ui, |ui| {
