@@ -32,7 +32,7 @@ from local_ai_hub.task_qualification import (
 def test_ollama_load_state_requires_fresh_digest_and_context(rows, complete, expected):
     runtime = SimpleNamespace(
         model_digest=lambda model, **kwargs: "a" * 64 if kwargs.get("force_refresh") else None,
-        loaded_model_inventory=lambda **kwargs: {"complete": complete, "models": rows},
+        native_ollama_metadata=lambda *_, **kwargs: {"complete": complete, "models": rows},
     )
     assert _ollama_load_state(runtime, "requested", 4096, 123.0) == expected
 
@@ -45,11 +45,12 @@ def test_ollama_load_state_uses_native_origin_through_tiered_runtime():
     native.config = {"ollama": {"enabled": True}}
     native.basalt = SimpleNamespace(supports=lambda _: True, model_digest=lambda _: "b" * 64)
     native.request = lambda endpoint, **_: {"models": [{"name": "requested", "digest": "a" * 64}]}
+    native._request_json_interruptible = lambda endpoint, *_, **__: {"models": [
+        {"name": "warm-alias", "digest": "a" * 64, "context_length": 4096}
+    ]} if endpoint == "/api/ps" else {}
     tiered = object.__new__(TieredOllamaRuntime)
     tiered._runtime_for_model = lambda _: ("fast", native, None)
-    tiered.loaded_model_inventory = lambda **_: {"complete": True, "models": [
-        {"backend": "ollama", "name": "warm-alias", "digest": "a" * 64, "context_length": 4096}
-    ]}
+    tiered.loaded_model_inventory = lambda **_: pytest.fail("must use selected origin, not aggregate inventory")
     assert tiered.model_digest("requested", force_refresh=True) == "b" * 64
     assert _ollama_load_state(tiered, "requested", 4096, 123.0) == "warm"
 
@@ -58,11 +59,32 @@ def test_ollama_load_state_rejects_rebinding_during_inventory():
     digests = iter(("a" * 64, "b" * 64))
     runtime = SimpleNamespace(
         model_digest=lambda *_, **__: next(digests),
-        loaded_model_inventory=lambda **_: {"complete": True, "models": [
+        native_ollama_metadata=lambda *_, **__: {"models": [
             {"backend": "ollama", "name": "warm-alias", "digest": "a" * 64, "context_length": 4096}
         ]},
     )
     assert _ollama_load_state(runtime, "requested", 4096, 123.0) == "unknown"
+
+
+def test_native_metadata_bypasses_managed_show_and_routes_by_model():
+    from local_ai_hub.ollama import OllamaRuntime
+    from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+
+    native = object.__new__(OllamaRuntime)
+    native.config = {"ollama": {"enabled": True}}
+    native.basalt = SimpleNamespace(supports=lambda _: True)
+    calls = []
+    native._request_json_interruptible = lambda endpoint, payload, **kw: (
+        calls.append((endpoint, payload, kw)) or {"origin": "ollama"}
+    )
+    tiered = object.__new__(TieredOllamaRuntime)
+    tiered._runtime_for_model = lambda model: ("smart", native, None) if model == "shared" else ("", None, None)
+    assert tiered.native_ollama_metadata("shared", "/api/show", timeout=1, deadline=123) == {"origin": "ollama"}
+    assert calls == [("/api/show", {"model": "shared"},
+                      {"timeout": 1, "should_stop": None, "deadline": 123, "single_attempt": True})]
+    assert "error" in tiered.native_ollama_metadata("missing", "/api/tags", timeout=1)
+    with pytest.raises(ValueError):
+        native.native_ollama_metadata("shared", "/api/generate", timeout=1)
 
 
 def suite(count=20, *, latency_budget_ms=30_000):
@@ -111,6 +133,11 @@ class FakeRuntime:
         self.digest = "a" * 64
         self.model_name = "small:1.5b"
         self.response = {"label": "ERROR", "spans": ["ERROR"]}
+
+    def native_ollama_metadata(self, model, endpoint, **_kwargs):
+        if endpoint == "/api/ps":
+            return self.loaded_model_inventory()
+        return self.request(endpoint, {"model": model} if endpoint == "/api/show" else None)
 
     def request(self, endpoint, payload=None, **_kwargs):
         self.calls.append((endpoint, payload))

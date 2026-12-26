@@ -520,6 +520,17 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                          verify=lambda: self.managed_vision_candidate(model) == candidate and request_identity() == identity)
         return None
 
+    def native_ollama_metadata(self, model: str, endpoint: str, *, timeout: float,
+                               deadline: float | None = None) -> dict[str, Any]:
+        """Read metadata from the Ollama origin without managed-provider substitution."""
+        if endpoint not in {"/api/tags", "/api/show", "/api/version", "/api/ps"}:
+            raise ValueError("unsupported native Ollama metadata endpoint")
+        if not self.config.get("ollama", {}).get("enabled", False):
+            return {"error": "native Ollama is disabled"}
+        payload = {"model": model} if endpoint == "/api/show" else None
+        return self._request_json_interruptible(endpoint, payload, timeout=timeout, should_stop=None,
+                                                deadline=deadline, single_attempt=True)
+
     def request(
         self,
         endpoint: str,

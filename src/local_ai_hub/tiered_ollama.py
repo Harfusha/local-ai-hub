@@ -207,6 +207,14 @@ class TieredOllamaRuntime:
         finally:
             self._lock.release()
 
+    def native_ollama_metadata(self, model: str, endpoint: str, *, timeout: float,
+                               deadline: float | None = None) -> dict[str, Any]:
+        _, runtime, _ = self._runtime_for_model(model)
+        reader = getattr(runtime, "native_ollama_metadata", None)
+        if not callable(reader):
+            return {"error": "native Ollama metadata unavailable"}
+        return reader(model, endpoint, timeout=timeout, deadline=deadline)
+
     def model_digest(self, model: str, *, force_refresh: bool = False, single_attempt: bool = False,
                      native_ollama: bool = False) -> str | None:
         """Read identity from the serving tier without initiating a handoff."""

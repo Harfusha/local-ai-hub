@@ -303,9 +303,13 @@ def _ollama_load_state(runtime: Any, model: str, context: Any, deadline: float) 
         digest = digest.removeprefix("sha256:").lower() if isinstance(digest, str) else ""
         if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
             return "unknown"
-        inventory = runtime.loaded_model_inventory(force_refresh=True, deadline=deadline)
-        rows = inventory.get("models")
-        if inventory.get("complete") is not True or not isinstance(rows, list):
+        reader = getattr(runtime, "native_ollama_metadata", None)
+        if not callable(reader):
+            return "unknown"
+        inventory = reader(model, "/api/ps", timeout=1.0, deadline=deadline)
+        rows = inventory.get("models") if isinstance(inventory, Mapping) else None
+        if (not isinstance(rows, list) or inventory.get("error")
+                or inventory.get("complete", True) is not True):
             return "unknown"
         confirmed = runtime.model_digest(model, force_refresh=True, single_attempt=True, native_ollama=True)
         confirmed = confirmed.removeprefix("sha256:").lower() if isinstance(confirmed, str) else ""
@@ -316,10 +320,8 @@ def _ollama_load_state(runtime: Any, model: str, context: Any, deadline: float) 
             if not isinstance(row, Mapping):
                 uncertain = True
                 continue
-            if not isinstance(row.get("backend"), str):
+            if row.get("backend", "ollama") != "ollama":
                 uncertain = True
-                continue
-            if row["backend"] != "ollama":
                 continue
             name, raw, allocated = row.get("name"), row.get("digest"), row.get("context_length")
             resident = raw.removeprefix("sha256:").lower() if isinstance(raw, str) else ""
@@ -560,10 +562,16 @@ def run_task_cases(
         raise ValueError("the existing runtime and scheduler are required")
     deadline = MonotonicDeadline(timeout_seconds)
     runtime = runner.runtime
+    def ollama_metadata(endpoint: str) -> dict[str, Any]:
+        reader = getattr(runtime, "native_ollama_metadata", None)
+        if not callable(reader):
+            raise ValueError("native Ollama metadata origin cannot be verified")
+        return reader(model, endpoint, timeout=min(5, deadline.remaining_seconds), deadline=deadline.deadline)
+
     native = observe_llama_cpp_identity(runtime, model, deadline=deadline) if provider == "llama_cpp" else None
     if provider == "llama_cpp" and native is None:
         raise ValueError("native evaluation requires an already loaded CPU model with observable listener ownership, GGUF, /props and explicit thread settings")
-    tags = {"models": [{"name": model, "digest": native["model_digest"], "size": native["size_bytes"]}]} if native else runtime.request("/api/tags", timeout=min(5, deadline.remaining_seconds))
+    tags = {"models": [{"name": model, "digest": native["model_digest"], "size": native["size_bytes"]}]} if native else ollama_metadata("/api/tags")
     entries = tags.get("models", []) if isinstance(tags, Mapping) else []
     def matches_model(entry: Any) -> bool:
         if not isinstance(entry, Mapping):
@@ -576,8 +584,8 @@ def run_task_cases(
     installed = next((entry for entry in entries if matches_model(entry)), None)
     if installed is None or not installed.get("digest"):
         raise ValueError("model must already be installed with a verified digest")
-    details = {} if native else runtime.request("/api/show", {"model": model}, timeout=min(5, deadline.remaining_seconds))
-    version = {"version": native["runtime_version"]} if native else runtime.request("/api/version", timeout=min(5, deadline.remaining_seconds))
+    details = {} if native else ollama_metadata("/api/show")
+    version = {"version": native["runtime_version"]} if native else ollama_metadata("/api/version")
     if not native and (not isinstance(details, Mapping) or type(details.get("template")) is not str or not details["template"]):
         raise ValueError("installed template identity is unavailable")
     model_info = details.get("model_info", {})
@@ -714,10 +722,9 @@ def run_task_cases(
                         "cpu_threads", "device", "runtime_version", "endpoint_url")
                 matches = latest is not None and all(latest.get(k) == native.get(k) for k in keys)
             else:
-                remaining = lambda: min(5, max(0.01, deadline.remaining_seconds))
-                latest_tags = runtime.request("/api/tags", timeout=remaining())
-                latest_details = runtime.request("/api/show", {"model": model}, timeout=remaining())
-                latest_version = runtime.request("/api/version", timeout=remaining())
+                latest_tags = ollama_metadata("/api/tags")
+                latest_details = ollama_metadata("/api/show")
+                latest_version = ollama_metadata("/api/version")
                 latest_entry = next((entry for entry in latest_tags.get("models", [])
                                      if matches_model(entry)), {})
                 latest_info = latest_details.get("model_info", {})
