@@ -4619,3 +4619,108 @@ window selection and state, input failed with `call get_window_state before
 using this window`; coordinate input also reported `unknown screenshotId`.
 No alternate input mechanism was used. Source-bridge HTTP evidence remains
 separate from installed rendering. No service or setting was changed.
+
+## Concurrent model hash check (LAH-481)
+
+Added an isolated four-thread check against a small temporary GGUF file.
+All callers succeeded and the instrumented hash ran once (1/1 test passed).
+This verifies concurrent source calls and cache reuse, not a live model load
+or throughput. Existing replacement and process-boundary tests remain separate.
+
+## Installed Hub project snapshot (LAH-482)
+
+After the coordinated 62b0a659 installation, one read through the desktop
+Projects bridge returned success and 62 rows. Reported statuses were 6 running,
+21 waiting, 3 queued, 6 missing and 26 stale. The response included measured
+phase, coverage and recovery fields. These counts describe the returned
+snapshot only. They do not prove completed indexing or fresh GPU inference.
+No projects were resumed or modified by this check.
+
+A separate scoped bridge read for this checkout returned exactly one row:
+`running`, phase `rag`, measured phase progress 62.7%, `content_ready=false`,
+not paused. The percentage is phase progress at that instant, not whole-project
+completion. No indexing action was submitted.
+
+## Installed reranker residency snapshot (LAH-483)
+
+The post-install Search runtimes bridge reported the reranker loaded on
+`torch`/`cuda`, with `deferred_cleanup=idle` and a successful last load
+of about 12.6 seconds. Runtime computed and cache-hit counters were zero
+in that snapshot. This is stronger placement evidence than the earlier
+unloaded snapshot. It does not resolve the earlier timed-out semantic
+request or prove ranking quality, NPU placement, or cleanup for that request.
+No duplicate search or model load was requested.
+
+## Live project projection invariants (LAH-484)
+
+Checked a single installed Projects response across all 62 rows. Seventeen
+reported measured phase progress and 45 unmeasured. No measured percentage
+was outside 0–100, no integer count pair was inverted, and no content-ready
+row contradicted its content state. States were 30 pending, 6 unavailable and
+26 metadata-only aliases. This is projection consistency for one snapshot;
+it does not establish completion or actual indexing throughput.
+
+## Compact project progress labels (LAH-485)
+
+The compact native project view used the overall percentage beside the
+current phase without identifying it as overall. Source now labels the
+percentage as overall in the accessible text and the narrow visible row.
+Updated two existing UI assertions to match. Rustfmt parsed the file and
+the scoped diff check passed. A Cargo build was already running, so the
+native tests and installed rendering of this change remain unverified.
+
+## RAG phase count alignment (LAH-486)
+
+The desktop phase tooltip used `rag_indexed_files` while the backend's
+phase percentage and measured basis use `rag_files` (synchronized file
+references). The source now displays the same count as the phase calculation.
+Added a regression case where the two counts differ and where the synchronized
+count is absent. Rustfmt parsed the file and diff checks passed. Native tests
+remain pending. The observed Cargo build belonged to DRD-OS, so no additional
+build was started.
+
+A later live inventory had no RAG-phase rows with both integer counts, so it
+could not demonstrate the discrepancy on the installed system.
+
+## Background readiness versus recorded calls (LAH-487)
+
+The live Runtime health snapshot reported the background GPU route enabled
+and ready for `qwen3.5:4b-q4_K_M`. The process-scoped telemetry report returned
+an empty `by_model` list. Readiness alone therefore does not establish a
+completed Qwen inference. No new inference was requested.
+
+## Isolated Rust phase helper execution (LAH-488)
+
+Compiled the exact `phase_files` function with rustc and a minimal test value
+type. Two assertions passed for differing RAG counts and a missing synced
+count. The temporary executable was removed. This exercises the helper only;
+the actual serde/egui native test remains pending while DRD-OS uses Cargo.
+
+## Measured phase counts only (LAH-489)
+
+The helper now reads `phase_progress_counts` and verifies its phase basis,
+file unit, registered-file scope and count bounds. This supersedes the raw
+field mapping in LAH-486. Unknown or mismatched counts no longer appear as
+measured zero. Four assertions passed using the exact Rust helper and a
+minimal value type. Rustfmt parsing and scoped diff checks passed. Full
+serde/egui tests and installed rendering remain unverified.
+
+## Live measured count contract (LAH-490)
+
+A single installed Projects response contained 62 rows. The helper's
+phase/basis, unit, scope and count bounds matched all 14 measured rows in
+supported phases: 8 code index, 1 hash, 2 deterministic, 2 RAG and 1 lexical.
+No invalid count contract was found in that snapshot. This verifies live
+payload compatibility with the source helper, not installed UI rendering.
+
+## Native helper regression with serde_json (LAH-491)
+
+Compiled and ran the exact desktop `phase_files` function and its existing
+regression test using rustc and an already compiled `serde_json` dependency.
+The test passed 1/1. This supersedes the minimal-value-only check in LAH-489.
+The full desktop crate, egui frame tests and installed rendering remain untested
+for this source change. No second Cargo build was started.
+
+The selected-project detail now also suppresses phase counts when the
+snapshot is stale, the root was recovered, or the latest response failed.
+Rustfmt parsed the updated source; this dialog path has no new frame test yet.

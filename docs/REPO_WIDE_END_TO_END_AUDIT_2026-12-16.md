@@ -9520,3 +9520,124 @@ Installed-service recovery remains unverified.
 SHA-256 at verification:
 - `tests/unit/test_preprocess_lifecycle_isolated.py`: `09BBA84630E3E8E75257FB0D51FB5EF489313F18937829D8FAA2D5A4C4052D71`
 - `src/local_ai_hub/preprocess_scheduler.py`: `A3A059AA1869F6A6E56586236DF05D58E9F225313AE16CA907531E44E076E085`
+
+### Native catalog and resident boundary — 26 December 18:25 UTC
+
+The configured native Ollama origin returned MiniCPM5 Q4 with digest
+`e39397b489201415d6161ce853674d83f30cb78fa39d3a461f387a9d3c04b026`.
+Its `/api/ps` response contained no residents. This verifies catalog presence
+at the configured origin only. Warm alias rebinding, context and physical
+placement remain unverified. No model was loaded or downloaded. The configured
+STQ3 artifact remains a separate admission blocker.
+
+The supported `task_runtime` edit was acknowledged and read back at plan
+revision `8d25860bb5d1610790cad2a4fd95ef84026157aa045cb0ff0cd73343ce339d4d`.
+Next: verify authorized provider execution against the exact artifact and
+retain isolated versus installed evidence boundaries.
+
+### Scoped resume avoids unrelated slot changes
+
+Resuming an already completed, unpaused project previously rebalanced all
+project slots even though its row was unchanged. Scoped resume now rebalances
+only when the project update matched a row. Explicit card-failure retry remains
+available. Scoped pause and resume now also preserve completed inventory,
+generation and scheduled checks, without rebalancing unrelated projects.
+The isolated `tests/unit/test_preprocess_exclusive_resume.py` run passed 6/6
+in 2.29 s, including the pause/resume and no-rebalance assertions. No live
+project was changed. The isolated durable manual resume and HTTP battery
+recovery cases also passed 2/2 in 9.87 s.
+
+SHA-256 at verification:
+- `src/local_ai_hub/preprocess_registry.py`: `DD49D905DC7E51741AA915906C6F75BF2112887E8CD6C1F41AF8C25DB8790160`
+- `tests/unit/test_preprocess_exclusive_resume.py`: `1BDCA4743CE97D647434264D5C888D6F1517A0D3EC189D85B581A3BB41E0EBA1`
+
+The supported `task_runtime` edit was read back at plan revision
+`f9ff3e76676535b0f7d496a51a78d6e23bb6e876ef85351d1884ae44a5a69de9`.
+
+### Scoped control rejects absent registrations
+
+Pause, resume and cancel previously returned success for an unregistered root.
+They now reject missing registrations and pending cleanup within the write
+transaction, without changing scheduling state. Cleanup retains its explicit
+recovery action. Isolated resume and durability tests passed 13/13 in 3.57 s.
+The HTTP/MCP lifecycle case passed 1/1 in 13.83 s with all three missing-root
+actions. The fixture uses temporary stores without workers or inference.
+
+SHA-256 at verification:
+- `src/local_ai_hub/preprocess_registry.py`: `FD24326AF095B4C78D5C00A508FFB702AA67FB05F69189BB7A955CD10D829CFB`
+- `tests/unit/test_preprocess_exclusive_resume.py`: `DB508E5111B58383790CF349FF4009219117EE32109E955832FC7490EF24A2E8`
+- `tests/test_http_preprocess_pause_lifecycle.py`: `0E142F50EF25C2CA770554EF8C264DEF7E593B5B8EB2999C2E1730BB2CF0D784`
+
+The supported `task_runtime` edit was acknowledged at revision
+`b3cce2877847a252b0d1f53086b0adcf33b9243ca09025ec9f943d440f5e2424`.
+
+### Explicit root for scoped preprocessing controls
+
+MCP pause/resume now reject the default `.` before dispatch. The service
+rejects relative, empty and malformed explicit roots for scoped controls.
+Rootless HTTP pause/resume retain their global meaning. The isolated HTTP/MCP
+pause lifecycle passed 1/1 in 16.96 s with invalid-root and missing-root
+checks. No live project was changed.
+
+SHA-256 at verification:
+- `src/local_ai_hub/mcp_tools_repo.py`: `B3A51FC6A3C525EA7AAA894F1D5441BD6331519551A5F216A28A978062D58596`
+- `src/local_ai_hub/service_review.py`: `03A34DBA541F46C2BEF1A8AA63053DDCD0F22B6ACE14C9B02672D251CFEDB224`
+- `tests/test_http_preprocess_pause_lifecycle.py`: `FB11C39495CBCB5AAA85AAE7C81C63B174708B837B53A51860280870088E1F9F`
+
+The supported `task_runtime` edit was acknowledged at revision
+`2d164108399375e6e4dcd7674eff514e0e913079715d71c215b8169e30e4ae45`.
+
+### Unknown preprocessing phase progress
+
+Inventory discovery no longer presents previous-generation file counts as the
+current total. Unmeasured phase percentages now return null, including when
+an index cannot be inspected. Measured counts and completed phases remain
+numeric. The focused status and enrichment tests passed 37/37 in 7.63 s.
+Native rendering and installed service behavior remain separate checks.
+
+SHA-256 at verification:
+- `src/local_ai_hub/preprocess_status.py`: `A32CA51BB5BDCFF2C6A46F066EDFE17D925F6EA1B3943C3E6CA38A371207E019`
+- `tests/test_preprocess_status_scaling.py`: `93B91C138A8E52535711311312DAA30824C79C5C3AFF0EE7D34B6D5B17B6531B`
+
+The supported `task_runtime` edit was acknowledged at revision
+`b3db7f1e22218e4d7be0fca3ba55593b0d6f819bbdd9cce26e6160a13aaab780`.
+
+### Bounded All projects preprocessing pages
+
+MCP previously fetched and projected the entire preprocessing inventory for
+each page. The new HTTP page path reads registration metadata, projects only
+the selected roots in one batch, and rechecks the registry revision before
+returning. Page summaries are explicitly scoped to the page. Unavailable
+registry observations and changed revisions fail without claiming completeness.
+The legacy unpaged HTTP route remains for the existing desktop caller.
+
+Focused MCP and isolated HTTP tests passed 7/7 in 10.88 s. A follow-up
+loopback case passed 1/1 in 5.98 s with the added stale-revision assertion.
+It also verifies that each page projects only its selected root. No installed
+service or live project was changed.
+
+SHA-256 at verification:
+- `src/local_ai_hub/preprocess_project_page.py`: `13C2F7B9BEFD8EE736AF3D79C5EA5D3BF8B2E357B3B935604E6ABB56A678E427`
+- `src/local_ai_hub/preprocess_status.py`: `9DC6FB7FE50597F3717CCEB22594C6742E061C7189A446E0976C4818883307EE`
+- `src/local_ai_hub/http_admin.py`: `C0B20A4AFA36EBB0AB78BC0B1B387746D34951378A08114A587012BAB9AB5C19`
+- `src/local_ai_hub/mcp_tools_repo.py`: `8A340D1026EC0AACA6EB0D693EF4344FF0334DB3400895B7D051A8989609F910`
+- `tests/test_mcp_preprocess_projects.py`: `3F390DB734AE985D8C04ADE02ED34DB5577391587BC6F2DA4531DC7C1BD52535`
+
+The supported `task_runtime` edit was acknowledged at revision
+`d05b026690051dfc4207cdb163139f18badca85f322243fb19c9ad8682eb1396`.
+
+### Desktop Projects fallback after listener loss
+
+The Projects bridge now reads the local registry snapshot when the listener
+disappears after preflight and the client proves the read was never sent.
+Authorization failures, uncertain outcomes and retryable server responses do
+not trigger fallback. Focused offline bridge tests passed 10/10 in 2.77 s.
+This verifies the Python bridge with synthetic transport responses, not an
+installed native window.
+
+SHA-256 at verification:
+- `tools/desktop.py`: `EF104124B1B3EF82946A9FD6AD06281282BCE4B97F9DC27E31394FE129410796`
+- `tests/unit/test_desktop_offline_plan_catalog.py`: `DD81EC64F128D1FDC5F6B5F7B42A861A6328F0FD06F23B07829BE46AC9D0D302`
+
+The supported `task_runtime` edit was acknowledged at revision
+`c61ebd068666bef0de91724aaf63a9b9aeaad93d24bc771f7d108b583fac755e`.

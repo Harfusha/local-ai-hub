@@ -390,7 +390,7 @@
         "Laya device preference follows NPU, GPU, iGPU, CPU where the exact provider supports each device. Embedding/reranker NPU routes and fallback require real capability and same-workload quality evidence; no silent CPU/iGPU promotion.",
         "Hash model/runtime assets at process start or actual same-role artifact replacement, not during ordinary model switching. Process-bound evidence must prove runtime identity and actual device placement."
       ],
-      "blocker": "Matching release artifact produced; focused Rust partition click 1/1 passed. Native fixture screenshots inspected. Installed-service interaction remains unverified.",
+      "blocker": "Native Ollama catalog lists MiniCPM5 digest e39397b489201415d6161ce853674d83f30cb78fa39d3a461f387a9d3c04b026; /api/ps empty. Warm alias/context and physical placement remain unverified. STQ3 pack missing; no automatic substitution.",
       "clarifications": [],
       "depends_on": [
         {
@@ -400,7 +400,7 @@
       ],
       "description": "Resolve the release-copy/source mismatch using the supported service update path. Preserve state/config/provider and Active mode. Verify actual Hub process identity, background progress, file-card enrichment, RAG embedding space and a fresh query; restore cap 7 only after progress. Recheck Klinika SQLite write-budget/selector findings and endpoint reliability on current runtime.",
       "kind": "code",
-      "next_action": "Continue remaining installed-runtime and model qualification gaps; native fixture evidence recorded in audit.",
+      "next_action": "Desktop Projects uses the local registry snapshot after a confirmed unsent read, including a listener loss after preflight. Denials and unknown outcomes do not trigger fallback. Focused offline bridge tests 10/10; installed native interaction and warm provider execution remain unverified.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
