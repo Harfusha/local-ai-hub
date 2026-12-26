@@ -4939,3 +4939,17 @@ no installed provider request was made.
 ## STQ3 route/catalog reconciliation (LAH-501)
 
 The running desktop's Routing & configuration view reports `basalt:qwen4-35b-a3b-stq3` for high-complexity code, reasoning, general and OpenCode. Installed models lists that variant `On disk`, 26.55 GiB, runtime `basalt-cuda`; Loaded models separately reports `No models in memory`. Read-only inspection of the current checkout's `config.runtime.toml` resolves the pack to `C:/AI/models/research/basalt-20261224/Qwen4-35B-A3B-STQ-3.000bpw-16GB.basalt`. `Resolve-Path`, `File.Exists`, and metadata inspection confirm a regular file of 28,511,192,485 bytes (26.55 GiB). This corrects the older missing-pack note for the current filesystem snapshot. Physical presence and matching catalog size do not prove pack integrity, runner readiness, successful load, inference quality or GPU placement; no weight hash, model load, download, or inference was performed.
+
+## Retired-model dispatch gates (LAH-502)
+
+Focused source tests passed 38/38 in 3.72 seconds across benchmark selection, provider pull, startup prewarm, model preparation and host-specific hooks. Fixtures verify that AdamPC rejects retired `qwen2.5-coder:3b` before provider dispatch or download and skips it when selecting an automatic route. No live provider or model pull was invoked; this is source-level gate evidence, not live API/runtime proof.
+
+## Cross-surface registered-project pagination (LAH-503)
+
+Focused tests passed 27/27 in 7.49 seconds across `test_registered_plan_catalog.py`, `test_desktop_project_pages.py` and `test_mcp_preprocess_projects.py`. Coverage includes metadata-only registry snapshots, invalid and missing roots, continuation beyond 4,096 roots, revision-fenced MCP/API pages and desktop assembly of multi-page results; changed inventory revisions reject partial output. These are isolated fixtures plus real loopback HTTP. They do not prove the installed Projects screen, actual all-root freshness, or recovery of unavailable source directories.
+
+## Preprocessing lifecycle contract reconciliation (LAH-504)
+
+The first combined lifecycle pass exposed five stale test expectations. Review of the current service contract and matching control code showed that `resume` reopens paused work and carries its inventory generation fence into the scheduler; it does not reindex an already completed unpaused project. Explicit per-project reindex uses `refresh`. Three older tests were corrected to call that operation for source-change/delete/recreate checks; the pause/resume test now drives `_step` so it verifies the generation fence rather than bypassing it; the desktop resume contract test now preserves complete projects and returns paused partial work to inventory. Runtime source was unchanged.
+
+After those corrections, the nine-module lifecycle selection passed 27/27 in 48.08 seconds. The only remaining assertion in the combined run expected a paused `rag` phase to resume in place; it was corrected to expect the required inventory reconciliation. `tests/test_desktop_resume_inventory.py` then passed 1/1 in 3.95 seconds. The composed final evidence is 27/27 plus 1/1; the combined command was not rerun. These tests use isolated temporary stores and one loopback Hub fixture; installed pause/resume, reindex and unregister UI paths remain unverified.

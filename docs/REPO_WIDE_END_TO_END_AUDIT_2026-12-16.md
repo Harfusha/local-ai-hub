@@ -9898,15 +9898,7 @@ The user-scoped `OLLAMA_MODELS` setting is currently `C:/AI/models/ollama`,
 inside the canonical model store; this does not prove which environment the
 already-running Ollama process inherited. No pull was performed.
 
-Subsequent working-tree verification on 26 December found an uncommitted
-four-line source diff in `repo_agent_state.py` changing the retry bound from
-four scans to two. Its current SHA-256 is
-`08AD087BFE4C08D5591691AAA11D7A4F30606847D5CCFE7F97523DE87AD75B29`; the test
-file remains `942AD5B4DE89269EB652C6AB66BEB4B8EA8C299367630E0BA769E4893B535BF2`.
-The 6/6 result above predates this working-tree change and does not validate
-it. The shared source path was left untouched; current working-tree behavior
-remains unverified until its owner stabilizes the candidate.
-
+The temporary two-scan reduction was rejected after native Windows IOCP regression “Canonical projection changed during generation scan” and restored to the existing finite four-scan bound. Current HEAD has no dirty retry-bound source change. Rechecked the final current source/test pair serially: tests/test_repo_agent_projection_watch_cache.py passed 6/6 in 5.32 seconds on HEAD e283b914114deec1. SHA-256 remained identical before and after the run: src/local_ai_hub/repo_agent_state.py 232144585D09E1FF75902CA3F4FFEFC1BE160493989929D930A4267CBA67FB05; tests/test_repo_agent_projection_watch_cache.py 942AD5B4DE89269EB652C6AB66BEB4B8EA8C299367630E0BA769E4893B535BF2. This is native local Windows fixture evidence, not installed Agent OS behavior or user task data.
 ### Native All projects picker navigation — 26 December
 
 In the installed desktop, the registered-project picker displayed the notice
@@ -9945,10 +9937,12 @@ were committed on `master`:
   supported direct-I/O route for auto-fit MoE. `tests/unit/test_llama_adaptive_io.py`
   passed 5/5.
 
-The shared `repo_agent_state.py` retry-bound edit remains uncommitted and
-untested at its current working-tree hash, per the existing owner-stabilization
-boundary. These commits do not establish end-to-end CUDA preprocessing or
-complete project indexing.
+The two-scan retry reduction was rejected after native Windows IOCP regression
+`Canonical projection changed during generation scan`; the existing bounded
+four-scan policy remains in the current source. Restoring it left no retry-bound
+source edit. The current projection module passed its focused serial 6/6 check
+on the candidate recorded in `Core00-integrace.md`. These results do not
+establish end-to-end CUDA preprocessing or complete project indexing.
 
 ### Retired-model proxy error contract — 26 December
 
@@ -9963,7 +9957,7 @@ Source SHA-256: `F34BCCF866E3462CF63477441663519AE22FDB2C8F047F7586DA948EC73A903
 retirement-test SHA-256:
 `5E2733CDA1DC9732BA66626B2AD6FA8CFA90EA776A756C3BDEF44C78761AD25F`.
 The source and test hashes still match at current HEAD
-`d754a8219c424bf90ce106e3cf69d2de39da0ef7`; installed runtime behavior remains
+`e283b914114deec1d9d361c3e4b00b253c1ad704`; installed runtime behavior remains
 unverified.
 
 The changed adoption fixture `test_configured_model_overrides_through_mcp_and_http`
@@ -9981,3 +9975,12 @@ smaller and larger installed variants are not substitutes for the requested 4B
 route. The current native Ollama identity source/test hashes still match the
 previously recorded alias and context regression evidence; this inventory does
 not establish a resident alias or warm inference.
+
+### Installed desktop read-only snapshot — 26 December
+
+The running Local AI Hub 8.2.1 desktop window reported `Hub online`. Its
+project-switcher button was labeled `Select registered project · Ctrl/Cmd+L ·
+All projects`; the visible page was `Loaded models` and reported `No models in
+memory`. I did not open the project picker or Projects view. This confirms the
+installed window and current all-projects control, not project-list freshness
+or project selection behavior.
