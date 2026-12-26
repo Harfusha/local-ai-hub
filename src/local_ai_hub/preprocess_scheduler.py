@@ -1095,11 +1095,7 @@ class PreprocessSchedulerMixin:
                               (root, phase)).fetchone()
             if row is None:
                 return 0
-            try:
-                stats = services_module.json.loads(row[0] or "{}")
-            except (TypeError, ValueError):
-                stats = None
-            if not isinstance(stats, dict):
+            if not self._checkpoint_stats_readable(row[0]):
                 # Preserve the unreadable checkpoint for explicit inspection.
                 con.execute("UPDATE projects SET status='error',paused=1,retry_after=0,updated_at=? WHERE root=?",
                             (services_module.time.time(), root))

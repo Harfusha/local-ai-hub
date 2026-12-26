@@ -20,8 +20,9 @@ class DegradedClient:
         if path == "/health":
             assert kwargs["startup_preflight_complete"] is True
             return {"success": True, "hub_online": True}
-        if path == "/api/preprocess/projects":
-            return {"success": True, "projects": []}
+        if path == "/api/preprocess/projects?page=1&offset=0&limit=100":
+            return {"success": True, "projects": [], "scope": "all_projects", "offset": 0,
+                    "inventory_revision": "a" * 64, "total_projects": 0, "next_offset": None}
         raise AssertionError(path)
 
     def post(self, path, payload, **kwargs):
@@ -38,7 +39,7 @@ def test_degraded_hub_allows_readonly_views_and_journal_inventory(monkeypatch):
     monkeypatch.setattr(control, "_client", lambda: client)
     assert control.online()
     assert control.read("Projects")["projects"] == []
-    assert client.gets == ["/health", "/health", "/api/preprocess/projects"]
+    assert client.gets == ["/health", "/health", "/api/preprocess/projects?page=1&offset=0&limit=100"]
     assert checked_post(control, "/api/recovery-journal", {"action": "inventory"})["success"]
     assert client.posts == [("/api/recovery-journal", {"action": "inventory"})]
 

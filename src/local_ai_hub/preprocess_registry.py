@@ -13,6 +13,13 @@ _CODE_INDEX_EVICTED_ERROR = "code_index_evicted"
 
 class PreprocessRegistryMixin:
     @staticmethod
+    def _checkpoint_stats_readable(raw: Any) -> bool:
+        try:
+            return isinstance(json.loads(raw or "{}"), dict)
+        except (TypeError, ValueError):
+            return False
+
+    @staticmethod
     def _project_control_error(con: sqlite3.Connection, root: str) -> dict[str, Any] | None:
         row = con.execute("SELECT last_error FROM projects WHERE root=?", (root,)).fetchone()
         code = ("project_not_registered" if row is None else
@@ -1419,6 +1426,9 @@ class PreprocessRegistryMixin:
         def resume_all(con: sqlite3.Connection) -> None:
             now = services_module.time.time()
             fenced = tuple(getattr(self, "_unconfirmed_writes", ()))
+            checkpoints = list(con.execute("SELECT root,stats_json FROM projects"))
+            readable = [(row[0],) for row in checkpoints if self._checkpoint_stats_readable(row[1])]
+            unreadable = [(row[0],) for row in checkpoints if not self._checkpoint_stats_readable(row[1])]
             if source == "manual":
                 if getattr(self, "_startup_repair_unconfirmed", False):
                     con.execute("UPDATE projects SET paused=1,status='paused' WHERE status='running'")
@@ -1428,13 +1438,13 @@ class PreprocessRegistryMixin:
             # resume must preserve their inventory and scheduled check time.
             resume_pending = "paused=1" if recheck_completed else "(paused=1 AND NOT (status='complete' AND phase='complete'))"
             reset_schedule = "1" if recheck_completed else "NOT (status='complete' AND phase='complete')"
-            con.execute(
+            con.executemany(
                 f"UPDATE projects SET inventory_request_generation=inventory_request_generation+CASE WHEN {resume_pending} THEN 1 ELSE 0 END, "
                 f"phase=CASE WHEN {resume_pending} THEN 'inventory' ELSE phase END, "
                 f"paused=0, status=CASE WHEN {resume_pending} OR status='paused' THEN 'queued' ELSE status END, "
                 f"retry_after=CASE WHEN {reset_schedule} THEN 0 ELSE retry_after END, "
                 f"next_check_at=CASE WHEN {reset_schedule} THEN ? ELSE next_check_at END, updated_at=? "
-                "WHERE COALESCE(last_error,'')<>'project_cleanup_pending'", (now, now),
+                "WHERE COALESCE(last_error,'')<>'project_cleanup_pending' AND root=?", ((now, now, root) for (root,) in readable),
             )
             if source == "battery":
                 con.executemany("UPDATE projects SET paused=1,status='error' WHERE root=? "
@@ -1442,10 +1452,11 @@ class PreprocessRegistryMixin:
             if source == "manual":
                 self._retry_exhausted_card_failures(con, now)
             if recheck_completed:
-                con.execute(
+                con.executemany(
                     "UPDATE projects SET status='waiting',phase='inventory',next_check_at=0,updated_at=? "
-                    "WHERE status='complete' AND phase='complete'", (now,),
+                    "WHERE status='complete' AND phase='complete' AND root=?", ((now, root) for (root,) in readable),
                 )
+            con.executemany("UPDATE projects SET paused=1,status='error',retry_after=0 WHERE root=?", unreadable)
             self._rebalance_processing_slots(con)
 
         self._write_retry(resume_all, actor_priority=0)
@@ -1484,11 +1495,7 @@ class PreprocessRegistryMixin:
             if error:
                 return error
             raw_stats = con.execute("SELECT stats_json FROM projects WHERE root=?", (resolved,)).fetchone()[0]
-            try:
-                stats = json.loads(raw_stats or "{}")
-            except (TypeError, ValueError):
-                stats = None
-            if not isinstance(stats, dict):
+            if not self._checkpoint_stats_readable(raw_stats):
                 return {"success": False, "error_code": "project_stats_unreadable", "operation_not_started": True,
                         "terminal": True, "retryable": False, "recovery_action": "inspect_unknown_outcome"}
             if resolved in getattr(self, "_unconfirmed_writes", ()):
@@ -1663,6 +1670,8 @@ class PreprocessRegistryMixin:
                     con.execute("DELETE FROM project_business_logic_pages WHERE root=?", (resolved,))
                     con.execute("DELETE FROM project_business_logic_terms WHERE root=?", (resolved,))
                     con.execute("DELETE FROM hot_query_state WHERE root=?", (resolved,))
+                    con.execute("DELETE FROM task_capsules WHERE root=?", (resolved,))
+                    con.execute("DELETE FROM external_index_state WHERE root=?", (resolved,))
                     con.commit()
             except Exception as exc:
                 self._mark_project_cleanup_pending(resolved)

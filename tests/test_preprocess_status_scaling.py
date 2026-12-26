@@ -520,23 +520,42 @@ def test_inventory_does_not_report_previous_generation_as_current_progress(tmp_p
 
 @pytest.mark.parametrize("broken", ["{private broken checkpoint", "[]", "null"])
 def test_unreadable_project_checkpoint_does_not_break_other_status_pages(tmp_path: Path, broken: str) -> None:
-    pre, roots, _ = _status_preprocessor(tmp_path, project_count=2)
-    with closing(pre._connect()) as con:
-        con.execute("UPDATE projects SET stats_json=?,status='queued',phase='inventory',paused=0 WHERE root=?", (broken, roots[0]))
-        con.commit()
-    projects = {p["root"]: p for p in pre.status()["projects"]}
-    failed = projects[roots[0]]
-    assert failed["status"] == "error" and failed["paused"] is False
-    assert failed["error_code"] == "project_stats_unreadable"
-    assert failed["recovery_action"] == "inspect_unknown_outcome"
-    assert failed["phase_progress_pct"] is None and failed["phase_progress_counts"] is None
-    assert projects[roots[1]]["status"] != "error"
-    assert broken not in str(failed)
-    assert pre._claim_project_step(roots[0], "inventory") is False
-    assert pre.resume(roots[0])["error_code"] == "project_stats_unreadable"
-    with closing(pre._connect()) as con:
-        row = con.execute("SELECT stats_json,status,paused FROM projects WHERE root=?", (roots[0],)).fetchone()
-        assert tuple(row) == (broken, "error", 1)
+    from types import SimpleNamespace
+    from local_ai_hub.repo_tools import RepositoryTools
+
+    roots = [tmp_path / name for name in ("one", "two")]
+    config = {"server": {"state_dir": str(tmp_path / "state")},
+              "preprocessing": {"enabled": False, "fs_watcher_enabled": False,
+                                 "require_project_markers": False, "reject_temp_projects": False}}
+    pre = ProjectPreprocessor(config, None, SimpleNamespace(workspace_id=str),
+                              SimpleNamespace(background_allowed=lambda: False), None, RepositoryTools(config))
+    pre.enabled = True
+    try:
+        for root in roots:
+            root.mkdir()
+            assert pre.register(str(root))["success"]
+        with closing(pre._connect()) as con:
+            con.execute("UPDATE projects SET stats_json=?,status='queued',phase='inventory',paused=0 WHERE root=?", (broken, str(roots[0])))
+            con.commit()
+        projects = {p["root"]: p for p in pre.status()["projects"]}
+        failed = projects[str(roots[0])]
+        assert failed["status"] == "error" and failed["paused"] is False
+        assert failed["error_code"] == "project_stats_unreadable"
+        assert failed["recovery_action"] == "inspect_unknown_outcome"
+        assert failed["phase_progress_pct"] is None and failed["phase_progress_counts"] is None
+        assert projects[str(roots[1])]["status"] != "error"
+        assert broken not in str(failed)
+        assert pre._claim_project_step(str(roots[0]), "inventory") is False
+        assert pre.resume(str(roots[0]))["error_code"] == "project_stats_unreadable"
+        with closing(pre._connect()) as con:
+            before = tuple(con.execute("SELECT stats_json,status,paused,phase,inventory_request_generation FROM projects WHERE root=?", (str(roots[0]),)).fetchone())
+            assert before[:3] == (broken, "error", 1)
+        pre.resume()
+        with closing(pre._connect()) as con:
+            after = tuple(con.execute("SELECT stats_json,status,paused,phase,inventory_request_generation FROM projects WHERE root=?", (str(roots[0]),)).fetchone())
+            assert after == before
+    finally:
+        pre.close()
 
 
 def test_rag_workspace_stats_limits_counts_to_requested_workspaces(tmp_path: Path) -> None:

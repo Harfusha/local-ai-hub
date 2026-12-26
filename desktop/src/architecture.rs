@@ -216,23 +216,32 @@ impl Desktop {
     pub(super) fn render_architecture(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let locale = self.locale;
         let allowed = self.architecture_allowed();
-        let state = &mut self.architecture;
         ui.heading(tr(locale, VIEW, "Vazby mezi projekty"));
         ui.label(tr(locale, "Compare recorded package names and route paths. Links are undirected observations, not proof of dependencies or communication. A shared path is not necessarily the same HTTP operation.", "Porovnání evidovaných názvů balíčků a cest tras. Vazby jsou nesměrová pozorování, nikoli důkaz závislostí nebo komunikace. Stejná cesta nemusí označovat stejnou HTTP operaci."));
-        let idle = state.running.is_none() && allowed;
+        let refresh_enabled = self.architecture.running.is_none()
+            && self.can_edit_context()
+            && self.busy.is_none()
+            && self.operations.is_empty()
+            && !self.inventory_prefetch_pending();
+        let idle = self.architecture.running.is_none() && allowed;
+        let mut refresh = false;
         ui.horizontal_wrapped(|ui| {
-            if ui
+            let refresh_button = ui
                 .add_enabled(
-                    idle,
-                    egui::Button::new(tr(locale, "Refresh projects", "Obnovit projekty")),
+                    refresh_enabled,
+                    egui::Button::new(tr(locale, "Refresh", "Obnovit")),
                 )
-                .clicked()
-            {
-                state.start(Job::Inventory, self.install.clone(), ctx);
+                .on_hover_text(tr(
+                    locale,
+                    "Refresh project inventory or check Hub connectivity.",
+                    "Obnoví seznam projektů nebo ověří spojení s Hubem.",
+                ));
+            if refresh_button.clicked() {
+                refresh = true;
             }
             if ui
                 .add_enabled(
-                    idle && state.loaded && state.selected.len() >= 2,
+                    idle && self.architecture.loaded && self.architecture.selected.len() >= 2,
                     egui::Button::new(tr(
                         locale,
                         "Analyze recorded links",
@@ -241,13 +250,13 @@ impl Desktop {
                 )
                 .clicked()
             {
-                state.start(
-                    Job::Graph(state.selected.iter().cloned().collect()),
+                self.architecture.start(
+                    Job::Graph(self.architecture.selected.iter().cloned().collect()),
                     self.install.clone(),
                     ctx,
                 );
             }
-            if state.running.is_some() {
+            if self.architecture.running.is_some() {
                 ui.spinner();
                 ui.label(tr(locale, "Reading…", "Načítání…"));
             } else if !allowed {
@@ -258,6 +267,18 @@ impl Desktop {
                 ));
             }
         });
+        if refresh {
+            if allowed {
+                self.refresh_architecture(ctx);
+            } else {
+                self.submit(
+                    ctx,
+                    "Check service".into(),
+                    request("probe", json!({"inventory_watch": true})),
+                );
+            }
+        }
+        let state = &mut self.architecture;
         if let Some(error) = &state.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }

@@ -277,7 +277,12 @@ class HubControl:
             get_options = {"timeout": 15.0, "requires_heavy_work": False}
             if monitor_resources:
                 get_options["desktop_monitor"] = True
-            data = client.get(path, **get_options)
+            if view == "Projects":
+                from tools.desktop_project_pages import desktop_project_pages
+
+                data = desktop_project_pages(client)
+            else:
+                data = client.get(path, **get_options)
             if (view == "Projects" and data.get("success") is False
                     and data.get("request_not_sent") is True and data.get("outcome_unknown") is False
                     and data.get("terminal") is True and data.get("retryable") is False):

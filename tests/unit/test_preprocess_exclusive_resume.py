@@ -44,7 +44,7 @@ def test_exclusive_resume_requeues_completed_in_one_transaction(tmp_path):
         con.execute("""CREATE TABLE projects (
             root TEXT, paused INTEGER, status TEXT, phase TEXT, retry_after REAL,
             next_check_at REAL, updated_at REAL, inventory_request_generation INTEGER DEFAULT 0,
-            force_refresh INTEGER DEFAULT 0, last_error TEXT
+            force_refresh INTEGER DEFAULT 0, last_error TEXT, stats_json TEXT DEFAULT '{}'
         )""")
         con.executemany("INSERT INTO projects(root,paused,status,phase,retry_after,next_check_at,updated_at) VALUES (?, 1, ?, ?, 9, 9, 9)",
                         [("done", "complete", "complete"), ("active", "paused", "rag")])
@@ -71,7 +71,7 @@ def test_battery_resume_does_not_override_manual_pause(tmp_path):
 def test_regular_resume_does_not_reindex_completed_projects(tmp_path):
     registry = Registry(tmp_path / "queue.sqlite")
     with closing(sqlite3.connect(registry.path)) as con, con:
-        con.execute("CREATE TABLE projects (root TEXT, paused INTEGER, status TEXT, phase TEXT, retry_after REAL, next_check_at REAL, updated_at REAL, inventory_request_generation INTEGER DEFAULT 0, force_refresh INTEGER DEFAULT 0, last_error TEXT)")
+        con.execute("CREATE TABLE projects (root TEXT, paused INTEGER, status TEXT, phase TEXT, retry_after REAL, next_check_at REAL, updated_at REAL, inventory_request_generation INTEGER DEFAULT 0, force_refresh INTEGER DEFAULT 0, last_error TEXT, stats_json TEXT DEFAULT '{}')")
         con.execute("INSERT INTO projects(root,paused,status,phase,retry_after,next_check_at,updated_at) VALUES ('done', 0, 'complete', 'complete', 0, 0, 0)")
     registry.resume()
     with closing(sqlite3.connect(registry.path)) as con:
@@ -85,7 +85,7 @@ def test_global_pause_resume_preserves_completed_inventory(tmp_path):
         con.execute("""CREATE TABLE projects (
             root TEXT, paused INTEGER, status TEXT, phase TEXT, retry_after REAL,
             next_check_at REAL, updated_at REAL, inventory_request_generation INTEGER DEFAULT 0,
-            force_refresh INTEGER DEFAULT 0, last_error TEXT)""")
+            force_refresh INTEGER DEFAULT 0, last_error TEXT, stats_json TEXT DEFAULT '{}')""")
         con.executemany("INSERT INTO projects(root,paused,status,phase,retry_after,next_check_at,updated_at) VALUES (?,0,?,?,7,123,0)",
                         [("done", "complete", "complete"), ("active", "running", "rag")])
     assert registry.pause()["success"]

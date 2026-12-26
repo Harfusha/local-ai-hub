@@ -114,13 +114,16 @@ def test_all_projects_through_real_loopback_http(tmp_path, monkeypatch):
         root.mkdir()
         assert pre.register(str(root))["success"]
     projected_roots = []
-    derive = pages._derive_preprocess_status
+    from local_ai_hub import preprocess_status
+
+    derive = preprocess_status._derive_preprocess_status
 
     def record_projection(preprocessor, **kwargs):
-        projected_roots.append(kwargs["selected_roots"])
+        if "selected_roots" in kwargs:
+            projected_roots.append(kwargs["selected_roots"])
         return derive(preprocessor, **kwargs)
 
-    monkeypatch.setattr(pages, "_derive_preprocess_status", record_projection)
+    monkeypatch.setattr(preprocess_status, "_derive_preprocess_status", record_projection)
     app = SimpleNamespace(config={"server": {"state_dir": str(tmp_path)}, "security": {},
                                   "telemetry": {"mode": "off"}},
                           logger=logging.getLogger(__name__),

@@ -234,7 +234,8 @@ def test_scoped_read_encodes_root(tmp_path):
 @pytest.mark.parametrize("selected_root", ["", "/missing/selected/repository", "/repo/first"])
 @pytest.mark.parametrize("period", ["process", "window"])
 def test_projects_inventory_keeps_global_scope_and_observed_details(selected_root, period):
-    inventory = {"success": True, "enabled": False, "paused": True, "projects": [
+    inventory = {"success": True, "enabled": False, "paused": True, "scope": "all_projects",
+                 "offset": 0, "inventory_revision": "a" * 64, "total_projects": 2, "next_offset": None, "projects": [
         {"project": "Shared", "root": "/repo/first", "status": "paused", "files": 12,
          "external_indexes": {"serena": {"status": "ready"}}},
         {"project": "Shared", "root": "/repo/second", "status": "queued"},
@@ -246,12 +247,13 @@ def test_projects_inventory_keeps_global_scope_and_observed_details(selected_roo
 
         result = desktop.HubControl().read("Projects", selected_root, period=period)
 
-        assert result is inventory
+        assert result["enabled"] is False
         assert [project["root"] for project in result["projects"]] == ["/repo/first", "/repo/second"]
         assert "files" not in result["projects"][1]
-        client.get.assert_called_once_with(
-            "/api/preprocess/projects", timeout=15.0, requires_heavy_work=False,
-        )
+        client.get.assert_called_once()
+        assert client.get.call_args.args[0] == "/api/preprocess/projects?page=1&offset=0&limit=100"
+        assert 0 < client.get.call_args.kwargs["timeout"] <= 15
+        assert client.get.call_args.kwargs["requires_heavy_work"] is False
         client.post.assert_not_called()
         factory.assert_called_once_with(config_path=desktop.HubControl().config, auto_start=False)
         client.close.assert_called_once()

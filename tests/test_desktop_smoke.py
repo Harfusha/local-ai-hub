@@ -306,6 +306,17 @@ def test_overview_adapter_read_is_observed_but_projects_read_is_not(tmp_path):
         assert not observed.is_set()
 
 
+def test_projects_bridge_reads_registered_roots_from_isolated_hub(tmp_path):
+    evidence = {}
+    with desktop_smoke.isolated_hub(tmp_path, projects=True, evidence=evidence) as (config, *_):
+        result = HubControl(str(config)).read("Projects")
+        expected = {project["root"] for project in evidence["projects"]["projects"]}
+        assert {project["root"] for project in result["projects"]} == expected
+        assert result["total_projects"] == len(expected) == 10
+        assert result["queue_summary"]["scope"] == "all_registered"
+        assert result["paused"] is True
+
+
 def test_smoke_uses_fixture_owned_desktop_storage_path(tmp_path, monkeypatch, capsys):
     binary = tmp_path / "desktop.exe"
     binary.touch()

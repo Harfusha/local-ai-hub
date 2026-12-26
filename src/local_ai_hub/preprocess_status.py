@@ -1331,7 +1331,8 @@ def _derive_preprocess_status(
                 waiting_reason = active_detail = "Index write outcome is unconfirmed"
                 speed_str, eta_str = "idle", "—"
 
-            if stats_unreadable and root_available is True and not metadata_only:
+            if (stats_unreadable and root_available is True and not metadata_only
+                    and row["last_error"] != "project_cleanup_pending"):
                 # A corrupt checkpoint cannot certify readiness or safe replay.
                 status_str = "error"
                 is_paused_row, is_waiting_row = bool(row["paused"]), False
