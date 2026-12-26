@@ -521,30 +521,44 @@ class PreprocessControlsMixin:
                 self._stats["watcher_restarts"] += 1
         return True
 
-    def close(self) -> None:
+    def close(self, timeout: float = 5.0) -> bool:
         from . import preprocess as services_module
+        if getattr(self, "_close_complete", False):
+            return True
+        deadline = time.monotonic() + max(0.0, float(timeout))
         self._stop.set()
         self._wake_all()
         for t in (self._cpu_thread, self._gpu_thread, self._fs_watcher_thread, *self._extra_cpu_threads):
             if t and t.is_alive() and services_module.threading.current_thread() is not t:
-                t.join(timeout=3.0)
+                t.join(timeout=max(0.0, deadline - time.monotonic()))
         workers = (self._cpu_thread, self._gpu_thread, self._fs_watcher_thread, *self._extra_cpu_threads)
         with self._step_locks_guard:
             clean = not any(t and t.is_alive() for t in workers) and not any(
                 lock.locked() for lock in self._step_locks.values()
             ) and not self._unconfirmed_writes and not self._startup_repair_unconfirmed
-        if clean:
+        if not clean:
+            # Workers may still need the write actor and pools to finish their
+            # checkpoint. Leave them available for a subsequent close attempt.
+            return False
+        if not getattr(self, "_close_checkpoint_committed", False):
             try:
                 # Only release checkpoints after every worker has stopped.
                 # A crash leaves running rows for startup's conservative fence.
                 self._write_retry(lambda con: con.execute(
                     "UPDATE projects SET status='queued' WHERE status='running' AND paused=0"
                 ), actor_priority=0)
+                self._close_checkpoint_committed = True
             except (services_module.sqlite3.Error, OSError, RuntimeError) as exc:
                 services_module.logger.warning("Preprocessing shutdown checkpoint unavailable (%s)", type(exc).__name__)
+                return False
         self._cpu_pool.shutdown(wait=False, cancel_futures=True)
         exclusive_pool = getattr(self, "_exclusive_cpu_pool", None)
         if exclusive_pool is not None and exclusive_pool is not self._cpu_pool:
             exclusive_pool.shutdown(wait=False, cancel_futures=True)
-        if getattr(self, "_write_actor", None) is not None:
-            self._write_actor.stop()
+        actor = getattr(self, "_write_actor", None)
+        if actor is not None:
+            actor.stop(timeout=max(0.0, deadline - time.monotonic()))
+            if actor.is_alive:
+                return False
+        self._close_complete = True
+        return True

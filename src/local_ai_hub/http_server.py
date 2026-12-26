@@ -1794,7 +1794,11 @@ def serve(config_path: str | None = None) -> None:
                     except Exception:
                         pass
                 try:
-                    app.close()
+                    # The supervisor allows 15 seconds for cooperative exit.
+                    # Give preprocessing time to finish its current checkpoint
+                    # while leaving room for the remaining shutdown phases.
+                    if not app.close(timeout=12.0):
+                        app.logger.warning("Hub shutdown cleanup remains unconfirmed")
                 except Exception:
                     pass
                 finally:

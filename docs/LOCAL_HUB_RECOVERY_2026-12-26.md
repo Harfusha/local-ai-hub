@@ -466,3 +466,21 @@ was also resumed after its live search established a reindex target
 (req_5e01fac96b1d). Six missing roots and four operator-paused roots
 were preserved. Native Overview opened online, but the unrelated firewall
 overlay still blocked navigation. Full desktop and AI acceptance remain open.
+
+### Shutdown checkpoint follow-up
+
+The ac2ef46e restart fenced seven active roots despite a successful service
+stop. Source now waits for preprocessing workers against a shared deadline,
+retains their write resources while a checkpoint is unfinished, and reports
+unconfirmed cleanup instead of silently treating it as clean. The HTTP server
+allows up to 12 seconds for cooperative shutdown within the supervisor's
+15-second grace period. This follow-up is source-only.
+
+The isolated shutdown, resume durability and close-phase tests passed 28/28.
+The exact ac2ef46e archive also passed 21/21 isolated desktop project-bundle
+roundtrip, offline recovery and durable-state migration tests. These exercises
+used temporary state, not a production restore or interactive desktop.
+
+Live MiniCPM compression req_7d32119f5cb8 made one physical model call but
+returned output_truncated. A separate bounded request req_5593c0534218 was
+rejected before dispatch by VRAM admission. No completed generation is claimed.

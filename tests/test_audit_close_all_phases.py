@@ -11,7 +11,7 @@ import pytest
 COMPONENT_PHASES = (
     "recovery", "preprocessor", "external_tools", "work_orchestrator",
     "async_jobs", "execution_pool", "scheduler", "embeddings", "reranker",
-    "background_gpu", "telemetry",
+    "background_gpu", "training_collector", "telemetry",
     "deterministic", "code_index",
 )
 CLOSE_PHASES = (

@@ -654,6 +654,9 @@ class AppRuntimeMixin:
                 component = getattr(self, name, None)
                 callback = getattr(component, "close", None)
                 result = callback() if callable(callback) else None
+            elif name == "preprocessor":
+                callback = getattr(getattr(self, name, None), "close", None)
+                result = callback(timeout=remaining) if callable(callback) else None
             elif name == "training_collector":
                 callback = getattr(getattr(self, name, None), "close", None)
                 result = callback(timeout=remaining) if callable(callback) else None
