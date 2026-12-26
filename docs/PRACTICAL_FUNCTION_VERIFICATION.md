@@ -4757,9 +4757,16 @@ and VRAM pressure nominal. The capability list was available with evaluation
 state `grey`. This is a readiness snapshot, not evidence that a specific
 model loaded or handled a request.
 
-The installed 8.2.1 desktop rendered Architecture connections and loaded 24
-registered roots. Refresh was initially disabled while the first read ran, then
-enabled after the Hub connectivity check. The desktop automation bridge rejected
+At 19:40 UTC, live status request `req_45e2d4f11295` again showed Hub and
+Ollama online with no active model, nominal VRAM telemetry and GPU admission
+available. It also reported `preprocessing.status` degraded. This does not
+clear the runtime blocker for real preprocessing or prove the Qwen3.5 CUDA
+server can accept a workload.
+
+The installed 8.2.1 desktop rendered Architecture connections and showed 32
+available root checkboxes plus an excluded-roots count of 32. Refresh was
+initially disabled while the first read ran, then enabled after the Hub
+connectivity check. The desktop automation bridge rejected
 subsequent clicks with a stale-window-state error even after reacquiring the
 window. The new offline-click regression test is present in HEAD but is absent
 from the existing compiled test executable, so its request assertion remains
@@ -4787,3 +4794,46 @@ was unavailable at the final read.
 The explicit qualification status here is process ownership and observed
 device placement, which protects the route from borrowing another process.
 Model-quality qualification is not the GPU acceptance target.
+
+### Installed master package update — 26 December
+
+The official `install.ps1` verification accepted source commit
+`f77775e10ce1ebbce48c41316aaeb1b549e81541` as clean, then refused the payload
+because 55 ignored paths exist under package payload directories. They include
+the existing desktop build target, local Codex plugin configuration, generated
+skill files and ignored fixture caches. These paths were left in place.
+
+To keep those paths out of the installation payload, the exact commit was
+exported with `git archive` to
+`C:/AI/benchmarks/local-hub-master-f77775e10ce1ebbce48c41316aaeb1b549e81541`.
+An offline wheel was built from that tracked snapshot; wheel SHA-256 is
+`6707e8a9e08c61773a81aee1fd025beaeae922fe7b0fecac93ce3b617b3fd6e2`. After
+stopping the owned service, the wheel was installed with no dependency or
+model pulls and the service restarted successfully. A byte comparison found
+all 703 wheel entries at their installed package/data-scheme paths.
+
+Post-update `tools/service.py status` reported `hub_ready=true` and
+`ollama_online=true`; `/api/live/status` still reports all 64 registered roots.
+The two startup Run values `Local AI Hub` and `LocalAIHubSupervisor` remain
+present. The running Python module resolves from the installed virtualenv.
+The desktop executable remains the earlier 8.2.1 build from `5385a01d`; the
+only later desktop source change is a test-only case, so production desktop
+code is unchanged. The installed UI shows Hub online and its registered
+project selector. Backend update and UI availability are verified; CUDA
+preprocessing is not: background admission is false, the Qwen3.5 4B worker
+server is offline, and it has zero completed sessions. No CPU fallback is
+enabled.
+
+Correction to the 19:44 UTC probe: port 11438 is the base config's background
+Ollama URL, not the effective CUDA preprocessing endpoint. The 19:45 UTC
+`/api/live/status?light=1` response `800599e474414c8aadf0cbf036089397`
+identified the target endpoint as `http://127.0.0.1:12441`, with CUDA
+preferred, device unqualified, server offline, no fallback and no lease.
+Scheduler admission was available but `preprocessing.status` had
+`probe_timeout`. A read-only TCP check to 12441 was actively refused.
+
+The Qwen3.5 4B GGUF exists in canonical storage at
+`C:/AI/models/local-ai-hub/preprocessing/Qwen3.5-4B-Q4_K_M.gguf` (3,032,091,584
+bytes). The main Ollama catalog lists Qwen3.5 2B and 9B, but no 4B target.
+No weights were downloaded and no server was started. This verifies asset
+presence and the unavailable endpoint only. CUDA inference remains unverified.
