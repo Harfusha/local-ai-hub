@@ -457,7 +457,10 @@ def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
             budget_config = (_native_proxy_budget_config(config, getattr(self, "runtime", None), payload)
                              if native_proxy_action is not None and budget is None
                              and not supplied.get("model_route_requested") else config)
-            budget = budget or ExecutionBudget.from_request(budget_config, payload, action=workflow)
+            ordinary_native_direct = (function.__module__ == "local_ai_hub.service_generation"
+                                      and function.__name__ == "_generate")
+            budget = budget or ExecutionBudget.from_request(
+                budget_config, payload, action=workflow, _ordinary_native_direct=ordinary_native_direct)
             with execution_budget_scope(budget):
                 budget.check(function.__name__)
                 result = function(self, *args, **kwargs)

@@ -1044,6 +1044,13 @@ def load_config(
         if isinstance(layer.get("execution_budget", {}), dict)
         if isinstance(layer.get("execution_budget", {}).get("limits", {}), dict)
         for key in layer.get("execution_budget", {}).get("limits", {})})
+    # A shipped token-saving heuristic is not an explicitly selected ceiling.
+    data["_explicit_token_saving_limits"] = sorted({
+        key for layer in (user, runtime)
+        if isinstance(layer.get("token_saving", {}), dict)
+        for key in layer.get("token_saving", {})
+        if key == "max_local_input_tokens"
+    })
     # Mini's explicit measured route may widen an inherited tier heuristic, not
     # an independent operator-selected context or prompt ceiling.
     data["_explicit_model_execution_limits"] = {

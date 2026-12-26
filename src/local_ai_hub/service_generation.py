@@ -42,7 +42,7 @@ from .repository_scope import (
 from .scheduler import (
     SchedulerAdmissionTimeoutError, SchedulerCancelledError,
 )
-from .model_policy import resource_device_for_model
+from .model_policy import explicit_basalt_context_limit, resource_device_for_model
 from .service_cancellation import (
     _LinkedCancelEvent,
     resolve_request_cancel_event,
@@ -400,6 +400,52 @@ class ServiceGenerationMixin:
             background=background_generation,
         )
 
+        # Qualify the exact candidate once per foreground generation. This is
+        # placement/receipt evidence, not residency or scheduler permission.
+        # Never pass another route's evidence to a fallback model.
+        ordinary_native_limits: dict[str, int | None] = {}
+        native_candidates = (configured_basalt_model_ids(self.config)
+                             if not background_generation and source != "context-relevance"
+                             and admission_action not in {"benchmark", "eval_suite", "prompt_eval", "eval_drift"}
+                             and not resident_basalt_only and not raw_mode
+                             and task_strategy in {"fast", "smart", "generic", "opencode"}
+                             else frozenset())
+        def ordinary_native_limit(candidate: str) -> int | None:
+            if candidate not in native_candidates:
+                return None
+            if candidate not in ordinary_native_limits:
+                from .basalt_profiles import experimental_mini
+                runtime = getattr(self, "runtime", None)
+                device = resource_device_for_model(runtime, candidate)
+                ordinary_native_limits[candidate] = (
+                    explicit_basalt_context_limit(runtime, candidate, None)
+                    if not experimental_mini(candidate) and device not in {"cpu", "none"}
+                    and not cancel_event.is_set() and time.monotonic() < request_deadline
+                    else None)
+            return ordinary_native_limits[candidate]
+
+        def ordinary_context_options(candidate: str) -> dict[str, Any]:
+            limit = ordinary_native_limit(candidate)
+            # Ordinary generation must still reserve its complete requested
+            # output. Only the existing exact proxy path has native fit-output
+            # semantics.
+            return ({"explicit_native_context_limit": limit, "native_output_fit_allowed": False}
+                    if limit is not None else {})
+
+        def inherited_native_saving(candidate: str) -> bool:
+            explicit = self.config.get("_explicit_token_saving_limits")
+            return (ordinary_native_limit(candidate) is not None
+                    and isinstance(explicit, (list, tuple)) and all(type(key) is str for key in explicit)
+                    and "max_local_input_tokens" not in explicit)
+
+        def candidate_prompt_limit(candidate: str, profile: Any, fixed_tokens: int) -> int:
+            # One total-input ceiling includes the system/schema on all three
+            # candidate checks. Only proven inherited saving caps may be widened.
+            total_limit = profile.prompt_budget_tokens
+            if not inherited_native_saving(candidate):
+                total_limit = min(total_limit, int(saving.get("max_local_input_tokens", 56000)))
+            return total_limit - fixed_tokens
+
         fixed_input_tokens = estimate_tokens(system)
         if format is not None:
             fixed_input_tokens += estimate_tokens(json_dumps(format, ensure_ascii=False))
@@ -411,6 +457,7 @@ class ServiceGenerationMixin:
                 input_tokens=estimate_tokens(prompt) + fixed_input_tokens,
                 output_tokens=256, vram_free_mb=vram_free, context_budget_factor=context_budget_factor,
                 resource_device=resource_device_for_model(getattr(self, "runtime", None), model),
+                **ordinary_context_options(model),
             )
             available = max(0, hint.prompt_budget_tokens + 256 - fixed_input_tokens)
             prompt_share = min(estimate_tokens(prompt), max(0, available - 256))
@@ -425,9 +472,9 @@ class ServiceGenerationMixin:
                 context_budget_factor=context_budget_factor,
                 resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate),
                 fixed_resident_context_tokens=resident_context,
+                **ordinary_context_options(candidate),
             )
-            candidate_limit = min(int(saving.get("max_local_input_tokens", 56000)),
-                                  hint.prompt_budget_tokens) - candidate_fixed_tokens
+            candidate_limit = candidate_prompt_limit(candidate, hint, candidate_fixed_tokens)
             if candidate_limit < 64:
                 raise ValueError("context cannot fit the system prompt, output schema and request prompt")
             candidate_prepared = fit_text(candidate_prompt, candidate_limit)
@@ -446,6 +493,7 @@ class ServiceGenerationMixin:
                 context_budget_factor=context_budget_factor,
                 resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate),
                 fixed_resident_context_tokens=resident_context,
+                **ordinary_context_options(candidate),
             )
             if candidate_prepared.estimated_tokens + candidate_fixed_tokens > candidate_profile.prompt_budget_tokens:
                 raise ValueError("selected context cannot fit the prepared prompt and system input")
@@ -464,6 +512,12 @@ class ServiceGenerationMixin:
             return {"success": False, "error_code": "context_budget_exceeded",
                     "error": "The complete input does not fit the active context; narrow the evidence.",
                     "operation_not_started": True, "request_not_sent": True, "terminal": True, "retryable": False}
+        native_limit = ordinary_native_limit(model)
+        if native_limit is not None and request_budget is not None:
+            try:
+                request_budget.check_ordinary_native_input(model_input_tokens(base_payload), native_limit)
+            except BudgetExceededError as error:
+                return error.result()
         options = dict(base_payload.get("options", {}))
         raw_semantic_query = semantic_query
         if not semantic_query and prompt:
@@ -681,9 +735,9 @@ class ServiceGenerationMixin:
                     vram_free_mb=vram_free, context_budget_factor=context_budget_factor,
                     resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate),
                     fixed_resident_context_tokens=resident_context,
+                    **ordinary_context_options(candidate),
                 )
-                candidate_prompt_budget = min(int(saving.get("max_local_input_tokens", 56000)),
-                                              candidate_hint.prompt_budget_tokens - attempt_fixed_tokens)
+                candidate_prompt_budget = candidate_prompt_limit(candidate, candidate_hint, attempt_fixed_tokens)
                 if candidate_prompt_budget < 64 or estimate_tokens(attempt_prompt) > candidate_prompt_budget:
                     # A different configured fallback may fit. No backend attempt,
                     # circuit probe or model-call slot has been consumed here.
@@ -723,10 +777,7 @@ class ServiceGenerationMixin:
                     # A smart->fast resilience fallback may have a smaller context window
                     # than the originally requested model. Re-fit locally instead of
                     # relying on implicit server truncation or turning an outage into OOM.
-                    candidate_prompt_budget = min(
-                        int(saving.get("max_local_input_tokens", 56000)),
-                        candidate_hint.prompt_budget_tokens - attempt_fixed_tokens,
-                    )
+                    candidate_prompt_budget = candidate_prompt_limit(candidate_model, candidate_hint, attempt_fixed_tokens)
                     if candidate_prompt_budget < 64:
                         return {
                             "success": False, "model": candidate_model,
@@ -770,6 +821,7 @@ class ServiceGenerationMixin:
                         context_budget_factor=context_budget_factor,
                         resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate_model),
                         fixed_resident_context_tokens=resident_context,
+                        **ordinary_context_options(candidate_model),
                     )
                     if format is not None:
                         payload["format"] = format
@@ -914,6 +966,8 @@ class ServiceGenerationMixin:
                                     candidate_model, model_input_tokens(payload),
                                     max_tokens, retry=index > 0,
                                     shared_work_id=shared_work.work_id if shared_work is not None else "",
+                                    **({"_qualified_ordinary_native_context": limit}
+                                       if cpu_resource is None and (limit := ordinary_native_limit(candidate_model)) is not None else {}),
                                 )
                             except BudgetExceededError as error:
                                 return error.result()
@@ -1535,6 +1589,7 @@ class ServiceGenerationMixin:
                     logical_ticket = request_budget.reserve(
                         model, model_input_tokens(base_payload), max_tokens,
                         retry=False, physical=False, shared_work_id=work.work_id,
+                        **({"_qualified_ordinary_native_context": native_limit} if native_limit is not None else {}),
                     )
                 work.capture_trace_identity(current_trace_context())
 

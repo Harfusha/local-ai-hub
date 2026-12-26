@@ -168,6 +168,11 @@ class ExecutionBudget:
         self._usage = dict.fromkeys(_USAGE_FIELDS, 0)
         self._last_model = ""
         self._cancelled = False
+        # These private capabilities are never restored from durable snapshots or
+        # supplied by a caller. The reservation still needs exact route evidence.
+        self._ordinary_native_input_inherited = False
+        self._ordinary_native_direct_ceiling = 0
+        self._ordinary_native_scoped_limit = None
         now = time.time()
         self.expires_at = float(_number(expires_at, "expires_at", integer=False)) if expires_at is not None else now + self.limits["timeout_seconds"]
         self.deadline = MonotonicDeadline.from_timeout(max(0.0, min(float(self.limits["timeout_seconds"]), self.expires_at - now)))
@@ -175,7 +180,7 @@ class ExecutionBudget:
     @classmethod
     def from_request(cls, config: Mapping[str, Any], payload: Mapping[str, Any] | None = None,
                      *, started_at: float | None = None, action: str | None = None,
-                     durable: bool = False) -> ExecutionBudget:
+                     durable: bool = False, _ordinary_native_direct: bool = False) -> ExecutionBudget:
         payload = payload or {}
         request = payload.get("execution_budget")
         if request is None:
@@ -465,6 +470,15 @@ class ExecutionBudget:
         limits = {name: min(value, hard[name]) for name, value in limits.items()}
         started = time.time() if started_at is None else float(_number(started_at, "started_at", integer=False))
         budget = cls(limits, expires_at=started + limits["timeout_seconds"])
+        explicit = config.get("_explicit_execution_budget_limits")
+        known_provenance = isinstance(explicit, (list, tuple)) and all(type(key) is str for key in explicit)
+        if not durable and known_provenance and "max_input_tokens_per_call" not in explicit and "max_input_tokens_per_call" not in requested:
+            budget._ordinary_native_input_inherited = True
+            if (_ordinary_native_direct is True and "max_input_tokens" not in explicit
+                    and "max_input_tokens" not in requested):
+                # Only a standalone ordinary generation may grow its inherited
+                # aggregate up to the existing server total after qualification.
+                budget._ordinary_native_direct_ceiling = hard["max_input_tokens"]
         parent_deadline = current_deadline()
         if parent_deadline is not None and parent_deadline.deadline < budget.deadline.deadline:
             budget.deadline = parent_deadline
@@ -476,7 +490,9 @@ class ExecutionBudget:
                 "limits": dict(self.limits), "usage": dict(self._usage),
                 "expires_at": self.expires_at, "recorded_at": time.time(),
                 "remaining_seconds": self.deadline.remaining_seconds,
-                "last_model": self._last_model, "cancelled": self._cancelled}
+                "last_model": self._last_model, "cancelled": self._cancelled,
+                **({"qualified_ordinary_native_input_tokens_per_call": self._ordinary_native_scoped_limit}
+                   if self._ordinary_native_scoped_limit is not None else {})}
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -580,8 +596,40 @@ class ExecutionBudget:
         with self._lock:
             self._check(stage)
 
+    def _ordinary_native_per_call(self, context: int | None) -> int:
+        ordinary = self.limits["max_input_tokens_per_call"]
+        if (self._ordinary_native_input_inherited and type(context) is int
+                and context in (131072, 262144)):
+            return max(ordinary, context)
+        return ordinary
+
+    def _ordinary_native_total(self, context: int | None) -> int:
+        total = self.limits["max_input_tokens"]
+        if (self._ordinary_native_input_inherited and type(context) is int
+                and context in (131072, 262144) and self._ordinary_native_direct_ceiling > 0):
+            total = max(total, min(context, self._ordinary_native_direct_ceiling))
+        return total
+
+    def check_ordinary_native_input(self, input_tokens: int, context: int) -> None:
+        """Preflight exact qualified ordinary input before scheduling or cache lookup.
+
+        Existing enclosing aggregate limits remain real; only a standalone
+        request with proven inherited defaults may increase its aggregate.
+        No other call acquires the per-call exception.
+        """
+        input_tokens = int(_number(input_tokens, "input_tokens"))
+        with self._lock:
+            self._check("qualified ordinary input")
+            if input_tokens > self._ordinary_native_per_call(context):
+                raise BudgetExceededError("input_tokens_per_call", self)
+            total = self._ordinary_native_total(context)
+            if self._usage["input_tokens"] + input_tokens > total:
+                raise BudgetExceededError("input_tokens", self)
+            self.limits["max_input_tokens"] = total
+
     def reserve(self, model: str, input_tokens: int, output_tokens: int, *, kind: str = "generation",
-                retry: bool = False, physical: bool = True, shared_work_id: str = "") -> BudgetReservation:
+                retry: bool = False, physical: bool = True, shared_work_id: str = "",
+                _qualified_ordinary_native_context: int | None = None) -> BudgetReservation:
         """Atomically reserve final packed input and bounded generated output."""
         input_tokens = int(_number(input_tokens, "input_tokens"))
         output_tokens = int(_number(output_tokens, "output_tokens"))
@@ -598,8 +646,15 @@ class ExecutionBudget:
             raise ValueError("auxiliary calls do not reserve generated tokens")
         with self._lock:
             self._check("model admission")
-            if generative and input_tokens > self.limits["max_input_tokens_per_call"]:
+            per_call = (self._ordinary_native_per_call(_qualified_ordinary_native_context)
+                        if kind == "generation" else self.limits["max_input_tokens_per_call"])
+            if generative and input_tokens > per_call:
                 raise BudgetExceededError("input_tokens_per_call", self)
+            # The exact final candidate may differ from the first prepared route.
+            # Admit its inherited direct aggregate atomically here, never from a
+            # model-name guess or by weakening an enclosing/durable ledger.
+            total = (self._ordinary_native_total(_qualified_ordinary_native_context)
+                     if kind == "generation" else self.limits["max_input_tokens"])
             increment = {
                 "model_calls" if generative else "auxiliary_calls": 1,
                 "input_tokens" if generative else "auxiliary_input_tokens": input_tokens,
@@ -611,9 +666,12 @@ class ExecutionBudget:
                 "shared_logical_calls": int(not physical),
             }
             for name, value in increment.items():
-                if f"max_{name}" in self.limits and self._usage[name] + value > self.limits[f"max_{name}"]:
+                ceiling = total if name == "input_tokens" else self.limits.get(f"max_{name}")
+                if ceiling is not None and self._usage[name] + value > ceiling:
                     raise BudgetExceededError(name, self)
             old_usage, old_model = dict(self._usage), self._last_model
+            old_total = self.limits["max_input_tokens"]
+            self.limits["max_input_tokens"] = total
             for name, value in increment.items():
                 self._usage[name] += value
             if generative:
@@ -622,7 +680,10 @@ class ExecutionBudget:
                 self._save()  # Durable reservation commits before backend handoff.
             except Exception:
                 self._usage, self._last_model = old_usage, old_model
+                self.limits["max_input_tokens"] = old_total
                 raise
+            if kind == "generation" and input_tokens > self.limits["max_input_tokens_per_call"]:
+                self._ordinary_native_scoped_limit = per_call
             return BudgetReservation(self, input_tokens, output_tokens, kind, physical, shared_work_id)
 
     def _settle(self, ticket: BudgetReservation, input_tokens: int | None,
@@ -698,6 +759,13 @@ class ExecutionBudget:
         with self._lock:
             for name, value in validated.items():
                 self.limits[name] = min(self.limits[name], value)
+            # An explicit running policy change is no longer an inherited cap.
+            # Never re-widen either input ceiling after such a narrowing.
+            if "max_input_tokens_per_call" in validated:
+                self._ordinary_native_input_inherited = False
+                self._ordinary_native_direct_ceiling = 0
+            if "max_input_tokens" in validated:
+                self._ordinary_native_direct_ceiling = 0
             if "timeout_seconds" in validated:
                 remaining = min(self.deadline.remaining_seconds, float(validated["timeout_seconds"]))
                 self.deadline.shorten_to(MonotonicDeadline.from_timeout(remaining))

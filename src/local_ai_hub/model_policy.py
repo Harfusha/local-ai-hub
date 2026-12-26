@@ -380,6 +380,7 @@ class ModelExecutionPolicy:
         requested_reasoning_effort: str | None = None,
         explicit_native_context_limit: int | None = None,
         explicit_plain_native_context_limit: int | None = None,
+        native_output_fit_allowed: bool = True,
     ) -> ExecutionProfile:
         role_l = _clean_str(role).strip().lower()
         tier = self.resolve_task_strategy(model, role=role_l, task_strategy=task_strategy, background=background)
@@ -508,7 +509,8 @@ class ModelExecutionPolicy:
             adjustment_reasons.append("context_budget_factor")
         # The exact fixed native route tokenizes and fits an output ceiling to its
         # actual remaining context. A requested ceiling is not promised output.
-        native_fits_output = native_output_fit and target == explicit_native_context_limit
+        native_fits_output = (native_output_fit and native_output_fit_allowed is True
+                              and target == explicit_native_context_limit)
         available_prompt = target - (256 if native_fits_output else max(256, safe_out)) - reserve
         if available_prompt < 1:
             raise ValueError("context cannot fit requested output, reserve and prompt")
@@ -596,6 +598,7 @@ class ModelExecutionPolicy:
         fixed_resident_context_tokens: int | None = None,
         explicit_native_context_limit: int | None = None,
         explicit_plain_native_context_limit: int | None = None,
+        native_output_fit_allowed: bool = True,
     ) -> tuple[dict[str, Any], ExecutionProfile]:
         clean = dict(payload) if isinstance(payload, Mapping) else {}
         raw_options = clean.get("options")
@@ -632,6 +635,7 @@ class ModelExecutionPolicy:
             requested_reasoning_effort=explicit_effort,
             explicit_native_context_limit=explicit_native_context_limit if is_basalt else None,
             explicit_plain_native_context_limit=explicit_plain_native_context_limit if mini else None,
+            native_output_fit_allowed=native_output_fit_allowed,
         )
         # Free RAM/VRAM alone cannot establish reclaimable model memory.
         # The scheduler owns admission and safe unloading of its own idle
