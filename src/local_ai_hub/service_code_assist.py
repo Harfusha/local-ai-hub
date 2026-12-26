@@ -898,6 +898,14 @@ def generate_tests_for_diff(
 def validate_patch(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
     """Validate whether a diff patch applies cleanly and preserves valid syntax."""
     reject_retired_tenancy_fields(payload)
+    if services is not None and payload.get("root"):
+        from .repository_scope import RepositoryScopeError, authorized_repository_root
+        try:
+            payload = {**payload, "root": authorized_repository_root(services.config, payload["root"])}
+        except RepositoryScopeError as exc:
+            return {"success": False, "status_code": exc.status_code, "error_code": exc.code,
+                    "error": str(exc), "terminal": True, "retryable": False,
+                    "operation_not_started": True}
     diff_text = payload.get("patch", payload.get("diff", ""))
     if not isinstance(diff_text, str):
         return {

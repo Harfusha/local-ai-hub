@@ -32,3 +32,19 @@ def test_validate_rejects_incomplete_hunk_without_workspace():
 def test_validate_rejects_unbounded_hunk_counts():
     patch = "--- a/file.py\n+++ b/file.py\n@@ -1," + "9" * 5000 + " +1 @@\n-a\n+b\n"
     assert validate_patch(None, {"patch": patch})["syntax_valid"] is False
+
+
+def test_validate_checks_repository_scope_before_git(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    allowed = tmp_path / "allowed"
+    outside = tmp_path / "outside"
+    allowed.mkdir()
+    outside.mkdir()
+    service = SimpleNamespace(config={"security": {"allowed_roots": [str(allowed)]}})
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("unexpected Git invocation"))
+    patch = "--- a/file.py\n+++ b/file.py\n@@ -1 +1 @@\n-old\n+new\n"
+    denied = validate_patch(service, {"root": str(outside), "patch": patch})
+    assert denied["error_code"] == "root_not_allowed"
+    assert denied["operation_not_started"] is True
+    assert validate_patch(service, {"patch": patch})["valid"] is True
