@@ -206,6 +206,11 @@ class FeatureSet:
             # and projector. External routes still establish capability at use;
             # this declaration check deliberately does not read or load assets.
             route = llama_models[vision_model]
+            from .llama_cpp_runtime import catalog_pinned_model_entry
+            try:
+                route = catalog_pinned_model_entry(vision_model, route)
+            except ValueError:
+                route = {}
             native_vision = all(valid_model(route.get(key)) for key in (
                 "model_filename", "model_sha256", "mmproj_filename", "mmproj_sha256",
             )) and all(

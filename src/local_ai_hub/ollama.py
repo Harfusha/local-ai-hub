@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 _ORIGINAL_URLOPEN = urlopen
 
 from .llama_cpp import _TransportPhaseTimeout, LlamaCppRouter, _cancel_response_on_stop, _open_interruptible_response, _read_response_body, _set_response_timeout, _stop_requested
-from .llama_cpp_runtime import LlamaCppManagedRuntime, llama_cpp_managed_selected
+from .llama_cpp_runtime import LlamaCppManagedRuntime, catalog_pinned_model_entry, llama_cpp_managed_selected
 from .inference_route import required_inference_device
 from .llm_context_recovery import fit_recovered_context
 from .ollama_models import (
@@ -406,6 +406,11 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                     "error": "Managed CUDA vision needs an exact local model and projector, with fallback disabled.",
                     "terminal": True, "retryable": False, "operation_not_started": True, "request_not_sent": True}
 
+        if isinstance(entry, dict):
+            try:
+                entry = catalog_pinned_model_entry(model, entry)
+            except ValueError:
+                return invalid()
         managed = getattr(self, "llama_cpp_managed", None)
         router = getattr(self, "llama_cpp", None)
         if (settings.get("mode") != "on" or settings.get("backend") != "cuda"

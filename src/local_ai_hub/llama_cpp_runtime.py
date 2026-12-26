@@ -670,6 +670,10 @@ class LlamaCppManagedRuntime:
             record = receipt.get(name)
             if not isinstance(record, dict) or not isinstance(entry, dict):
                 continue
+            try:
+                entry = catalog_pinned_model_entry(name, entry)
+            except ValueError:
+                continue
             filename, digest = entry.get("model_filename"), entry.get("model_sha256")
             if not filename or not digest or record.get("filename") != filename or record.get("sha256") != digest:
                 continue
@@ -694,6 +698,9 @@ class LlamaCppManagedRuntime:
         try:
             from .model_file_identity import model_file_stat_identity
             entry = self.llama_config.get("models", {}).get(model, {})
+            if not isinstance(entry, dict):
+                return None
+            entry = catalog_pinned_model_entry(model, entry)
             path = proof["path"]
             if (not isinstance(entry, dict) or entry.get("model_filename") != path.name
                     or entry.get("model_sha256") != proof["digest"]
