@@ -46,7 +46,7 @@ def migrate_commit_journal_for_update(database: Path) -> None:
         return
     if database.is_symlink() or not database.is_file():
         raise RuntimeError("commit journal path is not a regular file")
-    with closing(sqlite3.connect(f"file:{database.resolve()}?mode=ro", uri=True, timeout=5.0)) as db:
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)) as db:
         if db.execute("PRAGMA quick_check").fetchone() != ("ok",):
             raise RuntimeError("commit journal failed integrity check before update migration")
         tables = {str(row[0]) for row in db.execute(
@@ -77,7 +77,7 @@ def verify_commit_journal_for_update(database: Path) -> bool:
     if database.is_symlink() or not database.is_file():
         return False
     try:
-        with closing(sqlite3.connect(f"file:{database.resolve()}?mode=ro", uri=True, timeout=5.0)) as db:
+        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)) as db:
             if db.execute("PRAGMA quick_check").fetchone() != ("ok",):
                 return False
             row = db.execute(
@@ -97,7 +97,7 @@ class CommitJournal:
         if self.path.is_symlink():
             raise ValueError("Redirecting commit journal is not supported")
         if self.path.exists():
-            with closing(sqlite3.connect(f"file:{self.path.resolve()}?mode=ro", uri=True, timeout=5.0)) as db:
+            with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)) as db:
                 row = db.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='git_tree_checks_v1'"
                 ).fetchone()

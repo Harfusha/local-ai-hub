@@ -133,7 +133,7 @@ class HttpRequestMixin:
 
         work_limit_reached = False
         try:
-            uri = f"file:{target_db.as_posix()}?mode=ro"
+            uri = f"{target_db.as_uri()}?mode=ro"
             con = services_module.connect_sqlite(uri, uri=True, timeout_seconds=3.0, read_only=True)
             try:
                 con.setlimit(services_module.sqlite3.SQLITE_LIMIT_LENGTH, services_module._DB_QUERY_MAX_RESPONSE_BYTES)

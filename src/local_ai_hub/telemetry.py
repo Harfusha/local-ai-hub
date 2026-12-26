@@ -1100,7 +1100,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
         self.config = dict(config or {})
         self.batch_size = max(1, min(int(batch_size), 1000))
         self.flush_interval_seconds = max(0.05, float(flush_interval_seconds))
-        self.path = state_dir / "telemetry.sqlite3"
+        self.path = state_dir.resolve() / "telemetry.sqlite3"
         # Persisted telemetry spans restarts. Keep an explicit in-memory boundary
         # so operators can separate current deploy/process behavior from history.
         self.process_started_at = time.time()

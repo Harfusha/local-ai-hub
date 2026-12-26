@@ -176,7 +176,7 @@ class DebugTraceStore:
         )
         self.cleanup_batch_size = max(1, int(cfg.get("cleanup_batch_size", 50)))
         self.max_list_limit = max(1, int(cfg.get("max_list_limit", 200)))
-        self.path = Path(config["server"]["state_dir"]) / "debug_traces.sqlite3"
+        self.path = Path(config["server"]["state_dir"]).resolve() / "debug_traces.sqlite3"
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._initialized = False
