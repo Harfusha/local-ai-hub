@@ -318,12 +318,19 @@ class LosslessTokenRouter:
             from .operational_mode import load_operational_mode, operational_mode_gate_error
             mode_blocked = operational_mode_gate_error(load_operational_mode(state_dir), "route_selector") is not None
         retired = isinstance(fast_model, str) and is_retired_model_on_host(fast_model)
-        has_selector_model = not mode_blocked and not models_disabled and not retired and isinstance(fast_model, str) and bool(fast_model.strip())
+        from .request_budget import current_execution_budget
+        budget = current_execution_budget()
+        selector_budget = budget is None or (
+            budget.snapshot()["usage"]["model_calls"] < budget.limits["max_model_calls"]
+            and budget.limits["max_output_tokens"] > 0
+        )
+        has_selector_model = (not mode_blocked and not models_disabled and not retired and selector_budget
+                              and isinstance(fast_model, str) and bool(fast_model.strip()))
         scope = stable_hash({
             "text": stable_hash(text), "query": query, "path": path,
             "cache_namespace": cache_namespace,
             "mode": mode, "model": fast_model, "force_local": force_local, "models_disabled": models_disabled,
-            "retired": retired, "mode_blocked": mode_blocked, "selector_contract": 3,
+            "retired": retired, "mode_blocked": mode_blocked, "selector_budget": selector_budget, "selector_contract": 3,
             "selector_profile": {
                 "max_ranges": self.max_ranges,
                 "context_lines": self.context_lines,
@@ -398,7 +405,7 @@ class LosslessTokenRouter:
             "local_selector_used": local_used, "deterministic_selector_sufficient": deterministic_sufficient, "input_tokens_est": estimate_tokens(text),
             "estimated_tokens": estimate_tokens(context), "reduction_ratio": round(1.0 - min(1.0, len(context) / max(1, len(text))), 5),
             "cache_hit": False,
-            **({"degraded": True, "selector_unavailable": "operational_mode_blocked" if mode_blocked else "local_models_disabled" if models_disabled else "model_retired" if retired else "model_not_configured"}
+            **({"degraded": True, "selector_unavailable": "operational_mode_blocked" if mode_blocked else "local_models_disabled" if models_disabled else "model_retired" if retired else "execution_budget_exhausted" if not selector_budget else "model_not_configured"}
                if wants_selector and not has_selector_model else {}),
             **({"degraded": True, "selector_fallback": True} if selector_attempted and not local_used else {}),
         }

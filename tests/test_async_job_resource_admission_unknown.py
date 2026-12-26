@@ -19,6 +19,42 @@ class _FailedResourceStatus:
         raise OSError("telemetry unavailable")
 
 
+@pytest.mark.parametrize("mode", ["active", "gaming", "preprocessing"])
+def test_route_can_queue_without_model_capacity(tmp_path, monkeypatch, mode):
+    manager = AsyncJobManager(
+        {"server": {"state_dir": str(tmp_path)}}, _FailedResourceStatus(), _Artifacts(),
+        lambda *_: pytest.fail("delayed route must not execute"),
+    )
+    monkeypatch.setattr(manager, "_operational_mode_snapshot", lambda: {
+        "mode": mode, "revision": 0, "degraded": False, "snapshot": None, "gate_error": None,
+    })
+    monkeypatch.setattr(manager, "_resource_admission", lambda: pytest.fail("optional model must not gate route"))
+    try:
+        result = manager.submit("route", {"task": "find", "context": "source"}, dispatch_delay_seconds=30)
+        assert result["success"] is True
+        assert result["admission"]["reason"] == "optional_model_resources"
+    finally:
+        manager.close()
+
+
+def test_route_uses_lexical_evidence_when_model_budget_is_zero(tmp_path):
+    from local_ai_hub.request_budget import ExecutionBudget, execution_budget_scope
+    from local_ai_hub.token_router import LosslessTokenRouter
+
+    class Services:
+        def _generate(self, *_args, **_kwargs):
+            pytest.fail("zero model budget must not dispatch")
+
+    config = {"server": {"state_dir": str(tmp_path)}, "models": {"primary": "local"}}
+    router = LosslessTokenRouter(config, Services())
+    budget = ExecutionBudget.from_request(config, {"execution_budget": {"max_model_calls": 0}})
+    with execution_budget_scope(budget):
+        result = router.route_text("alpha function\nbeta implementation", "alpha", force_local=True)
+    assert result["success"] is True
+    assert result["selector_unavailable"] == "execution_budget_exhausted"
+    assert result["evidence"]
+
+
 @pytest.mark.parametrize(
     ("scheduler", "telemetry_error"),
     [(object(), "sample_unavailable"), (_FailedResourceStatus(), "sample_failed")],
