@@ -3892,3 +3892,25 @@ retirement, HTTP rejection and scheduler scenario selection passed 34/34
 (1 deselected). Tests cover explicit names, aliases, configured role selection
 and no backend dispatch on rejection. No live retired-model request was sent.
 This is source and isolated HTTP evidence.
+
+## Deterministic test scaffolds through MCP (LAH-416)
+
+Exposed `template_only=true` for repository test generation. CPU-only and
+restricted modes can use the deterministic scaffold without a model; normal
+model-backed generation remains capability-gated. HTTP and MCP operational
+mode classification distinguish the two paths. The actual in-memory MCP
+protocol test exercises the HTTP gate and scaffold generator, with no model
+backend. Scaffold output explicitly requires review and remains incomplete.
+
+The scaffold and HTTP feature-gate tests passed 45/45. The operation-contract
+suite passed 117/117. This is checkout/protocol-fixture evidence; installed
+MCP and live restricted-mode acceptance remain unverified.
+
+## Isolated HTTP scaffold in restricted modes (LAH-417)
+
+`tests/test_http_template_scaffold.py` runs a real loopback HTTP server with
+an isolated state directory and inert provider. In gaming mode the deterministic
+scaffold returns 200 with review required; model-backed generation returns 423.
+Maintenance rejects the scaffold with 423. Focused pytest: 1/1 passed. This
+proves isolated HTTP routing and mode enforcement, not installed desktop or
+production behavior. No model was loaded or downloaded.

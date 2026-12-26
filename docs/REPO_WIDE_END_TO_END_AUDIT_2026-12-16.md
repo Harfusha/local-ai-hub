@@ -8334,6 +8334,9 @@ Candidate SHA-256:
 - `src/local_ai_hub/preprocess.py`: `14FD8BD9AA69FB58B5C7B09774C85053F010DD97C422E137F2A9645FEFC8604B`
 - `src/local_ai_hub/preprocess_status.py`: `64BA383DA808BE3FFBCC38A3D1048D3D809EE7374BDD242BA5C5E49C24B3771D`
 - `src/local_ai_hub/preprocess_scheduler.py`: `A3A059AA1869F6A6E56586236DF05D58E9F225313AE16CA907531E44E076E085`
+
+The supported `task_runtime` update was acknowledged as `req_cfed91ef4983`;
+the stored next action was read back.
 - `src/local_ai_hub/rag.py`: `428EB986A3915409E17BF40D71FBD1602BAD8D79C144E3EFCD28281073FA748C`
 - `src/local_ai_hub/mcp_tools_repo.py`: `3606E0945DC69895380576487E65C4EF3CC4354E0923570738C4CEA25A4D5065`
 - `src/local_ai_hub/mcp_server.py`: `95D92A2AA9D9DFA698F5D194706D6DCA7B0B02C932FA708F37A67AC5F90FA585`
@@ -8974,3 +8977,15 @@ SHA-256 at verification:
 
 The supported `task_runtime` updates were acknowledged as `req_ba5fc7dbe158`
 and `req_de09387077e3`. The latest stored next action was read back.
+
+### Isolated preprocessing failure recovery
+
+The registered-project lifecycle test now exercises retryable checkpoint
+failure, retry eligibility, terminal failure with a durable pause, and explicit
+resume before completing indexing. Both lexical and synthetic RAG variants
+passed (2/2, 14.68 s). This uses temporary stores and no model inference.
+Installed-service recovery remains unverified.
+
+SHA-256 at verification:
+- `tests/unit/test_preprocess_lifecycle_isolated.py`: `09BBA84630E3E8E75257FB0D51FB5EF489313F18937829D8FAA2D5A4C4052D71`
+- `src/local_ai_hub/preprocess_scheduler.py`: `A3A059AA1869F6A6E56586236DF05D58E9F225313AE16CA907531E44E076E085`
