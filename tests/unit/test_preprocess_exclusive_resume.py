@@ -78,6 +78,41 @@ def test_regular_resume_does_not_reindex_completed_projects(tmp_path):
         assert con.execute("SELECT status, phase FROM projects").fetchone() == ("complete", "complete")
 
 
+def test_global_pause_resume_preserves_completed_inventory(tmp_path):
+    registry = Registry(tmp_path / "queue.sqlite")
+    registry._db_maintenance_lock = threading.RLock()
+    with closing(sqlite3.connect(registry.path)) as con, con:
+        con.execute("""CREATE TABLE projects (
+            root TEXT, paused INTEGER, status TEXT, phase TEXT, retry_after REAL,
+            next_check_at REAL, updated_at REAL, inventory_request_generation INTEGER DEFAULT 0,
+            force_refresh INTEGER DEFAULT 0)""")
+        con.executemany("INSERT INTO projects(root,paused,status,phase,retry_after,next_check_at,updated_at) VALUES (?,0,?,?,7,123,0)",
+                        [("done", "complete", "complete"), ("active", "running", "rag")])
+    assert registry.pause()["success"]
+    assert registry.resume()["success"]
+    with closing(sqlite3.connect(registry.path)) as con:
+        rows = con.execute("SELECT root,paused,status,phase,retry_after,next_check_at,inventory_request_generation,force_refresh FROM projects ORDER BY root").fetchall()
+    assert rows[0][:5] == ("active", 0, "queued", "inventory", 0)
+    assert rows[0][-2:] == (1, 1)
+    assert rows[1] == ("done", 0, "complete", "complete", 7, 123, 0, 0)
+
+
+def test_scoped_resume_leaves_unpaused_complete_project_unchanged(tmp_path):
+    registry = Registry(tmp_path / "queue.sqlite")
+    registry._root = lambda root: root
+    registry.status = lambda root=None: {"success": True}
+    registry._rebalance_processing_slots = lambda con, **kwargs: None
+    with closing(sqlite3.connect(registry.path)) as con, con:
+        con.execute("""CREATE TABLE projects (
+            root TEXT, paused INTEGER, status TEXT, phase TEXT, retry_after REAL,
+            next_check_at REAL, updated_at REAL, last_requested_at REAL,
+            inventory_request_generation INTEGER DEFAULT 0, force_refresh INTEGER DEFAULT 0)""")
+        con.execute("INSERT INTO projects VALUES ('done',0,'complete','complete',7,123,1,2,4,0)")
+    assert registry.resume("done")["success"]
+    with closing(sqlite3.connect(registry.path)) as con:
+        assert con.execute("SELECT * FROM projects").fetchone() == ("done", 0, "complete", "complete", 7, 123, 1, 2, 4, 0)
+
+
 def test_recheck_all_service_rejects_scoped_requests():
     from types import SimpleNamespace
     from unittest.mock import Mock

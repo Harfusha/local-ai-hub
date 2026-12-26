@@ -1387,12 +1387,16 @@ class PreprocessRegistryMixin:
                 return self.status()
         def resume_all(con: sqlite3.Connection) -> None:
             now = services_module.time.time()
+            # A global pause also marks completed projects paused. Ordinary
+            # resume must preserve their inventory and scheduled check time.
+            resume_pending = "paused=1" if recheck_completed else "(paused=1 AND NOT (status='complete' AND phase='complete'))"
             con.execute(
-                "UPDATE projects SET inventory_request_generation=inventory_request_generation+paused, "
-                "force_refresh=CASE WHEN paused=1 THEN 1 ELSE force_refresh END, "
-                "phase=CASE WHEN paused=1 THEN 'inventory' ELSE phase END, "
-                "paused=0, status=CASE WHEN paused=1 OR status='paused' THEN 'queued' ELSE status END, "
-                "retry_after=0, next_check_at=?, updated_at=?", (now, now),
+                f"UPDATE projects SET inventory_request_generation=inventory_request_generation+CASE WHEN {resume_pending} THEN 1 ELSE 0 END, "
+                f"force_refresh=CASE WHEN {resume_pending} THEN 1 ELSE force_refresh END, "
+                f"phase=CASE WHEN {resume_pending} THEN 'inventory' ELSE phase END, "
+                f"paused=0, status=CASE WHEN {resume_pending} OR status='paused' THEN 'queued' ELSE status END, "
+                f"retry_after=CASE WHEN {resume_pending} OR status='paused' THEN 0 ELSE retry_after END, "
+                f"next_check_at=CASE WHEN {resume_pending} OR status='paused' THEN ? ELSE next_check_at END, updated_at=?", (now, now),
             )
             if source == "manual":
                 self._retry_exhausted_card_failures(con, now)
@@ -1438,7 +1442,7 @@ class PreprocessRegistryMixin:
                 retry_after=CASE WHEN status='running' AND paused=0 THEN retry_after ELSE 0 END,
                 next_check_at=CASE WHEN status='running' AND paused=0 THEN next_check_at ELSE ? END,
                 last_requested_at=CASE WHEN status='running' AND paused=0 THEN last_requested_at ELSE ? END
-                WHERE root=?""", (now, now, resolved))
+                WHERE root=? AND NOT (paused=0 AND status='complete' AND phase='complete')""", (now, now, resolved))
             if source == "manual":
                 self._retry_exhausted_card_failures(con, now, resolved)
             self._rebalance_processing_slots(con, preferred_root=resolved)
