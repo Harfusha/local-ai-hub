@@ -124,33 +124,7 @@ jobs:
           path: windows-setup-release
 
       - name: Check Windows installation acceptance and signing receipts
-        run: |
-          python - <<'PY'
-          import hashlib
-          import json
-          import os
-          import shutil
-          from pathlib import Path
-
-          artifact = Path("windows-setup-release")
-          binary = artifact / "LocalAIHub-Setup.exe"
-          signing = artifact / "windows-setup-signing.json"
-          acceptance = artifact / "windows-setup-acceptance.json"
-          receipt = json.loads(signing.read_text(encoding="utf-8"))
-          smoke = json.loads(acceptance.read_text(encoding="utf-8"))
-          if (smoke.get("format") != 1 or smoke.get("revision") != os.environ["GITHUB_SHA"]
-                  or any(smoke.get(key) != "passed" for key in ("first_install", "repair", "agent_mcp"))):
-              raise SystemExit("Windows setup acceptance did not pass for this release revision")
-          with binary.open("rb") as stream:
-              digest = hashlib.file_digest(stream, "sha256").hexdigest()
-          if (receipt.get("format") != 1 or receipt.get("status") != "Valid"
-                  or receipt.get("signed_render_smoke") != "passed"
-                  or not receipt.get("signer") or receipt.get("revision") != os.environ["GITHUB_SHA"]
-                  or receipt.get("sha256") != digest):
-              raise SystemExit("Signed Windows setup does not match the release revision or checksum")
-          for asset in (binary, signing, acceptance):
-              shutil.copy2(asset, Path("dist") / asset.name)
-          PY
+        run: python tools/verify_windows_setup_release.py windows-setup-release dist --revision "$GITHUB_SHA"
 
       - name: Create SHA-256 manifest
         shell: bash

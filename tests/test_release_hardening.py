@@ -268,12 +268,46 @@ def test_release_workflow_contracts() -> None:
     assert "git diff --exit-code" in release_workflow and "git diff --exit-code" in ci_workflow
     assert "ref: ${{ github.sha }}" in release_workflow
     assert 'receipt["repository_revision"] = os.environ["GITHUB_SHA"]' in release_workflow
-    assert 'or receipt.get("signed_render_smoke") != "passed"' in release_workflow
+    assert 'verify_windows_setup_release.py windows-setup-release dist --revision "$GITHUB_SHA"' in release_workflow
     assert "signed_render_smoke = 'passed'" in ci_workflow
     assert "wizard-test/signed-smoke.txt" in ci_workflow
     assert '"-p:HubRevision=$env:GITHUB_SHA"' in ci_workflow
     assert "windows_setup_acceptance.py --disposable-windows --revision $env:GITHUB_SHA" in ci_workflow
     assert "ORIGINAL_REQUEST.md" not in {p.name for p in ROOT.iterdir()}
+
+
+@pytest.mark.parametrize("fault", [None, "binary", "revision", "render", "signer", "repair", "format"])
+def test_windows_setup_release_receipts_bind_binary_and_revision(tmp_path, fault):
+    import hashlib
+    import json
+
+    from tools.verify_windows_setup_release import verify_setup_release
+
+    binary = tmp_path / "LocalAIHub-Setup.exe"
+    binary.write_bytes(b"signed setup fixture")
+    signing = {"format": 1, "status": "Valid", "signed_render_smoke": "passed", "signer": "fixture",
+               "revision": "revision-a", "sha256": hashlib.sha256(binary.read_bytes()).hexdigest()}
+    acceptance = {"format": 1, "revision": "revision-a", "first_install": "passed",
+                  "repair": "passed", "agent_mcp": "passed"}
+    if fault == "binary":
+        binary.write_bytes(b"different setup")
+    elif fault == "revision":
+        signing["revision"] = "revision-b"
+    elif fault == "render":
+        signing["signed_render_smoke"] = "failed"
+    elif fault == "signer":
+        signing["signer"] = " "
+    elif fault == "repair":
+        acceptance["repair"] = "failed"
+    elif fault == "format":
+        acceptance["format"] = True
+    (tmp_path / "windows-setup-signing.json").write_text(json.dumps(signing), encoding="utf-8")
+    (tmp_path / "windows-setup-acceptance.json").write_text(json.dumps(acceptance), encoding="utf-8")
+    if fault is None:
+        assert verify_setup_release(tmp_path, "revision-a")[0] == binary
+    else:
+        with pytest.raises(ValueError):
+            verify_setup_release(tmp_path, "revision-a")
 
 
 def test_ci_separates_required_quality_and_release_gates() -> None:
