@@ -87,6 +87,132 @@ def test_native_metadata_bypasses_managed_show_and_routes_by_model():
         native.native_ollama_metadata("shared", "/api/generate", timeout=1)
 
 
+def test_native_ollama_stream_forces_single_transport_attempt():
+    from local_ai_hub.ollama import OllamaRuntime
+    native = object.__new__(OllamaRuntime)
+    native._request_stream_tracked = lambda *args, **kwargs: kwargs
+    options = native.request_stream("/api/generate", {"model": "shared"}, None, force_ollama=True)
+    assert options["force_ollama"] is True
+    assert options["single_attempt"] is True
+
+
+@pytest.mark.parametrize("context,digest,vram,accepted", [
+    (4096, "a" * 64, 40, True), (2048, "a" * 64, 40, False),
+    (4096, "b" * 64, 40, False), (4096, "a" * 64, 101, False),
+])
+def test_qualification_placement_accepts_only_matching_native_alias(context, digest, vram, accepted):
+    from local_ai_hub.task_qualification import _PreparedRuntime
+    prepared = object.__new__(_PreparedRuntime)
+    prepared.native_identity = None
+    prepared.payload = {"model": "requested", "options": {"num_ctx": 4096}}
+    prepared.deadline = SimpleNamespace(deadline=123.0)
+    prepared.runtime = SimpleNamespace(
+        model_digest=lambda *_, **__: "a" * 64,
+        native_ollama_metadata=lambda *_, **__: {"models": [{"name": "alias", "digest": digest,
+            "context_length": context, "size": 100, "size_vram": vram}]},
+    )
+    rows = prepared.loaded_model_details(force_refresh=True)
+    assert bool(rows) is accepted
+    if accepted:
+        assert rows[0]["name"] == "requested" and rows[0]["resident_name"] == "alias"
+        assert rows[0]["vram_bytes"] == 40 and rows[0]["placement_observed"] is True
+
+
+def test_qualification_placement_rejects_rebinding_and_ambiguous_devices():
+    from local_ai_hub.task_qualification import _PreparedRuntime
+    prepared = object.__new__(_PreparedRuntime)
+    prepared.native_identity = None
+    prepared.payload = {"model": "requested", "options": {"num_ctx": 4096}}
+    prepared.deadline = SimpleNamespace(deadline=123.0)
+    digests = iter(("a" * 64, "b" * 64))
+    rows = [{"name": "alias", "digest": "a" * 64, "context_length": 4096, "size": 100, "size_vram": 40}]
+    prepared.runtime = SimpleNamespace(model_digest=lambda *_, **__: next(digests),
+                                       native_ollama_metadata=lambda *_, **__: {"models": rows})
+    assert prepared.loaded_model_details() == []
+    prepared.runtime.model_digest = lambda *_, **__: "a" * 64
+    rows.append({**rows[0], "name": "other", "size_vram": 0})
+    assert prepared.loaded_model_details() == []
+    prepared.runtime.native_ollama_metadata = lambda *_, **__: {"complete": False, "models": rows[:1]}
+    assert prepared.loaded_model_details() == []
+
+
+@pytest.mark.parametrize("vram,kind", [(0, "cpu"), (40, "gpu")])
+def test_qualification_benchmark_records_verified_native_alias_placement(tmp_path, monkeypatch, vram, kind):
+    engine = runner(tmp_path)
+    original = engine.runtime.native_ollama_metadata
+
+    def metadata(model, endpoint, **kwargs):
+        if endpoint == "/api/ps":
+            return {"models": [{"name": "resident-alias", "digest": "a" * 64,
+                                "context_length": 4096, "size": 100, "size_vram": vram}]}
+        return original(model, endpoint, **kwargs)
+
+    monkeypatch.setattr(engine.runtime, "native_ollama_metadata", metadata)
+    # Match the context actually selected by the production policy.
+    context = engine.runtime.model_policy.profile("small:1.5b", role="fast").num_ctx
+
+    def selected_metadata(model, endpoint, **kwargs):
+        value = metadata(model, endpoint, **kwargs)
+        if endpoint == "/api/ps":
+            value["models"][0]["context_length"] = context
+        return value
+
+    monkeypatch.setattr(engine.runtime, "native_ollama_metadata", selected_metadata)
+    report = run_task_cases(engine, suite(1), model="small:1.5b", timeout_seconds=30, max_calls=1, calibrate_cold=False)
+    measured = report["cases"][0]["measurement"]
+    assert measured["observed_device_kind"] == kind
+    assert measured["vram_required_bytes"] == vram
+    assert measured["vram_required_source"] == "loaded_model_details"
+
+
+def test_native_ollama_stream_reaches_origin_with_managed_name_collision():
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from local_ai_hub.ollama import OllamaRuntime
+
+    received = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            assert self.path == "/api/ps"
+            body = b'{"models":[]}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            received.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            body = b'{"response":"ok","done":true,"eval_count":1}\n'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        runtime = object.__new__(OllamaRuntime)
+        runtime.config = {"ollama": {"enabled": True}}
+        runtime.base_url = f"http://127.0.0.1:{server.server_port}"
+        runtime.timeout = 3
+        runtime.basalt = SimpleNamespace(supports=lambda _: True,
+                                         request_stream=lambda *a, **k: pytest.fail("managed dispatch"))
+        result = runtime.request_stream("/api/generate", {"model": "shared", "prompt": "test"}, None,
+                                        force_ollama=True)
+        assert result.get("response") == "ok", result
+        assert len(received) == 1 and received[0][0] == "/api/generate"
+        assert received[0][1]["model"] == "shared"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
 def suite(count=20, *, latency_budget_ms=30_000):
     scope = {"task_kind": "classify", "purpose": "log_level", "language": "en",
              "domain": "general", "modality": "text", "output_schema_id": "bounded_assist.classify.v1",
@@ -133,10 +259,13 @@ class FakeRuntime:
         self.digest = "a" * 64
         self.model_name = "small:1.5b"
         self.response = {"label": "ERROR", "spans": ["ERROR"]}
+        self.generating = False
 
     def native_ollama_metadata(self, model, endpoint, **_kwargs):
         if endpoint == "/api/ps":
-            return self.loaded_model_inventory()
+            generated = self.generating
+            return {"complete": True, "models": [{"name": self.model_name, "digest": self.digest,
+                    "context_length": 4096, "size": 600_000_000, "size_vram": 0}] if generated else []}
         return self.request(endpoint, {"model": model} if endpoint == "/api/show" else None)
 
     def request(self, endpoint, payload=None, **_kwargs):
@@ -157,7 +286,11 @@ class FakeRuntime:
         if callable(on_request_attempt):
             on_request_attempt(1.0, False, "http_redirect")
             on_request_attempt(2.0, True, "")
-        callback(json.dumps(self.response))
+        self.generating = True
+        try:
+            callback(json.dumps(self.response))
+        finally:
+            self.generating = False
         return {"success": True, "eval_count": 12, "load_duration": 200_000_000,
                 "eval_duration": 30_000_000, "prompt_eval_count": 140, "prompt_eval_duration": 2_000_000}
 
@@ -303,6 +436,27 @@ def test_qualification_records_actual_transport_dispatches_separately(tmp_path):
     report = run_task_cases(engine, suite(1), model="small:1.5b", timeout_seconds=30, max_calls=1)
 
     assert report["cases"][0]["transport_dispatches"] == {"status": "observed", "count": 2}
+
+
+def test_qualification_dispatch_and_digest_use_native_ollama(tmp_path, monkeypatch):
+    engine = runner(tmp_path)
+    stream, digest = engine.runtime.request_stream, engine.runtime.model_digest
+    observed = {"dispatch": False, "digest": False}
+
+    def native_stream(*args, **kwargs):
+        assert kwargs["force_ollama"] is True
+        observed["dispatch"] = True
+        return stream(*args, **kwargs)
+
+    def native_digest(*args, **kwargs):
+        assert kwargs["native_ollama"] is True
+        observed["digest"] = True
+        return digest(*args, **kwargs)
+
+    monkeypatch.setattr(engine.runtime, "request_stream", native_stream)
+    monkeypatch.setattr(engine.runtime, "model_digest", native_digest)
+    run_task_cases(engine, suite(1), model="small:1.5b", timeout_seconds=30, max_calls=1)
+    assert observed == {"dispatch": True, "digest": True}
 
 
 def test_preprocess_suite_accepts_exact_model_metadata_contract():
@@ -870,8 +1024,10 @@ def test_missing_residency_inventory_cannot_claim_cold_or_warm(tmp_path, monkeyp
     monkeypatch.setattr(module, "BackendMemorySampler", lambda url, **kwargs:
                         BackendMemorySampler(url, psutil_module=process_api()))
     engine = runner(tmp_path)
-    monkeypatch.setattr(engine.runtime, "loaded_model_inventory",
-                        lambda **_: {"complete": False, "models": []})
+    native_metadata = engine.runtime.native_ollama_metadata
+    monkeypatch.setattr(engine.runtime, "native_ollama_metadata", lambda model, endpoint, **kwargs:
+                        {"complete": False, "models": []} if endpoint == "/api/ps"
+                        else native_metadata(model, endpoint, **kwargs))
     report = run_task_cases(engine, suite(20), model="small:1.5b", timeout_seconds=30, max_calls=20)
     assert report["host_measurements"] == []
     assert all(not row["measurement"]["model_load_event"] and not row["measurement"]["model_reuse_event"]

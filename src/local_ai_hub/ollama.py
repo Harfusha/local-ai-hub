@@ -876,12 +876,13 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         timeout: float | None = None, *, on_thinking: Any | None = None,
         should_stop: Any | None = None, deadline: float | None = None,
         on_request_attempt: Any | None = None,
-        task_strategy: str | None = None, single_attempt: bool = False,
+        task_strategy: str | None = None, single_attempt: bool = False, force_ollama: bool = False,
     ) -> dict[str, Any]:
         return self._request_stream_tracked(endpoint, payload, on_chunk, timeout,
                                             on_thinking=on_thinking, should_stop=should_stop, deadline=deadline,
                                             on_request_attempt=on_request_attempt, task_strategy=task_strategy,
-                                            **({"single_attempt": True} if single_attempt else {}))
+                                            **({"force_ollama": True} if force_ollama else {}),
+                                            **({"single_attempt": True} if single_attempt or force_ollama else {}))
 
     def _recheck_expected_model_digest(
         self, endpoint: str, payload: dict[str, Any] | None, *, provider: str | None = None,
@@ -998,7 +999,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         try:
             snapshot = inventory_reader(
                 should_stop=should_stop, deadline=deadline, force_refresh=True,
-                include_llama=False, single_attempt=True,
+                include_llama=False, include_basalt=False, single_attempt=True,
             )
         except Exception:
             snapshot = None

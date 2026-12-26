@@ -554,6 +554,7 @@ class TieredOllamaRuntime:
         deadline: float | None = None,
         on_request_attempt: Any | None = None,
         task_strategy: str | None = None,
+        force_ollama: bool = False,
     ) -> dict[str, Any]:
         if endpoint in {"/api/show", "/api/tags", "/api/version", "/api/ps"}:
             return self.request(endpoint, payload, timeout, should_stop=should_stop, deadline=deadline,
@@ -604,9 +605,13 @@ class TieredOllamaRuntime:
                 and getattr(target, "_supports_http_attempt_telemetry", False) is True
                 else {}
             )
+            if force_ollama and not isinstance(target, OllamaRuntime):
+                return {"success": False, "operation_not_started": True,
+                        "error": "selected tier cannot dispatch native Ollama"}
             return target.request_stream(
                 endpoint, payload, on_chunk, target_timeout, on_thinking=on_thinking,
                 **cancellation, **attempt_telemetry,
+                **({"force_ollama": True} if force_ollama else {}),
                 **({"task_strategy": task_strategy} if task_strategy is not None else {}),
             )
         finally:

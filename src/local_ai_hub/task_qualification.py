@@ -361,6 +361,7 @@ class _PreparedRuntime:
         self.output_format = output_format
         self.native_load_state = ""
         self.native_load_wall_ms: float | None = None
+        self._cold_placement: list[dict[str, Any]] | None = None
 
     def _record_transport_dispatch(self, *_args: Any) -> None:
         self._transport_dispatch_count += 1
@@ -461,8 +462,16 @@ class _PreparedRuntime:
         if estimate_tokens(self.system) + estimate_tokens(self.prompt) + 32 > profile.prompt_budget_tokens:
             raise ValueError("qualification prompt exceeds actual policy context")
         self.payload = applied
+        self._cold_placement = [] if self.calibrate_cold and self.native_identity is None else None
+        placement_pending = self._cold_placement is not None
 
         def record_delta(value: Any) -> None:
+            nonlocal placement_pending
+            if placement_pending:
+                # keep_alive=0 can unload before the post-response inventory read.
+                # Observe once while generation still owns the runner.
+                placement_pending = False
+                self._cold_placement = self._observe_ollama_placement()
             self.raw_text.append(str(value))
             on_delta(value)
 
@@ -488,6 +497,7 @@ class _PreparedRuntime:
                     result = self.runtime.request_stream(endpoint, applied, record_delta,
                                                          timeout=min(timeout or self.deadline.remaining_seconds,
                                                                       self.deadline.remaining_seconds),
+                                                         force_ollama=True,
                                                          **attempt_telemetry)
             if isinstance(result, Mapping):
                 def measured(name: str) -> int | None:
@@ -502,11 +512,57 @@ class _PreparedRuntime:
         if self.native_identity is not None:
             observed = observe_llama_cpp_identity(self.runtime, model, payload=self.payload, deadline=self.deadline)
             return observed.get("model_digest") if observed is not None else None
-        return self.runtime.model_digest(model)
+        return self.runtime.model_digest(model, force_refresh=True, single_attempt=True, native_ollama=True)
 
     def loaded_model_details(self, **kwargs: Any) -> Any:
+        if self.native_identity is None:
+            if getattr(self, "_cold_placement", None) is not None:
+                return self._cold_placement
+            return self._observe_ollama_placement()
         callback = getattr(self.runtime, "loaded_model_details", None)
         return callback(**kwargs) if callable(callback) else []
+
+    def _observe_ollama_placement(self) -> list[dict[str, Any]]:
+        model = self.payload.get("model")
+        options = self.payload.get("options", {})
+        context = options.get("num_ctx") if isinstance(options, Mapping) else None
+        reader = getattr(self.runtime, "native_ollama_metadata", None)
+        if not isinstance(model, str) or type(context) is not int or context <= 0 or not callable(reader):
+            return []
+        try:
+            digest = self.model_digest(model)
+            if not isinstance(digest, str):
+                return []
+            digest = digest.removeprefix("sha256:").lower()
+            if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                return []
+            snapshot = reader(model, "/api/ps", timeout=1.0, deadline=self.deadline.deadline)
+            rows = snapshot.get("models") if isinstance(snapshot, Mapping) else None
+            if (not isinstance(rows, list) or snapshot.get("error")
+                    or snapshot.get("complete", True) is not True):
+                return []
+            matches = []
+            for row in rows:
+                if not isinstance(row, Mapping):
+                    continue
+                name, raw = row.get("name", row.get("model")), row.get("digest")
+                resident = raw.removeprefix("sha256:").lower() if isinstance(raw, str) else ""
+                size, vram = row.get("size"), row.get("size_vram")
+                if (isinstance(name, str) and name.strip() and resident == digest
+                        and type(row.get("context_length")) is int and row["context_length"] == context
+                        and type(size) is int and size > 0 and type(vram) is int and 0 <= vram <= size):
+                    matches.append((name, size, vram))
+            confirmed = self.model_digest(model)
+            if (not matches or not isinstance(confirmed, str)
+                    or confirmed.removeprefix("sha256:").lower() != digest
+                    or len({(size, vram) for _, size, vram in matches}) != 1):
+                return []
+            name, size, vram = matches[0]
+            return [{"name": model, "resident_name": name, "backend": "ollama", "digest": digest,
+                     "size_bytes": size, "vram_bytes": vram, "placement_observed": True,
+                     "context_length": context}]
+        except (AttributeError, OSError, TypeError, ValueError, RuntimeError):
+            return []
 
 
 def _observed_hardware(config: Mapping[str, Any]) -> tuple[dict[str, Any], str | None]:

@@ -1056,6 +1056,7 @@ class OllamaModelsMixin:
         deadline: float | None = None,
         force_refresh: bool = True,
         include_llama: bool = True,
+        include_basalt: bool = True,
         single_attempt: bool = False,
     ) -> dict[str, Any]:
         """Read fresh, endpoint-identified inventory without empty-on-error fallback."""
@@ -1145,7 +1146,7 @@ class OllamaModelsMixin:
                 "models": endpoint_rows,
             }
 
-        if getattr(self, "basalt", None) is not None:
+        if include_basalt and getattr(self, "basalt", None) is not None:
             try:
                 if _stop_requested(should_stop) or (deadline is not None and time.monotonic() >= deadline):
                     raise RuntimeError("Basalt inventory cancelled or expired")
