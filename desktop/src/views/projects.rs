@@ -268,11 +268,31 @@ fn inventory_project_status_display(
     project_status_display(locale, state)
 }
 
-fn project_root_recovered(project: &Value) -> bool {
+// Local folder observations are advisory and live only for this render. Reuse
+// the same exact root result across summary, navigation and card actions without
+// retaining stale filesystem facts into another frame.
+fn observe_project_folder(
+    observations: &mut BTreeMap<String, bool>,
+    root: &str,
+    probe: impl FnOnce(&str) -> bool,
+) -> bool {
+    if let Some(available) = observations.get(root) {
+        return *available;
+    }
+    let available = probe(root);
+    observations.insert(root.to_owned(), available);
+    available
+}
+
+fn project_folder_available(observations: &mut BTreeMap<String, bool>, root: &str) -> bool {
+    observe_project_folder(observations, root, |root| std::path::Path::new(root).is_dir())
+}
+
+fn project_root_recovered(project: &Value, observations: &mut BTreeMap<String, bool>) -> bool {
     project_is_missing(project)
         && project["root"]
             .as_str()
-            .is_some_and(|root| std::path::Path::new(root).is_dir())
+            .is_some_and(|root| project_folder_available(observations, root))
 }
 
 fn project_waiting_reason_summary(
@@ -429,12 +449,13 @@ impl Desktop {
             self.project_configuration(ui, ctx);
             return;
         }
+        let mut folder_observations = BTreeMap::new();
         if !self.repo.trim().is_empty()
-            && !std::path::Path::new(&self.repo).is_dir()
             && self
                 .response_error
                 .as_ref()
                 .is_some_and(|failure| failure.selected_project_unavailable_for(&self.repo))
+            && !project_folder_available(&mut folder_observations, &self.repo)
         {
             let select_another = self.response_error.as_ref().is_some_and(|failure| {
                 failure.render_project_unavailable(self.locale, ui, self.can_navigate())
@@ -530,7 +551,7 @@ impl Desktop {
             .iter()
             .filter(|project| project_is_missing(project))
             .count();
-        let missing_status_may_be_stale = projects.iter().any(|project| project_root_recovered(project));
+        let missing_status_may_be_stale = projects.iter().any(|project| project_root_recovered(project, &mut folder_observations));
         let project_width = ui.available_width();
         let compact_header = project_width < 900.0;
         let compact = project_width < 360.0;
@@ -851,7 +872,7 @@ impl Desktop {
                 && self.can_navigate()
                 && matching.iter().flatten().any(|project| {
                     project["root"].as_str() == Some(target_root.as_str())
-                        && (!project_is_missing(project) || project_root_recovered(project))
+                        && (!project_is_missing(project) || project_root_recovered(project, &mut folder_observations))
                 })
         });
         if let Some((target_root, _)) = restore_target.as_ref() {
@@ -952,6 +973,7 @@ impl Desktop {
                 group,
                 locale,
                 &previews,
+                &mut folder_observations,
                 restore_target.as_ref(),
                 !search_has_focus,
             );
@@ -1008,6 +1030,7 @@ impl Desktop {
                         group,
                         locale,
                         &previews,
+                        &mut folder_observations,
                         restore_target.as_ref(),
                         !search_has_focus,
                     );
@@ -1175,6 +1198,7 @@ impl Desktop {
         ctx: &egui::Context,
         project: &Value,
         previews: &BTreeMap<&str, String>,
+        folder_observations: &mut BTreeMap<String, bool>,
         restore_target: Option<&(String, String)>,
         restore_focus: bool,
     ) {
@@ -1188,7 +1212,7 @@ impl Desktop {
             .filter(|name| !name.is_empty())
             .unwrap_or(translations::text(self.locale, "Project"));
         let reported_state = records::project_state(project);
-        let root_recovered = project_root_recovered(project);
+        let root_recovered = project_root_recovered(project, folder_observations);
         let status_stale = root_recovered
             || self.response_error.is_some()
             || self
@@ -1564,7 +1588,7 @@ impl Desktop {
                             },
                         );
                         self.project_entry_actions(
-                            ui, ctx, project, name, &root, restore_target, restore_focus,
+                            ui, ctx, project, name, &root, folder_observations, restore_target, restore_focus,
                         );
                     });
                 } else {
@@ -1610,7 +1634,7 @@ impl Desktop {
                         ui.add_space(3.0);
                     }
                     self.project_entry_actions(
-                        ui, ctx, project, name, &root, restore_target, restore_focus,
+                        ui, ctx, project, name, &root, folder_observations, restore_target, restore_focus,
                     );
                 }
                 if ui.data_mut(|d| d.get_temp::<bool>(full_root_id).unwrap_or(false)) {
@@ -1817,12 +1841,13 @@ impl Desktop {
         project: &Value,
         name: &str,
         root: &str,
+        folder_observations: &mut BTreeMap<String, bool>,
         restore_target: Option<&(String, String)>,
         restore_focus: bool,
     ) {
         let compact = ui.available_width() < 340.0;
         ui.horizontal_wrapped(|ui| {
-            let root_recovered = project_root_recovered(project);
+            let root_recovered = project_root_recovered(project, folder_observations);
             let status_stale = root_recovered
                 || self.response_error.is_some()
                 || self
@@ -1830,7 +1855,7 @@ impl Desktop {
                     .as_ref()
                     .is_some_and(records::preprocessing_status_stale);
             let available = if status_stale {
-                std::path::Path::new(root).is_dir()
+                project_folder_available(folder_observations, root)
             } else {
                 !project_is_missing(project) || root_recovered
             };
@@ -2295,6 +2320,7 @@ fn render_project_group(
     group: &[Value],
     locale: crate::settings::Locale,
     previews: &BTreeMap<&str, String>,
+    folder_observations: &mut BTreeMap<String, bool>,
     restore_target: Option<&(String, String)>,
     restore_focus: bool,
 ) {
@@ -2328,13 +2354,13 @@ fn render_project_group(
             .open(restore_group_open.then_some(true))
             .show(ui, |ui| {
                 for project in group {
-                    app.project_entry(ui, ctx, project, previews, restore_target, restore_focus);
+                    app.project_entry(ui, ctx, project, previews, folder_observations, restore_target, restore_focus);
                 }
             })
             .header_response
             .on_hover_text(identity);
         } else if let Some(project) = group.first() {
-            app.project_entry(ui, ctx, project, previews, restore_target, restore_focus);
+            app.project_entry(ui, ctx, project, previews, folder_observations, restore_target, restore_focus);
         }
     });
     if current {
@@ -4113,6 +4139,36 @@ mod project_context_tests {
         let page_roots = groups[page_range].iter().map(Vec::len).sum::<usize>();
         assert_eq!(groups.len(), 1);
         assert_eq!(page_roots, 72);
+    }
+
+    #[test]
+    fn project_folder_observations_probe_each_exact_root_once_per_render() {
+        let mut observations = BTreeMap::new();
+        let mut calls = 0;
+        for index in 0..6 {
+            let root = format!("missing-{index}");
+            for _ in 0..4 {
+                assert!(!observe_project_folder(&mut observations, &root, |_| {
+                    calls += 1;
+                    false
+                }));
+            }
+        }
+        assert_eq!(calls, 6);
+        assert!(observe_project_folder(&mut observations, "recovered", |_| {
+            calls += 1;
+            true
+        }));
+        assert!(observe_project_folder(&mut observations, "recovered", |_| {
+            panic!("same render must reuse the observed root")
+        }));
+        assert_eq!(calls, 7);
+        let mut next_render = BTreeMap::new();
+        assert!(!observe_project_folder(&mut next_render, "recovered", |_| {
+            calls += 1;
+            false
+        }));
+        assert_eq!(calls, 8);
     }
 
     #[test]
