@@ -805,6 +805,19 @@ def test_manual_model_benchmark_budgets_each_distinct_configured_model():
     assert result["success"] is True
     assert [row["model"] for row in result["results"]] == ["a", "b", "c"]
     assert budget.snapshot()["usage"]["model_calls"] == 3
+    assert budget.snapshot()["limits"]["max_output_tokens"] >= 3 * 32
+
+
+def test_manual_benchmark_budget_uses_primary_route() -> None:
+    from local_ai_hub.request_budget import ExecutionBudget
+    from local_ai_hub.router import benchmark_models
+
+    config = {"hardware": {"profile": "cpu"}, "models": {
+        "primary": "chosen", "fast_code": "shadowed", "general": "other"}}
+    budget = ExecutionBudget.from_request(config, {}, action="benchmark")
+    assert benchmark_models(config) == ["chosen"]
+    assert budget.limits["max_model_calls"] == 1
+    assert budget.limits["max_output_tokens"] == 32
 
 
 def test_hardware_benchmark_respects_requested_output_and_budget(tmp_path):
