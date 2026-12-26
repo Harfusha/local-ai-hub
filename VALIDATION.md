@@ -1890,3 +1890,8 @@ The first clean wheel exposed a startup rejection of the two swarm inventory ind
 - The code-index database approached the default 512 MiB cap. The local `config.toml` override now allows 1 GiB. Free space was about 55 GB. The database and sidecars subsequently reached about 544 MiB.
 - Increased the code-index allowlist cache from 4 to 16 roots to reduce repeated path resolution across scheduled projects. The 14 focused demand tests passed. Installed the updated wheel and restarted the Hub.
 - Restart marked an unacknowledged code-index checkpoint as unknown. Read-only inspection found 2,859 committed rows, 2,779 matching inventory hashes and 80 stale rows. The supported root resume rechecked inventory. Latest status was running in hash with no error. Full readiness and the performance improvement remain unverified.
+### Continued live indexing
+
+- Root inventory/hash reached 4,147 files and the code index database contained 4,147 root rows. The Hub advanced from code index into RAG.
+- Embedding runtime is now CUDA. RAG synced count restarted at a lower value while the runtime route changed, and the Hub recorded one retryable `gpu_gate_busy` timeout. The root resumed and advanced to 1,318/4,147 synced files with no current error. Full content readiness is still false.
+- Continued sampling the active root after the CUDA/CPU route changed. RAG rose from 1,191 to 1,243/4,147 over the next minute. No error. The runtime currently reports CPU as active and background GPU admission is unavailable in active mode.

@@ -7358,7 +7358,7 @@ Installed host authorization and interactive password handling remain open.
 
 The active checkout remains on `master` at `0be37650148f3d581e5fdfa4479269627e5c13c6`; this is a dirty working candidate, not an installed or release candidate. The existing `task_audits` task was updated through the planner API and remains `in_progress`.
 
-Static routing review confirms the root `config.toml` and `config.runtime.toml` select `profile = "high"` and route fast, background, draft, and context-relevance work to `minicpm5:15b-a2.5b-q4-k-m`; the runtime overlay routes general and reasoning to `basalt:qwen4-35b-a3b-stq3` and preprocessing to `qwen3.5:4b-q4_K_M`. These files are currently clean in Git. The source fallback `src/local_ai_hub/defaults.toml` still lists retired `qwen2.5-coder` tags, including `fast_code` and `context_relevance_model`. Hardware capability overlays may replace these values, but the fallback path needs a fail-closed review before claiming that retired tags cannot be selected when overlay resolution is absent or partial.
+Static routing review confirms root `config.toml` and `config.runtime.toml` select high profile and configure fast, background, draft, and context-relevance routes to MiniCPM, general and reasoning routes to the configured Basalt STQ3 identity, and preprocessing to Qwen3.5 4B Q4. Current source `defaults.toml` leaves foreground and context-relevance role names empty. It contains old Qwen2.5 model-size estimates and capability records, but these do not select runtime models. AdamPC selection is separately guarded by `model_retirement.py`. The current alias identity regression suite passed 38/38 on unchanged source and test SHA. Actual STQ3 file is still absent at configured path; no warm Ollama model was resident during read-only observation. This supersedes the earlier statement that source defaults select retired Qwen2.5-Coder 3B.
 
 The desktop `benchmark_run` adapter requires explicit confirmation, accepts a caller-supplied model string, and forwards it to `/api/benchmark/run`; an empty model reaches `HardwareBenchmarkRunner`, whose source default is the effective `models.fast_code` value. No model was started and no benchmark or test was run in this review. A user-explicit legacy model remains possible through the pass-through selector; inspect the native UI model selector and the effective benchmark default together before changing this contract. Do not equate static configuration or route inspection with runtime model selection or inference evidence.
 
@@ -9697,3 +9697,158 @@ passed 2/2. No live project was removed.
 
 The supported `task_runtime` edit and readback confirmed revision
 `e7a240f175d3f98b275f3eb980a91c4d40d21ab9f8bfdb05754cda9181032af9`.
+
+Cleanup now rechecks a missing checkout after purging secondary stores.
+If the directory returned, it retains the registration, clears incomplete
+derived rows and queues a fresh inventory. Inaccessible roots retain the
+cleanup-pending barrier. The isolated return-during-purge, purge/re-register
+and rollback checks passed 3/3. No live checkout was touched.
+
+The supported plan edit returned revision
+`f029415524a2a6721ed191fd5c4997aa6ee133e7eca54e1609c793163a54d075`.
+
+## Native Ollama observation — 26 December
+
+At 20:05 CET, read-only native requests to the configured origin
+`http://127.0.0.1:11434` returned the context-relevance tag
+`minicpm5:15b-a2.5b-q4-k-m` with digest
+`e39397b489201415d6161ce853674d83f30cb78fa39d3a461f387a9d3c04b026`.
+`/api/show` supplied a template and details. `/api/ps` returned an empty
+model list. This establishes tag availability and metadata only. It cannot
+prove warm execution, context, placement or alias rebinding on a resident model.
+No inference, model load or download was requested.
+
+Source HEAD `5385a01d`, `src/local_ai_hub/ollama.py` SHA-256
+`722EEDED85BAD09CA5CFE054402148C605C4440DC1F745992720B4E186506CB4`.
+
+The supported `task_runtime` edit and readback confirmed revision
+`30c48405295541f87d97cd74badd1a0ea13812718190fa5665569d1392df71f9`.
+
+## Registration cleanup barrier
+
+Registration now rechecks the cleanup-pending barrier inside the write
+transaction. A refresh racing with cleanup cannot enqueue a new inventory
+generation. The isolated lifecycle tests passed 3/3, including the injected
+interleaving. The supported plan edit returned revision
+`4e8247f3c22a585e9cb37256df4d5573877df2bd9e55958160ba237f81456f70`.
+
+### Lexical lifecycle after registration fencing
+
+The isolated real SQLite/RAG lifecycle suite passed 2/2. It exercises
+pause/resume, refresh, deletion and recreation with model retrieval disabled.
+The scoped source hashes were unchanged during the run, in this order
+(registry, scheduler, status, storage, lifecycle test):
+
+- 7E04BA1D4FB7621F437FBB8912AC4F4AAF884EAFD66927B7CC4634AE3A53D329
+- 9B20F8CAF105F72907ECE4BDB190A4E1B001EB8EB65907DC3060DFAFD2832540
+- 8D8895318A3A1049C31A4C93EFD9B476869C7DA8D9E19475FD37114A02860B8E
+- B465590E17B6EAD9DDF759B305AFE51932F245633854CEF774F4AF84E3EDF9C3
+- A212F55BC66FE964722BA4FE0F59563E5F09147337A0D664ABFADF1F6DB12390
+
+The supported task edit returned revision
+`230acf365f96794575a02e01123f50d8388b8174edb0f3a8d3fd012b979a3cdd`.
+This is scoped evidence. No installed service or warm model was exercised.
+
+### Returning checkout with real lexical storage
+
+An isolated SQLite/RAG regression purged the old checkout, recreated its
+directory during the purge and rebuilt the index. The old lexical path was
+absent and the new path present after completion. The focused case passed
+1/1 without model retrieval.
+
+A read-only desktop window observation found a Windows Security overlay for
+Software Inc. No permission action or navigation was performed. Installed
+Hub interactive acceptance remains unverified.
+
+The supported task edit returned revision
+`5f9af49b49cbfe2309cf10a250069c33a5e9418eabc76b727e55783f5e69a7a1`.
+
+### Ollama alias and implicit role routing
+
+The focused Ollama identity suite passed 38/38 with unchanged SHA-256:
+source `ollama.py` 722EEDED85BAD09CA5CFE054402148C605C4440DC1F745992720B4E186506CB4;
+test `test_ollama_execution_identity.py` 6DEA0D06B594C6C62A77F5306D0B418FD78AD1EC83C513AD7D2AFE127EB08E9B.
+Coverage accepts a different resident alias only when fresh digest and supplied
+context match, and rejects stale or ambiguous identity. Retired-role and primary
+selection tests passed 23/23. Base model defaults have empty foreground and
+context-relevance routes; AdamPC has explicit retirement guards. These are
+source and synthetic tests. Installed warm alias execution and configured STQ3
+artifact remain unverified.
+
+The supported `task_runtime` edit and readback confirmed revision
+`dc325af1565ccac2bbf7491ef8af9783393df2dba00b7da31b448ea1d0374e93`.
+
+### Warm scoped task reads and watcher rearm fixture
+
+The first grouped run failed one cache assertion because its fake watcher did
+not publish the initial `watcher_rearmed` event required before caching.
+The fixture now models that real IOCP contract. Scoped task, projection watcher
+and IOCP watcher tests then passed 34/34.
+
+Warm paged reads reused one generation scan. Direct JSON writes invalidated
+the projection, and watcher error/overflow kept the uncached fallback active.
+Source hashes stayed unchanged during verification:
+`repo_agent_state.py` DCA901FE0FC6CE4ED1A68F00601CF5C80CCA3A36DC1D2C2E18F399C4598A016E;
+`iocp_file_watcher.py` 7D36D00F3986895A38173F07F5BC1D9E4E64E7909DC58AA1148E7414AB9568A.
+Updated test hash:
+`test_repo_agent_projection_watch_cache.py` B2B0969105197EDB3454C7D968ECA6AF3834B66D139839BBA41E2B29BFA62E69.
+
+The supported plan edit returned revision
+`b1da0158cbd8469e7c753d332d799e4c19d90d9702aac4023f84cc2077f184a7`.
+This is source and local filesystem evidence, not installed desktop acceptance.
+
+A later read-only hash check found this is no longer the current candidate:
+`repo_agent_state.py` is now `232144585D09E1FF75902CA3F4FFEFC1BE160493989929D930A4267CBA67FB05`
+and `test_repo_agent_projection_watch_cache.py` is now
+`942AD5B4DE89269EB652C6AB66BEB4B8EA8C299367630E0BA769E4893B535BF2`.
+`iocp_file_watcher.py` remains `7D36D00F3986895A38173F07F5BC1D9E4E64E7909DC58AA1148E7414AB9568A8`.
+The earlier 34/34 result belongs to the hashes recorded above and does not
+validate the changed source/test pair. These shared dirty paths were left
+untouched; retest is deferred until the current owner finishes and the
+candidate is stable.
+
+### Installed All projects pagination observation — 26 December
+
+Installed Hub 8.2.1 accepted page reads at offsets 0, 1 and 63 with limit 1
+under inventory revision
+`4e7fd3d18e1c2b87a0b78441a72d44f71e63744b06cb25cd0acb8970968ef8bc`.
+All reported 64 registered roots and zero invalid registrations. The last
+page returned `next_offset=null`. Evidence IDs:
+`req_3487e5ee80a3`, `req_13de7617cd4d`, `req_7f9510083bef`.
+An earlier limit-10, 2048-token call was terminally rejected because one
+complete project entry exceeded its response budget. Limit-1 pages worked.
+
+Each page reported only its own activity sample. Observed page samples showed
+zero executing/reserved projects, but do not establish global scheduler
+idleness. RAG/vector coverage was deferred or not requested, so these reads
+do not establish per-root vector completeness. No project was resumed or
+mutated.
+
+Current checkout is master `5385a01d`. A later status sample on 26 December
+showed 17 unstaged tracked paths, zero staged paths and zero untracked paths;
+the shared dirty tree is active, so preserve it and refresh status before edits.
+The locally recorded `origin/master` is `d5864741`, 199 commits behind
+local HEAD, with 643 differing paths. No reconciliation or integration was
+attempted. That earlier native-window observation was superseded by a fresh
+read-only inspection on 26 December. Installed desktop 8.2.1 now visibly shows
+the Projects view with 64 projects loaded, 0 content-ready, 26 metadata-only,
+7 indexing, and 6 needing attention. The `.local-ai-hub` card reports RAG
+sync at 1,190/4,147 files (28.7%). Indexing was visibly still running, so no
+selection or mutation was attempted. This proves the installed UI exposes the
+aggregate state and that work was active; it does not prove pagination through
+all 64 entries, per-project completeness, successful recovery, or completion.
+
+The supported `task_audits` edit returned revision
+`59b2a6a17e46129da736ef2c185ddea906b94baff788e01a42c977ab4f9cfa62`.
+
+A later supported `task_audits` edit returned revision
+`ff3edcfc76fa1ceb56adcc3fee7f12839bdc8b43ec05db4fcc4aca60cd04b585`.
+It records that native Projects navigation was observed, while project content
+readiness and Qwen3.5 4B CUDA execution remain incomplete. The acceptance text
+now explicitly requires GPU placement and a completed real preprocessing
+workload; CPU and iGPU fallback do not satisfy this role.
+
+Current read-only artifact checks found the configured Basalt STQ3 pack and
+its identity proof file present. This supersedes older audit snapshots that
+described the pack as absent. Presence alone does not prove a live Basalt
+inference; the installed OpenCode request remains blocked by low RAM reserve.

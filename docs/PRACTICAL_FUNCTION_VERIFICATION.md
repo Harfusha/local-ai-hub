@@ -4744,6 +4744,46 @@ and stale overview restoration. These are isolated native tests.
 
 The all-view offline frame check failed at Architecture connections because
 its Refresh control was missing. Source now provides Refresh and uses a
-service probe when the Hub is unavailable. The changed source still needs a
-fresh desktop test build and a frame rerun. No installed UI verification or
-deployment is claimed for this change.
+service probe when the Hub is unavailable. A fresh desktop test build then
+passed the all-view offline frame check 1/1, covering compact, 125%-scaled
+compact and standard layouts in Czech and English with light and dark themes.
+The architecture timestamp and coverage tests passed 2/2. The compile showed
+seven warnings in existing code. This is native test rendering, not installed
+UI verification or deployment.
+
+At 19:24 UTC, live status request `req_d8f99fb37b4d` returned Hub 8.2.1 and
+Ollama online, `active_model=null`, profile `high`, GPU admission available
+and VRAM pressure nominal. The capability list was available with evaluation
+state `grey`. This is a readiness snapshot, not evidence that a specific
+model loaded or handled a request.
+
+The installed 8.2.1 desktop rendered Architecture connections and loaded 24
+registered roots. Refresh was initially disabled while the first read ran, then
+enabled after the Hub connectivity check. The desktop automation bridge rejected
+subsequent clicks with a stale-window-state error even after reacquiring the
+window. The new offline-click regression test is present in HEAD but is absent
+from the existing compiled test executable, so its request assertion remains
+unverified until a fresh desktop test build completes.
+
+### Qwen3.5 4B preprocessing must stay on CUDA — 26 December
+
+The acceptance target is GPU inference for Qwen3.5 4B Q4 preprocessing. CPU
+and iGPU are not valid fallback routes for this role. `config.runtime.toml`
+selects the CUDA lane and sets `background_gpu.cpu_fallback_enabled=false`.
+The generic base config has a separate default, so this runtime override is
+part of the required host configuration.
+
+A fresh installed `/api/live/status` read showed model
+`qwen3.5:4b-q4_K_M`, preferred accelerator `cuda`, `fallback=none`, CPU
+fallback disabled, `server_online=false`, and no qualified owned CUDA process.
+The synthetic preprocessing root
+`C:/AI/benchmarks/hub-master-37d8d20c/cuda-preprocessing-e2e` remained waiting
+for a project slot in RAG. This is not a GPU inference pass. No model server
+was started manually; actual CUDA placement and a completed preprocessing
+request remain open. The scheduler reported 64 registered roots, 7 queued, 2
+running, 23 waiting, 6 paused and one retry cooldown; background GPU admission
+was unavailable at the final read.
+
+The explicit qualification status here is process ownership and observed
+device placement, which protects the route from borrowing another process.
+Model-quality qualification is not the GPU acceptance target.
