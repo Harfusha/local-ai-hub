@@ -773,6 +773,14 @@ class AppRuntimeMixin:
             return LocalAIApp._execute_async_task_admitted(self, action, payload)
 
     def _execute_async_task_admitted(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
+        # A queued job may outlive its repository permission. Recheck at
+        # dispatch before compiling context or reading any repository files.
+        from .repository_scope import RepositoryScopeError, authorize_async_repository_payload
+        try:
+            payload = authorize_async_repository_payload(self.config, action, payload)
+        except RepositoryScopeError as exc:
+            return {"success": False, "error": str(exc), "error_code": exc.code,
+                    "operation_not_started": True, "terminal": True, "retryable": False}
         from .async_jobs import report_job_progress
         from .request_budget import remaining_request_seconds
         report_job_progress(0.0, f"executing:{action}")

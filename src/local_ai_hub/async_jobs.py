@@ -261,7 +261,7 @@ class AsyncJobManager:
             raise ValueError(f"retired async job field: {sorted(present)[0]}")
         AsyncJobManager._validate_task_lists(payload)
         allowed = {
-            "task", "context", "candidate", "complexity", "max_tokens", "tasks", "task_id", "root", "cwd", "paths", "command", "model", "model_role", "profile",
+            "task", "context", "candidate", "complexity", "max_tokens", "tasks", "task_id", "root", "cwd", "path", "paths", "command", "model", "model_role", "profile",
             "repository_id", "session_id", "clone_id", "worktree_id", "branch",
             "instructions", "base", "staged", "mode", "diff", "diff_tokens", "consensus", "_async_job", "request_id",
             "workspace", "execution_budget", "phase", "focus", "preload_profile", "changed_paths", "repository_revision", "document_languages",

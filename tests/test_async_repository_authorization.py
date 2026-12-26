@@ -1,0 +1,63 @@
+import json
+import logging
+import threading
+from types import SimpleNamespace
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from local_ai_hub import http_server
+from local_ai_hub.app_runtime import LocalAIApp
+from local_ai_hub.async_jobs import AsyncJobManager
+from local_ai_hub.repository_scope import authorize_async_repository_payload
+
+
+def test_async_submit_and_dispatch_recheck_repository_scope(tmp_path, monkeypatch):
+    root = tmp_path / "allowed"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    config = {"server": {"state_dir": str(tmp_path / "state")},
+              "security": {"allowed_roots": [str(root)]}}
+    submitted = []
+    jobs = SimpleNamespace(ACTIONS={"review_diff", "reason", "route", "batch"},
+                           submit=lambda action, payload: submitted.append((action, payload)) or {"success": True})
+    telemetry = SimpleNamespace(record_live=lambda **kw: None, record_http=lambda **kw: None,
+                                record_error=lambda **kw: None)
+    app = SimpleNamespace(config=config, async_jobs=jobs, recovery=None, telemetry=telemetry,
+                          logger=logging.getLogger(__name__))
+    monkeypatch.setattr(http_server, "APP", app)
+    monkeypatch.setattr(http_server.Handler, "_claim_recovery", lambda *_: True)
+    server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def submit(payload):
+        req = Request(base + "/api/async-jobs", data=json.dumps(payload).encode(), method="POST",
+                      headers={"Content-Type": "application/json", "Origin": base})
+        try:
+            with urlopen(req, timeout=5) as response:
+                return response.status, json.load(response)
+        except HTTPError as exc:
+            with exc:
+                return exc.code, json.load(exc)
+
+    try:
+        assert submit({"action": "submit", "job_action": "review_diff", "root": str(outside)})[0] == 403
+        assert submit({"action": " SUBMIT ", "job_action": "reason", "root": str(outside)})[0] == 403
+        assert submit({"action": "submit", "job_action": "route", "path": "note.txt"})[0] == 400
+        batch_status, batch_body = submit({"action": "submit", "job_action": "batch", "tasks": [{"root": str(outside)}]})
+        assert batch_status == 403, batch_body
+        assert submit({"action": "submit", "job_action": "reason", "cwd": str(outside)})[0] == 403
+        assert not submitted
+        assert submit({"action": "submit", "job_action": "review_diff", "root": str(root)})[0] == 200
+        assert submitted[0][1]["root"] == str(root.resolve())
+        scoped = authorize_async_repository_payload(config, "route", {"root": str(root), "path": "note.txt"})
+        assert AsyncJobManager._safe_payload(scoped)["path"] == "note.txt"
+        config["security"]["allowed_roots"] = []
+        denied = LocalAIApp._execute_async_task_admitted(app, "review_diff", {"root": str(root)})
+        assert denied["error_code"] == "root_not_allowed" and denied["operation_not_started"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

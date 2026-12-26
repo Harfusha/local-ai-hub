@@ -741,6 +741,20 @@ class HTTPPostRoutesMixin:
             return
         if path == "/api/route" and payload.get("path") and not self._bind_repository_root_payload(payload):
             return
+        if path == "/api/async-jobs" and str(payload.get("action", "")).strip().lower() == "submit":
+            from .repository_scope import RepositoryScopeError, authorize_async_repository_payload
+            if not self._reject_identity_fields(payload):
+                return
+            try:
+                bound = authorize_async_repository_payload(services_module.APP.config,
+                    str(payload.get("job_action", "reason")).strip().lower(), payload)
+            except RepositoryScopeError as exc:
+                self._send(exc.status_code, {"success": False, "error": str(exc), "error_code": exc.code,
+                                             "terminal": True, "retryable": False})
+                return
+            payload.update(bound)
+            if bound.get("root"):
+                self._authorization_root = bound["root"]
         if path == "/api/query/expand" and payload.get("root", "") != "" and not self._bind_repository_root_payload(payload):
             return
         if (

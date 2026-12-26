@@ -137,6 +137,36 @@ def authorized_repository_root(config: Mapping[str, Any], raw: Any) -> str:
     return str(root)
 
 
+def authorize_async_repository_payload(config: Mapping[str, Any], action: str,
+                                       payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Bind every repository used by an async job before admission or execution."""
+    result = dict(payload)
+    needs_root = (bool(result.get("root")) or bool(result.get("cwd")) or bool(result.get("path"))
+                  or action in {"rag_index", "speculative_lint"}
+                  or action == "review_diff" and not (
+                      isinstance(result.get("diff"), str) and result["diff"].strip())
+                  or bool(result.get("task_id")) and action not in {"route", "compress"})
+    if needs_root:
+        result["root"] = authorized_repository_root(config, result.get("root") or result.get("cwd"))
+    if result.get("cwd"):
+        result["cwd"] = authorized_repository_root(config, result["cwd"])
+    if action == "batch" and isinstance(result.get("tasks"), list):
+        if len(result["tasks"]) > 16:
+            raise RepositoryScopeError("batch exceeds the maximum of 16 tasks", "invalid_batch")
+        children = []
+        for item in result["tasks"]:
+            if isinstance(item, dict):
+                child = dict(item)
+                for key in ("root", "cwd"):
+                    if child.get(key):
+                        child[key] = authorized_repository_root(config, child[key])
+                children.append(child)
+            else:
+                children.append(item)
+        result["tasks"] = children
+    return result
+
+
 def reject_retired_tenancy_fields(payload: Mapping[str, Any]) -> None:
     if not isinstance(payload, Mapping):
         raise RepositoryScopeError("payload must be an object", "invalid_payload")
