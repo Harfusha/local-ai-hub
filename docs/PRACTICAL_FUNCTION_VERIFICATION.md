@@ -6,8 +6,8 @@ coverage.
 
 ## Snapshot
 
-- Current checkout: `master`, HEAD `bcfd59b78063c9cdbdf6056e6a3cb92fb2907dc4`, observed 2026-12-26 14:20 UTC;
-  359 tracked modified paths, 0 staged paths and 170 untracked paths. Live
+- Current checkout: `master`, HEAD `78bb53bbac110c59455f2a3d4ad01ef5b89e9ecf`, observed 2026-12-26;
+  5 tracked modified paths, 0 staged paths and 0 untracked paths. Live
   `git_status` counts matched native Git at LAH-267; its path listing was
   truncated. The worktree is not a clean release candidate.
 - Historical checks below retain their own recorded revisions and times. The
@@ -3536,3 +3536,83 @@ Follow-up serial pytest on `tests/test_model_fallback_scope.py`, `tests/test_gen
 ## Correction to primary routing interpretation (LAH-385)
 
 Review of `config.py` confirmed explicit per-role selections take precedence over `primary`. The temporary LAH-384 router change would override those selections. It was reverted. The failing test had supplied explicit role values while expecting the default. Updated `tests/unit/test_primary_foreground_routing.py` to verify explicit role precedence and added five cases for primary fallback when roles are absent. Serial router tests passed **48/48** in 2.77 s. The router has no remaining diff. The earlier 190/190 run used the temporary candidate and cannot certify the restored one.
+
+Final-candidate serial rerun of `tests/test_model_fallback_scope.py`, `tests/test_generation_execution_policy.py` and `tests/unit/test_primary_foreground_routing.py` passed **195/195** in 54.08 s. The restored router preserves configured role selection. No installed model was invoked.
+
+Configuration integration follow-up: the selected primary/explicit-role cases in `tests/test_config_hardware.py` and the corrected `tests/unit/test_primary_foreground_routing.py` passed **16/16** in 2.56 s. These fixtures verify role precedence through configuration loading as well as direct routing.
+
+## CLI dispatch and offline state contracts (LAH-386)
+
+Serial pytest on `tests/test_hubctl_dispatch_acceptance.py`, `tests/test_hubctl_operational_mode.py`, `tests/test_t13_hubctl_offline_persistence.py` and `tests/test_t19_hubctl_config_isolation.py` passed **42/42** in 10.17 s. Fixtures cover CLI dispatch, operational mode, offline persistence and configuration isolation. Installed CLI parity and service lifecycle changes remain unverified.
+
+## Shared checkout integration boundary (LAH-387)
+
+The checkout advanced from `bcfd59b7` to `78bb53bbac110c59455f2a3d4ad01ef5b89e9ecf`. The latter includes the foreground routing test correction. Recent commits also integrate backend, desktop, configuration, missing-project and preprocessing-pause changes. Five tracked paths remain modified, with no staged or untracked paths at inspection. Earlier results retain their original scope. Compare changed source and test identities before using them as current release acceptance. The preprocessing pause and scaling tests currently have additional working edits, so their final candidate remains unsettled.
+
+## Source inventory after integration (LAH-388)
+
+At HEAD `78bb53bb`, `python -B tools/surface_inventory.py --check-source` returned success with **680 rows and no source drift**. The unchanged row count does not establish that the earlier 324/356 assertion-linkage split or all behavioral results remain unchanged. No source inventory output was written.
+
+## Reviewable surface inventory (LAH-389)
+
+Generated the current inventory using `collect_inventory`, `render_coverage` and `render_coverage_artifact` into a new ignored directory. The [Markdown inventory](../build/api-coverage/verification-78bb53bb/API_COVERAGE.md) and [JSON inventory](../build/api-coverage/verification-78bb53bb/API_COVERAGE.json) contain **680 coverage rows** and **42 contract-gap entries** in JSON. Existing `build/api-coverage/API_COVERAGE.*` files were preserved. These generated files describe source contracts and linked evidence. They do not prove execution of every operation. The working tree may change after generation.
+
+## Repository source under minimal response profile (LAH-390)
+
+A live `local_ai_repo` source request for `router.py` lines 95–105 with
+`response_profile=minimal` and 1024 response tokens returned terminal HTTP
+500 `output_contract_violation`. The current checkout reproduced the failure
+through an in-memory MCP client. The generic minimal projection removed source
+identity and continuation fields. Updated `src/local_ai_hub/mcp_instrumentation.py`
+to preserve source slices for both repository and artifact tools. Added a
+regression in `tests/test_mcp_repo_source_range.py`. Serial pytest passed
+**9/9**. This verifies the source candidate through the MCP boundary. The
+installed Hub has not been redeployed or verified with this fix. The checkout
+was explicitly selected with `PYTHONPATH=src`; the same router request then
+returned success and a continuation at offset 256. Without that setting the
+virtual environment imported the installed site-packages copy. Earlier runs
+without an explicit source path must be treated as installed-package checks
+unless their import identity was independently verified.
+
+The earlier live work-order inventory (LAH-381) reported zero authorized
+items with six roots excluded. Its result cannot establish an all-root zero.
+Desktop interaction evidence remains limited to the specific observed pages
+and actions recorded above. Full native UI acceptance remains open.
+
+## Desktop catalog and operations inventory handoff (LAH-391)
+
+Serial pytest on `tests/test_desktop_operator_catalog.py`,
+`tests/test_desktop_operational_surfaces.py`, `tests/test_registered_catalog_wire.py`,
+`tests/test_registered_catalog_mcp.py` and `tests/test_registered_catalog_http_mcp.py`
+passed **17/17** in 26.59 s with `PYTHONPATH=src` (an earlier run without
+the source path passed 17/17 in 27.36 s). These are isolated source and bridge checks.
+Earlier live work-order inventory is scoped as described in LAH-381. The
+installed project-picker interaction is recorded in LAH-362. Full native
+interaction and an all-root inventory remain unverified. No desktop source
+was changed in this slice. No build, test or inference process from this run
+remains active.
+
+## Checkout import identity and routing recheck (LAH-392)
+
+The virtual environment resolves `local_ai_hub` to its installed
+`site-packages` copy by default. Explicit `PYTHONPATH=src` selects the checkout.
+With that setting the three routing/fallback files from LAH-385 passed
+**195/195** in 61.55 s. This verifies the checkout candidate without inference.
+Other historical pytest runs without verified import paths cannot establish
+checkout behavior. Recheck only acceptance-critical slices as needed.
+
+## Checkout RAG and fallback verification (LAH-393)
+
+With `PYTHONPATH=src`, the four RAG files listed in LAH-378 passed
+**116**, with **2 skipped** live Ollama cases, in 42.90 s. The loopback,
+native fallback transport, command broker and four CLI acceptance files
+passed **66/66** in 13.80 s. These checks cover isolated contracts and local
+loopback transport. They do not prove installed fallback execution or live
+embedding quality. No live model was invoked.
+
+## Checkout installer fixtures (LAH-394)
+
+With `PYTHONPATH=src`, the four installer files listed in LAH-380 passed
+**96**, with **1 skipped** symlink case, in 18.50 s. This covers isolated
+preflight and recovery fixtures. Windows installation, service restart and
+production rollback were not performed.

@@ -8628,15 +8628,77 @@ Candidate SHA-256:
 - `src/local_ai_hub/project_policy_adapter.py`: `AB3E1BDA1E95A8378850F436C0DCFCD54FB2C62882F0E99490161E7AA2571467`
 - `tests/unit/test_reachability_analysis.py`: `D6384545F0CE12A32B969ECDB3BABEF1754EE7B5C769853148D846173064E38D`
 
+### Plan update acknowledgement — current source
+
+The MCP plan update could commit successfully but lose its revision during
+response projection. The source now returns a compact committed acknowledgement
+and preserves its identity through the instrumentation projection. The focused
+`tests/unit/test_coord_plan_projection.py::test_plan_update_returns_committed_revision_without_full_plan`
+passed (1/1, 3.95 s). This is an isolated source test, and the installed Hub has
+not been updated. A successful mutation with an incomplete response must be
+checked through the current plan revision before any retry.
+
+Candidate SHA-256 at verification:
+- `src/local_ai_hub/mcp_tools_coord.py`: `DB22828BB8BC154D6035A0502D9DEEBD49488A7770DAF26461DC9F4BC0D0A38C`
+- `src/local_ai_hub/mcp_instrumentation.py`: `1B463D41CF0531E61BC9233F9E939C1E8843381BF4B27FB82171F2C53751AD27`
+- `tests/unit/test_coord_plan_projection.py`: `A07AC00243DADB44A3B2E781B625BA21AB083E301AF13D642C5FF771ACA3303F`
+
 ### Current source verification and plan synchronization
+
+Windows release verification now runs `tools/verify_windows_setup_release.py`.
+It checks receipt format, revision, signer, signed rendering, installation and
+repair results, and the actual binary SHA-256 before staging assets. Eight
+focused workflow and receipt cases passed in 1.19s, including altered binary,
+revision, render, signer, repair and malformed format. Hosted signing remains
+unverified. Tool SHA-256 `1B03759E0E4368479BFFB877BDBDC98F37569C051D71F1D5B2CDB39FC8F9DD76`,
+workflow `B9A9A95A5C603CE5755B61CE589E10886C029AACEFF4E7024C6AAA6DEDF4E6DE`,
+test `B7B9D14DDFC18DD7BE98BE1D4283ACC99EC49318E8EA76F247242289F6BB3C08`.
+
+At HEAD `b08f7e15b962e54873f1626081c8c72d8a448fc1`, read-only process
+inspection found active Cargo test processes (PIDs 31732 and 38136), a .NET
+process (39684) and Python processes. Ownership and terminal completion were
+not established. The previously conditional joint rollout was not started.
+The focused preprocessing source and test hashes still matched the recorded
+evidence. The whole dirty tree has no frozen release identity yet.
+
+Metadata-only worktree projections also retain operator pause and include it
+in the queue summary. Two focused status regressions passed in 2.90s.
+Current `preprocess_status.py` SHA-256
+`286421BADE6D2686E5705685EA3F39B4CB46E3169A16360B44639C9F921EE3DF` and
+`tests/test_preprocess_status_scaling.py` SHA-256
+`D7AAFA2E01D89C30E36D5EFE0FF0CD86A768BE96531C1EB31E0E27DAE87892EC`.
+
+Current read-only Hub readiness returned version 8.2.1, Ollama online,
+`active_model=null`, GPU admission available and nominal VRAM. The response
+was degraded and cached with `snapshot_stale=true` and age 30,945 ms
+(`req_90c7b3c622f2`), so current readiness is unconfirmed. Listener port 11436
+was owned by PID 44240. Installed package files differ from checkout source.
+Installed `preprocess_registry.py` SHA-256
+`A4D5A15C431EE00142C0D61262E5F3688F9B887CC3F0F4D5EC9EE0D786CFA8E8`
+and `preprocess_status.py` SHA-256
+`7C99D73B0CB2873E5E4CBE5CD2F3C5D23C9F20E67F2C35BB5807D5E0A1FDC84A`.
+No inference, restart or installation was performed.
+
+The full isolated lexical lifecycle now restores a temporarily replaced root,
+requeues inventory and verifies the updated content hash and RAG publication.
+It passed 1/1 in 4.81s. `tests/test_preprocess_isolated_lifecycle.py` SHA-256
+`C0B920522CB4F6FD766E80310FEE79F65AABDCE8FC4A829A4513D223814EB36B`.
+Earlier focused lock-order evidence used the preceding test file revision.
+
+The focused missing-folder status regression passed 1/1 in 1.39s with
+additional assertions for the pause flag and `restore_project_access` action.
+Test SHA-256 `2C8987157BB26B137093175FEF73F8456756FA453B263E3ADF07B429D587E6BE`.
 
 An isolated real preprocessor and loopback HTTP/MCP test now checks two
 registered projects across inventory pages. The unavailable root projects as
 `missing` while its persisted state remains `waiting`; the other root remains
 paused. After restoring the root, an inventory request queues it without
-changing membership revision or resuming the other project. The focused test
-passed 1/1 in 9.17s. Test SHA-256
-`DDFA5B9FDC8D1A5014155C85E16462B414E49159F0466F72D28D0EB826DA05A6`.
+changing membership revision or resuming the other project. The status projection
+also preserves the pause flag when the paused root disappears. The focused test
+passed 1/1 in 12.29s. Test SHA-256
+`1E2E7D175CB258E85D8E12330C9F80B99F478469F643C99963AF6AC0D1B4AA4E`.
+`preprocess_status.py` SHA-256
+`25AA1016AA6657306AA9707179AAAA334ED3F5FBC08D0D937E592E0A1A735800` for the preceding candidate.
 This does not establish installed desktop navigation.
 
 Idle cleanup now notices unavailable volumes and roots replaced by files,
