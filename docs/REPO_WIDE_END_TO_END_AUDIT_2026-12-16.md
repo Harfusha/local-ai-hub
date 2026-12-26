@@ -8462,6 +8462,30 @@ native compilation and interaction remain unverified while other builds run.
 - `tools/desktop_dispatch_observability.py`: `2164C80D880E8A928DB36C50CA77DA5B1F391D6D396BB23F056C8B6CBA38D72D`
 - `tests/unit/test_desktop_offline_plan_catalog.py`: `36E43CCEB4C4FD7B339953EB7A40CE296C65475BDCC86FDD09FBD7B7798DB7F9`
 
+The registered-operation wire test also passed 1/1 in 11.99 s with two
+explicit project partitions through HTTP, desktop bridge and MCP. Rust syntax
+parsing passed. The concurrent release build for snapshot `62b0a659` contains
+the same desktop scope sources after line-ending normalization. Its build
+result and native interaction are still pending confirmation.
+Wire test SHA-256 `60CC588F5645D16CDA3D7EAC2777402DAE7F4707138F631447DC9DA3002DBBD6`.
+
+The matching release build handle subsequently exited. The desktop executable
+was replaced at 19:15:33 local time, after the build began, with SHA-256
+`361B7A573DCFFDB5DC73B66B3AA8D731C109965E1C41B530313C0E2CB054BB21`.
+The external runner's exit code was not available. A new isolated egui
+interaction test covers the next-projects button; its execution is pending
+the shared build slot. No installed application was replaced or launched.
+Test SHA-256 `C8B5D40FD1FE9F9D242025DED01E37815DDCE5DA678EBCA14EAD0D04E77E71EF`.
+
+The focused Rust `operation_project_partition_button_requests_next_scope`
+test compiled and passed 1/1. It clicks the rendered egui button and checks
+the submitted scope request. The isolated native fixture produced all four
+English/Czech plan and operation screenshots in
+`desktop/target/ui-review/project-scope-4bfcfeec2abb40d3b13ba2fc83b1df63`.
+The native fixture's general views were visually inspected. The new partition
+button itself was exercised in the egui test. Installed-service interaction
+remains unverified.
+
 ### Static reachability through literal module dispatch
 
 The analyzer now follows unescaped top-level `importlib.import_module`

@@ -4519,3 +4519,103 @@ forcing only the bridge's reachability decision to offline. Both contained the
 same 62 roots and agreed on every pause flag. The fallback marked its snapshot
 stale and made no live-status claims. Six roots were missing and ten paused.
 The Hub was not stopped, restarted or modified for this comparison.
+
+The same read-only comparison covered registered operation pages for async
+jobs, work orders and swarms. Live and local-registry results agreed on the
+first two IDs per kind and known totals (145, 0, 0). Both marked scope partial
+and totals incomplete. This does not establish zero operations in excluded
+roots or verify later pages. No operation was started or changed.
+
+An async continuation at offset 2 used each response's scope revision.
+Then two pages of up to 100 rows returned 145 unique IDs in identical order
+from both routes, with no further offset. Both reported partial scope.
+Excluded roots remain unverified.
+
+## Live and local plan catalog comparison (LAH-472)
+
+Read the live plan catalog and the offline registry projection through their
+revision-fenced continuations. Live returned 5 pages and local 4, covering
+62 project rows and 121 plan identities each. Project state and invalid/read
+counts matched, as did each plan's file revision, task count and lifecycle.
+Both ended with `partial=true`; this does not prove complete access to every
+registered root. Page boundaries differed under the bounded read budget.
+No plans or tasks were edited.
+
+## Live execution profile projection (LAH-473)
+
+The running Hub's desktop Execution profiles response contained six profile
+rows. It reported MiniCPM5 Q4 for background, fast, draft and context relevance;
+Basalt STQ3 for heavy, reasoning, general and OpenCode; and Qwen9 NVFP4 for
+vision. OpenCode reported max effort and reasoning high. The source merged
+configuration separately selected Qwen3.5 4B Q4 for preprocessing and STQ3
+for warm preprocessing. These are route projections and configuration, not
+proof of a new dispatch, device placement or quality. No inference was started.
+
+## Native offline dispatch selection (LAH-474)
+
+Invoked the desktop plan-catalog and registered-operations dispatchers with
+only their client reachability forced false. Each selected the real read-only
+local registry fallback. Plans reported 62 registrations and partial scope;
+async jobs reported 144 known rows at this later snapshot, and work orders
+and swarms reported zero known rows. Totals remained incomplete. This checks
+native routing into the fallback without stopping the Hub. The changed async
+count is a new snapshot, not evidence that a specific job was deleted.
+
+## Scoped project settings bridge (LAH-475)
+
+The live desktop `project_config` dispatch for the current checkout returned
+success, the exact requested root, a configuration revision and the RAG
+route projection. Only field presence and root equality were inspected.
+No settings, model routes or project state were changed. This verifies the
+source bridge to the live API, with installed settings interaction separate.
+
+For this checkout the scoped RAG route projection was available and eligible,
+with `active_profile=legacy` and `recorded_status=not_requested`. A device
+list was returned. This is eligibility metadata only. No route was staged,
+and embedding/reranking readiness or execution was not tested.
+
+## Live search and Laya placement limits (LAH-476)
+
+The live Search runtimes bridge reported the configured fine-tuned embedding
+loaded on CUDA, with backend `sentence-transformers`. The reranker was enabled
+but unloaded, with no active device. OpenVINO reported unavailable and no
+devices. Laya reported `cpu_only`, `NOT_VERIFIED`, and no loaded device class.
+The local runtime overlay explicitly sets `laya.runtime.cpu_only=true`, which
+overrides the source's accelerator-first selection. Thus NPU placement and
+the requested Laya priority are not demonstrated on this installation.
+No model was loaded, no dependency installed and no runtime override changed.
+
+## Laya device policy source check (LAH-477)
+
+Two focused isolated tests passed (2/2). Qualified candidates select NPU,
+discrete GPU, integrated GPU, then CPU. An unqualified NPU is excluded.
+The CPU-only policy reports neither a loaded nor a verified device. The
+live overlay remains CPU-only as recorded above. These tests do not establish
+accelerator execution on this machine.
+
+## Retired model setup guard (LAH-478)
+
+The setup provisioning candidate list now excludes host-retired models,
+including explicitly selected tags. Previously it could pass the retired
+tag to `ollama pull` despite the HTTP and inference guards. A focused test
+checks AdamPC exclusion and preserves selection on other hosts. Three
+focused tests passed. No download or installer was run.
+
+## Compression foreground fallback (LAH-479)
+
+A retired primary previously masked a valid configured general or fast route
+in default compression. The source now selects a non-retired alternative
+when available. With no alternative, it retains the explicit retirement
+rejection. Explicit selections remain unchanged. Seven focused isolated
+checks passed, including a mocked dispatch to the general route. The setup
+guard also passed a mocked command-level pull check. No inference was run.
+
+## Native window observation and input limit (LAH-480)
+
+Computer Use found the installed Local AI Hub window. Its accessibility tree
+and screenshot showed Models overview, Hub online, and unavailable model-use
+data. Navigation to Model statistics could not be verified. After refreshing
+window selection and state, input failed with `call get_window_state before
+using this window`; coordinate input also reported `unknown screenshotId`.
+No alternate input mechanism was used. Source-bridge HTTP evidence remains
+separate from installed rendering. No service or setting was changed.
