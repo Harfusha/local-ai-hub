@@ -747,7 +747,7 @@ def test_foreground_busy_uses_only_explicitly_enabled_cpu_fallback(monkeypatch, 
 
 
 @pytest.mark.parametrize("switch", [False, True])
-@pytest.mark.parametrize("scenario", ["loaded", "igpu", "loading", "missing", "wrong_alias", "wrong_endpoint", "wrong_backend", "ambiguous", "incomplete"])
+@pytest.mark.parametrize("scenario", ["loaded", "igpu", "igpu_unverified", "loading", "missing", "wrong_alias", "wrong_endpoint", "wrong_backend", "ambiguous", "incomplete"])
 def test_native_background_verifies_exact_opaque_residency(monkeypatch, switch, scenario):
     from copy import deepcopy
     from local_ai_hub.background_gpu import _native_preprocessing_alias
@@ -755,7 +755,7 @@ def test_native_background_verifies_exact_opaque_residency(monkeypatch, switch, 
 
     model = "qwen3.5:4b-q4_K_M"
     alias = _native_preprocessing_alias(model)
-    cuda = scenario != "igpu"
+    cuda = scenario not in {"igpu", "igpu_unverified"}
     endpoint = "http://127.0.0.1:12441" if cuda else "http://127.0.0.1:12439"
     config = {
         "_preprocessing_cuda" if cuda else "_preprocessing_igpu": {"name": "fixture"},
@@ -785,6 +785,18 @@ def test_native_background_verifies_exact_opaque_residency(monkeypatch, switch, 
             return {}
         key = "other-model" if scenario == "wrong_alias" else alias
         rows = {key: {"status": {"value": "loading" if scenario == "loading" else "loaded"}}}
+        if scenario == "igpu":
+            rows[key]["memory"] = {
+                "status": "measured",
+                "effective": {
+                    "n_ctx": 8192,
+                    "devices": [{
+                        "kind": "device", "name": "SYCL0", "total": 8 * 1024**3,
+                        "free": 4 * 1024**3, "model": 3_032_091_584,
+                        "context": 512 * 1024**2, "compute": 256 * 1024**2,
+                    }],
+                },
+            }
         if scenario == "ambiguous":
             rows["other-model"] = {"status": {"value": "loaded"}}
         return rows
@@ -820,6 +832,7 @@ def test_native_background_verifies_exact_opaque_residency(monkeypatch, switch, 
     worker._igpu_preprocessing_fit = lambda _model, **_kwargs: True
     worker.runtime = SimpleNamespace(
         is_online=lambda: switch, ensure_running=lambda: True,
+        qualified_preprocessing_device=lambda: "SYCL0",
         managed_profile_status=lambda: {"managed": True},
         prepare_model=lambda *_args, **_kwargs: [],
         loaded_model_details=router.loaded_model_details, llama_cpp=router,
