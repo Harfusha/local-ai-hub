@@ -388,18 +388,23 @@ class HttpPostHelpersMixin:
         try:
             default_delivery = default_http_delivery(path, payload)
             delivery = str(payload.get("delivery", default_delivery))
+            if path == "/api/review/diff" and delivery.strip().lower() == "auto" and default_delivery == "sync":
+                # AST review has no model work or durable queue requirement.
+                delivery = "sync"
             default_budget_ms = (
                 20_000 if job_action in {"review", "review_diff"}
                 else 30_000 if job_action == "rag_index" else 0
             )
-            budget_ms = measured_duration_ms(payload.get("latency_budget_ms", default_budget_ms))
+            raw_budget = payload.get("latency_budget_ms")
+            budget_ms = measured_duration_ms(default_budget_ms if raw_budget is None else raw_budget)
             if budget_ms is None:
                 raise ValueError("latency_budget_ms must be a finite nonnegative number")
             default_queue_limit = (
                 getattr(services_module.APP, "config", {}).get("review", {}).get("max_queue_age_ms", 30_000)
                 if job_action in {"review", "review_diff"} else 0
             )
-            max_queue_age_ms = measured_duration_ms(payload.get("max_queue_age_ms", default_queue_limit))
+            raw_queue_limit = payload.get("max_queue_age_ms")
+            max_queue_age_ms = measured_duration_ms(default_queue_limit if raw_queue_limit is None else raw_queue_limit)
             if max_queue_age_ms is None:
                 raise ValueError("max_queue_age_ms must be a finite nonnegative number")
             # History only informs an automatic choice with a latency budget.
@@ -584,6 +589,8 @@ class HttpPostHelpersMixin:
         projection_fields = ("request_id",) if response_path == "/api/recovery-journal" else None
         if response_path == "/api/git/diff":
             projection_fields = ("diff_sha256", "stats_complete", "paths_complete", "comparison", "rev1", "rev2", "resolved_rev1", "resolved_rev2")
+        if response_path == "/api/review/diff":
+            projection_fields = ("review_source_sha256",)
         if response_path == "/api/live/status":
             query = services_module.parse_qs(services_module.urlparse(str(getattr(self, "path", ""))).query)
             explicit_detail_request = explicit_detail_request or any(

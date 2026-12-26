@@ -49,7 +49,7 @@ _DETAIL_FIELDS = frozenset({
 
     # Non-essential internal hashes
     "diff_sha256", "inventory_sha256", "current_sha256", "content_sha256",
-    "payload_sha256", "reference_sha256", "target_sha256", "review_source_sha256",
+    "payload_sha256", "reference_sha256", "target_sha256",
 
     # Scan, inventory, coverage & progress details
     "analysis_coverage", "scanned_paths", "scanned_bytes", "scanned_git_history",

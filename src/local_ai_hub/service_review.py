@@ -46,6 +46,10 @@ class ServiceReviewMixin:
         if args.get("consensus") is not None and type(args["consensus"]) is not bool:
             return {"success": False, "error_code": "invalid_request", "error": "consensus must be a boolean",
                     "operation_not_started": True, "terminal": True, "retryable": False}
+        from .service_cancellation import resolve_request_cancel_event
+
+        cancel_event = resolve_request_cancel_event(cancel_event)
+
         def cancelled() -> bool:
             return cancel_event is not None and cancel_event.is_set()
         def cancelled_result() -> dict[str, Any]:

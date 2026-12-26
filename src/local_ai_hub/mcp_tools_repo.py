@@ -725,7 +725,10 @@ def _local_ai_repo_impl(
                 payload.pop("root")
         if path:
             payload["path"] = path
-        return services_module._compact(_post("/api/review/diff", payload, timeout=services_module._timeout("long")), "review_diff")
+        return services_module._compact(
+            _post("/api/review/diff", payload, timeout=services_module._timeout("long")),
+            "review_diff", extra_fields=["review_source_sha256"],
+        )
     if action == "impact":
         return services_module._compact(_post("/api/repo/impact", {"root": root, "base": base, "staged": staged}, timeout=services_module._timeout("context")), "impact")
     if action == "refactor_impact":

@@ -1341,6 +1341,10 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
             token_metadata=token_metadata,
             evidence_store=None,
         )
+        if name == "local_ai_repo" and action == "review_diff" and isinstance(value, dict) and isinstance(candidate, dict):
+            digest = value.get("review_source_sha256")
+            if isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+                candidate["review_source_sha256"] = digest
         if name == "local_ai_repo" and action == "git_diff" and isinstance(value, dict) and isinstance(candidate, dict):
             digest = value.get("diff_sha256")
             if isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
@@ -2275,6 +2279,10 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
     services_module._restore_checkpoint_projection_fields(checkpoint_source, safe)
     def restore_wire_fields(source: dict[str, Any], target: dict[str, Any]) -> None:
         hide_response_budget(target)
+        if name == "local_ai_repo" and arguments.get("action") == "review_diff":
+            digest = source.get("review_source_sha256")
+            if isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+                target["review_source_sha256"] = digest
         if name == "local_ai_repo" and arguments.get("action") == "git_diff":
             for field in ("diff_sha256", "stats_complete", "paths_complete", "comparison",
                           "rev1", "rev2", "resolved_rev1", "resolved_rev2"):

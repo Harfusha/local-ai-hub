@@ -894,7 +894,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "approval": {"type": ["boolean", "string"], "default": ""},
             "override_reason": {"type": "string", "default": ""},
             "staged": {"type": "boolean", "default": False},
-            "mode": {"type": "string", "enum": ["adaptive", "fast", "all_projects", *SPLIT_CHANGE_MODES],
+            "mode": {"type": "string", "enum": ["adaptive", "fast", "all_projects", "ast", *SPLIT_CHANGE_MODES],
                      "description": "Use all_projects with preprocess_status for the registered inventory. Continue with offset and expected_revision=inventory_revision."},
             "language": {"type": "string", "default": "auto"},
             "relation": {"type": "string", "default": ""},
@@ -1949,6 +1949,10 @@ def operation_input_schema(tool: str, action: str, features: Any = None) -> dict
     if tool == "local_ai_repo" and action == "context":
         schema["properties"]["mode"] = {
             "type": "string", "enum": ["adaptive", "fast"], "default": "adaptive",
+        }
+    if tool == "local_ai_repo" and action == "review_diff":
+        schema["properties"]["mode"] = {
+            "type": "string", "enum": ["adaptive", "fast", "ast"], "default": "adaptive",
         }
     if tool == "local_ai_repo" and action == "split_changes":
         schema["properties"]["mode"] = {
@@ -3108,6 +3112,11 @@ def operation_parameters_schema(tool: str, features: Any = None) -> dict[str, An
                    "required": ["action", "summarize_results"]},
             "then": {"not": {"required": ["execution_budget"]}},
         })
+    if tool == "local_ai_repo":
+        schema.setdefault("allOf", []).append({
+            "if": {"properties": {"mode": {"const": "ast"}}, "required": ["mode"]},
+            "then": {"properties": {"action": {"const": "review_diff"}}},
+        })
     if tool == "local_ai_task" and features is not None and "assist" in available_actions:
         schema.setdefault("allOf", []).append({
             "if": {"properties": {"action": {"const": "assist"}}, "required": ["action"]},
@@ -3281,6 +3290,8 @@ def validate_operation_arguments(
         return f"max_response_tokens must be >= 128 for action='{action}'"
     if tool == "local_ai_work" and action == "submit" and arguments.get("mode", "bounded") != "bounded":
         return "local_ai_work submit requires mode='bounded'"
+    if tool == "local_ai_repo" and arguments.get("mode") == "ast" and action != "review_diff":
+        return "mode='ast' requires action='review_diff'"
     # MCP adapters may materialize optional Python signature defaults even
     # when the caller omitted them. Treat None as absence; a supplied budget
     # object remains action-scoped and is rejected where unsupported.

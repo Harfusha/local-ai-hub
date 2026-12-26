@@ -184,9 +184,16 @@ def transient_request(path: str, payload: Any) -> bool:
             "model", "max_tokens", "request_id", "execution_budget",
         }
     fields, operations = route
+    requested_delivery = payload.get("delivery", default_http_delivery(path, payload))
+    if isinstance(requested_delivery, str):
+        requested_delivery = requested_delivery.strip().lower()
+    synchronous = requested_delivery == "sync" or (
+        path == "/api/review/diff" and requested_delivery == "auto"
+        and default_http_delivery(path, payload) == "sync"
+    )
     return (
         set(payload) <= _TRANSIENT_TEXT_FIELDS | fields
-        and payload.get("delivery", default_http_delivery(path, payload)) == "sync"
+        and synchronous
         and ("operation" not in payload or (
             isinstance(payload["operation"], str) and payload["operation"] in operations
         ))
