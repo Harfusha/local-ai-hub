@@ -883,6 +883,8 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
                 for name in ("directory_hints", "exclude_paths", "force_include_paths")
             },
             "include_tests": {"type": "boolean", "default": False},
+            "template_only": {"type": "boolean", "default": False,
+                              "description": "Generate a deterministic test scaffold without invoking a model."},
             "phase": {"type": "string", "default": ""},
             "focus": {"type": "array", "items": {"type": "string"}},
             "preload_profile": {"type": "string", "default": ""},
