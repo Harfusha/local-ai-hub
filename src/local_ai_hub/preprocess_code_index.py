@@ -15,6 +15,7 @@ from typing import Any
 
 
 _CODE_INDEX_SCAN_PAGE_SIZE = 256
+_CODE_INDEX_ALLOWED_CACHE_ROOTS = 16
 
 
 def _inventory_matches_files(root: str, rows: list[Any]) -> bool:
@@ -115,7 +116,10 @@ class PreprocessCodeIndexMixin:
                             allowed_cache[root] = (
                                 generation_key[1], source_revision, settings, allowed,
                             )
-                            while len(allowed_cache) > 4:
+                            # Keep the allowlists for the concurrently scheduled
+                            # roots. A smaller cache repeatedly resolves every
+                            # path when the worker rotates between projects.
+                            while len(allowed_cache) > _CODE_INDEX_ALLOWED_CACHE_ROOTS:
                                 allowed_cache.pop(next(iter(allowed_cache)))
                     else:
                         with allowed_cache_lock:
