@@ -1,8 +1,9 @@
 import asyncio
+import hashlib
+import json
 import subprocess
 from urllib.parse import urlencode
 from urllib.request import urlopen
-import json
 
 import mcp.types as mcp_types
 
@@ -48,8 +49,13 @@ def test_mcp_git_diff_over_http_preserves_full_identity(running_http_hub, tmp_pa
         assert data["success"] is True, data
         assert data["truncated"] is True
         assert "diff_sha256" in data, sorted(data)
-        assert len(data["diff_sha256"]) == 64
+        full_diff = subprocess.check_output([
+            "git", "-C", str(repo), "diff", "--no-ext-diff", "--no-textconv", "--unified=3", "--", ":(literal)example.txt",
+        ], timeout=15)
+        assert data["diff_sha256"] == hashlib.sha256(full_diff).hexdigest()
         assert "example.txt" in data["changed_files"]
         assert data["stats_complete"] is False
+        assert data["paths_complete"] is True
+        assert json.loads(result.content[0].text)["diff_sha256"] == data["diff_sha256"]
     finally:
         client.close()
