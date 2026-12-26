@@ -8,6 +8,23 @@ from local_ai_hub.token_router import LosslessTokenRouter
 
 
 @pytest.mark.parametrize("mode", ["gaming", "preprocessing"])
+@pytest.mark.parametrize("action", ["route", "compress"])
+def test_restricted_mcp_allows_deterministic_task_dispatch(tmp_path, monkeypatch, mode, action):
+    from local_ai_hub import mcp_server, mcp_tools_task
+
+    snapshot = set_operational_mode(tmp_path, mode)
+    monkeypatch.setattr(mcp_server, "load_operational_mode", lambda *_args, **_kwargs: snapshot)
+    calls = []
+    monkeypatch.setattr(mcp_server.CLIENT, "post", lambda path, payload, **_kwargs:
+                        calls.append((path, payload)) or {"success": True, "text": "evidence"})
+    assert mcp_server._classify_mcp_operation("local_ai_task", {"action": action}) == (action, False)
+    inputs = {"task": "needle", "context": "source needle"} if action == "route" else {"text": "source needle"}
+    result = mcp_tools_task.local_ai_task(action=action, **inputs)
+    assert result["success"] is True
+    assert calls and calls[0][0] == f"/api/{action}"
+
+
+@pytest.mark.parametrize("mode", ["gaming", "preprocessing"])
 def test_restricted_route_preserves_lexical_evidence_without_model(tmp_path, mode):
     set_operational_mode(tmp_path, mode)
     services = Mock()

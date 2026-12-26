@@ -62,6 +62,7 @@ class AsyncJobManager:
 
     ACTIONS = {"delegate", "reason", "review", "review_diff", "second_opinion", "compress", "route", "batch", "speculative_lint", "rag_index"}
     INFERENCE_ACTIONS = frozenset(ACTIONS - {"speculative_lint"})
+    OPTIONAL_INFERENCE_ACTIONS = frozenset({"route", "compress"})
     DIRECT_INFERENCE_ACTIONS = frozenset({
         "embed", "rerank", "transcribe", "vision", "benchmark", "complete_code",
         "scaffold", "speculative_draft", "generate_tests", "solve", "eval_suite",
@@ -725,7 +726,7 @@ class AsyncJobManager:
             snapshot = self._operational_mode_snapshot()
             with self._lock:
                 release_in_progress = bool(self._resource_release_tokens)
-            if release_in_progress and action in self.INFERENCE_ADMISSION_ACTIONS - {"route"}:
+            if release_in_progress and action in self.INFERENCE_ADMISSION_ACTIONS - self.OPTIONAL_INFERENCE_ACTIONS:
                 rejection = {
                     "success": False,
                     "error": "in-process accelerator release is still in progress",
@@ -840,11 +841,11 @@ class AsyncJobManager:
         if snapshot.get("degraded") or mode == "maintenance":
             return frozenset(cls.ACTIONS | cls.DIRECT_INFERENCE_ACTIONS)
         if mode == "preprocessing":
-            return frozenset((cls.ACTIONS | cls.DIRECT_INFERENCE_ACTIONS) - {"route"})
+            return frozenset((cls.ACTIONS | cls.DIRECT_INFERENCE_ACTIONS) - cls.OPTIONAL_INFERENCE_ACTIONS)
         if mode == "gaming":
             # Routing has a deterministic fallback. Its optional selector still
             # passes the normal inference admission boundary.
-            return cls.INFERENCE_ADMISSION_ACTIONS - {"route"}
+            return cls.INFERENCE_ADMISSION_ACTIONS - cls.OPTIONAL_INFERENCE_ACTIONS
         return frozenset()
 
     def _mode_blocked_result(self, action: str, snapshot: dict[str, Any]) -> dict[str, Any] | None:
@@ -1454,7 +1455,7 @@ class AsyncJobManager:
                 # Lint runs the separately authorized command runner. GPU model
                 # pressure cannot establish whether that command can run.
                 admission = (self._admission("accepted", "optional_model_resources", retryable=False)
-                             if action == "route" else
+                             if action in self.OPTIONAL_INFERENCE_ACTIONS else
                              self._admission("accepted", "model_resources_not_required", retryable=False)
                              if action == "speculative_lint" else self._resource_admission())
                 if admission["state"] == "rejected":
@@ -1472,7 +1473,7 @@ class AsyncJobManager:
                 try:
                     with child_scope as child_budget:
                         if child_budget is not None:
-                            if action in self.INFERENCE_ACTIONS - {"rag_index", "route"} and (
+                            if action in self.INFERENCE_ACTIONS - {"rag_index"} - self.OPTIONAL_INFERENCE_ACTIONS and (
                                 child_budget.limits["max_model_calls"] < 1
                                 or child_budget.limits["max_input_tokens_per_call"] < 1
                                 or child_budget.limits["max_output_tokens"] < 1

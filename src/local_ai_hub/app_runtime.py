@@ -781,7 +781,9 @@ class AppRuntimeMixin:
         for untrusted_context in ("project_context", "project_model_profile", "system_prefix"):
             async_payload.pop(untrusted_context, None)
         task_context_receipt: dict[str, Any] | None = None
-        if str(async_payload.get("task_id") or "").strip():
+        # These operations act on the supplied text. Task ownership must not
+        # trigger context compilation or change the text being routed/compressed.
+        if action not in {"route", "compress"} and str(async_payload.get("task_id") or "").strip():
             remaining = remaining_request_seconds()
             if remaining is not None and remaining <= 0:
                 return {
@@ -940,7 +942,7 @@ class AppRuntimeMixin:
             return with_task_context_receipt(self.services.second_opinion(opinion_payload))
         if action == "compress":
             compress_payload = dict(async_payload)
-            compress_payload.update({"text": async_payload.get("context", ""), "target_tokens": async_payload.get("max_tokens", 650), "priority": 1})
+            compress_payload.update({"text": async_payload.get("context", ""), "target_tokens": async_payload.get("max_tokens") or 650, "priority": 1})
             if async_payload.get("task"):
                 compress_payload["instruction"] = async_payload["task"]
             return with_task_context_receipt(self.services.compress(compress_payload))

@@ -140,3 +140,27 @@ def test_async_compression_uses_default_instruction_when_absent():
     payload = runtime.services.compress.call_args.args[0]
     assert payload["model"] == "fast-local"
     assert "instruction" not in payload
+
+
+@pytest.mark.parametrize("requested,expected", [(None, 650), (0, 650), (1024, 1024)])
+def test_async_compression_preserves_default_and_explicit_target(requested, expected):
+    from local_ai_hub.app_runtime import AppRuntimeMixin
+
+    runtime = SimpleNamespace(services=SimpleNamespace(compress=Mock(return_value={"success": True})))
+    AppRuntimeMixin._execute_async_task_admitted(
+        runtime, "compress", {"context": "log", "max_tokens": requested})
+    assert runtime.services.compress.call_args.args[0]["target_tokens"] == expected
+
+
+@pytest.mark.parametrize("action", ["route", "compress"])
+def test_async_text_operations_do_not_compile_task_context(action):
+    from local_ai_hub.app_runtime import AppRuntimeMixin
+
+    operation = Mock(return_value={"success": True})
+    runtime = SimpleNamespace(services=SimpleNamespace(compress=operation, route_context=operation))
+    AppRuntimeMixin._execute_async_task_admitted(
+        runtime, action, {"task_id": "task-1", "task": "needle", "context": "source text"})
+    payload = operation.call_args.args[0]
+    assert payload["text"] == "source text"
+    assert payload["task_id"] == "task-1"
+    assert "task_context_id" not in payload

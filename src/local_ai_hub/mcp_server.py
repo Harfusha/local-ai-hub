@@ -218,6 +218,9 @@ def _classify_mcp_operation(tool_name: str, arguments: dict[str, Any]) -> tuple[
         action = ""
     if tool_name == "local_ai_task" and action in {"status", "wait", "result", "cancel"}:
         return f"async_job_{action}", False
+    if tool_name == "local_ai_task" and action in {"route", "compress"}:
+        # Optional model calls are gated by the service after deterministic work.
+        return action, False
     if tool_name == "local_ai_coord" and action == "plan_board_view":
         from .operational_mode import scoped_plan_board_read
         return action, not scoped_plan_board_read(arguments)

@@ -20,7 +20,8 @@ class _FailedResourceStatus:
 
 
 @pytest.mark.parametrize("mode", ["active", "gaming", "preprocessing"])
-def test_route_can_queue_without_model_capacity(tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize("action", ["route", "compress"])
+def test_optional_model_task_can_queue_without_model_capacity(tmp_path, monkeypatch, mode, action):
     manager = AsyncJobManager(
         {"server": {"state_dir": str(tmp_path)}}, _FailedResourceStatus(), _Artifacts(),
         lambda *_: pytest.fail("delayed route must not execute"),
@@ -30,7 +31,7 @@ def test_route_can_queue_without_model_capacity(tmp_path, monkeypatch, mode):
     })
     monkeypatch.setattr(manager, "_resource_admission", lambda: pytest.fail("optional model must not gate route"))
     try:
-        result = manager.submit("route", {"task": "find", "context": "source"}, dispatch_delay_seconds=30)
+        result = manager.submit(action, {"task": "find", "context": "source"}, dispatch_delay_seconds=30)
         assert result["success"] is True
         assert result["admission"]["reason"] == "optional_model_resources"
     finally:
