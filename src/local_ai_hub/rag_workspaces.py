@@ -12,7 +12,7 @@ from typing import Any
 from .cache import stable_hash
 from .json_utils import dumps as json_dumps
 from .rag_outcomes import unconfirmed_embedding_result
-from .rag_index import RAGWorkspaceBindingConflict
+from .rag_index import RAGWorkspaceBindingConflict, _decode_workspace_read_uncertainty
 from .rag_chunking import _fragment_hash, _serialize_embedding
 from .rag_constants import _INDEX_EMBED_BATCH_SIZE
 from .scheduler import QueueFullError
@@ -83,6 +83,7 @@ class RAGWorkspaceMixin:
 
     def workspace_stats(
         self, workspaces: list[str], *, include_vector_coverage: bool = True,
+        _connection: Any = None,
     ) -> dict[str, dict[str, Any]]:
         """Return persisted file, chunk, and metadata coverage for workspaces."""
         selected = list(dict.fromkeys(str(workspace) for workspace in workspaces if str(workspace)))
@@ -107,7 +108,13 @@ class RAGWorkspaceMixin:
                 )
             ]
             metadata_placeholders = ",".join("?" for _ in metadata_keys)
-            with closing(self._connect()) as con:
+            from contextlib import nullcontext
+            with (closing(self._connect()) if _connection is None else nullcontext(_connection)) as con:
+                # Match coverage counts and generation/uncertainty within
+                # one WAL read snapshot; SELECT alone starts no transaction.
+                # A supplied connection already belongs to that snapshot.
+                if _connection is None:
+                    con.execute("BEGIN")
                 rows = con.execute(
                     f"""SELECT workspace, 'files', COUNT(*), COUNT(DISTINCT path), 0, 0
                         FROM files WHERE workspace IN ({placeholders}) GROUP BY workspace
@@ -157,21 +164,7 @@ class RAGWorkspaceMixin:
                         stats["index_generation"] = parsed_generation if parsed_generation >= 0 else None
                     except (TypeError, ValueError):
                         stats["index_generation"] = None
-                uncertain_value = metadata.get(uncertainty_key)
-                if not uncertain_value:
-                    continue
-                try:
-                    decoded = json.loads(str(uncertain_value))
-                except (TypeError, ValueError):
-                    decoded = None
-                if not isinstance(decoded, list):
-                    uncertain_count = 1
-                else:
-                    uncertain_count = len({
-                        path.replace("\\", "/")
-                        for path in decoded
-                        if isinstance(path, str) and path.strip()
-                    })
+                uncertain_count = len(_decode_workspace_read_uncertainty(metadata.get(uncertainty_key)))
                 if uncertain_count:
                     stats["read_uncertain_files"] = uncertain_count
         return counts

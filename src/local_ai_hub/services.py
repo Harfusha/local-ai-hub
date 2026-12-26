@@ -245,17 +245,83 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
         self._structural_embedding_model = None
         self._structural_embedding_route_key = None
 
-    def structural_e5_embedding(self, *, backend: str, device: str) -> Any:
-        """Create one explicitly selected host route, never a project-local encoder."""
-        from .embedding_contracts import _E5_MODEL, _E5_REVISION, _E5_SOURCE_FILES, _E5_CUDA_PRECISION
-        from .embeddings import EmbeddingModel
-
+    @staticmethod
+    def _normalize_structural_embedding_route(backend: str, device: str) -> tuple[str, str, bool]:
         if not isinstance(backend, str) or not isinstance(device, str):
             raise ValueError("explicit structural embedding backend/device required")
         backend, device = backend.casefold(), device.casefold()
         cuda = backend == "sentence-transformers" and re.fullmatch(r"cuda:(?:0|[1-9][0-9]{0,2})", device) is not None
         if not cuda and (backend != "openvino" or not re.fullmatch(r"cpu|(?:npu|gpu)(?:\.[0-9]+)?", device)):
             raise ValueError("verified offline OpenVINO or explicit CUDA structural embedding route required")
+        return backend,device,cuda
+
+    def _structural_embedding_legacy_model(self) -> Any:
+        # The native model lifecycle cannot release an unrelated Ollama
+        # resident runner. Do not select an unproven incumbent owner.
+        legacy_backend = getattr(self.embeddings, "backend", None)
+        legacy_model = getattr(self.embeddings, "model_name", "")
+        if (legacy_backend not in {"openvino", "sentence-transformers"}
+                and not (legacy_backend == "auto" and isinstance(legacy_model, str) and "/" in legacy_model
+                         and getattr(self.embeddings, "active_backend", None) != "ollama")):
+            raise ValueError("structural embedding requires a managed native incumbent")
+        features = self.config.get("features", {})
+        if features.get("rag", True) is not True or features.get("local_models", True) is not True:
+            raise ValueError("embedding features disabled")
+        return legacy_model
+
+    def _structural_embedding_config(self, backend: str, device: str, cuda: bool) -> dict[str, Any]:
+        from .embedding_contracts import _E5_MODEL, _E5_REVISION, _E5_SOURCE_FILES, _E5_CUDA_PRECISION
+        models = {**self.config.get("models", {})}
+        models.pop("embedding_sha256", None)
+        models.pop("embedding_precision_contract", None)
+        if cuda:
+            models["embedding_precision_contract"] = _E5_CUDA_PRECISION
+        models.update(embedding=_E5_MODEL, embedding_revision=_E5_REVISION,
+                      embedding_digest=_E5_SOURCE_FILES["model.safetensors"][1],
+                      embedding_backend=backend, embedding_device=device,
+                      embedding_dimension=384, embedding_normalized=True, allow_hf_downloads=False)
+        # Exact same canonical state, OpenVINO artifact cache and reservations.
+        return {**self.config, "models": models,
+                "cpu_retrieval": {**self.config.get("cpu_retrieval", {}),
+                                  "embedding_max_seq_length": 512, "embedding_trust_remote_code": False},
+                "openvino": {**self.config.get("openvino", {}), "cpu_fallback": False}}
+
+    def structural_e5_metadata_config(self, *, backend: str, device: str) -> dict[str, Any]:
+        """Resolve only configured structural storage identity, never an embedding owner."""
+        from .embedding_contracts import _E5_MODEL
+        backend,device,cuda=self._normalize_structural_embedding_route(backend,device)
+        lock=self._embedding_route_lock
+        # A passive status observation must not wait for a physical owner
+        # cleanup/transition. The ordinary owner creation gate is unchanged.
+        if not lock.acquire(blocking=False):
+            raise RuntimeError("structural embedding metadata busy")
+        try:
+            if self._embedding_routes_closed:
+                raise RuntimeError("embedding routes closed")
+            incumbent=self._structural_embedding_model
+            if incumbent is not None:
+                if self._structural_embedding_route_key != (backend,device) or not self._structural_embedding_route_matches(incumbent):
+                    raise ValueError("a different structural embedding route already selected")
+                cfg=incumbent.config
+            else:
+                legacy_model=self._structural_embedding_legacy_model()
+                if legacy_model == _E5_MODEL:
+                    if not self._structural_embedding_owner_matches(self.embeddings,(backend,device)):
+                        raise ValueError("incumbent E5 route differs from the verified structural configuration")
+                    cfg=self.embeddings.config
+                else:
+                    cfg=self._structural_embedding_config(backend,device,cuda)
+            # Copy only the identity inputs used by the storage metadata reader.
+            return {key:dict(cfg.get(key,{})) for key in ("server","models","cpu_retrieval","openvino","rag")}
+        finally:
+            lock.release()
+
+    def structural_e5_embedding(self, *, backend: str, device: str) -> Any:
+        """Create one explicitly selected host route, never a project-local encoder."""
+        from .embedding_contracts import _E5_MODEL
+        from .embeddings import EmbeddingModel
+
+        backend,device,cuda=self._normalize_structural_embedding_route(backend,device)
         with self._embedding_route_lock:
             if self._embedding_routes_closed:
                 raise RuntimeError("embedding routes closed")
@@ -264,32 +330,8 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
                 if self._structural_embedding_route_key != (backend, device) or not self._structural_embedding_route_matches(incumbent):
                     raise ValueError("a different structural embedding route already selected")
                 return incumbent
-            # The native model lifecycle cannot release an unrelated Ollama
-            # resident runner. Do not select an unproven incumbent owner.
-            legacy_backend = getattr(self.embeddings, "backend", None)
-            legacy_model = getattr(self.embeddings, "model_name", "")
-            if (legacy_backend not in {"openvino", "sentence-transformers"}
-                    and not (legacy_backend == "auto" and isinstance(legacy_model, str) and "/" in legacy_model
-                             and getattr(self.embeddings, "active_backend", None) != "ollama")):
-                raise ValueError("structural embedding requires a managed native incumbent")
-            features = self.config.get("features", {})
-            if features.get("rag", True) is not True or features.get("local_models", True) is not True:
-                raise ValueError("embedding features disabled")
-            models = {**self.config.get("models", {})}
-            models.pop("embedding_sha256", None)
-            models.pop("embedding_precision_contract", None)
-            if cuda:
-                models["embedding_precision_contract"] = _E5_CUDA_PRECISION
-            models.update(embedding=_E5_MODEL, embedding_revision=_E5_REVISION,
-                          embedding_digest=_E5_SOURCE_FILES["model.safetensors"][1],
-                          embedding_backend=backend, embedding_device=device,
-                          embedding_dimension=384, embedding_normalized=True, allow_hf_downloads=False)
-            # All native owners use the same canonical state, OpenVINO artifact
-            # cache and physical reservation. No isolated experiment lease.
-            cfg = {**self.config, "models": models,
-                   "cpu_retrieval": {**self.config.get("cpu_retrieval", {}),
-                                     "embedding_max_seq_length": 512, "embedding_trust_remote_code": False},
-                   "openvino": {**self.config.get("openvino", {}), "cpu_fallback": False}}
+            legacy_model=self._structural_embedding_legacy_model()
+            cfg=self._structural_embedding_config(backend,device,cuda)
             if legacy_model == _E5_MODEL:
                 # An exact incumbent E5 owner must not be duplicated.
                 owner = self.embeddings
@@ -305,14 +347,16 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
             return owner
 
     def _structural_embedding_route_matches(self, owner: Any) -> bool:
+        return (owner is getattr(self,"_structural_embedding_model",None)
+                and self._structural_embedding_owner_matches(owner,getattr(self,"_structural_embedding_route_key",None)))
+
+    def _structural_embedding_owner_matches(self, owner: Any, route: Any) -> bool:
         from .embedding_contracts import _E5_MODEL, _E5_REVISION, _E5_SOURCE_FILES, _E5_CUDA_PRECISION, e5_cuda_precision_contract
 
         try:
             models = owner.config["models"]
             features = self.config.get("features", {})
-            route = self._structural_embedding_route_key
-            return (owner is self._structural_embedding_model
-                    and features.get("rag", True) is True and features.get("local_models", True) is True
+            return (features.get("rag", True) is True and features.get("local_models", True) is True
                     and route == (owner.backend.casefold(),owner.device.casefold())
                     and route == (models["embedding_backend"].casefold(),models["embedding_device"].casefold())
                     and owner.model_name == models["embedding"] == _E5_MODEL

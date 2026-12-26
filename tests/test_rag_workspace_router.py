@@ -75,6 +75,9 @@ def test_active_unavailable_never_creates_empty_or_falls_back(prepared,tmp_path,
     import local_ai_hub.preprocess_rag_routes as routes
     absent=tmp_path/'absent'/'rag.sqlite3'
     monkeypatch.setattr(routes,'_target_database_path',lambda *args,**kw:absent)
+    # Status reads the active structural metadata path without constructing the
+    # search owner; model the same missing target through that passive reader.
+    monkeypatch.setattr(routes,'read_structural_workspace_statuses',lambda *args,**kw:{})
     calls=[]
     monkeypatch.setattr(legacy,'search',lambda *args,**kw:calls.append(kw))
     result=router.search('a',workspace=ws,semantic_only=True,use_reranker=False)

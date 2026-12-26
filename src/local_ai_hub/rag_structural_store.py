@@ -99,6 +99,32 @@ def _validate_shadow_identity(con: sqlite3.Connection, identity_json: str, finge
         raise RuntimeError("structural shadow metadata schema differs; original preserved")
 
 
+def structural_storage_layout(config: dict[str, Any], *, managed: bool=False) -> tuple[dict[str,Any],dict[str,Any],Path,Path,str]:
+    """Exact shared structural storage identity and config; does not open or create storage."""
+    identity = _shadow_identity(config)
+    if managed:
+        # Managed rows use ordinary RAG provenance (SHA1, document route,
+        # root binding). Never reinterpret the manual witness database.
+        identity["storage_contract"] = "managed-structural-v1"
+    base = Path(config["server"]["state_dir"]).resolve()
+    directory = base / "rag-shadow" / STRUCTURAL_CONTEXT_PROTOCOL / stable_hash(identity)
+    _check_shadow_directory(base, directory)
+    db_path = directory / "rag.sqlite3"
+    cache_path = directory / "cache.sqlite"
+    # Normalize only the explicitly selected shadow route. Case aliases and
+    # an oversized configured cap must not create ambiguous cache identity.
+    isolated = {**config, "server": {**config["server"], "state_dir": str(directory)},
+        "models": {**config["models"], "embedding_backend": identity["backend"],
+            "embedding_device": identity["device"], "embedding_digest": identity["digest"],
+            "embedding_dimension": identity["dimension"], "embedding_normalized": True,
+            "allow_hf_downloads": False},
+        "openvino": ({**config.get("openvino", {})} if managed else
+                     {**config.get("openvino", {}), "cache_dir": str(directory / "openvino-cache")}),
+        "cpu_retrieval": {**config.get("cpu_retrieval", {}), "embedding_max_seq_length": identity["max_seq_length"]}}
+    fingerprint = stable_hash({"base": rag_index_fingerprint(isolated), "storage_variant": identity})
+    return identity,isolated,db_path,cache_path,fingerprint
+
+
 class StructuralE5ShadowStore(RAGStorageMixin):
     """Explicit manual shadow operations; no scheduler or activation."""
 
@@ -114,29 +140,9 @@ class StructuralE5ShadowStore(RAGStorageMixin):
         super().__init__(self._isolated_storage_config(config))
 
     def _isolated_storage_config(self, config: dict[str, Any], *, managed: bool = False) -> dict[str, Any]:
-        identity = _shadow_identity(config)
-        if managed:
-            # Managed rows use ordinary RAG provenance (SHA1, document route,
-            # root binding). Never reinterpret the manual witness database.
-            identity["storage_contract"] = "managed-structural-v1"
-        self._storage_variant_identity = identity
-        self.identity_json = json.dumps(identity, sort_keys=True, separators=(",", ":"))
-        base = Path(config["server"]["state_dir"]).resolve()
-        directory = base / "rag-shadow" / STRUCTURAL_CONTEXT_PROTOCOL / stable_hash(identity)
-        _check_shadow_directory(base, directory)
-        db_path = directory / "rag.sqlite3"
-        cache_path = directory / "cache.sqlite"
-        # Normalize only the explicitly selected shadow route. Case aliases and
-        # an oversized configured cap must not create ambiguous cache identity.
-        isolated = {**config, "server": {**config["server"], "state_dir": str(directory)},
-            "models": {**config["models"], "embedding_backend": identity["backend"],
-                "embedding_device": identity["device"], "embedding_digest": identity["digest"],
-                "embedding_dimension": identity["dimension"], "embedding_normalized": True,
-                "allow_hf_downloads": False},
-            "openvino": ({**config.get("openvino", {})} if managed else
-                         {**config.get("openvino", {}), "cache_dir": str(directory / "openvino-cache")}),
-            "cpu_retrieval": {**config.get("cpu_retrieval", {}), "embedding_max_seq_length": identity["max_seq_length"]}}
-        fingerprint = stable_hash({"base": rag_index_fingerprint(isolated), "storage_variant": identity})
+        identity,isolated,db_path,cache_path,fingerprint=structural_storage_layout(config,managed=managed)
+        self._storage_variant_identity=identity
+        self.identity_json=json.dumps(identity,sort_keys=True,separators=(",",":"))
         if db_path.is_file() and db_path.stat().st_size:
             # Refuse foreign/incomplete existing storage before opening writable.
             try:

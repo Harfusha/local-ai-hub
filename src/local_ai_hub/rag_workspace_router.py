@@ -76,11 +76,13 @@ class RAGWorkspaceRouter:
                 con.execute("BEGIN")
                 if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='structural_rag_routes'").fetchone() is None:
                     return WorkspaceRoute()
-                row=con.execute("""SELECT r.*,p.workspace AS registered_workspace FROM structural_rag_routes r
-                    LEFT JOIN projects p ON p.root=r.root WHERE r.workspace=?""",(workspace,)).fetchone()
-                if row is None:
+                rows=con.execute("""SELECT r.*,p.workspace AS registered_workspace FROM structural_rag_routes r
+                    LEFT JOIN projects p ON p.root=r.root WHERE r.workspace=? LIMIT 2""",(workspace,)).fetchall()
+                if not rows:
                     return WorkspaceRoute()
-                record=dict(row)
+                if len(rows)!=1:
+                    raise WorkspaceRouteError("RAG route registry workspace ambiguous")
+                record=dict(rows[0])
         except sqlite3.Error as exc:
             raise WorkspaceRouteError("RAG route registry unreadable") from exc
         return self._validated_route(workspace, record)
@@ -88,8 +90,14 @@ class RAGWorkspaceRouter:
     def _validated_route(self, workspace: str, record: dict[str, Any]) -> WorkspaceRoute:
         root=record.get("root");profile=record.get("active_profile");epoch=record.get("route_epoch",0)
         if (not isinstance(root,str) or not root or record.get("registered_workspace")!=workspace
-                or self.workspace_id(root)!=workspace or profile not in {"legacy","structural_e5"}
+                or profile not in {"legacy","structural_e5"}
                 or type(epoch) is not int or epoch<0):
+            raise WorkspaceRouteError("RAG route registry scope differs")
+        try:
+            canonical_matches=self.workspace_id(root)==workspace
+        except (OSError,RuntimeError,TypeError,ValueError) as exc:
+            raise WorkspaceRouteError("RAG route registry scope differs") from exc
+        if not canonical_matches:
             raise WorkspaceRouteError("RAG route registry scope differs")
         if profile=="structural_e5" and (record.get("status")!="ready" or epoch<=0
                 or not isinstance(record.get("request_id"),str) or not re.fullmatch(r"[a-f0-9]{32}",record["request_id"])
@@ -105,6 +113,7 @@ class RAGWorkspaceRouter:
             raise WorkspaceRouteError("RAG registry unavailable")
         selected = list(dict.fromkeys(workspaces))
         routes: dict[str, WorkspaceRoute | None] = {workspace: WorkspaceRoute() for workspace in selected}
+        seen: set[str] = set()
         try:
             with closing(self._registry._connect(read_only=True)) as con:
                 con.execute("BEGIN")
@@ -119,6 +128,12 @@ class RAGWorkspaceRouter:
                     for row in rows:
                         record = dict(row)
                         workspace = record["workspace"]
+                        if workspace in seen:
+                            # Multiple records for one registered workspace are
+                            # ambiguous, even if an earlier row was invalid.
+                            routes[workspace] = None
+                            continue
+                        seen.add(workspace)
                         try:
                             routes[workspace] = self._validated_route(workspace, record)
                         except WorkspaceRouteError:
@@ -348,9 +363,14 @@ class RAGWorkspaceRouter:
         return self.legacy_store._project_path_decision(*args,**options)
 
     def workspace_stats(self, workspaces: list[str], *, include_vector_coverage: bool=True) -> dict[str,Any]:
-        result={};groups={};routes={}
+        result={};groups={};routes={};structural={}
         selected_workspaces=list(dict.fromkeys(workspaces))
         unavailable={"route_status":"unavailable","coverage_unknown":True,"fully_indexed":False}
+
+        def unavailable_with_route(workspace: str, route: WorkspaceRoute | None) -> None:
+            result[workspace]={**unavailable,
+                               **({"active_profile":route.profile,"route_epoch":route.epoch} if route else {})}
+
         try:
             initial=self._route_snapshot(selected_workspaces)
         except WorkspaceRouteError:
@@ -360,33 +380,69 @@ class RAGWorkspaceRouter:
             try:
                 if route is None:
                     raise WorkspaceRouteError("RAG route unavailable")
-                store=self._store(workspace,route)
+                if route.profile=="structural_e5":
+                    # Passive status must not resolve/initialize the embedding
+                    # or writable structural target owner.
+                    record=route.record
+                    if not isinstance(record,dict):
+                        raise WorkspaceRouteError("invalid structural status identity")
+                    key=(record.get("target_identity"),record.get("backend"),record.get("device"))
+                    if not all(type(value) is str and value for value in key):
+                        raise WorkspaceRouteError("invalid structural status identity")
+                    structural.setdefault(key,[]).append((workspace,record))
+                else:
+                    store=self._store(workspace,route)
+                    groups.setdefault(store,[]).append(workspace)
                 routes[workspace]=route
-                groups.setdefault(store,[]).append(workspace)
             except WorkspaceRouteError:
-                result[workspace]={"route_status":"unavailable","coverage_unknown":True,"fully_indexed":False,
-                                   **({"active_profile":route.profile,"route_epoch":route.epoch} if route else {})}
+                unavailable_with_route(workspace,route)
         statistics={}
         for store,selected in groups.items():
             statistics.update(store.workspace_stats(selected,include_vector_coverage=include_vector_coverage))
+        if structural:
+            from .preprocess_rag_routes import read_structural_workspace_statuses
+            for selected in structural.values():
+                for offset in range(0,len(selected),400):
+                    batch=selected[offset:offset+400]
+                    try:
+                        stats=read_structural_workspace_statuses(self._registry,batch,
+                            include_vector_coverage=include_vector_coverage)
+                    except (OSError,ValueError,RuntimeError,KeyError,TypeError,AttributeError,sqlite3.Error):
+                        stats={}
+                    for workspace,_record in batch:
+                        values=stats.get(workspace)
+                        if isinstance(values,dict) and values:
+                            statistics[workspace]=values
+                        else:
+                            unavailable_with_route(workspace,routes[workspace])
         try:
             final=self._route_snapshot(list(routes))
         except WorkspaceRouteError:
             final={}
-        for selected in groups.values():
-            for workspace in selected:
-                route=routes[workspace]
-                try:
-                    current=final.get(workspace)
-                    if current is None or current.token!=route.token:
-                        raise WorkspaceRouteError("RAG route changed")
-                    values=statistics.get(workspace,{})
-                    if route.record is not None:
-                        values={**values,"active_profile":route.profile,"route_epoch":route.epoch}
-                    if values:
-                        result[workspace]=values
-                except WorkspaceRouteError:
-                    result[workspace]={"route_status":"unavailable","coverage_unknown":True,"fully_indexed":False}
+        receipt_fields=("root","workspace","target_identity","backend","device",
+                        "target_generation","target_publication","target_space")
+        for workspace in selected_workspaces:
+            if workspace not in routes:
+                continue
+            route=routes[workspace]
+            try:
+                current=final.get(workspace)
+                if (current is None or current.token!=route.token
+                        or (route.profile=="structural_e5" and any(
+                            current.record.get(key)!=route.record.get(key) for key in receipt_fields))):
+                    raise WorkspaceRouteError("RAG route changed")
+                if workspace in result:
+                    # Keep an explicit unavailable structural observation.
+                    continue
+                values=statistics.get(workspace,{})
+                if route.record is not None:
+                    values={**values,"active_profile":route.profile,"route_epoch":route.epoch}
+                    if route.profile=="structural_e5":
+                        values["route_observation_scope"]="persisted_metadata_only"
+                if values:
+                    result[workspace]=values
+            except WorkspaceRouteError:
+                result[workspace]=dict(unavailable)
         return result
 
     def list_workspaces(self, limit: int, offset: int, query: str="") -> tuple[list[dict[str,Any]],int]:

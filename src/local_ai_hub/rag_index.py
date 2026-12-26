@@ -57,6 +57,21 @@ class RAGWorkspaceBindingConflict(ValueError):
     """Existing workspace belongs to a different or unresolved repository root."""
 
 
+def _decode_workspace_read_uncertainty(raw: Any) -> set[str]:
+    """Decode recorded uncertainty; malformed evidence remains unresolved."""
+    if not raw:
+        return set()
+    try:
+        values = json.loads(str(raw))
+    except (TypeError, ValueError):
+        return {"*"}
+    if not isinstance(values, list):
+        return {"*"}
+    if any(not isinstance(path, str) or not path.strip() or "\x00" in path for path in values):
+        return {"*"}
+    return {path.replace("\\", "/") for path in values}
+
+
 class RAGIndexMixin:
     @staticmethod
     def _document_language(value: Any) -> str | None:
@@ -447,7 +462,9 @@ class RAGIndexMixin:
             value = cache.get(workspace, "")
         return value if isinstance(value, str) else ""
 
-    def require_workspace_root(self, *, workspace: str, root: str) -> None:
+    def _verified_workspace_root_binding(self, *, workspace: str, root: str,
+                                         metadata_only: bool = False,
+                                         connection: sqlite3.Connection | None = None) -> tuple[Path, bool]:
         """Require an exact repository/workspace binding before workspace access.
 
         A legacy populated workspace without a recorded root is ambiguous. It is
@@ -480,7 +497,19 @@ class RAGIndexMixin:
 
         expected_identity = self._project_root_identity(resolved)
         root_key = self._workspace_root_identity_key(workspace)
-        with closing(self._connect()) as con:
+        if connection is not None:
+            if not metadata_only:
+                raise ValueError("shared root binding snapshot is metadata-only")
+            from contextlib import nullcontext
+            connection_context = nullcontext(connection)
+        elif metadata_only:
+            from .sqlite_support import connect_sqlite
+            connection_context = closing(connect_sqlite(self.db_path, timeout_seconds=5.0, read_only=True, wal=False))
+        else:
+            connection_context = closing(self._connect())
+        with connection_context as con:
+            if metadata_only and connection is None:
+                con.execute("BEGIN")
             bound = con.execute(
                 "SELECT value FROM rag_meta WHERE key=?", (root_key,)
             ).fetchone()
@@ -491,11 +520,24 @@ class RAGIndexMixin:
                         "index the repository under a new workspace"
                     )
 
-        if bound is None:
+        if bound is not None and str(bound[0]) != expected_identity:
+            raise RAGWorkspaceBindingConflict("RAG workspace is already bound to a different repository root")
+        return resolved, bound is not None
+
+    def require_workspace_root_metadata(self, *, workspace: str, root: str,
+                                        _connection: sqlite3.Connection | None = None) -> None:
+        """Status-only binding check: no project config/Git or retrieval identity mutation."""
+        _resolved, bound = self._verified_workspace_root_binding(
+            workspace=workspace, root=root, metadata_only=True, connection=_connection,
+        )
+        if not bound:
+            raise RAGWorkspaceBindingConflict("structural status workspace has no repository binding")
+
+    def require_workspace_root(self, *, workspace: str, root: str) -> None:
+        resolved, bound = self._verified_workspace_root_binding(workspace=workspace, root=root)
+        if not bound:
             self._set_workspace_repository_id(workspace, "")
             return
-        if str(bound[0]) != expected_identity:
-            raise RAGWorkspaceBindingConflict("RAG workspace is already bound to a different repository root")
 
         repository_id = ""
         try:
@@ -527,15 +569,7 @@ class RAGIndexMixin:
     def _workspace_read_uncertain_paths(self, con: sqlite3.Connection, workspace: str) -> set[str]:
         key = self._workspace_read_uncertainty_key(workspace)
         row = con.execute("SELECT value FROM rag_meta WHERE key=?", (key,)).fetchone()
-        if row is None or not row[0]:
-            return set()
-        try:
-            value = json.loads(str(row[0]))
-        except (TypeError, ValueError):
-            return {"*"}
-        if not isinstance(value, list):
-            return {"*"}
-        return {str(path).replace("\\", "/") for path in value if isinstance(path, str) and path.strip()}
+        return _decode_workspace_read_uncertainty(None if row is None else row[0])
 
     @staticmethod
     def _uncertainty_path_is_absent(root: Path, relative: str) -> bool:

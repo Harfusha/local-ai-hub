@@ -14,10 +14,14 @@ from .rag_storage import rag_index_fingerprint
 from .rag_structural_store import _shadow_identity, create_managed_e5_structural_store
 
 
+def _route_identity_config(config: dict[str,Any]) -> str:
+    return stable_hash({"identity":_shadow_identity(config),
+                        "index":rag_index_fingerprint(config),
+                        "npu_sequence_buckets":config.get("openvino",{}).get("npu_embedding_sequence_buckets") is True})
+
+
 def _route_identity(owner: Any) -> str:
-    return stable_hash({"identity":_shadow_identity(owner.config),
-                        "index":rag_index_fingerprint(owner.config),
-                        "npu_sequence_buckets":owner.config.get("openvino",{}).get("npu_embedding_sequence_buckets") is True})
+    return _route_identity_config(owner.config)
 
 
 def _revision(con: Any, root: str) -> int:
@@ -34,14 +38,18 @@ def _inventory_current(con: Any, root: str, workspace: str) -> bool:
                                 (root,)).fetchone() is None)
 
 
+def _target_publication_from_connection(store: Any, con: Any, workspace: str) -> tuple[int,str | None,str | None]:
+    generation=store._workspace_index_generation(con,workspace)
+    publication=store._workspace_publication(con,workspace,generation)
+    if generation>0 and publication is None:
+        raise RuntimeError("structural target publication missing")
+    return generation,publication,store._stored_workspace_embedding_space(con,workspace)
+
+
 def _target_publication(store: Any, workspace: str) -> tuple[int,str | None,str | None]:
     with closing(store._connect()) as con:
         con.execute("BEGIN")
-        generation=store._workspace_index_generation(con,workspace)
-        publication=store._workspace_publication(con,workspace,generation)
-        if generation>0 and publication is None:
-            raise RuntimeError("structural target publication missing")
-        return generation,publication,store._stored_workspace_embedding_space(con,workspace)
+        return _target_publication_from_connection(store,con,workspace)
 
 
 def _update(preprocessor: Any, request: dict[str,Any], **values: Any) -> bool:
@@ -215,6 +223,80 @@ def _target_store(preprocessor: Any, request: dict[str,Any], *, require_existing
             cached=(request["target_identity"],store)
             preprocessor._structural_rag_staging_store=cached
         return cached[1]
+
+
+def read_structural_workspace_statuses(preprocessor: Any, requests: list[tuple[str,dict[str,Any]]],
+                                       *, include_vector_coverage: bool=False) -> dict[str,Any]:
+    """One exact existing target snapshot. No embedding/cache/store owner is constructed."""
+    import json
+    from pathlib import Path
+    import stat
+
+    from .rag_index import RAGIndexMixin
+    from .rag_structural_store import (structural_storage_layout, _check_shadow_directory,
+                                       _validate_shadow_identity, _unlinked)
+    from .rag_workspaces import RAGWorkspaceMixin
+    from .sqlite_support import connect_sqlite
+
+    if not requests or len(requests)>400 or len({workspace for workspace,_ in requests})!=len(requests):
+        raise ValueError("invalid bounded structural metadata request")
+    first=requests[0][1]
+    expected=(first["target_identity"],first["backend"],first["device"])
+    if any((row.get("target_identity"),row.get("backend"),row.get("device"))!=expected
+           or row.get("workspace")!=workspace for workspace,row in requests):
+        raise ValueError("structural metadata route differs")
+    config=preprocessor.services.structural_e5_metadata_config(backend=expected[1],device=expected[2])
+    if _route_identity_config(config)!=expected[0]:
+        raise ValueError("structural metadata identity changed")
+    identity,_isolated,path,_cache,fingerprint=structural_storage_layout(config,managed=True)
+    identity_json=json.dumps(identity,sort_keys=True,separators=(",",":"))
+    base=Path(config["server"]["state_dir"]).resolve()
+
+    def file_identity() -> tuple[int,int,int]:
+        info=path.lstat()
+        if (not _unlinked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink!=1
+                or not info.st_ino or info.st_size<=0):
+            raise ValueError("structural metadata database unavailable")
+        return info.st_dev,info.st_ino,info.st_mode
+
+    # Only the existing metadata helpers: this object has no owner,
+    # constructor opening storage, or writable connection method.
+    class _MetadataView:
+        _workspace_root_identity_key=staticmethod(RAGIndexMixin._workspace_root_identity_key)
+        _project_root_identity=staticmethod(RAGIndexMixin._project_root_identity)
+        _workspace_has_rows=staticmethod(RAGIndexMixin._workspace_has_rows)
+        _verified_workspace_root_binding=RAGIndexMixin._verified_workspace_root_binding
+        require_workspace_root_metadata=RAGIndexMixin.require_workspace_root_metadata
+        _workspace_index_generation_key=staticmethod(RAGIndexMixin._workspace_index_generation_key)
+        _workspace_publication_key=staticmethod(RAGIndexMixin._workspace_publication_key)
+        _workspace_embedding_space_key=staticmethod(RAGIndexMixin._workspace_embedding_space_key)
+        _workspace_read_uncertainty_key=staticmethod(RAGIndexMixin._workspace_read_uncertainty_key)
+        _workspace_index_generation=RAGIndexMixin._workspace_index_generation
+        _workspace_publication=RAGIndexMixin._workspace_publication
+        _stored_workspace_embedding_space=RAGIndexMixin._stored_workspace_embedding_space
+        workspace_stats=RAGWorkspaceMixin.workspace_stats
+
+    metadata=_MetadataView()
+    physical=file_identity()
+    with closing(connect_sqlite(path,timeout_seconds=1.0,read_only=True,wal=False)) as con:
+        con.execute("BEGIN")
+        _validate_shadow_identity(con,identity_json,fingerprint)
+        valid=[]
+        for workspace,record in requests:
+            try:
+                metadata.require_workspace_root_metadata(workspace=workspace,root=record["root"],_connection=con)
+                generation,publication,space=_target_publication_from_connection(metadata,con,workspace)
+                if (generation<record["target_generation"] or not publication or space!=record["target_space"]
+                        or (generation==record["target_generation"] and publication!=record["target_publication"])):
+                    continue
+                valid.append(workspace)
+            except (OSError,ValueError,RuntimeError,KeyError,TypeError,sqlite3.Error):
+                continue
+        observed=metadata.workspace_stats(valid,include_vector_coverage=include_vector_coverage,_connection=con)
+    _check_shadow_directory(base,path.parent)
+    if file_identity()!=physical:
+        raise ValueError("structural metadata database changed during status read")
+    return observed
 
 
 def _eligible(preprocessor: Any, root: str, path: str) -> bool:
