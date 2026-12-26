@@ -3182,6 +3182,35 @@ mod project_context_tests {
     }
 
     #[test]
+    fn interrupted_checkpoint_guidance_renders_in_project_card() {
+        use crate::settings::Locale;
+        for (locale, expected) in [
+            (Locale::English, "Indexing was interrupted. Inspect the checkpoint before resuming."),
+            (Locale::Czech, "Indexování bylo přerušeno. Před obnovením zkontrolujte poslední uložený stav."),
+        ] {
+            for waiting in [false, true] {
+                let mut app = fixture();
+                app.locale = locale;
+                app.snapshot.as_mut().unwrap()["projects"][0] = json!({
+                    "project":"Shared", "root":"/repo/alpha/shared",
+                    "status": if waiting { "waiting" } else { "error" },
+                    "paused": !waiting, "waiting": waiting,
+                    "error_code":"checkpoint_outcome_unknown",
+                    "recovery_action":"inspect_unknown_outcome"
+                });
+                let ctx = egui::Context::default();
+                theme::install(&ctx);
+                ctx.enable_accesskit();
+                let output = frame(&mut app, &ctx, egui::vec2(1200.0, 760.0), false, vec![]);
+                let tree = output.platform_output.accesskit_update.unwrap();
+                let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, node)| node.label().or_else(|| node.value())).collect();
+                assert!(labels.iter().any(|label| label.contains(expected)),
+                    "Checkpoint guidance missing for waiting={waiting}: {labels:?}");
+            }
+        }
+    }
+
+    #[test]
     fn waiting_project_keeps_single_status_and_reason_visible() {
         let mut app = fixture();
         app.snapshot.as_mut().unwrap()["projects"][0] = json!({

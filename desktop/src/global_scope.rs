@@ -397,6 +397,51 @@ mod tests {
     }
 
     #[test]
+    fn global_catalog_next_plans_click_sends_fenced_read() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Desktop::ready_for_test();
+        app.auto_probe = false;
+        app.locale = settings::Locale::English;
+        app.service = Some(true);
+        app.repo.clear();
+        (app.page, app.view) = view_destination("Plans").unwrap();
+        let mut value = catalog();
+        value["next_root_offset"] = json!(0);
+        value["next_plan_offset"] = json!(25);
+        value["next_plan_revision"] = json!("b".repeat(64));
+        app.accept_plan_catalog("Plans", Ok(value));
+        fn frame(app: &mut Desktop, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
+            crate::run_ui_frame(ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
+                focused: true, events, ..Default::default()
+            }, |ui| app.render_ui(ui))
+        }
+        let _ = frame(&mut app, &ctx, vec![]);
+        let output = frame(&mut app, &ctx, vec![]);
+        let bounds = output.platform_output.accesskit_update.unwrap().nodes.into_iter()
+            .find(|(_, node)| node.role() == egui::accesskit::Role::Button && node.label() == Some("Next plans"))
+            .and_then(|(_, node)| node.bounds()).expect("Next plans button");
+        let pos = egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
+        for pressed in [true, false] {
+            let _ = frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        assert_eq!(app.global_plan_item_offset, 25);
+        let expected = request("plan_catalog", json!({"root_offset": 0, "registry_revision": "a".repeat(64),
+            "plan_offset": 25, "plan_revision": "b".repeat(64)}));
+        let operation = app.operations.last().expect("catalog read");
+        assert_eq!(operation.key, request_operation_key(&expected).0);
+        assert!(!operation.mutating);
+        let mut changed = catalog();
+        changed["registry_revision"] = json!("c".repeat(64));
+        app.accept_plan_catalog("Plans", Ok(changed));
+        assert!(app.response_error.is_some());
+        assert_eq!(app.global_plan_item_offset, 0);
+    }
+
+    #[test]
     fn global_catalog_renders_project_plan_and_open_action() {
         fn collect(shape: &egui::Shape, text: &mut Vec<String>) {
             match shape {
