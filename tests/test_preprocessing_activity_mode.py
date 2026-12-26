@@ -979,6 +979,7 @@ def test_exclusive_entry_rechecks_complete_projects_without_discarding_cache(tmp
                         [("done", "complete", "complete"), ("working", "running", "hash")])
         con.commit()
     processor = object.__new__(ProjectPreprocessor)
+    processor._control_lock = threading.RLock()
     processor.cfg = {}
     processor.config = {}
     processor._paused = threading.Event()

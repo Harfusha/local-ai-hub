@@ -14,6 +14,7 @@ class Registry(PreprocessRegistryMixin):
         self.pause_marker = path.with_suffix(".pause")
         self.battery_pause_marker = path.with_suffix(".battery")
         self._paused = threading.Event()
+        self._control_lock = threading.RLock()
         self.writes = self.reads = self.wakes = self.rebalances = 0
 
     def _write_retry(self, fn, **kwargs):
