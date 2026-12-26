@@ -31,7 +31,7 @@
         "No runtime MCP, HTTP, client, CLI, or repository-plan action reads or imports archived legacy data; automatic update-time migration is the only legacy reader."
       ],
       "accountable_role": "primary",
-      "blocker": null,
+      "blocker": "General semantic accuracy and independent installed acceptance remain unverified. Dynamic dispatch and wildcard imports are outside the static call scan.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -57,7 +57,7 @@
       ],
       "description": "Finish process/rule extraction, query and task context, findings lifecycle, review/remediation, UI/API/CLI surfaces, Laya gates, and provider workflow integration.",
       "kind": "code",
-      "next_action": "Continue business-flow, provider/API, and Laya verification. The latest active checkpoint reports KI-111 implemented and 68 focused checks plus pyflakes/diff-check passing, but the security audit stopped at its findings limit. Earlier snapshots also report Doctor/cache checks and a focused Git-first E2E/HTTP run that needed a longer helper timeout; treat that latency as a release risk. Verify the live MCP schema no longer advertises the removed legacy-board action, and keep full business, provider, storage/cutover, E01-E18/UPS, full-suite, and release acceptance open.",
+      "next_action": "Cross-file direct Python calls now appear in Knowledge and Markdown with verified citations. Three Python tests and one bilingual native test passed. Wheel staging rejected concurrent mcp_instrumentation.py changes.",
       "order": 2,
       "spec_refs": [
         {
@@ -87,7 +87,7 @@
         "Two independent clones and linked worktrees demonstrate safe freshness, divergence, revalidation, and recovery."
       ],
       "accountable_role": "primary",
-      "blocker": null,
+      "blocker": "tools/setup.py::verify_source_revision refuses dirty sources; current checkout is dirty with 5,235 changed paths. Local Hub is 8.2.1, while the official GitHub Releases page currently shows 5.1.4, so no compatible prior-release fixture has been staged. Desktop window is running but Computer Use screenshot capture failed twice (0x80070057). Actual installed update and visual UI acceptance are unverified.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -153,7 +153,7 @@
       "depends_on": [],
       "description": "Close P0 storage inventory, ownership, task/memory/finding/receipt migrations, portable evidence, sync, recovery, privacy, and fail-closed authorization requirements from V4.",
       "kind": "code",
-      "next_action": "Reconcile the branch evidence before closing cutover: an earlier source audit flagged SQLite-owned AgentStateStore/TaskStore/MemoryStore/IncidentStore consumers and no connected repo_project_tasks caller; later checkpoints report durable-memory fallback and cache-path fixes. Prove current canonical ownership with an exhaustive physical-store/consumer inventory, then finish transactional authority and rollback across stores, crash/privacy/churn/divergence, and task/attempt migration proof. Focused branch receipts (memory 176, HTTP/sync/migration 23, cache and migration groups, 36 clone/migration, 62 handoff with one symlink skip) remain partial evidence, not cutover acceptance.",
+      "next_action": "Find or build an exact previous-version fixture for local 8.2.1 and a clean, verified release checkout before attempting isolated update. The active root is dirty and must not be used by update_install; keep the active desktop untouched. Retry visual UI validation only when monitor capture works.",
       "order": 1,
       "spec_refs": [
         {
@@ -172,7 +172,7 @@
         }
       ],
       "title": "Complete canonical Git-backed durable state",
-      "work_phase": "implementation",
+      "work_phase": "verification",
       "work_status": "in_progress"
     },
     "task_v4_e2e": {
@@ -183,7 +183,7 @@
         "Definition of Done and backlog state match actual receipts; no partial evidence is called complete."
       ],
       "accountable_role": "primary",
-      "blocker": null,
+      "blocker": "Whole-root security coverage remains incomplete under current 60s/64MiB/8MiB scanner limits despite 38 focused tests. Targeted Models metric test passes, but full desktop suite and installed UI acceptance remain open; current root is extensively dirty.",
       "clarifications": [],
       "depends_on": [
         {
@@ -193,7 +193,7 @@
       ],
       "description": "Run the full acceptance matrix from actual clones and the supported UI/adapters; fix all defects and verify CI, performance, security, docs, and full tests.",
       "kind": "operation",
-      "next_action": "Keep E01-E18/UPS, full test/release gates, storage inventory, crash/privacy, provider/Laya, and measured performance/churn/security open. Active branch checkpoints report handoff 62 passed/one symlink skip, clone/migration 36, updater+HTTP/MCP 162, knowledge 66, preprocessing 63, cross-worktree 5, and two large-catalog publish checks. E16 reported bounded partial 128 from a 1000-record fixture, read p50 1.23s/p95 1.47s, and 20 no-op saves preserving bytes/mtime and Git state. Another focused E2E+HTTP snapshot reported 7 passes in 198.57s after a 5s-to-15s helper timeout increase; latency remains a release risk. An older full-suite snapshot recorded 18,015 passed, 928 failed, and 70 errors; rerun against the current candidate before claiming acceptance.",
+      "next_action": "Security inventory/API suites pass 38/38; root audit remains partial at 1,670/448. The targeted Models metric desktop test now passes 1/1; continue non-overlapping source work and keep full desktop suite, installed UI/update, root security and broader E2E gates open.",
       "order": 3,
       "spec_refs": [
         {
@@ -222,7 +222,7 @@
         "PR completion status is reported accurately; remote merge only if available and authorized."
       ],
       "accountable_role": "primary",
-      "blocker": "Prior candidate SHAs and dirty-worktree counts in this task are stale. Current master is 8d9b838, origin/master bf9a41c; clean publication is blocked by historical large generated/downloaded blobs and pending focused Rust/RAG validation. Preserve V4 business, cutover, E2E and source criteria until individually mapped.",
+      "blocker": "Models unknown-versus-zero and queued fallback now has a passing targeted native test, but the full desktop suite, installed UI/runtime and candidate-wide acceptance remain open. The root is extensively dirty, so no publication is implied.",
       "clarifications": [],
       "depends_on": [
         {
@@ -232,7 +232,7 @@
       ],
       "description": "Integrate reviewed V4 implementation without losing existing local work; update acceptance records and verify on master.",
       "kind": "operation",
-      "next_action": "Current user goal supersedes stale candidate-branch/worktree integration instructions. Keep work on the existing master checkout only; preserve all unique source and acceptance evidence already present. Do not create or mutate branches, worktrees, stashes, or PRs. Map the four V4 task criteria against current master source and exact candidate receipts; only then update status.",
+      "next_action": "The targeted Models metric test passes 1/1. Keep unrelated dirty work preserved; schedule the next coordinated full desktop suite and installed UI acceptance, then resume candidate-wide gates. Validation is not publication.",
       "order": 4,
       "spec_refs": [
         {
@@ -251,6 +251,7 @@
         }
       ],
       "title": "Integrate completed change into master",
+      "work_phase": "integration",
       "work_status": "in_progress"
     }
   },

@@ -28,12 +28,12 @@
         "Every provider/profile generation surface has a traced source and drift finding.",
         "All dirty/untracked work and active-plan overlaps are preserved and classified before overlapping edits."
       ],
-      "blocker": null,
+      "blocker": "Dynamic reachability, migration origins, historical references and external host acceptance remain open.",
       "clarifications": [],
       "depends_on": [],
       "description": "Classify actual callers and stored formats; map duplicate outputs, stale docs, dirty work, and active-plan overlap. No keyword-only deletion. Initial partial findings are recorded in docs/audits/2026-11-24-local-ai-hub-canonical-cleanup.md; they do not authorize removals.",
       "kind": "code",
-      "next_action": "Continue source-linked migration-chain and caller mapping; reconcile active plan owners and update the audit before overlapping edits.",
+      "next_action": "F12 local coverage report drift now summarizes changed fields. Six focused tests passed; regenerated 669-row reports pass check, provider and policy checks pass.",
       "order": 1,
       "spec_refs": [
         {

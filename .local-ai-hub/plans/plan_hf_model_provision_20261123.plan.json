@@ -29,7 +29,7 @@
         "With models.allow_hf_downloads=true, first use provisions only the requested selected model family; verified artifacts are reused from cache on later use.",
         "Missing network, authorization, revision, or hash verification fails closed with a clear error and never silently substitutes a base model."
       ],
-      "blocker": "Clean-cache first-use download remains unverified; existing selected artifacts are complete and hash-verified. Runtime inference/qualification awaits safe preprocessing idle.",
+      "blocker": "Fresh preprocess_status reports running but waiting for worker/model resources at 31/3625 files in the current phase, with 2,893 enrichments pending (req_45d140766d41). Hub is online but active_model=null (req_581589800276). Do not start inference while this gate remains.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -55,7 +55,7 @@
       ],
       "description": "Use exact HF commits and SHA-256, cache verified files, and keep explicit user overrides.",
       "kind": "code",
-      "next_action": "User authorized model pulls, but no pull needed: selected BGE embedding, reranker and Laya snapshots are already present at configured pinned revisions with matching SHA-256; preprocessing Qwen 0.5B, 1.5B and 3B Ollama models are installed with Q4_K_M metadata. Verify effective-backend inference when safe; do not delete caches to simulate clean-cache first use.",
+      "next_action": "Wait for the registered preprocessing worker to reach a safe idle state before inference. Then verify clean-cache first use separately from installed-model inference; no model download is needed for current selected artifacts.",
       "order": 2,
       "title": "Wire pinned first-use downloads",
       "work_phase": "verification",
@@ -91,14 +91,15 @@
         "Only selected model weights/config/tokenizer and aggregate model cards are staged.",
         "Preprocessing artifacts load through the existing Ollama provider."
       ],
-      "blocker": "Live Ollama high-profile inventory contains trained preprocessing tags but no inference receipt. GPU admission reports reservation_fence_without_owner_metadata; explicit operator confirmation for release is pending. Verified official NVFP4 9B config digest 5722a374… and safetensors format, distinct from the installed Q4 GGUF tag. Catalog disables incompatible Windows auto-selection; doctor separately reports the MLX-only configured override and absent 7B/vision tags. Four-worker model/config/doctor cohort passed 77/77. In-memory validation confirmed the high-profile 14B heavy_code correction as the only settings change; provisioning the 7B, 14B and vision tags (19.2 GB total public sizes) and applying that correction await operator approval.",
+      "blocker": "The stored reservation_fence_without_owner_metadata blocker is stale: fresh GPU status is free with no manual intervention required (req_4f3df66933bf). No live inference receipt exists, and active_model is null; installation and quality acceptance remain open.",
       "clarifications": [],
       "depends_on": [],
       "description": "Create safe model-only payloads, merge/convert selected preprocessing adapters, exclude training data and raw benchmark cases.",
       "kind": "code",
-      "next_action": "Verify trained GGUF registration and inference through existing Ollama provider; curated payloads and public uploads are complete.",
+      "next_action": "Use an already-installed trained GGUF/Ollama tag only. Confirm role routing and attach a real inference receipt with current device-placement evidence. Do not fetch models.",
       "order": 1,
       "title": "Stage selected inference artifacts",
+      "work_phase": "verification",
       "work_status": "in_progress"
     }
   },

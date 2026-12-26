@@ -22,12 +22,12 @@
         "All approved changes are committed and pushed on master via a reviewed safe fast-forward; no branches, worktrees, stashes or PRs are created.",
         "The final local candidate is installed and its required native desktop/runtime acceptance is verified, or the exact external/host blocker is recorded."
       ],
-      "blocker": "Published master 5d406a47 matches local HEAD. CI run 48876330142 is pending and Documentation run 48876330118 passed. Free RAM is below 4 GiB; Rust/native desktop validation and live acceptance remain NOT VERIFIED.",
+      "blocker": "Current candidate hosted CI, installed workflow and independently adjudicated provider measurements remain unverified. Historical RAM and HEAD observations require fresh evidence.",
       "clarifications": [],
       "depends_on": [],
       "description": "Implement, audit, verify and document GCI §§6–28 on the existing master checkout. Preserve no-legacy except one-time update migration. Finish locally and publish only an exact reviewed safe fast-forward to master; create no branches, worktrees, stashes or PRs. Install and verify the resulting local candidate only after required gates.",
       "kind": "code",
-      "next_action": "Check candidate-bound hosted workflows for 5d406a47; continue remaining unique snapshot/GCI source triage, targeted Rust UI/staging checks only after RAM reaches 4 GiB, then install and verify live GCI workflows.",
+      "next_action": "Optional paired billing comparison validates exact arm identity, call counts and currency; 7 tests pass. Obtain independently authenticated provider charges and quality adjudication before claiming savings. Preserve CI and installed workflow gates.",
       "spec_refs": [
         {
           "path": "docs/GIT_CHANGE_INTELLIGENCE.md",

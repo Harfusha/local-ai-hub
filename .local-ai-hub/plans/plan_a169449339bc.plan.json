@@ -20,16 +20,16 @@
         "Archive includes Local AI Hub source, redacted effective configuration, Hub-owned operational databases, retained logs, and captured traces across projects.",
         "Detailed request/response payloads are included only when capture was enabled and retained.",
         "ZIP64 streaming uses AES-256 and BZIP2 level 9 with configurable 8 GiB archive and 64 GiB source defaults; cancellation/failure removes temporary files.",
-        "Fresh archive password is delivered after download and is never persisted; UI and docs warn about private operational content.",
+        "Fresh archive password is delivered after download and is never persisted; the completed diagnostics receipt prominently warns that traces, paths, tasks, and memories may contain private content.",
         "Model weights and unrelated project source are excluded.",
         "Focused export tests pass and diff has no whitespace errors."
       ],
-      "blocker": "GOAL 07 verified the live loopback HTTP ZIP on b7c63b01 (15,379,350 bytes, 2,910 readable AES members). A zero-byte disconnect and a reset after 4,096 body bytes both removed their temporary export directories. GOAL 16 verified the versioned Windows staging installation 04e328fd292e7a9131ad61c770d46660a2348703, EXE SHA-256 4c80d6372c7799279cc0355b5e310816491d452d1665728d4dc43b0ce9038f4e. Keyboard export downloaded 10,718,717 bytes; the revealed password decrypted the v2 manifest and confirmed AES-256/BZIP2 metadata for all 2,909 members. Dismissal and navigation left the receipt available without a second reveal or copy. Server export temp was empty. GOAL 16 verified a real ZIP64 archive above 4 GiB using synthetic data on source 3cc69841311adae4d3040d48415cc2cb3485a6bd, diagnostics export blob 557f6f923878b857cf48a7039395265f06125fcc. The 4,311,744,512-byte member produced a 4,330,828,223-byte WinZip AES-256/BZIP2 archive. The manifest v2 at offset 4,330,826,648, ZIP64 locator and central directory verified. Full decrypt-and-stream readback matched SHA-256 1e5f295937a3df9c0272a43447fc50198c597cf9548c6b47ac1ac8cb87ad4dca. Python 3.13.2 and Pyzipper 0.4.0, exit 0 in 1,060 seconds. Synthetic input and archive were removed. Production install acceptance remains pending.",
+      "blocker": "Candidate HEAD 8649e5b73ab141836330957a65d64410159c2baa: cargo test --manifest-path desktop/Cargo.toml --bin local-ai-hub-desktop views::archive_results::tests:: -- --nocapture passed 19/19 (0 failed, 1315 filtered). git diff --check passed (LF/CRLF warnings only). SHA-256 archive_results.rs=8ED3B94623EBFB76D7850E3BEECE8A1AEABA4F9CB02B0AEB4D2F5F15C556426C; archive_results_tests.rs=43E1780FE1C2F700175DD14F6A2515C4EAED784577103B4C651227DA127F5E11; i18n/archive_results.rs=719204E033246144FC038D2E5D75BE7C50C7B29E8D16FA1182FC918D3A905A07. Remaining acceptance: native UI placement/contrast, bound-session identity, and live download/import receipts.",
       "clarifications": [],
       "depends_on": [],
-      "description": "Implement installation-wide support ZIP: Local AI Hub source, redacted effective configuration, all retained Hub operational databases/logs/traces across projects; large ZIP64 stream with configurable caps and download password.",
+      "description": "Implement installation-wide support ZIP with retained Hub records, redacted effective configuration, Hub-owned operational state, streaming encryption, one-time password delivery, and a user-visible sensitivity warning.",
       "kind": "code",
-      "next_action": "Verify production readiness on the approved installed revision with an authorized synthetic diagnostics export. Preserve the staged one-time password, transport cleanup and physical ZIP64 evidence.",
+      "next_action": "Capture and review the completed diagnostics receipt in the native UI at supported widths for visible placement and contrast; then resolve bound-session privacy identity and live download/import acceptance evidence.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-09-encrypted-diagnostic-export-design.md",
@@ -40,6 +40,7 @@
         }
       ],
       "title": "Expand encrypted diagnostics export into full support ZIP",
+      "work_phase": "verification",
       "work_status": "in_progress"
     }
   },

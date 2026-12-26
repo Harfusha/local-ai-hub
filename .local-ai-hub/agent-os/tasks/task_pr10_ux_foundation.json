@@ -4,10 +4,15 @@
   "kind": "task",
   "payload": {
     "checkpoint": {
-      "affected_paths": [],
-      "blockers": [],
-      "next_action": "",
-      "phase": ""
+      "affected_paths": [
+        "desktop/src/ui_conditional_review.rs",
+        "desktop/src/ui_visual_review.rs"
+      ],
+      "blockers": [
+        "Shared HTTP pytest PID 47308 is live."
+      ],
+      "next_action": "After test ends, rerun action sweeps and assert expected dispatch per control.",
+      "phase": "action sweep audit"
     },
     "contract": {
       "acceptance_criteria": [

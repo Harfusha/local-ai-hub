@@ -224,9 +224,11 @@
     "task_pr10_ux_acceptance": {
       "acceptance_criteria": [
         "Actual UI screenshots and scenario table cover first run, representative journeys, errors/offline/stale/long operations and scope switching.",
-        "Platform measurements cover startup, usable time, idle/active/minimized CPU and RSS, large lists and long runs. Run targeted local tests and verify required hosted checks for the exact revision."
+        "Platform measurements cover startup, usable time, idle/active/minimized CPU and RSS, large lists and long runs. Run targeted local tests and verify required hosted checks for the exact revision.",
+        "The installed-model catalog distinguishes installed from currently loaded models and shows on-disk size, context length, and backend only when their metadata is available. Disk size is never labeled as RAM/VRAM; unknown values remain unknown/null, not zero. Verify the catalog against the /api/models response and loaded-runtime source.",
+        "Cards for four or more installed models keep available size_bytes, context_length and backend visible while retaining denser spacing. Czech and English labels identify size as on-disk/package size, never Memory, RAM or VRAM; unknown values remain unknown."
       ],
-      "blocker": "GOAL 04 source and targeted tests are integrated in 04e328fd. Projects 20/20, Knowledge 19/19, Work 47/47 and 38 shared desktop tests passed, with matching test binary SHA-256 AF87BFE4F44F7900FDCDF702D5AB09B2D2FCFC2B1DF7C07AD4445B0215DC021B before and after. Installed Windows journeys, persisted-state migration, screen-reader use, platform/GPU performance and signed release evidence remain open. Windows staging on 04e328fd confirmed keyboard selection, invalidation of the earlier change preview, and exact staged-file application. The same staging build kept the Work draft through Projects navigation. It restored the tray-hidden window via the overflow menu; direct click and restore from minimized were open. The integrated human-first Rust run on 37e7923cf430527d78d63cf31487805ac649bc6f plus 40 unchanged dirty desktop/bridge paths compiled. Cached-dependency targeted run: 281 passed, 7 failed, 535 filtered out, exit 101. Compact first-paint or action checks failed for Home, Projects, Knowledge, Models, and Observability. Changes (9/9), localized request presentation and archive password protection passed. UI sources remain pending native rerun and staging.",
+      "blocker": "Live UI connector was interrupted by physical Escape during supported activation of the minimized Hub window; fresh live flow remains pending. Installation/restart blocked by clean-source revision gate: checkout has 1,149 modified and 459 untracked paths.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -263,7 +265,7 @@
       ],
       "description": "Verify UX, accessibility and performance. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Correct the seven focused layout and interaction failures in the existing master checkout. Run one bounded Rust test cohort against the frozen UI candidate. Then install that exact executable in isolated Windows staging and verify before/after journeys at compact and standard widths in Czech and English.",
+      "next_action": "Complete live installed UI checks for keyboard navigation, installed model metadata, scope/draft recovery and exact-binary provenance. Source layout matrix, 67 conditional controls, all-route pointer sweep, 72-view screenshots and full desktop suite now pass; exact results in VALIDATION.md.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
@@ -281,7 +283,7 @@
         }
       ],
       "title": "Verify UX, accessibility and performance",
-      "work_phase": "implementation",
+      "work_phase": "verification",
       "work_status": "in_progress"
     },
     "task_pr10_ux_foundation": {
@@ -292,7 +294,7 @@
         "Use keyboard-accessible tables for comparison and charts for recorded trends. Charts expose period, units, and available values. Preserve missing data, scoped identities, drafts, confirmation, and reviewed writes.",
         "Capture and compare representative native Windows before/after journeys at approximately 390 px and standard desktop widths in both languages."
       ],
-      "blocker": "Source-bound Windows 8.2.1 staging exists. Native Stop, reviewed Knowledge and diagnostic password handling have evidence. Complete the active tray and keyboard journeys, then verify the redesigned candidate at compact and standard widths in Czech and English.",
+      "blocker": "Current native app inventory shows the installed 8.2.1 executable. Accessibility tree inspection works, but screenshot capture mapped to Chrome so no Hub visual evidence was retained. Tray behavior unit cohort: 45 passed, 0 failed; actual tray click, minimized restore, native screenshot parity, and installation update remain unverified. Dirty checkout prevents guarded installer update.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -391,7 +393,7 @@
       ],
       "description": "Implement shared desktop UX foundation. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Implement the 2026-12-12 human-first direction in the existing master checkout. Review representative Home, Projects and Work layouts first, then apply their hierarchy, localized language, accessible comparison tables and honest charts across Knowledge, Models, Settings, observability, transfers and Changes.",
+      "next_action": "Run the isolated tray icon and restore-from-minimized journey on a source-matched staging candidate, then capture actual Windows screenshots and keyboard focus at compact and standard widths.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
@@ -417,7 +419,7 @@
         "Five-state inventory covers historical dashboard and current native/CLI/HTTP/MCP workflows with source and verification evidence.",
         "PR #11/#12 contributions are verified against current canonical code; no duplicate implementation."
       ],
-      "blocker": "Owner reports browser E2E process PID 46896 active; do not restart/replace the candidate until it exits. User authorized restart after that.",
+      "blocker": "Current serial full-suite run is terminal: 28,290 passed, 210 skipped, 98 failed, 2 errors, 80 subtests. The two reader errors were fixture contract mismatches; current focused tests pass 2/2. The remaining 98 failures are not yet grouped by root cause. Checkout remains dirty (1138 modified, 457 untracked), so install.ps1 refuses source install/update; installed desktop remains 8.2.1. Native rendered UI acceptance remains incomplete.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -445,7 +447,7 @@
       "depends_on": [],
       "description": "Audit canonical workflows and PR #11/#12. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "REMAINING WORK (see this canonical task, no duplicate board): 1) After active browser E2E PID 46896 exits, owner may restart/install the candidate (user authorized restart); rebuild/install from the final source snapshot and record binary identity. 2) Compare live Projects payload, aggregate counts and card label; handle explicit warning/stale/unknown status without showing historical errors on healthy/paused/recovered projects; add regression tests. 3) Accept registered-project chooser on exact installed candidate: duplicate names/path suffix, search, exact root, reconnect/registry refresh/removal, draft guard, keyboard/accessibility. 4) Restore/verify old HTTP dashboard workflows in native UI: discoverable persistent navigation; Requests total count/pagination beyond 24, filters, request detail→trace/log streaming and preserved scope; Projects index readiness→Knowledge content search; Models installed/loaded/detail/benchmark with actual resident/qualification evidence; tray counts and active state; keep hardware profile distinct from Activity mode and allow feasible High/Max. 5) Finish model workflow example only after GUI proof; reconcile README.md, docs/README.md, DESKTOP.md and DESKTOP_PARITY.md to actual behavior; keep current docs/examples/native-desktop-workflows.md and checker coverage. 6) Run focused Rust regressions, rustfmt/cargo check, then exact-candidate build/install and manual Windows GUI/tray acceptance; record remaining cross-platform/release gates. Current verified docs work: example linked in README and docs index; tools/check_docs.py passes 130 maintained Markdown files, 0 errors.",
+      "next_action": "Triage the 98 serial full-suite failures by root cause and fix verified product regressions; the two git-grep reader fixture errors now pass focused rerun. Then address the recoverable watcher warm-read gap and continue UI/install acceptance.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
@@ -474,7 +476,7 @@
         "Selecting a registered project switches to its exact root and preserves draft/navigation guards.",
         "Preprocessing error and waiting details are shown only for matching current states across Projects, Home and archive readiness; healthy and paused states hide historical details."
       ],
-      "blocker": "Targeted desktop suite at 37e7923c with 42 matched source/bridge blobs: 293 passed, zero failed, 531 filtered. Six targeted Python staging and archive checks passed. The API inventory matched all 681 rows. Staging 04e328fd supplied the before journeys and exact keyboard staging. The new Windows installation, after captures and live workflow acceptance remain open.",
+      "blocker": "Source/API model-inventory route mapping and focused smoke tests pass. Live installed-model screens and native window interaction remain unverified. The latest security audit returned no findings among 728 scanned files but is incomplete due to time_budget (28 skipped, oversized tokenizer fixture); the shared checkout is dirty (1138 modified, 457 untracked), so install.ps1 refuses source install/update.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -507,7 +509,7 @@
       ],
       "description": "Complete operator workflow journeys. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Build the tested Windows candidate, install it in an isolated profile, and compare the real English and Czech journeys at compact and standard widths. Check Projects and Work draft recovery, Knowledge search and browse, model/settings actions, diagnostics, Changes keyboard staging, and tray activation from both the icon and overflow.",
+      "next_action": "Complete safe native-window UI acceptance for installed model inventory screens, then close backend journeys and install/update only from a clean verified source.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",

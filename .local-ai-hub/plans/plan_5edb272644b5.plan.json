@@ -120,7 +120,7 @@
       ],
       "description": "After authentic examples exist, locally reject unsuitable or duplicate examples and review useful cases under the versioned rubric. The operator may confirm a human training label; a capable local Codex/model may contribute a separately attributed model review. Record reviewer kind/model identity, rubric and evidence provenance locally. Model review cannot silently become a human-confirmed label or training export. No SSH keys, remote reviewer quorum, cloud fallback, synthetic data, training, or benchmark in this task.",
       "kind": "code",
-      "next_action": "After natural candidates are collected and operator labels exist, run the authorized local review and group-safe evaluation workflow; keep shadow authority and do not start training, benchmark or card generation.",
+      "next_action": "After natural candidates and operator labels exist, run the authorized local review and group-safe evaluation. Keep shadow authority; do not start training, benchmark or card generation. Reports now include pair coverage, exclusions, paired correctness and measurement counts. 133 focused tests passed; see audit F5.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-10-laya-active-decision-service-training-capture.md",
@@ -250,12 +250,12 @@
         "Verify checkpoint presence/hash and installed compatible provider before claiming runtime availability; configuration alone is insufficient.",
         "Do not install/download models or drivers, change CPU fallback, run synthetic inference, train, benchmark, or roll out."
       ],
-      "blocker": "Fresh metadata-only preflight on 2026-11-19: the configured pinned snapshot path exists (8 files; 678,212,743 bytes). SHA-256 matches configured expected values for rl_agent_config.json, model.safetensors, and tokenizer/tokenizer.json. The Hub .venv contains torch 2.11.0+cu128, transformers 5.23.0, and safetensors 0.8.0. These establish local checkpoint integrity and package presence only. local_ai_status request req_5dbec5a2678b reports Hub/Ollama online, active qwen2.5-coder:1.5b, gpu_admission_state=inference_active, and provider_readiness=not_checked for semantic capabilities; it does not establish Laya provider/device readiness or post-restart residency/600-second idle behavior. No Laya call, model load, inference, pull, benchmark, or GPU workload was performed. A real subsequent natural decision and idle lifecycle evidence remain open; keep lazy load and do not synthesize a task.",
+      "blocker": "Current Hub has active_model=null and GPU admission background_lease. No natural-request provider-close, memory-release, or reload receipt exists; physical runtime verification remains NOT_VERIFIED.",
       "clarifications": [],
       "depends_on": [],
       "description": "Hub Laya API/service remains available for the lifetime of the Hub process, independent of whether a Laya model is resident. Do not preload at Hub startup. On the first Laya request, lazily load the explicitly pinned local checkpoint; retain the provider session while work is in flight and until 600 seconds after the most recently completed Laya request, resetting the idle deadline after every completion. Another model identity or external GPU reservation alone must not reject Laya, prevent its load, or prevent idle close. Stability source audit confirms dGPU admission uses an atomic capacity lease against fresh measured free VRAM; a valid external reservation alone is not a rejection, while unknown telemetry, invalid/foreign fence, stale reservation generation, and insufficient capacity fail closed. Stability reports 34 focused capacity/co-admission tests passed, including legacy reservation, owned scheduler digest, and fail-closed cases. Never evict, preempt, unload, or reconfigure another model; preserve reservation owner identity, limits, hardware profile, and CPU fallback.",
       "kind": "code",
-      "next_action": "Keep lazy load; verify one subsequent real decision after the Hub restart only when justified by a natural task event, then verify runtime idle lifecycle without synthetic inference. Do not pull models or change GPU policy.",
+      "next_action": "Idle unload now defaults to 600s, accepts 0 to disable and matches packaged/repository defaults; 64 focused lifecycle/config/defaults tests pass. Verify lifecycle only after a natural Laya decision, without synthetic inference.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-10-laya-active-decision-service-training-capture.md",

@@ -37,7 +37,7 @@
         "Install and configure the published version on AdamPC, verify runtime/MCP/model workflows and native desktop behavior, and preserve rollback plus user data.",
         "Each remaining live runtime, model, install, signing, integration, or release gate is independently verified or reported NOT_VERIFIED with its exact blocker and resolution condition."
       ],
-      "blocker": "Published SHA 9a685cefae0451cac4aa0e1d6675ff2e04c62072: last available evidence says Documentation 49047117091 succeeded and CI 49047117122 completed with failures. Current GitHub refresh failed at transport, so status was not rechecked. Local targeted reruns cover the reported token-policy and model-qualification cases, but the next published candidate still needs exact-SHA CI.",
+      "blocker": "Interactive installed UI, live all-project completeness, hosted exact-candidate CI and installed multi-clone rollback remain unverified. Missing STQ3 pack and warm model identity require separate evidence; no substitution or deployment authorized. Isolated HTTP/MCP/desktop wire 1/1 and headless desktop global render suite 28/28 passed.",
       "clarifications": [],
       "depends_on": [
         {
@@ -47,7 +47,14 @@
       ],
       "description": "Reconcile overlapping HUB-001–030, 031–048, 049–075, 076–112, 113–140, audit rounds 3–6, plans and handoffs. Carry forward only current items. Preserve authentic history and receipts. 11 Dec 2026 user steering supersedes earlier scope: work only in the existing master checkout, with no new branches, worktrees, stashes or PRs. Local tests must be targeted, cached, and resource-bounded. Commit verified work, prepare a clean fast-forward publication directly to origin/master after validating the exact source tree and preserving a recovery ref, then install and configure the published version. Restart is authorized when required after data backup and rollback checks. Report every remaining NOT_VERIFIED or fail-closed state with its evidence and resolution condition.",
       "kind": "code",
-      "next_action": "Reconcile only still-valid audit findings against current spec criteria and exact source revisions. Use the existing plan items; preserve unverified host, Laya, runtime, and installed GUI gates. Attach new CI evidence only after a candidate is published and queried through the connected integration.",
+      "next_action": "Verify remaining installed runtime and interactive All projects acceptance only with operator authorization; continue bounded source fixes for preprocessing and native fallback.",
+      "results": [
+        {
+          "evidence_id": "d0e6b367e510f9469cd7cb79d54646c4e8f9f5613e667b9257e6ee6bd7865c89",
+          "kind": "evidence_reference",
+          "summary": "One candidate_check run passed all 13 named areas (business_links, project_status, recovery_journal, package_native, transport_reranker, agent_reads, qualification, laya, execution_budget, diagnostics, migration, execution, knowledge), zero changed paths before/after, HEAD 8649e5b73ab141836330957a65d64410159c2baa. Local focused checks only; does not establish hosted CI, installed runtime, live provider/model or full lifecycle acceptance."
+        }
+      ],
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -72,12 +79,12 @@
         "Final integrated revision passes release, focused migration/contract/generator/provider checks, with live runtime/provider acceptance recorded separately."
       ],
       "accountable_role": "primary-agent",
-      "blocker": "Only the 2026-12-11 read-only observation exists (supervisor PID 32200, Hub PID 26052, ready at that time). No fresh service/process check was performed on 2026-12-13; process and readiness state are unknown. No restart or install was performed.",
+      "blocker": "External host acceptance and unresolved dynamic reachability remain open.",
       "clarifications": [],
       "depends_on": [],
       "description": "New user-approved scope (2026-11-24): remove obsolete runtime compatibility and repository ballast; upgrades convert supported prior state through explicit versioned migrations; unify MCP/provider/skill/instruction surfaces and docs. Execute from docs/superpowers/plans/2026-11-24-local-ai-hub-canonical-cleanup.md; initial source findings in docs/audits/2026-11-24-local-ai-hub-canonical-cleanup.md. Preserve current user work and reconcile active scoped plans before overlapping edits.",
       "kind": "code",
-      "next_action": "Obtain one fresh read-only service/process/HTTP readiness check during runtime acceptance. Confirm current ownership and rollback gates before any restart or installation; preserve existing user data and leave service unchanged meanwhile.",
+      "next_action": "F12 package import closure now resolves positional import_module package arguments, rejects missing relative packages, and records dynamic packages as unresolved. Package parity and entrypoint tests passed 13/13.",
       "order": 8,
       "results": [
         {
@@ -127,7 +134,7 @@
       ],
       "description": "Check encrypted diagnostic export (plan/task state mismatch and unbound session), cross-vendor retrieval acceleration, smart/polyglot and next-gen preprocessing, trace inspector, existing-card export, local fine-tuning scaffold, C10 ranking, GPU co-admission and installer requirements against source and acceptance. Newer Laya capture spec supersedes older Laya proposal; synthetic card-evaluation pilot is superseded and must not trigger model downloads.",
       "kind": "code",
-      "next_action": "Všech 16 designových specifikací a odpovídající implementační plány sesouhlaseny s přesnými důkazy, testy a stavem (DONE/BLOCKED/SUPERSEDED) bez duplicitních úloh.",
+      "next_action": "See the expanded knowledge acceptance candidate passed unchanged as 2abff01d9598ad0ba65a2a0b5200c595ff20e067ab0e9e5d37ac36ccdeecdd8e. Independent labeling, multilingual holdouts and live runtime qualification remain open.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -147,7 +154,7 @@
         "Each client has separate dynamic handshake evidence.",
         "Shadow evaluation has representative labels and adjudication; identity/quality limits remain explicit."
       ],
-      "blocker": "124 targeted desktop tests passed. Windows staging build succeeded from 04e328fd292e7a9131ad61c770d46660a2348703, desktop tree 1cd910d64b634adb4a50b040b27d8ff2fd87f6af, EXE SHA-256 4c80d6372c7799279cc0355b5e310816491d452d1665728d4dc43b0ce9038f4e. GOAL 16 verified keyboard export, encrypted contents, one-time password discard and navigation. GOAL 03 verified title-bar close, same PID 4180/HWND 3476378 restoration from the overflow menu, tooltip/menu localization, preserved draft, native minimization, and explicit Exit with cancel and discard, on staged 04e328fd. Direct left click and restoration from minimized state did not restore the window in that run. The source candidate disables the Windows left-click menu and clears the minimize state on restore; targeted Rust and native verification remain pending. GOAL 13 verified native Stop against exact 963debb67f05b9591b246f12e4e7b62286c464ed on isolated port 53296, PID 41888. Real trusted Codex Desktop 0.177.1 hooks reported blocked with Hub feedback on the first Stop and completed without feedback on the second, with precisely one continuation in turn 01a26823-d3ef-78c1-b315-fc8c9016a0a1. The harness exited 0 and cancelled its own synthetic task. A separate real OpenCode 2.2.5 client connected through native MCP stdio and ran hubcandidate_local_ai_status against this staging candidate, observed tool_use, success=true and hub_online=true, version 8.2.1, exit 0. Both clients used independent deterministic loopback model responses. Production login persistence, real model responses and remaining per-client checks are open. GOAL 13 completed the native reviewed-knowledge journey on the same staged desktop with the 963debb6 bridge and backend: previewed and explicitly applied a human_review correction, confirmed the matching finding with recorded provenance, preserved the original observed record, and verified the confirmed finding in both LF and CRLF Git clones with no dependency errors. The isolated verification exited 0.\n\nDesktop Overview owner-reported targeted validation on HEAD 384d38e0236e4a28e653db55103a156078bc2c4e: `cargo test --manifest-path desktop/Cargo.toml overview_ --offline -j1` exited 0, 20 passed. GOAL00 reviewed the current count/unknown-state and copy hunks; `git diff --check -- desktop/src/views/home_global.rs desktop/src/views/home_global_tests.rs desktop/src/views/i18n/home_global.rs docs/DESKTOP_PARITY.md` exited 0 (CRLF warnings only). Current hashes: home_global.rs 70905e85e1f67289e3d9e540107e5e979e32d91bc45d1b0390fe4dfa3cbf0d53; home_global_tests.rs 3386f68ac2308cec4c2bf3415cea671e64608ea598e5cf11aebf3e2afb06e36f; i18n/home_global.rs 483582e96f2a401d1a994d688f0b048813e8a14cd50ae3347c55f058cdf261d8; DESKTOP_PARITY.md 15e26de11bd6c59fe3937cee49e139fdb3c5fd597e20deb38e2978596f90d136. All four files remain dirty; the desktop parity owner released the three-file edit lease. Actual layout/interaction/installed desktop acceptance is NOT VERIFIED: repository debug desktop PID 37832 remains live and untouched. Unblock with a released GUI slot, exact CI-passing installed candidate, and 800/1200 px native-window checks.",
+      "blocker": "Verified current summary.rs SHA 18e83efdb289f6aca0c84d50bd822ea4167fb34f21e9e97e0f812921ea8b4ac2: token total and cost use metric_grid, six component values and assumptions render as separate labels. Desired comparison table is absent. Saved Home screenshots show narrow table and blank card space. Desktop ownership/freeze unresolved; no build/test during window.",
       "clarifications": [],
       "depends_on": [
         {
@@ -157,7 +164,7 @@
       ],
       "description": "Verify login persistence and scheduled-task registration without duplicate Hub; restart Codex/Antigravity separately and prove live MCP handshake. Compare preserved instructions and inspect plugins through supported management. Close endpoint-routing shadow gaps with representative proposed/not_proposed data, double independent review and adjudication. Concrete IDE/client adapters remain deferred.",
       "kind": "code",
-      "next_action": "After a CI-verified candidate is safely installed and GUI slot released, verify native Overview at 800/1200 px plus key interactions and reconcile all remaining parity rows. Keep this reported Cargo test separate from live GUI evidence.",
+      "next_action": "After explicit end signal and UI ownership handoff, restore compact two-column Conservative/Modeled table with total/input/output/cache rows, preserve Unknown strict cache and separate realistic cache, expand or center card width, and render assumptions as full-width block. Add geometry/value assertions; then run focused UI tests, verify normal-height scrolling, and establish installed acceptance on one stable candidate.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -183,14 +190,21 @@
         "Every requirement has current status, source, evidence or blocker.",
         "No historical PASS or stale task is treated as current acceptance.",
         "No existing work is repeated without evidence of a new defect.",
-        "Every still-open task in an active scoped plan is mapped to this canonical plan or has a verified owner and explicit evidence-backed blocker before any source plan is archived."
+        "Every still-open task in an active scoped plan is mapped to this canonical plan or has a verified owner and explicit evidence-backed blocker before any source plan is archived.",
+        "Preserve original goal scope: practically verify every still-unverified Local AI Hub function, fix confirmed defects, and document evidence plus actual limitations.",
+        "Verify Dot's current-source preprocessing observability work (9 files, 39 hunks) and its requirement/test links; treat the reported 21/21 isolated pytest pass as historical evidence and rerun only for a concrete linkage gap or regression. Separate source proof from installed runtime and desktop UI.",
+        "Verify priority UX scenarios in the existing live Hub desktop where its actual window can be targeted; report exact process/window limitation if not, and do not launch a duplicate desktop process.",
+        "Audit active model routes against current config, installed catalog, and backend capability. Do not start or download retired implicit defaults or explicit benchmark aliases; treat absent Basalt STQ3 as unavailable rather than silently substituting unqualified STQ4; do not alter fine-tuned embedding, reranker, or preprocessing weights.",
+        "Practically test native-client fallback using an isolated unavailable-Hub transport; preserve low-cost supported functions in restricted modes and do not stop the running Hub to create a test condition.",
+        "Measure integrity-hash checks at process start, genuine same-role weight replacement, and ordinary model switching. Ordinary switching must not repeat checks; use isolated counters/fixtures without modifying model files.",
+        "For every claim distinguish current-source review, isolated test, installed runtime, real desktop UI, and production evidence. Preserve other owners' dirty WIP. No old patch replay, unattended deployment, destructive change, restart, model pull, training, or heavy benchmark without separate authorization and coordination."
       ],
-      "blocker": "Archived ae16ad0b adds downloaded WinApp binaries and inherits, rather than adds, the 8,920,712-byte generated API coverage blob from c824afc0. Preserve the archive without importing the history. Snapshot 3ff84d36 changes v1 digest semantics; a real LF/CRLF portability requirement needs an explicit versioned evidence contract and migration before that change can be applied.",
+      "blocker": "Inventory status does not establish requirement acceptance.",
       "clarifications": [],
       "depends_on": [],
-      "description": "Crosswalk all current design specs (16 files at this checkout, including the 2026-11-19 managed-autoupdates spec), docs/superpowers/plans, audit rounds 1-6 and HUB-001-140, status/missing-work documents, all persisted plan records, and handoffs. Compare every claim with current HEAD and live task evidence. Mark DONE/OPEN/BLOCKED/SUPERSEDED with source and exact evidence. Preserve original task criteria and deduplicate overlap, especially HUB-001-030 across plan_8a8d211b8ccc and plan_a543955bee5d.",
+      "description": "Crosswalk all current design specs (16 files at this checkout, including the 2026-11-19 managed-autoupdates spec), docs/superpowers/plans, audit rounds 1-6 and HUB-001-140, status/missing-work documents, all persisted plan records, and handoffs. Compare every claim with current HEAD and live task evidence. Mark DONE/OPEN/BLOCKED/SUPERSEDED with source and exact evidence. Preserve original task criteria and deduplicate overlap, especially HUB-001-030 across plan_8a8d211b8ccc and plan_a543955bee5d.\n\nF7 checkpoints are recorded in docs/REPO_WIDE_END_TO_END_AUDIT_2026-12-16.md and task_ops_release. Current isolated wheel smoke validates packaged source plus real local HTTP readiness; it does not prove a prior operator installation upgrade, service-manager registration or hosted CI. Prior service start and readiness now gate rollback confirmation.",
       "kind": "code",
-      "next_action": "GOAL 01 reviewed 22 historical worktrees, 24 local branches and 78 snapshot refs on 163789899. Git currently registers only master. Verified patch and source overlap. Duplicate Hosted CI evidence removed in 7da7d69f. Preserve archive refs and reconcile the remaining portable source evidence contract with Git-first/VEE and the existing plan criteria.",
+      "next_action": "F10 compared seven selected boards, 35 tasks, against the historical inventory. Six plan revisions differ and two tasks are now blocked. Recorded observations in the reconciliation document. Remaining requirement-level acceptance and duplicate resolution are open.",
       "results": [
         {
           "evidence_id": "2efbd29a9751e011906d430f5d7b4257e779f0b7ee571f9b998cc62c2236c6bb",
@@ -248,11 +262,12 @@
     },
     "task_laya": {
       "acceptance_criteria": [
-        "Authentic examples and outcome links are independently verified.",
-        "Candidate labels/reviews retain distinct provenance.",
-        "No advisory activation or training before its separate gates."
+        "Ordinary configured Laya advisory does not require candidate evaluation receipts.",
+        "Candidate examples, outcomes, and labels retain independently verified provenance and safe group separation.",
+        "Evaluation reports candidate evidence without implicitly activating or promoting a model.",
+        "Model/category promotion and training occur only through their explicit approved workflow."
       ],
-      "blocker": "No qualified Laya model is resident. Natural inference/capture, idle unload, human labels, paired evaluation/export and active provider acceptance remain NOT_VERIFIED. Embedding retrieval is separately tracked by task_runtime; operator confirmed the 117-case holdout, and its bounded candidate evaluation awaits adequate RAM.",
+      "blocker": "Independent paired labels and verified live runtime evidence remain unavailable. Operator review required; no rollout.",
       "clarifications": [],
       "depends_on": [
         {
@@ -260,9 +275,16 @@
           "task_id": "task_inventory"
         }
       ],
-      "description": "Confirm candidate inventory and stored count; link terminal outcomes and preserve root/task/session provenance. Verify lazy-load/idle unload only through natural events. Collect authentic examples and operator labels, then group-safe paired evaluation. Keep advisory blocked until category-specific quality criteria pass and later explicit approval exists.",
+      "description": "Verify explicit candidate inventory, authentic example/outcome links, provenance, independent labels, and group-safe paired evaluation. Ordinary configured Laya advisory remains available without candidate evaluation receipts. Model/category promotion or training remains a separate explicit decision; evaluation results describe evidence and do not silently promote.",
       "kind": "code",
-      "next_action": "The MCP laya_decision/runtime_status discovery fix is in the current follow-up, with targeted coverage proving visibility without a qualified laya_advice model while unqualified inference stays gated. Cached focused cohort passed 7 cases; no model was pulled. After ordinary publication, verify the action in the installed MCP client, then continue natural inference/capture, idle-unload, labels and evaluation only when their gates are met.",
+      "next_action": "F5 promotion review now requires predeclared languages as well as categories and verified runtime. Descriptive threshold results remain available. Policy and focused runtime identity tests passed 17/17; protocol updated.",
+      "results": [
+        {
+          "evidence_id": "1c3b025609175089a25aa84cac62758cdf9dee8afd2aded32bf4a27ae77bf217",
+          "kind": "evidence_reference",
+          "summary": "Fresh candidate_check laya passed with zero changed paths on HEAD 8649e5b73ab141836330957a65d64410159c2baa; no model promotion or live inference claim."
+        }
+      ],
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -272,7 +294,7 @@
           }
         }
       ],
-      "title": "Finish Laya shadow capture and evaluation gates",
+      "title": "Finish Laya candidate evaluation and promotion workflow",
       "work_phase": "verification",
       "work_status": "in_progress"
     },
@@ -282,7 +304,7 @@
         "External platform/model/browser/GPU/host gates pass or name concrete unblock conditions.",
         "Published/release status follows required gates; no false green."
       ],
-      "blocker": "Last available GitHub result for published 9a685cefae0451cac4aa0e1d6675ff2e04c62072: Documentation 49047117091 succeeded; CI 49047117122 completed with failures (fast-contract token-policy wording and Ubuntu/Python 3.14 integration model override/schema contract nodes). Current-turn GitHub refresh failed at transport, so terminal state is not freshly rechecked. Local targeted reruns now pass after correcting token-policy wording and stale router tests; they are dirty-tree evidence only. Installer source/test WIP is not published. No install or plugin activation; actual Codex Stop and free GUI slot remain unverified.",
+      "blocker": "Hosted exact-candidate CI and operator-installed upgrade/service rollback remain unverified.",
       "clarifications": [],
       "depends_on": [
         {
@@ -308,7 +330,7 @@
       ],
       "description": "Inspect fresh logs/statuses; validate quarantine database metadata only; keep detailed telemetry Off; use audit APIs for lease status and release nothing without exact new consent. Resolve trusted receipt bridge limitations. After all fixes settle, run targeted fresh tests and required release_check, compileall, critical suite, selftest, platform/CI/package/wheel/sdist provenance gates for exact final SHA.",
       "kind": "code",
-      "next_action": "Review remaining scoped release WIP and record fresh targeted evidence. Then stage only reviewed CI fixes, publish a candidate on master, and verify exact-SHA required CI before any installation. Retry GitHub status lookup only through the connected integration when available; keep live install, plugin activation, actual Codex Stop, and GUI acceptance gated.",
+      "next_action": "Full setup lifecycle regression passed 27/27 serially after candidate-service uninstall cleanup change; unverified state rollback retains recovery. Hosted CI and operator-installed service rollback still open.",
       "results": [
         {
           "evidence_id": "44282561286",
@@ -337,7 +359,7 @@
       ],
       "title": "Complete operational safety and final release evidence",
       "work_phase": "verification",
-      "work_status": "in_progress"
+      "work_status": "blocked"
     },
     "task_runtime": {
       "acceptance_criteria": [
@@ -345,7 +367,7 @@
         "RAG and enrichment acceptance pass with a fresh query and pending work cleared.",
         "Service cap and project state return to intended values after evidence."
       ],
-      "blocker": "GOAL 09 completed offline CPU holdout on b7c63b01 (117 queries, 102 positive, 15 no-match) with p95 136.62 ms and 1,180,569,600 B peak working set. Verified report SHA-256 7b63f896ff44e3c40baf972ecdafccbbb19545d2ec8f1df7af7e1800caf90674 and independently recalculated metrics. No pre-established independent quality policy has been located. Current installed Hub packages differ from measured torch 2.15.0+cu134 and transformers 5.5.4, so the report does not qualify its runtime or enable RAG.",
+      "blocker": "scheduler.py changed during bounded source pagination; lifecycle conclusions are not bound to a stable current file revision. Current aggregate reservation is free, but broader runtime behavior and Hub acceptance remain unverified; no tests/build/install ran for this checkpoint.",
       "clarifications": [],
       "depends_on": [
         {
@@ -355,7 +377,7 @@
       ],
       "description": "Resolve the release-copy/source mismatch using the supported service update path. Preserve state/config/provider and Active mode. Verify actual Hub process identity, background progress, file-card enrichment, RAG embedding space and a fresh query; restore cap 7 only after progress. Recheck Klinika SQLite write-budget/selector findings and endpoint reliability on current runtime.",
       "kind": "code",
-      "next_action": "Prepare the newly authorized and previously unscored holdout. Independently validate its source-backed labels and agree the quality and no-match criteria before the first score. Qualify the exact candidate runtime packages, route, host and pinned artifact lineage for query and document embeddings. Then run GOAL 08 live RAG recovery checks. Retain the already-scored 117-case report as candidate evidence.",
+      "next_action": "Wait for a stable scheduler.py candidate revision, then inspect scheduler_snapshot expiry/reaping and its focused tests; validate only in a coordinated test slot. Fresh status req_6929c22d322d reports no reservation, free state, no manual intervention, and zero blocking capacity leases. A bounded source read at SHA 788e392e0b093ae9f7d2118521688047c704f9d9e602e245500eddaeb29b4704 says status is observational and scheduler_snapshot owns lifecycle reaping, but continuation failed after source revision changed; the following fresh source slice had SHA fd19662431d6ee9d755f3893dfd726ec0d7e2bb3d51c6f71e1dba57d5fbcd449.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",

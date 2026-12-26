@@ -4,10 +4,16 @@
   "kind": "task",
   "payload": {
     "checkpoint": {
-      "affected_paths": [],
-      "blockers": [],
-      "next_action": "",
-      "phase": ""
+      "affected_paths": [
+        "src/local_ai_hub/http_api_get.py",
+        "src/local_ai_hub/http_ollama_compat.py",
+        "tests/unit/test_http_ollama_compat.py"
+      ],
+      "blockers": [
+        "Live Hub PID 2704 predates current http_api_get.py modification and returns 404; no restart/current-candidate launch approval. Alias warm rebind needs one bounded inference and no same-digest alias is warm now."
+      ],
+      "next_action": "After approval, run the current candidate in an authorized live process and one bounded same-digest alias request; confirm /api/tags, /api/show and /api/ps against the same candidate.",
+      "phase": "ollama_route_contract_verified"
     },
     "contract": {
       "acceptance_criteria": [

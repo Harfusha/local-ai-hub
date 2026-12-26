@@ -30,12 +30,12 @@
         "All approved changes are committed and pushed on the existing master via exact reviewed safe fast-forward; no branches, worktrees, stashes or PRs are created.",
         "Install the local candidate and complete required runtime/native acceptance, or record the precise external/host blocker."
       ],
-      "blocker": "§20 external provider measurement remains NOT_VERIFIED because external API/provider evaluation is not authorized. The current exact-head CI and native desktop acceptance are also pending.",
+      "blocker": "Current master HEAD 8649e5b73ab141836330957a65d64410159c2baa is absent from GitHub (fetch_commit returned 422 No commit found); GitHub has zero workflow runs and combined statuses for this exact SHA. Required current-head CI/native desktop evidence and safe master publication are unavailable. External provider measurement is explicitly not authorized by this plan and remains NOT_VERIFIED.",
       "clarifications": [],
       "depends_on": [],
       "description": "Audit and complete all GCI requirements against current source, tests and platform contracts. Preserve local deterministic behavior and complete only the currently authorized master-only workflow.",
       "kind": "code",
-      "next_action": "Continue open GCI implementation and validation only on existing master. Use targeted cached tests; complete local deterministic benchmarks and source/documentation checks. Track exact CI and native desktop installation/tray acceptance. No PRs.",
+      "next_action": "Keep local candidate unpromoted. Resume after an exact reviewed safe fast-forward to master is authorized and published for current-head CI, and native desktop acceptance is available; collect external provider measurements only if separately authorized. Preserve all existing dirty work.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-git-change-intelligence-commit-orchestration.md",
@@ -54,7 +54,7 @@
       ],
       "title": "Complete GCI requirements on master",
       "work_phase": "implementation",
-      "work_status": "in_progress"
+      "work_status": "blocked"
     }
   },
   "title": "Git Change Intelligence end-to-end (master-only)"
