@@ -103,7 +103,7 @@ def _isolated_igpu_config(config: dict[str, Any], model: str) -> dict[str, Any] 
     except (TypeError, ValueError):
         return None
     endpoint = f"http://127.0.0.1:{port}"
-    context = int(config.get("model_execution", {}).get("background", {}).get("context_tokens", 8192))
+    context = _native_preprocessing_context(config)
     from .hardware import measured_meteor_lake_igpu
     measured_e2b = (model == "gemma4:e2b-it-qat-q4_0" and len(entries) == 1
                     and measured_meteor_lake_igpu(config.get("_hardware", {})))
@@ -145,7 +145,7 @@ def _isolated_cuda_config(config: dict[str, Any], model: str) -> dict[str, Any] 
     except (TypeError, ValueError):
         return None
     endpoint = f"http://127.0.0.1:{port}"
-    context = int(config.get("model_execution", {}).get("background", {}).get("context_tokens", 8192))
+    context = _native_preprocessing_context(config)
     return {"_preprocessing_cuda": {"name": nvidia[0]["name"], "model_dir": str(root)}, "llama_cpp": {
         "mode": "on", "backend": "cuda", "fallback_to_ollama": False,
         "managed_model_logicals": list(entries), "parallel": 1,
@@ -153,6 +153,12 @@ def _isolated_cuda_config(config: dict[str, Any], model: str) -> dict[str, Any] 
         "models": {name: {"url": endpoint, "served_model": _native_preprocessing_alias(name), "model_filename": entry[0],
                          "model_sha256": entry[2], "context_length": context} for name, entry in entries.items()},
     }}
+
+
+def _native_preprocessing_context(config: dict[str, Any]) -> int:
+    """Match the isolated card policy's bounded native context allocation."""
+    background = config.get("model_execution", {}).get("background", {})
+    return max(4096, min(8192, int(background.get("context_tokens", 8192))))
 
 
 def _native_gpu_preprocessing_config(config: dict[str, Any], model: str) -> dict[str, Any] | None:
