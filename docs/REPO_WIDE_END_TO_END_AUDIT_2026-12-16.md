@@ -9969,3 +9969,7 @@ unverified.
 The changed adoption fixture `test_configured_model_overrides_through_mcp_and_http`
 then passed 1/1 against the current source. This is isolated MCP/HTTP contract
 evidence; it does not prove a live provider invocation or installed behavior.
+
+The changed adoption fixture `test_configured_model_overrides_through_mcp_and_http`
+then passed 1/1 against the current source. This is isolated MCP/HTTP contract
+evidence; it does not prove a live provider invocation or installed behavior.
