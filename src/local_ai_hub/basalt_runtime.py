@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
@@ -126,6 +126,9 @@ _PREPARATION_REASONS = {
     "Basalt executable missing": "executable_missing",
     "Basalt Python executable missing": "python_executable_missing",
     "Basalt native plan failed": "native_plan_failed",
+    "Basalt shared capacity identity mismatch": "native_shared_capacity_identity_mismatch",
+    "Basalt shared capacity changed before launch": "native_shared_capacity_changed_before_launch",
+    "Basalt shared elastic plan invalid": "native_shared_elastic_plan_invalid",
     "Basalt native memory plan absent": "native_plan_absent",
     "Invalid Basalt native plan": "native_plan_invalid",
     "Basalt native feasibility verdict refused": "native_plan_verdict_refused",
@@ -380,7 +383,8 @@ class BasaltRuntime:
         env.update(CUDA_VISIBLE_DEVICES=str(self.config.gpu_index), HF_HUB_OFFLINE='1', HF_HUB_DISABLE_TELEMETRY='1')
         return env
 
-    def _entry(self, plan: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _entry(self, plan: dict[str, Any] | None = None, *, reserve_mib: int | None = None,
+               elastic: bool = False, expert_cache: int | None = None) -> dict[str, Any]:
         c = self.config
         if c.native_profile == MINICPM_PROFILE:
             return {'model': str(c.pack), 'alias': c.alias, 'gpu': 0, 'kv': c.kv,
@@ -395,8 +399,10 @@ class BasaltRuntime:
         return {'model': str(c.pack), 'alias': c.alias, 'gpu': 0, 'kv': c.kv, 'max-context': c.context,
                 'max-running': 1, **({'ple-io': ple_mode} if ple_mode in ('direct', 'ram') else {}),
                 'resident-budget-gib': c.resident_budget_gib,
-                'ram-reserve-mib': c.ram_reserve_mib, 'vram-reserve-mib': c.vram_reserve_mib,
+                'ram-reserve-mib': c.ram_reserve_mib, 'vram-reserve-mib': c.vram_reserve_mib if reserve_mib is None else reserve_mib,
                 'prompt-cache': 0, 'spec': c.spec, 'vision': 'dynamic' if c.vision else 'off',
+                **({'vram-elastic': True} if elastic else {}),
+                **({'expert-cache': expert_cache} if expert_cache is not None else {}),
                 **({'prefill': c.prefill_chunk_tokens} if c.prefill_chunk_tokens is not None else {}),
                 # Native tokenizer settles the answer cap against actual template + context slack.
                 'fit-max-tokens': True, 'stall-seconds': 120}
@@ -412,13 +418,18 @@ class BasaltRuntime:
         if time.monotonic() >= deadline:
             raise TimeoutError('Basalt operation deadline expired')
 
-    def _plan(self, directory: Path, deadline: float, cancelled: Callable[[], bool] | None) -> dict[str, Any]:
-        e = self._entry()
+    def _plan(self, directory: Path, deadline: float, cancelled: Callable[[], bool] | None, *,
+              reserve_mib: int | None = None, shared_model_budget: int | None = None,
+              elastic: bool = False) -> dict[str, Any]:
+        e = self._entry(**({"reserve_mib": reserve_mib} if reserve_mib is not None else {}),
+                        **({"elastic": True} if elastic else {}))
         args = [str(self.config.executable), '--model', e['model'], '--serve', '--gpu', '0']
         flags = ('kv', 'max-context', 'max-running', 'resident-budget-gib', 'ram-reserve-mib',
                  'vram-reserve-mib', 'prompt-cache', 'spec', 'suffix-draft', 'prefill')
         for name in (name for name in flags if name in e):
             args += ['--' + name, str(e[name])]
+        if elastic:
+            args += ['--vram-elastic']
         args += ['--gpu-plan']
         if self.config.vision:
             args += ['--vision', e['vision']]
@@ -441,7 +452,10 @@ class BasaltRuntime:
                 plan = row
         if plan is None:
             raise RuntimeError('Basalt native memory plan absent')
-        validate_plan(plan, self.config, psutil.virtual_memory().available)
+        checked_cfg = (replace(self.config, vram_reserve_mib=reserve_mib,
+            vram_cap_bytes=min(self.config.vram_cap_bytes, shared_model_budget))
+            if reserve_mib is not None and shared_model_budget is not None else self.config)
+        validate_plan(plan, checked_cfg, psutil.virtual_memory().available)
         if self.config.native_profile == MINICPM_PROFILE and (plan.get('arch') != 'minicpm5' or plan.get('spec') != 8):
             raise RuntimeError('Basalt native readiness identity mismatch')
         return plan
@@ -653,7 +667,8 @@ class BasaltRuntime:
             raise RuntimeError('Invalid Basalt JSON response')
         return result
 
-    def start(self, cancelled: Callable[[], bool] | None = None, timeout: float = 300) -> BasaltReadiness:
+    def start(self, cancelled: Callable[[], bool] | None = None, timeout: float = 300, *,
+              capacity_grant: Any | None = None) -> BasaltReadiness:
         with self._lock:
             if self.ready is not None:
                 return self.ready
@@ -671,17 +686,57 @@ class BasaltRuntime:
             directory = Path(self._temp.name)
             stage = "native_plan"
             try:
-                plan = self._plan(directory, min(deadline, started + 90), cancelled)
+                plan_options: dict[str, Any] = {}
+                before = None
+                if capacity_grant is not None:
+                    from .basalt_capacity import NativeCapacityGrant
+                    if (not isinstance(capacity_grant, NativeCapacityGrant) or self.config.native_profile != "stable"
+                            or self.config.gpu_index != 0 or capacity_grant.context_tokens != self.config.context
+                            or capacity_grant.kv != self.config.kv
+                            or not 0 < capacity_grant.model_budget_bytes <= self.config.vram_cap_bytes
+                            or capacity_grant.reserve_bytes != self.config.vram_reserve_mib * MIB):
+                        raise RuntimeError('Basalt shared capacity identity mismatch')
+                    before = sample_resources(self.config.gpu_index)
+                    reserve = max(self.config.vram_reserve_mib,
+                        (max(0, before.vram_free_bytes - capacity_grant.model_budget_bytes) + MIB - 1) // MIB)
+                    plan_options = {"reserve_mib": reserve, "shared_model_budget": capacity_grant.model_budget_bytes,
+                                    "elastic": True}
+                plan = self._plan(directory, min(deadline, started + 90), cancelled, **plan_options)
                 self._check(deadline, cancelled)
                 stage = "resource_admission"
                 guard = self._prepare_resource_guard()
+                entry_options: dict[str, Any] = {}
+                if capacity_grant is not None:
+                    current = guard.baseline
+                    card = plan['memory']['cards'][0]
+                    required = _nonnegative(card, 'used')
+                    try:
+                        experts, kv = card['experts'], card['kv']
+                        count, full = _nonnegative(experts, 'count'), _nonnegative(experts, 'full')
+                        expert_bytes = _nonnegative(experts, 'bytes')
+                        kv_bytes, full_kv = _nonnegative(kv, 'bytes'), _nonnegative(kv, 'full')
+                        if (count > full or expert_bytes > required or (count > 0 and expert_bytes <= 0)
+                                or kv_bytes <= 0 or kv_bytes != full_kv or kv_bytes > required):
+                            raise RuntimeError('Basalt shared elastic plan invalid')
+                    except (KeyError, TypeError, RuntimeError) as exc:
+                        raise RuntimeError('Basalt shared elastic plan invalid') from exc
+                    if (before is None or (before.gpu_index, before.gpu_uuid, before.vram_total_bytes) !=
+                            (current.gpu_index, current.gpu_uuid, current.vram_total_bytes)
+                            or not capacity_grant.bind(required, current)):
+                        raise RuntimeError('Basalt shared capacity changed before launch')
+                    # Replay the verified bound against the latest physical
+                    # free sample. Native context/KV and normal RAM caps stay intact.
+                    entry_options.update(reserve_mib=max(self.config.vram_reserve_mib,
+                        (max(0, current.vram_free_bytes - required) + MIB - 1) // MIB),
+                        elastic=True, expert_cache=count)
+                self._check(deadline, cancelled)
                 stage = "native_launch"
                 with socket.socket() as sock:
                     sock.bind(('127.0.0.1', 0)); self._port = sock.getsockname()[1]
                 self._key = secrets.token_urlsafe(32)
                 key_file = directory / 'api-key'; key_file.write_text(self._key, encoding='utf-8')
                 config_file = directory / 'config.json'
-                config_file.write_text(json.dumps({'version': 2, 'models': [self._entry(plan)], 'server': {
+                config_file.write_text(json.dumps({'version': 2, 'models': [self._entry(plan, **entry_options)], 'server': {
                     'host': '127.0.0.1', 'port': self._port, 'health-loading': 503}}), encoding='utf-8')
                 self._process = self._spawn([str(self.config.executable), 'serve', '--config', str(config_file),
                                              '--python', str(self.config.python), '--api-key-file', str(key_file)], subprocess.DEVNULL)
@@ -711,6 +766,7 @@ class BasaltRuntime:
                                     raise RuntimeError('Basalt native image capability unverified')
                                 self._verify_native_prefill()
                                 self._check_resource_guard()
+                                self._elastic_capacity_requested = capacity_grant is not None
                                 self._ready = BasaltReadiness(self.config.alias, plan['model'], plan['arch'], self.config.gpu_index,
                                                               self.config.context, plan, health, data[0], time.monotonic()-started,
                                                               self.config.prefill_chunk_tokens)
@@ -745,6 +801,7 @@ class BasaltRuntime:
                     self._guard_stop.set()
                 self._guard_stop = None
             self._ready = None
+            self._elastic_capacity_requested = False
             process = self._process
             if process is not None and process.poll() is None:
                 if not terminate_tree(process.pid, process_handle=process, grace_seconds=3):

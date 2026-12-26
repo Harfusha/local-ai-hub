@@ -212,7 +212,10 @@ class BasaltProvider:
         if not isinstance(decision, dict) or decision.get("state") != "admitted":
             raise RuntimeError("Basalt requires fresh scheduler resource admission")
         before = self._read_identity_proof()
-        self.runtime.start(cancelled=should_stop, timeout=max(0.01, deadline - time.monotonic()))
+        from .basalt_capacity import current_native_capacity_grant
+        grant = current_native_capacity_grant(model)
+        self.runtime.start(cancelled=should_stop, timeout=max(0.01, deadline - time.monotonic()),
+                           **({"capacity_grant": grant} if grant is not None else {}))
         ready = self.runtime.ready
         after = self._read_identity_proof() if before is not None and ready is not None else None
         self._loaded_proof_binding = (

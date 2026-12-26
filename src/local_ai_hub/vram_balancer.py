@@ -716,6 +716,8 @@ class VRAMBalancer:
                 "telemetry_error": None,
                 "gpu_name": gpu.get("gpu_name", "GPU"),
                 "vendor": gpu.get("vendor", "unknown"),
+                "capacity_gpu_index": gpu.get("capacity_gpu_index"),
+                "capacity_gpu_identity": gpu.get("capacity_gpu_identity"),
                 "vram_total_mb": total_mb,
                 "vram_used_mb": metrics["vram_used_mb"],
                 "vram_available_mb": metrics["vram_available_mb"],

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
+import secrets
 import json
 import logging
 import math
@@ -18,6 +20,16 @@ from typing import Any
 
 from .hardware import _is_integrated_gpu, _memory_bytes, _windows_commit_available_bytes, detect_hardware
 from .process_utils import hidden_run_kwargs
+
+# Per-process opaque identity prevents publishing a raw physical hardware UUID.
+_GPU_CAPACITY_IDENTITY_KEY = secrets.token_bytes(32)
+
+
+def gpu_capacity_identity(uuid: str) -> str | None:
+    if not isinstance(uuid, str) or not re.fullmatch(r"GPU-[0-9a-fA-F-]{8,64}", uuid):
+        return None
+    return hashlib.blake2s(uuid.casefold().encode("ascii"), key=_GPU_CAPACITY_IDENTITY_KEY).hexdigest()
+
 
 _GPU_CACHE: dict[str, Any] = {}
 _GPU_CACHE_TIME = 0.0
@@ -271,13 +283,22 @@ def _nvidia_live() -> dict[str, Any] | None:
         return None
     try:
         completed = subprocess.run(
-            [smi, "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,memory.free", "--format=csv,noheader,nounits"],
+            [smi, "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,memory.free,index,uuid", "--format=csv,noheader,nounits"],
             stdin=subprocess.DEVNULL,
             capture_output=True, text=True, timeout=2.0, check=False, encoding="utf-8", errors="replace", **hidden_run_kwargs(),
         )
         if completed.returncode != 0 or not completed.stdout.strip():
             return None
-        parts = [p.strip() for p in completed.stdout.strip().splitlines()[0].split(",")]
+        rows = [[p.strip() for p in line.split(",")] for line in completed.stdout.splitlines() if line.strip()]
+        parts = rows[0]
+        identity: dict[str, Any] = {}
+        # Preserve ordinary metric fallback, but no capacity identity when
+        # any enumerated device/index is ambiguous or malformed.
+        keys = [(int(row[7]), gpu_capacity_identity(row[8])) for row in rows
+                if len(row) == 9 and row[7].isascii() and row[7].isdigit() and len(row[7]) <= 3]
+        if (len(keys) == len(rows) and all(key[1] is not None for key in keys)
+                and len({key[0] for key in keys}) == len(keys) and len({key[1] for key in keys}) == len(keys)):
+            identity = {"capacity_gpu_index": keys[0][0], "capacity_gpu_identity": keys[0][1]}
         if len(parts) < 7:
             return None
         used_mb = _safe_float(parts[2])
@@ -291,7 +312,7 @@ def _nvidia_live() -> dict[str, Any] | None:
             "gpu_utilization_pct": _safe_float(parts[1]), "vram_used_mb": used_mb, "vram_total_mb": total_mb,
             "vram_available_mb": available_mb,
             "vram_used_pct": round(100.0 * used_mb / max(1.0, total_mb), 1), "temperature_c": _safe_float(parts[4]),
-            "power_draw_w": _safe_float(parts[5]), "timestamp": time.time(),
+            "power_draw_w": _safe_float(parts[5]), "timestamp": time.time(), **identity,
         }
     except Exception:
         return None

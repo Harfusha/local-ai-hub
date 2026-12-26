@@ -368,6 +368,12 @@ class ExternalGpuReservationStore:
                 if not self._remove_unlocked(record["generation"]):
                     return None
                 record = None
+            # A preprocessing runtime must never become a dependent lease of
+            # an ordinary unqualified auxiliary's exclusive request. Existing
+            # legacy dependent leases keep their original release authority.
+            if (record is not None and owner.startswith("preprocess-runtime:")
+                    and re.fullmatch(r"(?:embedding|reranker):[1-9][0-9]*:[1-9][0-9]*", record["owner"])):
+                return None
             # An independently measured ordinary auxiliary claim may share
             # other capacity leases, never an exclusive owner generation.
             if require_unreserved and record is not None:
@@ -428,6 +434,44 @@ class ExternalGpuReservationStore:
             }):
                 return None
             return dict(lease)
+
+    def bind_scheduler_native_capacity_lease(
+        self, lease: dict[str, Any], required_bytes: int, *, total_bytes: int,
+        available_bytes: int, free_sample_timestamp: float,
+    ) -> dict[str, Any] | None:
+        """Shrink an exact unreserved scheduler planning bound, never release another owner."""
+        if (not isinstance(lease, dict) or not str(lease.get("owner", "")).startswith("scheduler-job:")
+                or lease.get("reservation_generation") is not None
+                or type(required_bytes) is not int or required_bytes <= 0
+                or type(lease.get("requested_bytes")) is not int or required_bytes > lease["requested_bytes"]
+                or type(total_bytes) is not int or total_bytes <= 0
+                or type(available_bytes) is not int or not 0 <= available_bytes <= total_bytes
+                or type(free_sample_timestamp) not in (int, float) or not math.isfinite(free_sample_timestamp)):
+            return None
+        with self._locked():
+            if (not 0 <= self._clock() - free_sample_timestamp <= 5.0
+                    or self._read_unlocked() is not None or self.path.exists() or self.path.is_symlink()
+                    or self.metadata_path.exists() or self.metadata_path.is_symlink()):
+                return None
+            capacity = self._read_capacity_leases_unlocked()
+            if capacity is None:
+                return None
+            rows = capacity["leases"]
+            matches = [item for item in rows if item == lease]
+            if len(matches) != 1 or any(item["reservation_generation"] is not None for item in rows):
+                return None
+            previous = matches[0]
+            others = [item for item in rows if item is not previous]
+            leased = sum(item["requested_bytes"] for item in others)
+            credit = sum(item.get("resident_bytes", 0) for item in others
+                         if item.get("resident_observed_at", math.inf) <= free_sample_timestamp)
+            if credit > total_bytes - available_bytes:
+                credit = 0
+            if leased + required_bytes > total_bytes or leased - credit + required_bytes > available_bytes:
+                return None
+            updated = {**previous, "requested_bytes": required_bytes}
+            rows = [updated if item is previous else item for item in rows]
+            return dict(updated) if self._write_capacity_leases({"schema_version": 1, "leases": rows}) else None
 
     def reconcile_preprocessing_capacity_lease(
         self, lease: dict[str, Any], resident_bytes: int, observed_at: float,

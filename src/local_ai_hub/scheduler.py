@@ -1075,6 +1075,10 @@ class AffinityScheduler:
             model_key, background=background, task_strategy=task_strategy,
         )
         runner_fit_available = self._adaptive_moe_fit_enabled(model or "", task_strategy=task_strategy)
+        from .basalt_capacity import current_native_capacity_grant
+        native_grant = current_native_capacity_grant(model)
+        if native_grant is not None and runner_fit_available:
+            measured = configured = None
         if adaptive_refit and runner_fit_available:
             # The old placement is being discarded. Its measured allocation
             # cannot describe the new native fit at the same context.
@@ -1116,7 +1120,14 @@ class AffinityScheduler:
                 if snapshot is None:
                     return {"state": "rejected", "reason": "gpu_capacity_unknown", "detail": detail,
                             "vram_admission": "unknown", "vram_admission_phase": "post_unload"}
-                leased = sum(item["requested_bytes"] for item in snapshot["leases"])
+                leases = snapshot["leases"]
+                if native_grant is not None:
+                    own = [item for item in leases if item["lease_id"] == native_grant.lease_id]
+                    if len(own) != 1 or snapshot["reservation"] is not None:
+                        return {"state": "rejected", "reason": "gpu_capacity_unknown", "vram_admission": "unknown",
+                                "vram_admission_phase": "post_unload"}
+                    leases = [item for item in leases if item is not own[0]]
+                leased = sum(item["requested_bytes"] for item in leases)
                 available_bytes = min(available_bytes, max(0, total_bytes - leased))
             except (OSError, KeyError, TypeError, ValueError):
                 return {"state": "rejected", "reason": "gpu_capacity_unknown",
@@ -1288,6 +1299,15 @@ class AffinityScheduler:
                 "vram_budget_bytes": capacity[0],
                 "vram_available_bytes": capacity[1],
             }
+            sample_timestamp = resource.get("sample_timestamp", resource.get("timestamp"))
+            if type(sample_timestamp) in (int, float) and math.isfinite(sample_timestamp):
+                vram_fields["vram_sample_timestamp"] = sample_timestamp
+            if (resource.get("vendor") == "nvidia" and type(resource.get("capacity_gpu_index")) is int
+                    and isinstance(resource.get("capacity_gpu_identity"), str)
+                    and resource.get("policy_measurement_basis") != "shared_unified_observed"
+                    and resource.get("integrated") is not True and resource.get("shared_memory") is not True):
+                vram_fields["capacity_gpu_index"] = resource["capacity_gpu_index"]
+                vram_fields["capacity_gpu_identity"] = resource["capacity_gpu_identity"]
             store = getattr(self, "_external_gpu_store", None)
             if store is not None:
                 internal = self._owned_internal_gpu_digest()
@@ -1346,6 +1366,13 @@ class AffinityScheduler:
             measured, configured_estimate, short_context = self._admission_estimates(
                 model_key, background=background, task_strategy=task_strategy,
             )
+            native_cold = self._native_cold_config_for_model(model_key, background=background)
+            if native_cold is not None and (request_context_tokens is None or
+                    type(request_context_tokens) is int and 0 < request_context_tokens <= native_cold.context):
+                # A prior measured placement describes an unloaded generation,
+                # not the next native elastic fit under current helper occupancy.
+                measured = configured_estimate = None
+                short_context = False
             adaptive_fit = self._adaptive_moe_fit_enabled(model or "", task_strategy=task_strategy) and measured is None
             if adaptive_fit:
                 # The b13584 runner chooses MoE host placement/cache, load mode
@@ -2432,6 +2459,109 @@ class AffinityScheduler:
         job.capacity_retry_at = time.monotonic() + 1.0
         return False
 
+    def _native_cold_shared_config(self, job: Job) -> Any | None:
+        if job.execution_resource is not None or getattr(job, "required_inference_device", None) == "none":
+            return None
+        return self._native_cold_config_for_model(job.model, background=job.background)
+
+    def _native_cold_config_for_model(self, model: str, *, background: bool) -> Any | None:
+        # Only the actual owned Basalt stable route supports this native plan
+        # contract; legacy llama.cpp/CPU/background admissions are unchanged.
+        if background:
+            return None
+        from .basalt_provider import BasaltProvider
+
+        try:
+            owner = getattr(self.runtime, "fast", self.runtime) if self._task_strategy_routing() else self.runtime
+            provider = owner.basalt.provider_for_model(model)
+            cfg = provider.route.native
+            if (isinstance(provider, BasaltProvider) and provider.supports(model)
+                    and provider.runtime.ready is None and cfg.native_profile == "stable" and cfg.gpu_index == 0
+                    and type(cfg.vram_cap_bytes) is int and cfg.vram_cap_bytes > 0
+                    and type(cfg.vram_reserve_mib) is int and cfg.vram_reserve_mib > 0):
+                return cfg
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            pass
+        return None
+
+    def _claim_native_planning_capacity(self, job: Job, cfg: Any, admission: dict[str, Any]) -> bool:
+        store = getattr(self, "_external_gpu_store", None)
+        total, available, sampled_at = (admission.get(key) for key in (
+            "vram_budget_bytes", "vram_available_bytes", "vram_sample_timestamp"))
+        if (store is None or self._owned_internal_gpu_digest() is not None
+                or type(total) is not int or type(available) is not int
+                or type(sampled_at) not in (int, float) or not math.isfinite(sampled_at)
+                or not 0 <= time.time() - sampled_at <= _MAX_GPU_CAPACITY_SAMPLE_AGE_SECONDS
+                or type(admission.get("capacity_gpu_index")) is not int or admission["capacity_gpu_index"] != cfg.gpu_index
+                or not isinstance(admission.get("capacity_gpu_identity"), str)):
+            return False
+        try:
+            snapshot = store.capacity_snapshot()
+        except OSError:
+            return False
+        if snapshot is None or snapshot["reservation"] is not None:
+            return False
+        leases = snapshot["leases"]
+        leased = sum(item["requested_bytes"] for item in leases)
+        credit = sum(item.get("resident_bytes", 0) for item in leases
+                     if item.get("resident_observed_at", math.inf) <= sampled_at)
+        if credit > total - available:
+            credit = 0
+        reserve = cfg.vram_reserve_mib * 1024**2
+        # Include the native reserve in this lease, so even ordinary existing
+        # acquisition paths keep it unavailable for another model's growth.
+        bound = min(cfg.vram_cap_bytes + reserve, total - leased, available - leased + credit)
+        if bound <= reserve:
+            return False
+        try:
+            lease = store.acquire_capacity_lease(owner=f"scheduler-job:{job.id}",
+                requested_bytes=bound, total_bytes=total, available_bytes=available,
+                require_unreserved=True, free_sample_timestamp=sampled_at)
+        except (OSError, ValueError):
+            return False
+        if lease is None:
+            return False
+        job.gpu_capacity_lease = lease
+        job.admission = {**admission, "native_shared_plan": True,
+            "native_model_budget_bytes": bound - reserve, "native_reserved_free_bytes": reserve,
+            "native_plan_context_tokens": cfg.context, "native_plan_kv": cfg.kv}
+        job.capacity_retry_at = 0.0
+        return True
+
+    def _native_capacity_grant(self, job: Job | None):
+        if job is None or job.admission.get("native_shared_plan") is not True or job.gpu_capacity_lease is None:
+            return None
+        from .basalt_capacity import NativeCapacityGrant
+
+        store = self._external_gpu_store
+        reserve = job.admission["native_reserved_free_bytes"]
+        budget = job.admission["native_model_budget_bytes"]
+        lease = job.gpu_capacity_lease
+        from .gpu_monitor import gpu_capacity_identity
+        def bind(model_bytes: int, sample: Any) -> bool:
+            age = time.monotonic() - sample.sampled_at
+            if (type(model_bytes) is not int or not 0 < model_bytes <= budget or not 0 <= age <= 2.0
+                    or sample.gpu_index != job.admission["capacity_gpu_index"]
+                    or gpu_capacity_identity(sample.gpu_uuid) != job.admission["capacity_gpu_identity"]
+                    or sample.vram_total_bytes != job.admission["vram_budget_bytes"]):
+                return False
+            with self._cond:
+                if job.gpu_capacity_lease != lease or getattr(self, "_preparing_gpu_job", None) is not job:
+                    return False
+                try:
+                    updated = store.bind_scheduler_native_capacity_lease(lease, model_bytes + reserve,
+                        total_bytes=sample.vram_total_bytes, available_bytes=sample.vram_free_bytes,
+                        free_sample_timestamp=time.time() - age)
+                except (OSError, ValueError):
+                    return False
+                if updated is None:
+                    return False
+                job.gpu_capacity_lease = updated
+                job.admission["native_planned_vram_bytes"] = model_bytes
+                return True
+        return NativeCapacityGrant(job.model, job.admission["native_plan_context_tokens"],
+            job.admission["native_plan_kv"], budget, reserve, lease["lease_id"], bind)
+
     def _claim_job_capacity(self, job: Job) -> bool:
         if job.done.is_set():
             return False
@@ -2458,7 +2588,8 @@ class AffinityScheduler:
             job.capacity_retry_at = 0.0
             return True
         store = getattr(self, "_external_gpu_store", None)
-        if store is None or not self._capacity_sharing_active():
+        native_cfg = self._native_cold_shared_config(job)
+        if store is None or (native_cfg is None and not self._capacity_sharing_active()):
             job.capacity_retry_at = 0.0
             job.capacity_estimate_required = False
             return True
@@ -2476,6 +2607,23 @@ class AffinityScheduler:
             and admission.get("vram_admission") in {"unknown", "deferred"}
             and admission.get("vram_estimate_source") == "unknown"
         )
+        if (native_cfg is not None and admission.get("state") in {"accepted", "degraded"}
+                and admission.get("vram_admission") in {"adaptive", "admitted", "deferred"}):
+            if self._claim_native_planning_capacity(job, native_cfg, admission):
+                return True
+            # An older/unknown device-identity sample cannot authorize shared
+            # allocation; preserve the ordinary exact exclusive path only if
+            # no other owner has appeared and this scheduler really owns it.
+            if ((admission.get("capacity_gpu_identity") is None or
+                    admission.get("capacity_gpu_index") != native_cfg.gpu_index)
+                    and not self._capacity_sharing_active() and self._claim_internal_gpu()
+                    and self._owned_internal_gpu_digest() is not None):
+                job.admission = admission
+                job.capacity_retry_at = 0.0
+                return True
+            # No static integer fallback can authorize a different cold
+            # native fit; the existing transient capacity drain/defer path owns recovery.
+            admission = {**admission, "vram_admission": "adaptive"}
         if (admission.get("state") not in {"accepted", "degraded"}
                 or admission.get("vram_admission") != "admitted"):
             if (not job.background and getattr(self, "_shared_preprocessing_gpu_lease", None)
@@ -2928,6 +3076,10 @@ class AffinityScheduler:
                 # accepted background work, then allow its own admission.
                 admission = self._admission(background=False, model=job.model,
                     task_strategy=job.task_strategy, wait_for_sample=False)
+                if (admission.get("state") in {"accepted", "degraded"}
+                        and admission.get("vram_admission") == "adaptive"
+                        and self._native_cold_shared_config(job) is not None):
+                    continue  # The exact atomic native claim/plan decides first.
                 if self._shared_preprocessing_capacity_unavailable(admission):
                     self._shared_preprocessing_yield_requested = True
                     return True
@@ -3800,7 +3952,11 @@ class AffinityScheduler:
                         self._active_model = self._verified_resident_model = None
                         self._active_task_strategy = None
                         self._active_execution_resource = None
-                    if eligible and not self._claim_internal_gpu():
+                    native_shared_cohort = (eligible and not self._inflight and not self._internal_gpu_digest
+                        and self._active_model is None and not initial_inventory
+                        and self._external_gpu_store is not None
+                        and all(self._native_cold_shared_config(job) is not None for job in eligible))
+                    if eligible and not native_shared_cohort and not self._claim_internal_gpu():
                         self._cond.wait(timeout=0.10)
                         continue
                     if eligible and self._active_model is None and self._inflight == 0:
@@ -3815,7 +3971,7 @@ class AffinityScheduler:
                                 key=lambda job: (-self._effective_job_priority(job, now), job.created_at, job.id),
                                 default=None,
                             )
-                            if preparation_job is not None and self._capacity_sharing_active():
+                            if preparation_job is not None and (native_shared_cohort or self._capacity_sharing_active()):
                                 route_jobs = [job for job in target_jobs if self._same_runtime_route(job, preparation_job)]
                                 preparation_job = next((job for job in route_jobs if self._claim_job_capacity(job)), None)
                             if preparation_job is None:
@@ -3851,7 +4007,7 @@ class AffinityScheduler:
                                 eligible, exclude=self._active_model, now=now,
                             )
                             target_switch = preparation_job.model if preparation_job is not None else None
-                            if preparation_job is not None and self._capacity_sharing_active():
+                            if preparation_job is not None and (native_shared_cohort or self._capacity_sharing_active()):
                                 target_jobs = [job for job in eligible if self._same_runtime_route(job, preparation_job)]
                                 preparation_job = next(
                                     (job for job in target_jobs if self._claim_job_capacity(job)), None
@@ -4309,7 +4465,11 @@ class AffinityScheduler:
                 prepare_started = time.perf_counter()
                 try:
                     def prepare_model_with_route() -> Any:
-                        with scoped_required_inference_device(required_inference_device):
+                        from .basalt_capacity import scoped_native_capacity_grant
+                        grant = self._native_capacity_grant(getattr(self, "_preparing_gpu_job", None))
+                        if grant is not None and grant.model != target:
+                            raise RuntimeError("native shared capacity route changed")
+                        with scoped_required_inference_device(required_inference_device), scoped_native_capacity_grant(grant):
                             if replan_moe:
                                 replan = getattr(self.runtime, "replan_moe_model", None)
                                 if not callable(replan):
