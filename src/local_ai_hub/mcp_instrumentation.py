@@ -465,11 +465,6 @@ def _agent_output(
               else projector(value, enabled=detail_enabled, extra_fields=extra,
                              include_response_budget=budget_enabled))
     if isinstance(value, dict) and isinstance(result, dict):
-        if tool == "local_ai_repo" and arguments.get("action") == "git_diff":
-            for field in ("diff_sha256", "stats_complete", "paths_complete", "comparison",
-                          "rev1", "rev2", "resolved_rev1", "resolved_rev2"):
-                if field in value:
-                    result[field] = value[field]
         for field in ("request_id", "context_id", "evidence_id", "artifact_id"):
             item = value.get(field)
             if (isinstance(item, str) and len(item) <= (160 if field == "request_id" else 4096)
