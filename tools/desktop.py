@@ -16,7 +16,10 @@ from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "src"))
+from tools.service_entry import _service_source
+
+# Match the managed service's installed package or editable checkout.
+sys.path.insert(0, str(_service_source(ROOT)))
 
 from local_ai_hub.client import HubClient
 from local_ai_hub.process_utils import hidden_run_kwargs
