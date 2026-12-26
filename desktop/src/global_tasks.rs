@@ -703,6 +703,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rootless_tasks_navigation_starts_inventory() {
+        let mut app = Desktop::ready_for_test();
+        app.repo.clear();
+        app.service = Some(true);
+        (app.page, app.view) = view_destination("Tasks").unwrap();
+        app.read_after_navigation(&egui::Context::default());
+        assert!(app.global_tasks.attempted);
+    }
+
+    #[test]
     fn global_inventory_keeps_every_available_project() {
         let projects: Vec<_> = (0..91).map(|i| json!({
             "root": format!("project-{i}"), "project": format!("Project {i}"),

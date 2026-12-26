@@ -292,7 +292,9 @@ impl Desktop {
     pub(super) fn read_after_navigation(&mut self, ctx: &egui::Context) {
         let view = self.current();
         if self.repo.trim().is_empty()
-            && (global_scope::plan_view(view) || global_operations::kind(view).is_some())
+            && (global_scope::plan_view(view)
+                || global_operations::kind(view).is_some()
+                || view == "Tasks")
         {
             if !self.current_read_is_pending() {
                 self.refresh(ctx);
@@ -843,6 +845,20 @@ impl Desktop {
 mod tests {
     use super::*;
     use std::time::SystemTime;
+
+    #[test]
+    fn rootless_operation_navigation_dispatches_inventory() {
+        for view in ["Async jobs", "Work orders", "Agent swarms"] {
+            let mut app = Desktop::ready_for_test();
+            app.repo.clear();
+            app.service = Some(true);
+            (app.page, app.view) = view_destination(view).unwrap();
+            app.read_after_navigation(&egui::Context::default());
+            assert_eq!(app.global_operation_kind, global_operations::kind(view).unwrap());
+            assert_eq!(app.operations.len(), 1, "{view} must load without a project");
+            assert_eq!(app.operations[0].label, view);
+        }
+    }
 
     #[test]
     fn run_history_is_the_first_background_inventory() {
