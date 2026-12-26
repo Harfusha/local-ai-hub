@@ -736,7 +736,7 @@ def test_exclusive_enriches_stub_without_removing_it_on_model_failure(tmp_path, 
 
 @pytest.mark.parametrize(
     "schema_fallback",
-    [None, "deferred", "preempted", "cached", "model-fallback", "model-circuit-open", "backend-repeat-limit", "disabled", "outcome-unknown", "truncated", "bounded"],
+    [None, "deferred", "preempted", "cached", "model-fallback", "model-circuit-open", "backend-repeat-limit", "disabled", "malformed-disabled", "malformed-count", "outcome-unknown", "truncated", "bounded"],
 )
 def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, schema_fallback, monkeypatch):
     root = tmp_path / "project"
@@ -752,6 +752,10 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
     }
     if schema_fallback == "disabled":
         cfg["resilience"] = {"model_fallback_enabled": False}
+    elif schema_fallback == "malformed-disabled":
+        cfg["resilience"] = {"model_fallback_enabled": "false"}
+    elif schema_fallback == "malformed-count":
+        cfg["resilience"] = {"max_model_fallbacks": "2"}
     elif schema_fallback == "bounded":
         cfg["resilience"] = {"max_model_fallbacks": 1}
     digest = hashlib.sha256(source).hexdigest()
@@ -789,7 +793,7 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
             fallback_calls.append(args)
             assert args[3] == FILE_CARD_GENERATION_SCHEMA
             assert kwargs.get("allow_model_fallback", False) is False
-            if schema_fallback in {"outcome-unknown", "truncated", "bounded"}:
+            if schema_fallback in {"outcome-unknown", "truncated", "bounded", "malformed-disabled", "malformed-count"}:
                 return {
                     "success": False, "model": args[0], "error_code": "invalid_preprocess_json",
                     "outcome_unknown": schema_fallback == "outcome-unknown",
@@ -843,7 +847,7 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
                 _battery_context_budget_factor=lambda: 1.0,
                 _fallback_models=lambda _model: ["forbidden-fast", "forbidden-heavy"],
             )
-        if schema_fallback in {"disabled", "outcome-unknown", "truncated", "bounded"}:
+        if schema_fallback in {"disabled", "malformed-disabled", "malformed-count", "outcome-unknown", "truncated", "bounded"}:
             prep._step_file_card({"root": str(root), "phase": "file_card_enrichment"})
             expected = ["configured-model", "schema-model"] if schema_fallback == "bounded" else ["configured-model"]
             assert [call[0] for call in fallback_calls] == expected

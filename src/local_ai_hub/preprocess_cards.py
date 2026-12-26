@@ -1876,9 +1876,8 @@ class PreprocessCardsMixin:
         candidates = tuple(configured_candidates)
         draft_model = self._configured_preprocessing_draft_model()
         refiner_model = graph.refiner_model if hierarchical else None
-        resilience_cfg = self.config.get("resilience", {})
-        max_configured_fallbacks = max(0, services_module._safe_int(resilience_cfg.get("max_model_fallbacks"), 2))
-        eligible_candidates = candidates[:max_configured_fallbacks] if resilience_cfg.get("model_fallback_enabled", True) else ()
+        max_configured_fallbacks = services_module.configured_model_fallback_limit(self.config)
+        eligible_candidates = candidates[:max_configured_fallbacks]
         draft_system = (
             "Extract basic file-card claims as JSON with purpose, symbols, and dependencies. "
             "Do not invent facts; the source is authoritative."
@@ -2197,8 +2196,7 @@ class PreprocessCardsMixin:
                     # A scheduled card has its own finite allowance. On-demand
                     # preparation instead consumes the requesting call tree's
                     # existing budget, including all permitted fallback calls.
-                    resilience = self.config.get("resilience", {})
-                    call_limit = 1 + min(len(candidates), max(0, int(resilience.get("max_model_fallbacks", 2))))
+                    call_limit = 1 + min(len(candidates), max_configured_fallbacks)
                     packed_input = model_input_tokens({"prompt": task["prompt"], "system": task["system"],
                                                        "format": task["schema"]})
                     draft_call = int(bool(draft_model and task.get("draft_prompt")))
@@ -2317,11 +2315,7 @@ class PreprocessCardsMixin:
                 return not self._valid_enriched_file_card(_normalize_generated_card(data))
             return result.get("error_code") == "invalid_preprocess_json"
 
-        resilience = self.config.get("resilience", {})
-        max_fallbacks = (
-            services_module._safe_int(resilience.get("max_model_fallbacks"), 2)
-            if resilience.get("model_fallback_enabled", True) else 0
-        )
+        max_fallbacks = services_module.configured_model_fallback_limit(self.config)
 
         def fallback_scheduled_card(
             task: dict[str, services_module.Any], generated: dict[str, services_module.Any],

@@ -69,6 +69,7 @@ from .agent_context import ContextCompiler, ContextRequest
 from .agent_events import AgentStateStore
 from .semantic_quality import assess_semantic_result
 from .prompt_contracts import build_prompt
+from .model_fallback_policy import configured_model_fallback_limit
 
 
 from .service_repo_search import (
@@ -992,11 +993,8 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
 
     def _fallback_models(self, requested: str) -> list[str]:
         cfg = self.config.get("resilience", {})
-        # A malformed truthy value (for example the string "false") must not
-        # silently enable a cross-model dispatch. Missing keeps the documented
-        # default; an explicit boolean is the only accepted override.
-        fallback_enabled = cfg.get("model_fallback_enabled", True) if isinstance(cfg, dict) else True
-        if fallback_enabled is not True:
+        limit = configured_model_fallback_limit(self.config)
+        if limit == 0:
             return []
         preprocessing = self.config.get("preprocessing", {})
         preprocessing_model = preprocessing.get("model") if isinstance(preprocessing, dict) else None
@@ -1023,7 +1021,7 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
                     and candidate != requested and candidate not in out and "\x00" not in candidate
                     and not is_retired_model_on_host(candidate)):
                 out.append(candidate)
-        return out[:max(0, _safe_int(cfg.get("max_model_fallbacks"), 2))]
+        return out[:limit]
 
     def _semantic_scope_lock(self, scope: str) -> threading.Lock:
         with self._semantic_lock_guard:

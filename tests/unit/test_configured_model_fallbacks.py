@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from local_ai_hub.config import ConfigError, validate_config
-from local_ai_hub.services import LocalAIServices
+from local_ai_hub.services import LocalAIServices, configured_model_fallback_limit
 
 
 def test_roles_do_not_authorize_model_substitution():
@@ -16,6 +16,20 @@ def test_explicit_fallbacks_are_ordered_bounded_and_deduplicated():
     service = SimpleNamespace(config={"models": {"primary": "heavy"}, "resilience": {
         "max_model_fallbacks": 2, "model_fallbacks": {"heavy": ["heavy", " fast", "fast", "fast", "other", "last"]}}})
     assert LocalAIServices._fallback_models(service, "heavy") == ["fast", "other"]
+
+
+@pytest.mark.parametrize("resilience,expected", [
+    ({}, 2),
+    ({"model_fallback_enabled": True, "max_model_fallbacks": 3}, 3),
+    ({"model_fallback_enabled": False, "max_model_fallbacks": 3}, 0),
+    ({"model_fallback_enabled": "false", "max_model_fallbacks": 3}, 0),
+    ({"model_fallback_enabled": 1, "max_model_fallbacks": 3}, 0),
+    ({"model_fallback_enabled": True, "max_model_fallbacks": True}, 0),
+    ({"model_fallback_enabled": True, "max_model_fallbacks": "2"}, 0),
+    ({"model_fallback_enabled": True, "max_model_fallbacks": 16}, 0),
+])
+def test_shared_fallback_limit_is_strict_for_preprocessing_and_generation(resilience, expected):
+    assert configured_model_fallback_limit({"resilience": resilience}) == expected
 
 
 def test_preprocessing_and_disabled_fallback_remain_separate():

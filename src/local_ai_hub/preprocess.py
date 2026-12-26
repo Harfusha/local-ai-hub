@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from .json_utils import dumps as json_dumps, loads_generated_json as _parse_generated_json  # noqa: F401
 from .preprocess_contract import FILE_CARD_PROMPT_VERSION
+from .model_fallback_policy import configured_model_fallback_limit
 
 import copy  # noqa: F401
 import json  # noqa: F401
@@ -861,6 +862,7 @@ __all__ = [
     'annotations',
     'canonical_root',
     'checked_relative_source',
+    'configured_model_fallback_limit',
     'closing',
     'connect_sqlite',
     'copy',
