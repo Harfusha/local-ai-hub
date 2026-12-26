@@ -145,9 +145,9 @@ def _configured_model(config: Mapping[str, Any], kind: str) -> str:
         "embedding": ("embedding", "qwen3-embedding:0.6b"),
         "reranking": ("reranker", "BAAI/bge-reranker-base"),
     }[kind]
-    value = models.get(key)
-    if value is None or value == "":
-        value = default
+    # An explicitly empty setting disables the route. Only an absent key
+    # receives the portable default.
+    value = models.get(key, default)
     if not _bounded_text(value):
         _reject_auxiliary("Configured auxiliary model name is invalid.", "invalid_auxiliary_config")
     return value
