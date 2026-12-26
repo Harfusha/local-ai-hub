@@ -26,6 +26,19 @@ def test_refused_connection_proves_request_not_sent():
             client.close()
 
 
+def test_refused_read_allows_separately_authorized_native_fallback():
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        client = _client(reserved.getsockname()[1])
+        try:
+            result = client.get("/api/repo/state?root=fixture", timeout=2)
+            assert result["request_not_sent"] is True
+            assert result["terminal"] is True and result["retryable"] is False
+            assert result.get("outcome_unknown") is not True
+        finally:
+            client.close()
+
+
 def test_disconnect_after_accept_keeps_outcome_unknown():
     received = []
 

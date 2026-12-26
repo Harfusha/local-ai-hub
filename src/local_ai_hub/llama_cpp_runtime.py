@@ -1303,6 +1303,11 @@ class LlamaCppManagedRuntime:
                 and isinstance(features, dict) and features.get("vision", True) is not False):
             for name in managed_model_names(self.llama_config):
                 entry = models.get(name)
+                if isinstance(entry, dict):
+                    try:
+                        entry = catalog_pinned_model_entry(name, entry)
+                    except ValueError:
+                        continue
                 if isinstance(entry, dict) and all(
                     isinstance(entry.get(filename_key), str)
                     and Path(entry[filename_key]).name == entry[filename_key]
@@ -1436,6 +1441,11 @@ class LlamaCppManagedRuntime:
         model = getattr(self, "vision_model_logical", None)
         models = llama.get("models", {})
         entry = models.get(model) if isinstance(models, dict) and isinstance(model, str) else None
+        if isinstance(entry, dict):
+            try:
+                entry = catalog_pinned_model_entry(model, entry)
+            except ValueError:
+                return False
         return bool(llama.get("lazy_load_models") is True and llama.get("mode") == "on" and llama.get("backend") == "cuda"
                     and llama.get("managed_with_ollama") is not True
                     and llama.get("fallback_to_ollama") is False and llama.get("allow_cpu_fallback") is False
@@ -1603,6 +1613,12 @@ class LlamaCppManagedRuntime:
                 or list(model_file_stat_identity(preset)) != proof.get("preset_stat")):
             return False
         route = self.llama_config.get("models", {}).get(self.vision_model_logical, {})
+        if not isinstance(route, dict):
+            return False
+        try:
+            route = catalog_pinned_model_entry(self.vision_model_logical, route)
+        except ValueError:
+            return False
         assets = proof.get("assets")
         if not isinstance(assets, dict) or set(assets) != {"model_filename", "mmproj_filename"}:
             return False
