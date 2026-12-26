@@ -294,6 +294,43 @@ def _host_observations(rows: list[dict[str, Any]], inventory: dict[str, Any], *,
     return observed
 
 
+def _ollama_load_state(runtime: Any, model: str, context: Any, deadline: float) -> str:
+    """Classify a fresh resident by artifact and context, including aliases."""
+    if type(context) is not int or context <= 0:
+        return "unknown"
+    try:
+        digest = runtime.model_digest(model, force_refresh=True, single_attempt=True)
+        digest = digest.removeprefix("sha256:").lower() if isinstance(digest, str) else ""
+        if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            return "unknown"
+        inventory = runtime.loaded_model_inventory(force_refresh=True, deadline=deadline)
+        rows = inventory.get("models")
+        if inventory.get("complete") is not True or not isinstance(rows, list):
+            return "unknown"
+        uncertain = False
+        for row in rows:
+            if not isinstance(row, Mapping):
+                uncertain = True
+                continue
+            if not isinstance(row.get("backend"), str):
+                uncertain = True
+                continue
+            if row["backend"] != "ollama":
+                continue
+            name, raw, allocated = row.get("name"), row.get("digest"), row.get("context_length")
+            resident = raw.removeprefix("sha256:").lower() if isinstance(raw, str) else ""
+            if (not isinstance(name, str) or not name.strip() or len(resident) != 64
+                    or any(c not in "0123456789abcdef" for c in resident)
+                    or type(allocated) is not int or allocated <= 0):
+                uncertain = True
+                continue
+            if resident == digest and allocated == context:
+                return "warm"
+        return "unknown" if uncertain else "cold"
+    except (AttributeError, OSError, TypeError, ValueError, RuntimeError):
+        return "unknown"
+
+
 class _PreparedRuntime:
     """Inject the production prompt/policy into the existing benchmark call."""
 
@@ -432,22 +469,10 @@ class _PreparedRuntime:
             if self.native_identity is not None:
                 result = self._native_request(endpoint, applied, record_delta, timeout)
             else:
-                try:
-                    inventory = self.runtime.loaded_model_inventory(
-                        force_refresh=True, deadline=self.deadline.deadline)
-                    models = inventory.get("models")
-                    if inventory.get("complete") is True and isinstance(models, list) and all(
-                        isinstance(item, Mapping) and isinstance(item.get("name"), str) and item["name"]
-                        for item in models
-                    ):
-                        present = any(
-                            item.get("backend", "ollama") == "ollama"
-                            and ollama_model_identity(item["name"]) == ollama_model_identity(payload["model"])
-                            for item in models
-                        )
-                        self.observed_load_state = "warm" if present else "cold"
-                except (AttributeError, OSError, TypeError, ValueError):
-                    self.observed_load_state = "unknown"
+                self.observed_load_state = _ollama_load_state(
+                    self.runtime, payload["model"], applied.get("options", {}).get("num_ctx"),
+                    self.deadline.deadline,
+                )
                 with qualification_boundary(getattr(self.runtime, "config", {}), endpoint=endpoint,
                                             payload=applied, provider="ollama"):
                     attempt_telemetry = (

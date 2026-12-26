@@ -11,7 +11,7 @@ import pytest
 from local_ai_hub import basalt_identity as ident
 from local_ai_hub.basalt_profiles import MINICPM_MODEL, MINICPM_PROFILE, MINICPM_REVISION, MINICPM_QUANTIZATION
 from local_ai_hub.basalt_provider import BasaltRoute, BasaltProvider, BasaltProviderRouter
-from local_ai_hub.basalt_routes import configured_basalt_routes, qualified_basalt_role_models
+from local_ai_hub.basalt_routes import configured_basalt_routes
 from local_ai_hub.basalt_runtime import BasaltConfig, BasaltRuntime, GIB, MIB, validate_plan
 from local_ai_hub.basalt_transport import build_chat_payload
 from local_ai_hub.model_policy import ModelExecutionPolicy
@@ -114,9 +114,6 @@ def test_explicit_mini_route_does_not_inherit_stable_settings_or_promote_special
     assert router.route_for_model(MINICPM_MODEL).native == cfg
     assert router.native_admission_valid(MINICPM_MODEL)
     assert router.route_for_model('basalt:qwen').native.context == 131072
-    roles = {role: MINICPM_MODEL for role in ('fast_code','general','heavy_code','vision','opencode','reasoning','background_code')}
-    assert qualified_basalt_role_models(settings, requested_roles=roles, physically_qualified_ids=[]) == {}
-    assert qualified_basalt_role_models(settings, requested_roles=roles, physically_qualified_ids=[MINICPM_MODEL]) == {'fast_code':MINICPM_MODEL}
     for key, value in [('context_tokens',262144),('kv','int8'),('allow_tools',True),('allow_images',True),
                        ('native_profile','stable'),('placement_mode','ram-only'),('resident_budget_gib',3),('suffix_draft',8)]:
         entry = settings['basalt']['models'][MINICPM_MODEL]
@@ -214,8 +211,12 @@ def test_mini_native_readiness_exact_and_effective_identity(pinned_mini, monkeyp
         scans.append(root)
         return original_names(root)
     monkeypatch.setattr(ident, '_mini_renderer_names', names)
-    runtime = SimpleNamespace(ready=ready, base_url='http://127.0.0.1:1234')
+    runtime = SimpleNamespace(ready=None, base_url='http://127.0.0.1:1234')
+    runtime.start = lambda **kwargs: setattr(runtime, 'ready', ready)
     provider = BasaltProvider(BasaltRoute(MINICPM_MODEL, cfg, identity_proof=receipt), runtime=runtime)
+    provider.prepare(MINICPM_MODEL, deadline=__import__('time').monotonic()+10,
+                     should_stop=None, admit=lambda: {'state': 'admitted'})
+    scans.clear()
     provider.inventory = lambda: {'complete': True, 'models': [{'name': MINICPM_MODEL}]}
     assert provider.execution_identity(MINICPM_MODEL)['identity_verified'] is True
     assert len(scans) == 1  # one fresh renderer observation, not two identical scans
@@ -245,7 +246,7 @@ def test_mini_native_dry_uses_exact_automatic_flags(pinned_mini, monkeypatch, tm
                       '--ram-reserve-mib','6144','--vram-reserve-mib','2560','--prompt-cache','0','--spec','8','--suffix-draft','0','--gpu-plan']]
 
 
-def test_complex_transport_and_preparation_are_denied_before_unload():
+def test_text_strategy_does_not_replace_native_identity_check():
     from local_ai_hub.ollama import OllamaRuntime
     from local_ai_hub.execution_admission import generation_boundary
     from local_ai_hub.ollama_models import ModelPreparationAdmissionRejected
@@ -258,9 +259,9 @@ def test_complex_transport_and_preparation_are_denied_before_unload():
         preparation_blocker=lambda model:None,
         ready_for_model=lambda model:True,
         inventory=lambda:pytest.fail('unsupported strategy must not unload'),
-        request_stream=lambda *a,**k:pytest.fail('unsupported strategy must not dispatch'),
+        request_stream=lambda *a,**k:{"response": "fixture", "done": True},
         native_admission_valid=lambda model:False)
-    with pytest.raises(ModelPreparationAdmissionRejected,match='basalt_experimental_role_unsupported'):
+    with pytest.raises(ModelPreparationAdmissionRejected,match='basalt_experimental_identity_missing'):
         runtime._prepare_model_with_basalt(MINICPM_MODEL,unload_others=True,post_unload_admission=None,should_stop=None,
                                            deadline=None,cpu_only=False,task_strategy='smart')
     with pytest.raises(ModelPreparationAdmissionRejected,match='basalt_experimental_identity_missing'):
@@ -269,7 +270,7 @@ def test_complex_transport_and_preparation_are_denied_before_unload():
     payload={'model':MINICPM_MODEL,'prompt':'text','options':{'num_ctx':4096,'num_predict':128}}
     with generation_boundary(runtime.config,'local',{'local_only':True,'advisory_model':MINICPM_MODEL}):
         result=runtime._request_stream_impl('/api/generate',payload,None,task_strategy='smart')
-    assert result['request_not_sent'] and not result['retryable']
+    assert result['response'] == 'fixture' and result['done']
 
 
 def test_exact_experimental_id_never_falls_through_to_other_providers():

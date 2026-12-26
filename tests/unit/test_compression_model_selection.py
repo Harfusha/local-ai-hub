@@ -66,7 +66,7 @@ def test_custom_compression_instruction_reaches_model():
     assert "Keep only error codes." in hub._generate.call_args.args[1]
 
 
-def test_mcp_compression_forwards_explicit_model(mcp_diagnostics_enabled):
+def test_mcp_compression_forwards_explicit_model(mcp_diagnostics_enabled, configured_mcp_text_route):
     import asyncio
     from local_ai_hub import mcp_server
     from unittest.mock import patch
@@ -79,7 +79,7 @@ def test_mcp_compression_forwards_explicit_model(mcp_diagnostics_enabled):
     assert call.args[1]["model"] == "fast-local"
 
 
-def test_mcp_compression_preserves_default_and_custom_instruction(mcp_diagnostics_enabled):
+def test_mcp_compression_preserves_default_and_custom_instruction(mcp_diagnostics_enabled, configured_mcp_text_route):
     import asyncio
     from local_ai_hub import mcp_server
     from unittest.mock import patch
@@ -96,7 +96,7 @@ def test_mcp_compression_preserves_default_and_custom_instruction(mcp_diagnostic
 
 
 @pytest.mark.parametrize("budget", [128, 8192])
-def test_mcp_compression_preserves_result_or_reports_budget(mcp_diagnostics_enabled, budget):
+def test_mcp_compression_preserves_result_or_reports_budget(mcp_diagnostics_enabled, configured_mcp_text_route, budget):
     import asyncio
     from local_ai_hub import mcp_server
     from unittest.mock import patch
@@ -116,7 +116,7 @@ def test_mcp_compression_preserves_result_or_reports_budget(mcp_diagnostics_enab
         assert result["success"] is True, result
 
 
-def test_mcp_submit_preserves_explicit_model(mcp_diagnostics_enabled):
+def test_mcp_submit_preserves_explicit_model(mcp_diagnostics_enabled, configured_mcp_text_route):
     import asyncio
     from local_ai_hub import mcp_server
     from unittest.mock import patch

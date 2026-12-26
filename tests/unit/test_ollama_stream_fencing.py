@@ -84,6 +84,7 @@ def test_cancelled_stream_keeps_scheduler_capacity_fenced(monkeypatch):
     scheduler._inflight_jobs = {}
     scheduler._last_foreground_activity = 0
     scheduler._active_model = None
+    scheduler._idle_owned_model = "fixture"
     scheduler._mark_internal_gpu_uncertain_locked = lambda: events.append("fenced")
     scheduler.release_gpu_capacity_lease = lambda *args: events.append("released") or True
     lease = {"lease_id": "lease", "owner": "job", "generation": "generation"}
@@ -99,5 +100,6 @@ def test_cancelled_stream_keeps_scheduler_capacity_fenced(monkeypatch):
     scheduler._run_job(job)
     assert job.result["outcome_unknown"] is True
     assert job.gpu_capacity_lease is lease
+    assert scheduler._idle_owned_model is None
     assert events == ["fenced"]
     assert attempts == [(False, "cancelled")]

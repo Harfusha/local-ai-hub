@@ -280,6 +280,8 @@ def test_async_task_context_compiles_inside_budget_and_receipt_reaches_result(tm
     assert observed["compose_budget"]["budget_id"] == budget.budget_id
     assert observed["provider_budget"]["budget_id"] == budget.budget_id
     assert "compiled task context" in observed["context"]
+    assert "Task context receipt:" not in observed["context"]
+    assert "etag-1" not in observed["context"]
     assert result["task_context_id"] == "taskctx-1"
     assert result["task_context_etag"] == "etag-1"
     assert result["task_context_evidence_ids"] == ["ev-1"]

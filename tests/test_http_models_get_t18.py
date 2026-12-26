@@ -358,6 +358,7 @@ def test_model_listing_inventory_uses_one_snapshot_when_legacy_caches_diverge() 
 
 def test_tiered_model_listing_reads_optional_digest_from_inventory_tier() -> None:
     runtime = TieredOllamaRuntime.__new__(TieredOllamaRuntime)
+    runtime.config = {"models": {"general": "listed-model"}, "smart_ollama": {"model": "other-model"}}
     runtime.policy = SimpleNamespace(tier_for=lambda _model: "fast")
     reader = Mock(return_value="b" * 64)
     runtime.fast = SimpleNamespace(model_listing_digest=reader)
@@ -407,6 +408,8 @@ def _resident_general_fixture(*, model="basalt:fixture", tasks=True, digest="a" 
     rows = [{"name": "basalt:fixture", "model": "basalt:fixture", "backend": "basalt-cuda",
              "status": "loaded", "context_length": 32768, "served_model": "native-fixture"}]
     router = SimpleNamespace(supports=Mock(return_value=True), model_digest=Mock(return_value=digest),
+                             execution_identity=Mock(return_value={"model": model, "model_digest": digest,
+                                 "provider": "basalt-cuda", "identity_verified": digest is not None}),
                              inventory=Mock(return_value=inventory if inventory is not None else {"complete": True, "models": rows}),
                              prepare=Mock(side_effect=AssertionError("read-only projection must not load")))
     cfg = {"models": {"general": model}, "features": {"tasks": tasks, "local_models": True},

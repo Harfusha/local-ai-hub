@@ -24,7 +24,8 @@ class Runtime:
         self.inventory_reads += 1
         identity = "other" if self.changed_after_read and self.inventory_reads > 1 else MODEL
         return {"complete": True, "models": [{"name": identity, "model": identity, "backend": "basalt-cuda",
-                                                  "context_length": 32768, "status": "loaded"}]}
+                                                  "context_length": 32768, "status": "loaded",
+                                                  "identity_verified": True, "digest": "a" * 64}]}
 
     def resource_status(self, **kwargs):
         return fresh_gpu_resource(host_ram_total_bytes=32*1024**3, host_ram_available_bytes=20*1024**3,
@@ -357,7 +358,7 @@ def test_warm_relevance_scheduler_hint_fails_closed_on_lock_contention(scheduler
     ({"complete": True, "models": []}, 262144, "native_model_not_loaded"),
     ({"complete": False, "models": [], "error": "private native failure"}, 262144, "native_inventory_unavailable"),
     ({"complete": True, "models": [{"name": MODEL, "model": MODEL, "backend": "basalt-cuda",
-        "status": "loaded", "context_length": 65536}]}, 262144, "native_context_changed"),
+        "status": "loaded", "context_length": 65536, "identity_verified": True, "digest": "a" * 64}]}, 262144, "native_context_changed"),
 ])
 def test_general_resident_rejection_reports_safe_prequeue_reason(scheduler, snapshot, requested, reason):
     from local_ai_hub.monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope

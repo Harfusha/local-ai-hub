@@ -17,6 +17,7 @@ def _service(requested: str, fallback: str, *, fail_requested: bool = True):
         "fast_code": "qwen2.5-coder:3b", "general": "qwen2.5-coder:3b",
         "heavy_code": requested, "reasoning": fallback,
     }
+    service.config["resilience"]["model_fallbacks"] = {requested: [fallback]}
     service.model_policy = ModelExecutionPolicy(service.config)
     calls = []
 
@@ -110,15 +111,18 @@ def test_missing_basalt_fallback_rejects_contradictory_evidence(change):
 ])
 @pytest.mark.parametrize("source", ["review", "delegate:reasoning", "complete_code"])
 def test_backend_failure_uses_configured_fallback_without_name_qualification(candidate, source):
+    from local_ai_hub.model_retirement import is_retired_model_on_host
+
     requested = "qwen2.5-coder:7b"
     service, calls = _service(requested, candidate)
 
     result = service._generate(requested, "Review the supplied source.", "", 64, 0.0,
                                source=source, priority=5, use_cache=False)
 
-    assert result["success"] is True
-    assert calls == [requested, candidate]
-    assert service.fallback_count == 1
+    allowed = not is_retired_model_on_host(candidate)
+    assert result["success"] is allowed
+    assert calls == ([requested, candidate] if allowed else [requested])
+    assert service.fallback_count == int(allowed)
 
 
 @pytest.mark.parametrize("source", ["review", "delegate:reasoning", "complete_code", "pipeline:worker"])

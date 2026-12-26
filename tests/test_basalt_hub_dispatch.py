@@ -5,6 +5,20 @@ from local_ai_hub.execution_admission import generation_boundary
 from local_ai_hub.model_policy import ModelExecutionPolicy
 
 
+@pytest.mark.parametrize("force_ollama", [False, True])
+def test_missing_namespaced_basalt_route_never_falls_through(force_ollama):
+    from local_ai_hub.ollama_models import ModelPreparationAdmissionRejected
+
+    runtime, calls = make_runtime(configured=False)
+    model = "basalt:qwen4-35b-a3b-stq3"
+    with pytest.raises(ModelPreparationAdmissionRejected, match="basalt_route_unavailable"):
+        runtime.prepare_model(model)
+    result = runtime._request_stream_impl("/api/generate", {"model": model, "prompt": "test"}, None,
+                                          force_ollama=force_ollama)
+    assert result["error_code"] == "basalt_route_unavailable"
+    assert result["request_not_sent"] and result["operation_not_started"] and not calls
+
+
 def make_runtime(*, ready=True, configured=True):
     runtime = object.__new__(OllamaRuntime)
     runtime.config = {"_execution_manifest": {}, "ollama": {"enabled": False}}

@@ -6,6 +6,7 @@ from .monotonic_deadline import current_resident_relevance_deadline, resident_re
 from dataclasses import dataclass
 from pathlib import Path
 import json
+import hashlib
 import threading
 import time
 from typing import Any, Callable
@@ -28,13 +29,13 @@ class BasaltRoute:
     identity_proof: Path | None = None
 
     @classmethod
-    def from_config(cls, config: dict[str, Any]) -> BasaltRoute | None:
+    def from_config(cls, config: dict[str, Any], *, detected_hardware: dict[str, Any] | None = None) -> BasaltRoute | None:
         settings = config.get("basalt", {})
         if not isinstance(settings, dict) or settings.get("enabled") is not True:
             return None
         profile = config.get("hardware", {})
         requested = str(profile.get("profile", "auto")) if isinstance(profile, dict) else "auto"
-        detected = detect_hardware(requested, include_openvino=False)
+        detected = detected_hardware if detected_hardware is not None else detect_hardware(requested, include_openvino=False)
         capability = detected.get("basalt", {})
         # A theoretical tier is not sufficient. The operator must select a
         # provisioned pack, and actual native admission is repeated on load.
@@ -102,6 +103,18 @@ class BasaltProvider:
     def __init__(self, route: BasaltRoute, *, runtime: BasaltRuntime | None = None):
         self.route = route
         self.runtime = runtime or BasaltRuntime(route.native)
+        self._loaded_proof_binding: tuple[Any, str] | None = None
+        self._proof_digest_lock = threading.Lock()
+        self._proof_digest_cache: tuple[str, str] | None = None
+
+    def _proof_identity(self, proof: dict[str, Any]) -> str:
+        content = json.dumps(proof, sort_keys=True, separators=(",", ":"))
+        with self._proof_digest_lock:
+            if self._proof_digest_cache is not None and self._proof_digest_cache[0] == content:
+                return self._proof_digest_cache[1]
+            digest = hashlib.sha256(content.encode()).hexdigest()
+            self._proof_digest_cache = (content, digest)
+            return digest
 
     def supports(self, model: str) -> bool:
         return model == self.route.logical_model
@@ -132,6 +145,13 @@ class BasaltProvider:
         return proof
 
     def native_admission_valid(self) -> bool:
+        from .basalt_distribution import STQ3_REFERENCE, WINDOWS_X64_V011
+
+        if self.route.logical_model == STQ3_REFERENCE["logical_model"]:
+            proof = self._identity_proof()
+            return (proof is not None and proof.get("runtime_version") == WINDOWS_X64_V011["version"]
+                    and proof.get("pack", {}).get("sha256") == STQ3_REFERENCE["sha256"]
+                    and proof.get("engine", {}).get("sha256") == WINDOWS_X64_V011["engine_sha256"])
         return self.route.native.native_profile != MINICPM_PROFILE or self._identity_proof() is not None
 
     def model_digest(self, model: str) -> str | None:
@@ -160,6 +180,10 @@ class BasaltProvider:
         if not self.supports(model) or self.runtime.ready is None:
             return None
         proof = self._read_identity_proof()
+        binding = self._loaded_proof_binding
+        if (proof is None or binding is None or binding[0] is not self.runtime.ready
+                or binding[1] != self._proof_identity(proof)):
+            return None
         # The authoritative observation below verifies the receipt and renderer
         # after fresh inventory; do not repeat that filesystem scan beforehand.
         # A stale native readiness object alone is not a new qualified execution.
@@ -190,7 +214,13 @@ class BasaltProvider:
         decision = admit()
         if not isinstance(decision, dict) or decision.get("state") != "admitted":
             raise RuntimeError("Basalt requires fresh scheduler resource admission")
+        before = self._read_identity_proof()
         self.runtime.start(cancelled=should_stop, timeout=max(0.01, deadline - time.monotonic()))
+        ready = self.runtime.ready
+        after = self._read_identity_proof() if before is not None and ready is not None else None
+        self._loaded_proof_binding = (
+            (ready, self._proof_identity(before)) if after is not None and before == after else None
+        )
 
     @resident_relevance_stage("provider_inventory")
     def inventory(self, *, deadline: float | None = None,
@@ -228,8 +258,17 @@ class BasaltProvider:
             return {"complete": False, "models": [], "error": "Basalt live model inventory unavailable"}
         # Native planner figures remain estimates, not measured allocations.
         # Do not advertise physical residency values as facts.
+        binding = self._loaded_proof_binding
+        proof = self._read_identity_proof() if binding is not None and binding[0] is ready else None
+        bound_digest = None
+        if proof is not None and binding is not None and binding[1] == self._proof_identity(proof):
+            pack = proof.get("pack")
+            digest = pack.get("sha256") if isinstance(pack, dict) else None
+            if isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+                bound_digest = digest
         return {"complete": True, "models": [{"name": self.route.logical_model,
                 "model": self.route.logical_model, "served_model": ready.alias, "backend": PROVIDER,
+                "digest": bound_digest, "identity_verified": bound_digest is not None,
                 "endpoint_url": self.runtime.base_url, "endpoint_id": self.runtime.base_url,
                 "status": "loaded", "context_length": ready.context, "placement_observed": False,
                 "placement_source": "basalt_native_plan", "native_plan": ready.plan}]}
@@ -272,6 +311,16 @@ class BasaltProvider:
                        on_thinking=None, on_dispatch=None, effort: str | None = None) -> dict[str, Any]:
         if not self.supports(str(payload.get("model", ""))) or self.runtime.ready is None:
             return _native_request_failure({"error": "Basalt model is not scheduler-resident", "_lah_provider": PROVIDER}, sent=False)
+        binding = self._loaded_proof_binding
+        proof = self._read_identity_proof() if binding is not None else None
+        # Unpinned ordinary routes may run with unknown identity. A configured
+        # proof must remain bound to this worker; resident-only admission
+        # separately requires a verified inventory identity.
+        if ((self.route.identity_proof is not None or binding is not None)
+                and (binding is None or binding[0] is not self.runtime.ready or proof is None
+                     or binding[1] != self._proof_identity(proof))):
+            return _native_request_failure({"error": "Basalt resident identity changed",
+                "error_code": "model_identity_changed", "_lah_provider": PROVIDER}, sent=False)
         if not self.native_admission_valid():
             return _native_request_failure({"error": "Experimental MiniCPM native identity proof invalid", "_lah_provider": PROVIDER}, sent=False)
         try:
@@ -350,6 +399,7 @@ class BasaltProviderRouter:
             raise ValueError("Basalt prefill chunk must be explicit per model")
         common = {key: value for key, value in settings.items() if key != "models"}
         routes: list[BasaltProvider] = []
+        detected = None
         for logical, model_settings in models.items():
             if not isinstance(logical, str) or not logical.strip() or not isinstance(model_settings, dict):
                 raise ValueError("Invalid Basalt logical model mapping")
@@ -362,7 +412,11 @@ class BasaltProviderRouter:
                 merged = configured_basalt_routes(config).get(logical)
                 if merged is None:
                     raise ValueError("Invalid experimental MiniCPM route")
-            route = BasaltRoute.from_config({**config, "basalt": merged})
+            if detected is None:
+                profile = config.get("hardware", {})
+                requested = str(profile.get("profile", "auto")) if isinstance(profile, dict) else "auto"
+                detected = detect_hardware(requested, include_openvino=False)
+            route = BasaltRoute.from_config({**config, "basalt": merged}, detected_hardware=detected)
             if route is None:
                 return None  # Incompatible hardware: never partially enable routes.
             routes.append(BasaltProvider(route))
@@ -492,6 +546,9 @@ class BasaltProviderRouter:
         if blocker:
             return {"model": model, "capabilities": [], "capabilities_complete": False,
                     "_lah_provider": PROVIDER, "unavailable_reason": blocker}
+        if not provider.native_admission_valid():
+            return {"model": model, "capabilities": [], "capabilities_complete": False,
+                    "_lah_provider": PROVIDER, "unavailable_reason": "basalt_native_identity_unverified"}
         return provider.model_capability_metadata(model)
 
     def model_digest(self, model: str) -> str | None:

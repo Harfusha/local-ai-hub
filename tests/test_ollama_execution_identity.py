@@ -3,10 +3,112 @@ from __future__ import annotations
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 
 from local_ai_hub.ollama import OllamaRuntime
+
+
+def test_managed_preset_digest_reuses_startup_proof_and_rejects_changes(tmp_path, monkeypatch):
+    import hashlib
+    from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
+
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    model = model_dir / "candidate.gguf"
+    model.write_bytes(b"synthetic model")
+    digest = hashlib.sha256(model.read_bytes()).hexdigest()
+    runtime = LlamaCppManagedRuntime({
+        "server": {"state_dir": str(tmp_path / "state")},
+        "_preprocessing_cuda": {"model_dir": str(model_dir), "name": "synthetic"},
+        "llama_cpp": {"mode": "on", "backend": "cuda", "managed_model_logicals": ["candidate"],
+                      "models": {"candidate": {"url": "http://127.0.0.1:12441",
+                                                "model_filename": model.name, "model_sha256": digest,
+                                                "context_length": 8192}}},
+    })
+    runtime._write_preset(device="CUDA0")
+    monkeypatch.setattr(runtime, "_sha256", lambda *_: pytest.fail("unexpected rehash"))
+    assert runtime.verified_preset_model_digest("candidate") == digest
+    assert runtime.verified_preset_model_digest("other") is None
+    preset = runtime.runtime_dir / "hub.models.ini"
+    original = preset.read_bytes()
+    preset.write_bytes(original + b"\n")
+    assert runtime.verified_preset_model_digest("candidate") is None
+    preset.write_bytes(original)
+    model.write_bytes(b"changed model")
+    assert runtime.verified_preset_model_digest("candidate") is None
+
+
+def test_mixed_fallback_rechecks_digest_against_native_provider(monkeypatch):
+    import local_ai_hub.ollama as ollama
+
+    runtime = object.__new__(OllamaRuntime)
+    runtime.config = {
+        "ollama": {"enabled": True},
+        "llama_cpp": {"mode": "on", "backend": "cuda", "managed_with_ollama": True,
+                      "fallback_to_ollama": True, "models": {"same:latest": {"url": "http://localhost:1234"}}},
+    }
+    runtime.timeout = 2
+    runtime.model_policy = SimpleNamespace(profile=lambda *_args, **_kwargs: SimpleNamespace(num_ctx=4096))
+    runtime.loaded_model_inventory = lambda **kwargs: (
+        {"complete": True, "models": [{"backend": "ollama", "name": "same:latest",
+                                       "digest": "a" * 64, "context_length": 4096}]}
+        if kwargs.get("include_llama") is False else
+        {"complete": True, "models": [{"backend": "llama.cpp-cuda", "name": "same:latest",
+                                       "endpoint_url": "http://localhost:1234", "status": "loaded"}]}
+    )
+    calls = []
+
+    def digest(_model, **kwargs):
+        calls.append(kwargs)
+        return "a" * 64 if kwargs.get("native_ollama") else "b" * 64
+
+    runtime.model_digest = digest
+    runtime.llama_cpp_managed = SimpleNamespace(lazy_model_listing=lambda: [
+        {"name": "same:latest", "backend": "llama.cpp-cuda", "installed": True, "digest": "b" * 64},
+    ])
+    runtime.llama_cpp = SimpleNamespace(request_stream=lambda *_args, **_kwargs: {"_lah_backend_unavailable": "offline"})
+    monkeypatch.setattr(ollama, "managed_model_names", lambda _config: ("same:latest",))
+    monkeypatch.setattr(ollama, "admit_transport", lambda *_args, **_kwargs: None)
+    result = runtime._request_stream_impl(
+        "/api/chat", {"model": "same:latest", "expected_model_digest": "b" * 64},
+        None, fallback_guard=lambda: True,
+    )
+    assert result["error_code"] == "model_identity_changed"
+    assert result["request_not_sent"] is True
+    assert any(call.get("native_ollama") for call in calls)
+    assert all(call.get("native_ollama") and call.get("force_refresh") for call in calls)
+
+
+@pytest.mark.parametrize(("expected", "accepted"), [("a" * 64, True), ("b" * 64, False)])
+def test_native_dispatch_checks_native_digest_when_managed_name_collides(expected, accepted):
+    runtime = object.__new__(OllamaRuntime)
+    runtime.config = {"ollama": {"enabled": True}}
+    runtime.timeout = 2
+    runtime.basalt = SimpleNamespace(supports=lambda _model: True, model_digest=lambda _model: "b" * 64)
+    calls = []
+
+    def request(endpoint, **_kwargs):
+        assert endpoint == "/api/tags"
+        return {"models": [{"name": "same:latest", "digest": "a" * 64}]}
+
+    def dispatch(endpoint, payload, *_args, **_kwargs):
+        calls.append((endpoint, payload))
+        return {"success": True}
+
+    runtime.request = request
+    runtime._request_stream_impl = dispatch
+    result = runtime._request_stream_tracked(
+        "/api/chat", {"model": "same:latest", "expected_model_digest": expected}, None,
+        force_ollama=True,
+    )
+    assert bool(calls) is accepted
+    if accepted:
+        assert calls[0][1] == {"model": "same:latest"}
+    else:
+        assert result["error_code"] == "model_identity_changed"
+        assert result["request_not_sent"] is True
 
 
 @pytest.mark.parametrize("final_digest,context,accepted", [
@@ -61,6 +163,11 @@ def test_native_http_identity_rebinds_only_stable_matching_alias(final_digest, c
         runtime.timeout = 3
         runtime._meta_cache = {}
         runtime._meta_cache_at = {}
+        # A managed provider may expose the same logical name. Its digest
+        # must never substitute for the native Ollama origin's /api/tags.
+        runtime.basalt = SimpleNamespace(supports=lambda _model: True,
+                                         model_digest=lambda _model: "b" * 64)
+        assert runtime.model_digest("requested:latest") == "b" * 64
         identity = runtime.execution_identity("requested:latest", provider="ollama",
                                               payload={"options": {"num_ctx": 4096}})
         assert (identity is not None) is accepted
@@ -126,7 +233,8 @@ def test_execution_identity_rebinds_residency_to_same_digest_alias():
     runtime.config = {"ollama": {"enabled": True}, "_hardware": {"gpus": [{"name": "observed-gpu"}]}}
     digest_calls = []
 
-    def digest(model, *, force_refresh=False):
+    def digest(model, *, force_refresh=False, native_ollama=False):
+        assert native_ollama
         digest_calls.append((model, force_refresh))
         return "a" * 64 if model == "requested-alias:latest" else None
 
@@ -194,6 +302,22 @@ def test_execution_identity_rejects_resident_alias_with_stale_digest():
     assert runtime.execution_identity(
         "requested-alias:latest", provider="ollama", payload={"options": {"num_ctx": 4096}},
     ) is None
+
+
+@pytest.mark.parametrize("show_digest,accepted", [("sha256:" + "a" * 64, True), ("b" * 64, False), ("invalid", False)])
+def test_execution_identity_checks_optional_show_digest(show_digest, accepted):
+    runtime = object.__new__(OllamaRuntime)
+    runtime.config = {"ollama": {"enabled": True}}
+    runtime.model_digest = lambda _model, **_kwargs: "a" * 64
+    responses = {
+        "/api/show": {"digest": show_digest, "template": "template", "model_info": {}, "details": {}},
+        "/api/version": {"version": "fixture"},
+        "/api/ps": {"models": [{"name": "warm", "digest": "a" * 64, "context_length": 4096,
+                                 "size": 100, "size_vram": 0}]},
+    }
+    runtime._request_json_interruptible = lambda endpoint, _payload, **_kwargs: responses[endpoint]
+    identity = runtime.execution_identity("requested", provider="ollama", payload={"options": {"num_ctx": 4096}})
+    assert (identity is not None) is accepted
 
 
 @pytest.mark.parametrize("final_digest", [None, "b" * 64])

@@ -119,7 +119,7 @@ def test_cpu_resource_envelope_needs_no_quality_manifest(tmp_path):
 
 def test_definitive_capacity_rejection_finishes_before_dispatch(tmp_path):
     scheduler, resource, prepared, _source, _path = _fixture(tmp_path)
-    scheduler._claim_cpu_execution = lambda _resource: {
+    scheduler._claim_cpu_execution = lambda _resource, **_kwargs: {
         "state": "rejected", "reason": "cpu_memory_estimate_unavailable", "retryable": False,
     }
     try:
@@ -200,6 +200,9 @@ def test_cpu_unknown_result_holds_lease_and_blocks_same_model_without_poisoning_
         first = scheduler.submit(resource["model"], source="test", execute=lambda: {"success": False, "outcome_unknown": True},
                                  wait_timeout=2, execution_resource=resource)
         assert first["outcome_unknown"] and not scheduler._internal_gpu_uncertain
+        assert scheduler._idle_owned_model is None
+        with scheduler._cond:
+            assert scheduler._claim_idle_unload(float("inf")) is None
         second = scheduler.submit(resource["model"], source="test", execute=lambda: pytest.fail("unknown CPU work duplicated"),
                                   wait_timeout=2, execution_resource=resource)
         assert second["error_code"] == "cpu_outcome_unknown" and second["outcome_unknown"]

@@ -29,8 +29,7 @@ def select_vision_model(args: dict[str, Any] | None, config: dict[str, Any] | No
     args = args if isinstance(args, dict) else {}
     config = config if isinstance(config, dict) else {}
     models = config.get("models")
-    configured_model = (models.get("vision", "") if isinstance(models, dict)
-                        else "qwen3-vl:4b" if "models" not in config else "")
+    configured_model = models.get("vision", "") if isinstance(models, dict) else ""
     selected = args.get("model")
     # MCP may materialize an omitted optional model as an empty string.
     if selected is None or selected == "":
@@ -73,7 +72,7 @@ def select_vision_model(args: dict[str, Any] | None, config: dict[str, Any] | No
             "degraded": True,
             "terminal": True,
             "retryable": False,
-            "error": "Vision model is not configured; set models.vision to qwen3-vl:4b or another Ollama vision model.",
+            "error": "Vision model is not configured; set models.vision or supply a model explicitly.",
         }
     return model, None
 
@@ -152,6 +151,12 @@ def build_vision_request(
             "label, name, or attribute is missing when supplied values show it. observed "
             "must contain a non-empty directly observed fact. When a DOM id grounds a "
             "finding, set bbox to null."
+        )
+    if not isinstance(schema, dict) and model_context is None and not bundle_context:
+        prompt_suffix += (
+            " Follow the user's requested scope. For a plain image description, put visible "
+            "details in summary and leave findings and recommended_checks empty unless requested. "
+            "Do not infer accessibility, interaction, or runtime properties from appearance alone."
         )
     if image_size is not None:
         if isinstance(schema, dict):

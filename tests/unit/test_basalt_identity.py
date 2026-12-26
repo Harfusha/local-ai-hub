@@ -101,9 +101,21 @@ def test_provider_identity_receipt_is_live_and_stat_bound(tmp_path):
     router = BasaltProviderRouter([provider])
     assert router.listing()[0]['digest'] == proof['pack']['sha256']
     assert router.execution_identity('basalt:test') is None
-    runtime.ready = ready(cfg, 'gemma4')
+    runtime.start = lambda **kwargs: setattr(runtime, 'ready', ready(cfg, 'gemma4'))
+    provider.prepare('basalt:test', deadline=__import__('time').monotonic()+10,
+                     should_stop=None, admit=lambda: {'state': 'admitted'})
     provider.inventory = lambda: {'complete': True, 'models': [{'name': 'basalt:test'}]}
     assert router.execution_identity('basalt:test')['identity_verified'] is True
+    original = runtime.ready
+    runtime.ready = ready(cfg, 'gemma4')
+    assert router.execution_identity('basalt:test') is None
+    runtime.ready = original
+    receipt.write_text(json.dumps({**proof, 'extra': 'changed'}), encoding='utf-8')
+    assert router.execution_identity('basalt:test') is None
+    result = provider.request_stream('/api/generate', {'model': 'basalt:test', 'prompt': 'fixture'},
+                                     deadline=__import__('time').monotonic()+10)
+    assert result['error_code'] == 'model_identity_changed' and result['request_not_sent']
+    receipt.write_text(json.dumps(proof), encoding='utf-8')
     assert router.execution_identity('basalt:test', {'options': {'num_ctx': cfg.context+1}}) is None
     exe.write_bytes(b'changed-engine')
     assert router.model_digest('basalt:test') is None

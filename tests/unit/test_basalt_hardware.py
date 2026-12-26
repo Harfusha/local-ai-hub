@@ -32,8 +32,7 @@ def test_theoretical_pack_candidates(vram, pack):
 
 @pytest.mark.parametrize("overrides,reason", [({"cap": 8.9}, "x64_requires_discrete_sm120"),
     ({"cap": None}, "x64_requires_discrete_sm120"), ({"driver": "579.99"}, "driver_unknown_or_below_r580"),
-    ({"driver": ""}, "driver_unknown_or_below_r580"), ({"vram": 4096}, "below_published_6gb_pack_tier"),
-    ({"ram": 16}, "below_conservative_host_memory_floor")])
+    ({"driver": ""}, "driver_unknown_or_below_r580"), ({"vram": 4096}, "below_published_6gb_pack_tier")])
 def test_no_candidate_for_unqualified_platform_or_memory(overrides,reason):
     result = basalt_hardware_candidate(inventory(**overrides))
     assert result["candidate"] is None and result["reason"] == reason
@@ -47,6 +46,14 @@ def test_missing_or_busy_free_memory_does_not_authorize_loading():
     assert pressure["reason"] == "insufficient_current_headroom_for_reference_budget"
     assert pressure["candidate"]["host_budget_available_mib"] == 2048
     assert not pressure["auto_activate"]
+
+
+def test_small_host_can_discover_candidate_without_authorizing_load():
+    result = basalt_hardware_candidate(inventory(ram=16, available=8))
+    assert result["candidate"]["context_tokens"] == 4096
+    assert result["candidate"]["qualification"] == "unverified"
+    assert result["reason"] == "insufficient_current_headroom_for_reference_budget"
+    assert result["auto_activate"] is False
 
 
 def test_explicit_cpu_and_multi_gpu_and_arm_do_not_auto_activate():

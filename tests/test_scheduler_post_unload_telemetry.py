@@ -178,11 +178,11 @@ def scheduler_with_balancer(balancer):
 def test_vram_measurement_must_cover_requested_context_and_all_runners():
     scheduler = scheduler_with_balancer(None)
     scheduler.model_policy = SimpleNamespace(profile=lambda _: SimpleNamespace(num_ctx=32768))
-    rows = [{"name": "target-model", "vram_bytes": 1000, "context_length": 8192}]
+    rows = [{"name": "target-model", "vram_bytes": 1000, "context_length": 8192, "placement_observed": True}]
     scheduler.runtime.loaded_model_details = lambda **_: rows
     assert scheduler._observe_model_vram_bytes("target-model") == 1000
     assert scheduler._admission_estimates("target-model") == (None, None, True)
-    rows.append({"name": "target-model", "vram_bytes": 2000, "context_length": 32768})
+    rows.append({"name": "target-model", "vram_bytes": 2000, "context_length": 32768, "placement_observed": True})
     assert scheduler._observe_model_vram_bytes("target-model") == 3000
     assert scheduler._admission_estimates("target-model") == (None, None, True)
     rows.pop(0)
@@ -245,7 +245,7 @@ def test_post_unload_rejects_unscoped_estimate_after_small_context_sample():
         profile=lambda _: SimpleNamespace(num_ctx=32768),
     )
     scheduler.runtime.loaded_model_details = lambda **_: [
-        {"name": "target-model", "vram_bytes": 1000, "context_length": 8192},
+        {"name": "target-model", "vram_bytes": 1000, "context_length": 8192, "placement_observed": True},
     ]
 
     scheduler._model_vram_bytes["target-model"] = 1024**3
@@ -264,7 +264,7 @@ def test_post_unload_rejects_unscoped_estimate_after_small_context_sample():
         assert "vram_incremental_required_bytes" not in result
 
     scheduler.runtime.loaded_model_details = lambda **_: [
-        {"name": "target-model", "vram_bytes": 2 * 1024**3, "context_length": 32768},
+        {"name": "target-model", "vram_bytes": 2 * 1024**3, "context_length": 32768, "placement_observed": True},
     ]
     assert scheduler._observe_model_vram_bytes("target-model") == 2 * 1024**3
     result = scheduler._post_unload_vram_admission("target-model")
@@ -769,3 +769,16 @@ def test_post_unload_sample_respects_request_deadline_and_cancellation():
     with pytest.raises(ModelPreparationCancelled):
         scheduler._post_unload_vram_admission("target-model", should_stop=lambda: True)
     assert len(calls) == 1
+
+def test_partial_or_unobserved_placement_invalidates_previous_measurement():
+    scheduler = scheduler_with_balancer(None)
+    scheduler.model_policy = SimpleNamespace(profile=lambda _: SimpleNamespace(num_ctx=8192))
+    measured = {"name": "target-model", "vram_bytes": 1000, "context_length": 8192,
+                "placement_observed": True}
+    assert scheduler._record_profile_vram([measured]) == {"target-model": 1000}
+    assert scheduler._record_profile_vram([measured, {**measured, "placement_observed": False}]) == {}
+    assert scheduler._admission_estimates("target-model")[0] is None
+    assert "target-model" not in scheduler._model_vram_bytes
+    assert scheduler._record_profile_vram([measured, {**measured, "vram_bytes": 0}]) == {"target-model": 1000}
+    assert scheduler._record_profile_vram([{**measured, "vram_bytes": 0}]) == {}
+    assert scheduler._vram_context_gaps["target-model"] == "cpu_only"

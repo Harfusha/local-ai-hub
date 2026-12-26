@@ -65,6 +65,9 @@ class FakeRuntime:
         self.loaded = [row for row in self.loaded if row.get("name") != model]
         return True
 
+    def owns_inventory_row(self, _row: dict) -> bool:
+        return True
+
     def loaded_models(self) -> list[str]:
         return [str(row.get("name", "")) for row in self.loaded]
 
@@ -345,6 +348,18 @@ def test_handoff_refuses_incomplete_peer_inventory(tmp_path: Path):
 
     assert "inventory incomplete" in result["error"]
     assert smart.events == []
+
+
+def test_handoff_never_unloads_unowned_configured_model(tmp_path: Path):
+    from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+
+    fast = FakeRuntime([{"name": "qwen2.5-coder:7b"}])
+    fast.owns_inventory_row = lambda _row: False
+    smart = FakeRuntime()
+    runtime = TieredOllamaRuntime(_config(tmp_path), fast_runtime=fast, smart_runtime=smart)
+    result = runtime.request("/api/generate", {"model": "qwen3.5:9b"})
+    assert "ownership" in result["error"]
+    assert fast.events == [] and smart.events == []
 
 
 def test_handoff_unloads_exact_inventory_owner_and_endpoint(tmp_path: Path):

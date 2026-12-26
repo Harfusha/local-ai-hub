@@ -9,6 +9,12 @@ from typing import Any
 from .prompt_contracts import capability_for
 
 
+def explicit_relevance_model(config: dict[str, Any]) -> Any:
+    """Resolve the dedicated context relevance route before general models."""
+    models = config.get("models", {})
+    return config.get("context_relevance_model") or (models.get("context_relevance_model") if isinstance(models, dict) else None)
+
+
 def preprocessing_generation_route(source: str) -> dict[str, str]:
     """Describe the actual preprocessing stage at either provider boundary."""
     stage = source.removeprefix("preprocess:").replace("-", "_")
@@ -102,6 +108,11 @@ def observe_basalt_context(runtime: Any, model: str) -> tuple[int | None, str]:
         if not rows:
             return None, "native_model_not_loaded"
         row = rows[0]
+        digest = row.get("digest") if isinstance(row, dict) else None
+        if (not isinstance(row, dict) or row.get("identity_verified") is not True
+                or not isinstance(digest, str) or len(digest) != 64
+                or any(c not in "0123456789abcdef" for c in digest)):
+            return None, "native_identity_mismatch"
         if (row.get("name") == row.get("model") == model and row.get("backend") == "basalt-cuda"
                 and row.get("status") == "loaded" and type(row.get("context_length")) is int
                 and row["context_length"] >= 4096):
@@ -157,7 +168,7 @@ def task_strategy_for_role(role: str, *, background: bool = False) -> str:
         return "vision"
     if role_key == "opencode":
         return "opencode"
-    if role_key in {"fast", "fast_code", "general", "worker", "worker-refine", "explorer", "explorer-fallback", "complete_code", "delegate", "classify", "extract", "summarize"}:
+    if role_key in {"fast", "fast_code", "draft_code", "context_relevance_model", "general", "worker", "worker-refine", "explorer", "explorer-fallback", "complete_code", "delegate", "classify", "extract", "summarize"}:
         return "fast"
     if role_key in {"smart", "heavy_code", "reasoning", "critic", "second-opinion"}:
         return "smart"
@@ -279,42 +290,18 @@ class ModelExecutionPolicy:
         raw_cfg = self.config.get("model_execution", {})
         self.models = raw_models if isinstance(raw_models, Mapping) else {}
         self.cfg = raw_cfg if isinstance(raw_cfg, Mapping) else {}
-        self.fast_model = _clean_str(self.models.get("fast_code", "")).strip()
-        self.opencode_model = _clean_str(self.models.get("opencode", "")).strip()
-        self.background_model = _clean_str(self.models.get("background_code", "")).strip()
-        self.vision_model = _clean_str(self.models.get("vision", "")).strip()
-        self.smart_models = {
-            _clean_str(x).strip() for x in (
-                self.models.get("heavy_code", ""),
-                self.models.get("reasoning", ""),
-            ) if _clean_str(x).strip()
-        }
-
-    def identity_tiers(self, model: str) -> tuple[str, ...]:
-        model = _clean_str(model).strip()
-        if not model:
-            return ()
-        return tuple(tier for tier, matches in (
-            ("opencode", model == self.opencode_model),
-            ("vision", model == self.vision_model),
-            ("smart", model in self.smart_models),
-            ("background", model == self.background_model),
-            ("fast", model in {self.fast_model, _clean_str(self.models.get("general", "")).strip()}),
-        ) if matches)
-
-    def tier_for(self, model: str) -> str:
-        """Identity fallback only; shared foreground names default to fast."""
-        tiers = self.identity_tiers(model)
-        return "fast" if "fast" in tiers else tiers[0] if tiers else "generic"
-
     def resolve_task_strategy(
         self, model: str, *, role: str = "", task_strategy: str | None = None,
         complexity: str = "", background: bool = False,
     ) -> str:
         """Resolve task intent independently of the selected model identity."""
         explicit = _clean_str(task_strategy).strip().lower()
-        if explicit:
+        if explicit in {"fast", "smart", "generic", "vision", "background", "opencode"}:
             return explicit
+        if explicit:
+            mapped = task_strategy_for_role(explicit)
+            if mapped != "generic":
+                return mapped
         role_key = _clean_str(role).strip().lower()
         role_strategy = task_strategy_for_role(role_key, background=background)
         if role_strategy in {"background", "vision", "opencode"}:
@@ -459,9 +446,9 @@ class ModelExecutionPolicy:
             target = default_ctx
         safe_requested_ctx = _safe_optional_nonnegative_int(requested_ctx)
         if safe_requested_ctx is not None and safe_requested_ctx > 0:
-            # Callers may ask for more context, but cannot exceed the safe tier cap.
-            target = (min(safe_requested_ctx, max_ctx) if explicit_native
-                      else max(target, min(safe_requested_ctx, max_ctx)))
+            # An explicit window is a ceiling as well as a target. Do not
+            # allocate the default larger KV cache for a smaller request.
+            target = min(max_ctx, max(4096, safe_requested_ctx))
         isolated_native_card = bool(background and role_l == "file-card"
                                     and (self.config.get("_preprocessing_cuda") or self.config.get("_preprocessing_igpu")))
         if (background and role_l == "file-card" and type(fixed_resident_context_tokens) is int
@@ -493,19 +480,16 @@ class ModelExecutionPolicy:
                     target = min(target, 32768)
                 if safe_vram < 8192 and not self._is_small_model(model):
                     target = min(target, 8192)
-                # Free VRAM excludes memory already allocated to the exact resident KV cache.
-                # Preserve the cold limits and hard reserve; never request a larger cache.
-                if (safe_vram >= 2048 and type(resident_context_tokens) is int
-                        and resident_context_tokens >= 4096):
-                    target = max(target, min(pre_resource_target, resident_context_tokens))
-                if target < pre_resource_target:
-                    adjustment_reasons.append("vram_headroom")
             else:
                 # Unknown VRAM cannot justify the configured 32K–65K contexts.
                 # Keep a bounded 16K fallback until fresh device telemetry is available.
                 target = min(target, 16384)
-                if target < pre_resource_target:
-                    adjustment_reasons.append("vram_telemetry_unknown")
+            # An observed resident context is already allocated. Reusing it
+            # does not require the free VRAM needed for a cold allocation.
+            if type(resident_context_tokens) is int and resident_context_tokens >= 4096:
+                target = max(target, min(pre_resource_target, resident_context_tokens))
+            if target < pre_resource_target:
+                adjustment_reasons.append("vram_headroom" if safe_vram is not None else "vram_telemetry_unknown")
 
         try:
             context_factor = float(context_budget_factor)
@@ -553,6 +537,12 @@ class ModelExecutionPolicy:
         think = bool(think and self._supports_thinking(model))
         if mini:
             think = force_think is not False and requested_reasoning_effort != "none"
+        if role_l == "complete_code" and force_think is None and requested_reasoning_effort is None:
+            think = False
+        if (role_l == "classify" and 0 < safe_out <= 256 and force_think is None
+                and requested_reasoning_effort is None):
+            think = False
+            effort = "none"
 
         configured_prompt_cap = _safe_int(
             cfg.get("max_prompt_tokens", target - reserve),
@@ -681,7 +671,8 @@ class ModelExecutionPolicy:
             # Native MiniCPM has a binary think switch. Do not synthesize Qwen
             # numeric effort or budget; an explicit unsupported request remains
             # visible to the transport's refusal rather than being rewritten.
-            clean["think"] = (False if explicit_effort == "none" else explicit_think if explicit_think is not None else True)
+            clean["think"] = (False if explicit_effort == "none" else explicit_think if explicit_think is not None
+                              else profile.think)
         elif is_basalt and self._supports_thinking(model):
             if clean.get("think") is False or explicit_effort == "none":
                 clean["think"] = False
@@ -754,6 +745,8 @@ class ModelExecutionPolicy:
             "background_code": "background_code",
             "fast": "fast_code",
             "fast_code": "fast_code",
+            "draft_code": "draft_code",
+            "opencode": "opencode",
             "smart": "heavy_code",
             "heavy": "heavy_code",
             "heavy_code": "heavy_code",
@@ -765,7 +758,7 @@ class ModelExecutionPolicy:
             matching_roles = [key for key, value in self.models.items() if str(value or "") == str(model or "")]
             role_key = matching_roles[0] if len(matching_roles) == 1 else None
 
-        if profile_name in {"integrated", "balanced", "medium", "high", "max"} and role_key:
+        if profile_name in {"cpu", "integrated", "low", "balanced", "medium", "high", "max"} and role_key:
             from .hardware import profile_overrides
 
             hardware = self.config.get("_hardware", {})
@@ -812,7 +805,8 @@ class ModelExecutionPolicy:
 
     def summary(self) -> dict[str, Any]:
         models: dict[tuple[str, str], dict[str, Any]] = {}
-        for role in ("background_code", "fast_code", "heavy_code", "reasoning", "general", "vision", "opencode"):
+        for role in ("background_code", "fast_code", "heavy_code", "reasoning", "general", "vision", "opencode",
+                     "draft_code", "context_relevance_model", "compression_fallback"):
             model = str(self.models.get(role, "") or "")
             if not model:
                 continue

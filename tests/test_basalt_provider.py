@@ -27,9 +27,29 @@ class Fake:
                "data: " + json.dumps({"model": "native", "choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 1}}), "data: [DONE]"]
 
 
+def provide_fixture_proof(provider, *, bind=False):
+    proof = {"pack": {"sha256": "a" * 64}}
+    provider._read_identity_proof = lambda: proof
+    if bind:
+        provider._loaded_proof_binding = (provider.runtime.ready, provider._proof_identity(proof))
+
+
+def test_unpinned_ordinary_route_runs_without_identity_proof():
+    fake = Fake()
+    provider = BasaltProvider(BasaltRoute("logical", BasaltConfig(
+        Path("exe"), Path("py"), Path("pack"), "native")), runtime=fake)
+    provider.prepare("logical", deadline=time.monotonic()+1, should_stop=None,
+                     admit=lambda: {"state": "admitted"})
+    assert provider.inventory()["models"][0]["identity_verified"] is False
+    result = provider.request_stream("/api/generate", {"model": "logical", "prompt": "test"},
+                                     deadline=time.monotonic()+1)
+    assert result["response"] == "ok"
+
+
 def test_prepare_calls_admission_before_start_and_does_not_preload():
     fake = Fake()
     provider = BasaltProvider(BasaltRoute("logical", BasaltConfig(Path("exe"), Path("py"), Path("pack.basalt"), "native")), runtime=fake)
+    provide_fixture_proof(provider)
     assert fake.calls == 0
     with pytest.raises(RuntimeError):
         provider.prepare("logical", deadline=time.monotonic()+1, should_stop=None, admit=lambda: {"state": "rejected"})
@@ -88,6 +108,7 @@ def test_router_two_explicit_packs_exclusive_and_exact_dispatch(tmp_path):
         BasaltProvider(BasaltRoute("fast", BasaltConfig(Path("exe"), Path("py"), paths[0], "native")), runtime=first),
         BasaltProvider(BasaltRoute("max", BasaltConfig(Path("exe"), Path("py"), paths[1], "native")), runtime=second),
     ])
+    provide_fixture_proof(router.provider_for_model("fast"))
     admit = lambda: {"state": "admitted"}
     kwargs = {"deadline": time.monotonic()+2, "should_stop": None, "admit": admit}
     assert router.supports("fast") and router.supports("max") and not router.supports("unregistered")
@@ -182,6 +203,7 @@ def test_native_http_failure_exposes_only_numeric_status_no_body_or_retry(status
     fake = Failed()
     fake.start()
     provider = BasaltProvider(BasaltRoute("logical", BasaltConfig(Path("exe"),Path("py"),Path("pack"),"native")),runtime=fake)
+    provide_fixture_proof(provider, bind=True)
     result=provider.request_stream("/api/generate", {"model":"logical","prompt":"test"}, deadline=time.monotonic()+1)
     assert result["backend_status_code"] == status and result["error_code"] == f"basalt_http_{status}"
     assert result["outcome_unknown"] and not result["request_not_sent"] and not result["retryable"]
@@ -331,3 +353,20 @@ def test_exact_prefill_long_context_limit_requires_reference_pack_runtime_and_se
     assert provider.explicit_long_context_limit('custom-alias') is None
     provider._identity_proof = lambda: None
     assert provider.explicit_long_context_limit('custom-alias') is None
+def test_stq3_admission_requires_exact_pinned_native_identity():
+    from types import SimpleNamespace
+    from local_ai_hub.basalt_distribution import STQ3_REFERENCE, WINDOWS_X64_V011
+    from local_ai_hub.basalt_provider import BasaltProvider
+
+    provider = BasaltProvider.__new__(BasaltProvider)
+    provider.route = SimpleNamespace(logical_model=STQ3_REFERENCE['logical_model'],
+                                     native=SimpleNamespace(native_profile='stable'))
+    proof = {'runtime_version': WINDOWS_X64_V011['version'],
+             'pack': {'sha256': STQ3_REFERENCE['sha256']},
+             'engine': {'sha256': WINDOWS_X64_V011['engine_sha256']}}
+    provider._identity_proof = lambda: proof
+    assert provider.native_admission_valid()
+    proof['pack']['sha256'] = 'b' * 64
+    assert not provider.native_admission_valid()
+    provider._identity_proof = lambda: None
+    assert not provider.native_admission_valid()

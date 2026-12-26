@@ -5,19 +5,16 @@ import pytest
 from local_ai_hub.services import LocalAIServices
 
 
-@pytest.mark.parametrize(("models", "requested", "expected"), [
-    ({"heavy_code": "heavy", "reasoning": "reason", "fast_code": "fast", "general": "general"},
-     "heavy", ["reason", "fast", "general"]),
-    ({"heavy_code": "shared", "reasoning": "shared", "fast_code": "fast", "general": "general"},
-     "shared", ["fast", "general"]),
-    ({"heavy_code": "heavy", "reasoning": "shared", "fast_code": "shared", "general": "general"},
-     "shared", ["heavy", "general"]),
-    ({"heavy_code": "heavy", "reasoning": "reason", "fast_code": "shared", "general": "shared"},
-     "shared", []),
-])
-def test_configured_role_aliases_do_not_overwrite_fallbacks(models, requested, expected):
-    service = SimpleNamespace(config={"models": models, "resilience": {"max_model_fallbacks": 3}})
-    assert LocalAIServices._fallback_models(service, requested) == expected
+def test_roles_do_not_authorize_model_substitution():
+    service = SimpleNamespace(config={"models": {"heavy_code": "heavy", "reasoning": "reason",
+                                                "fast_code": "fast", "general": "general"}})
+    assert LocalAIServices._fallback_models(service, "heavy") == []
+
+
+def test_explicit_fallbacks_are_ordered_bounded_and_deduplicated():
+    service = SimpleNamespace(config={"models": {"primary": "heavy"}, "resilience": {
+        "max_model_fallbacks": 2, "model_fallbacks": {"heavy": ["heavy", " fast", "fast", "fast", "other", "last"]}}})
+    assert LocalAIServices._fallback_models(service, "heavy") == ["fast", "other"]
 
 
 def test_preprocessing_and_disabled_fallback_remain_separate():

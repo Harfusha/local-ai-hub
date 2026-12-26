@@ -14,6 +14,7 @@ import subprocess
 import threading
 import time
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -37,7 +38,7 @@ from .ollama_models import (
 from .ollama_benchmark import OllamaBenchmarkMixin
 from .execution_admission import admit_transport, installed_policy, measured_usage, model_input_tokens
 from .request_budget import BudgetExceededError, current_execution_budget
-from .monotonic_deadline import current_deadline
+from .monotonic_deadline import MonotonicDeadline, current_deadline, deadline_scope
 from .json_utils import dumps as json_dumps
 
 __all__ = [
@@ -531,19 +532,36 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         task_strategy: str | None = None,
         single_attempt: bool = False,
     ) -> dict[str, Any]:
+        parent_deadline = current_deadline()
+        if parent_deadline is not None:
+            deadline = min(deadline, parent_deadline.deadline) if deadline is not None else parent_deadline.deadline
+        if (deadline is not None and time.monotonic() >= deadline) or (timeout is not None and timeout <= 0):
+            return {"error": "Ollama request deadline expired", "timed_out": True,
+                    "operation_not_started": True, "request_not_sent": True}
         if payload is not None and endpoint in {"/api/chat", "/api/generate"}:
             return self.request_stream(
                 endpoint, payload, None, timeout, should_stop=should_stop, deadline=deadline,
                 on_request_attempt=on_request_attempt, task_strategy=task_strategy,
+                **({"single_attempt": True} if single_attempt else {}),
             )
         if endpoint == "/api/show":
             model = payload.get("name", payload.get("model", "")) if isinstance(payload, dict) else ""
+            if isinstance(payload, dict) and payload.get("model", model) != model:
+                return {"error": "Conflicting model identity"}
             basalt = getattr(self, "basalt", None)
             if basalt is not None and basalt.supports(str(model)):
                 if isinstance(payload, dict) and payload.get("model", model) != model:
                     return {"error": "Conflicting Basalt model identity"}
                 result = basalt.model_capability_metadata(str(model))
                 return result if isinstance(result, dict) else {"error": "Basalt model metadata unavailable"}
+            installed = self._lazy_installed_model(str(model))
+            if installed is not None:
+                return {"model": model, "digest": installed["digest"],
+                        "details": {"backend": installed["backend"],
+                                    "configured_context_length": installed.get("context_length")},
+                        "capabilities_complete": False}
+            if self._is_lazy_managed_model(str(model)):
+                return {"error": "Installed managed model identity unavailable", "status_code": 404}
             router = getattr(self, "llama_cpp", None)
             describe = getattr(router, "model_capabilities", None)
             if callable(describe):
@@ -610,7 +628,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         headers = {"Content-Type": "application/json"} if body is not None else {}
         attempts = 1 if single_attempt else max(1, int(self.config.get("ollama", {}).get("request_attempts", 2)))
         retry_delay = max(0.0, float(self.config.get("ollama", {}).get("retry_delay_seconds", 0.6)))
-        total_timeout = max(0.05, float(timeout if timeout is not None else self.timeout))
+        total_timeout = max(0.0, float(timeout if timeout is not None else self.timeout))
         request_deadline = time.monotonic() + total_timeout
         last_error = "unknown Ollama error"
         attempts_used = 0
@@ -631,7 +649,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             req = Request(f"{self.base_url}{endpoint}", data=body, headers=headers)
             try:
                 attempts_used += 1
-                with urlopen(req, timeout=max(0.05, remaining)) as response, _cancel_response_on_stop(response, None, request_deadline):
+                with urlopen(req, timeout=remaining) as response, _cancel_response_on_stop(response, None, request_deadline):
                     response_received = True
                     raw = _read_response_body(response, request_deadline).decode("utf-8")
                     result = json.loads(raw) if raw else {}
@@ -691,7 +709,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
     ) -> dict[str, Any]:
         """Send bounded JSON requests with cancellation and retry handling."""
         started = time.monotonic()
-        timeout_budget = max(0.05, float(timeout if timeout is not None else self.timeout))
+        timeout_budget = max(0.0, float(timeout if timeout is not None else self.timeout))
         request_deadline = started + timeout_budget
         if deadline is not None:
             request_deadline = min(request_deadline, float(deadline))
@@ -847,14 +865,15 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         timeout: float | None = None, *, on_thinking: Any | None = None,
         should_stop: Any | None = None, deadline: float | None = None,
         on_request_attempt: Any | None = None,
-        task_strategy: str | None = None,
+        task_strategy: str | None = None, single_attempt: bool = False,
     ) -> dict[str, Any]:
         return self._request_stream_tracked(endpoint, payload, on_chunk, timeout,
                                             on_thinking=on_thinking, should_stop=should_stop, deadline=deadline,
-                                            on_request_attempt=on_request_attempt, task_strategy=task_strategy)
+                                            on_request_attempt=on_request_attempt, task_strategy=task_strategy,
+                                            **({"single_attempt": True} if single_attempt else {}))
 
     def _recheck_expected_model_digest(
-        self, endpoint: str, payload: dict[str, Any] | None,
+        self, endpoint: str, payload: dict[str, Any] | None, *, provider: str | None = None,
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         if endpoint not in {"/api/chat", "/api/generate"} or not isinstance(payload, dict) or "expected_model_digest" not in payload:
             return payload, None
@@ -878,7 +897,24 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 "terminal": True, "retryable": False,
             }
         try:
-            actual_raw = self.model_digest(model, force_refresh=True)
+            if provider and provider.startswith("llama.cpp"):
+                managed = getattr(self, "llama_cpp_managed", None)
+                listing = getattr(managed, "lazy_model_listing", None)
+                rows = listing() if provider == "llama.cpp-cuda" and callable(listing) else []
+                selected = next((row for row in rows if isinstance(row, dict)
+                                 and row.get("name") == model and row.get("backend") == provider
+                                 and row.get("installed") is True), {})
+                actual_raw = selected.get("digest")
+                if actual_raw is None and provider == "llama.cpp-cuda":
+                    preset_digest = getattr(managed, "verified_preset_model_digest", None)
+                    actual_raw = preset_digest(model) if callable(preset_digest) else None
+                if actual_raw is None:
+                    identity = self.execution_identity(model, provider=provider)
+                    actual_raw = identity.get("model_digest") if identity else None
+            else:
+                actual_raw = self.model_digest(model, force_refresh=True, **(
+                    {"native_ollama": True} if provider == "ollama" else {}
+                ))
         except Exception:
             actual_raw = None
         actual = actual_raw.removeprefix("sha256:").lower() if isinstance(actual_raw, str) else ""
@@ -900,6 +936,40 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 "terminal": True, "retryable": False,
             }
         return ({key: value for key, value in payload.items() if key != "expected_model_digest"}, None)
+
+    def _matching_ollama_residents(self, rows: Any, model: str, context: int, *,
+                                   require_digest: bool = False) -> list[dict[str, Any]]:
+        """Match resident aliases using fresh artifact and exact context evidence."""
+        if not isinstance(rows, list) or not rows or type(context) is not int or context <= 0:
+            return []
+        try:
+            raw = self.model_digest(model, force_refresh=True, single_attempt=True, native_ollama=True)
+        except Exception:
+            if require_digest:
+                raise ModelPreparationNotStarted("requested Ollama digest is unavailable")
+            return []
+        digest = raw.removeprefix("sha256:").lower() if isinstance(raw, str) else ""
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            if require_digest:
+                raise ModelPreparationNotStarted("requested Ollama digest is unavailable")
+            return []
+        matches = []
+        for row in rows:
+            if not isinstance(row, dict) or row.get("backend") != "ollama":
+                continue
+            name, raw_digest = row.get("name"), row.get("digest")
+            resident = raw_digest.removeprefix("sha256:").lower() if isinstance(raw_digest, str) else ""
+            if require_digest and (not isinstance(name, str) or not name.strip()
+                                   or not re.fullmatch(r"[0-9a-f]{64}", resident)
+                                   or type(row.get("context_length")) is not int or row["context_length"] <= 0):
+                raise ModelPreparationNotStarted("resident Ollama identity is unavailable")
+            if (isinstance(name, str) and name.strip() and resident == digest
+                    and type(row.get("context_length")) is int and row["context_length"] == context):
+                matches.append(row)
+        return matches
+
+    def _has_verified_ollama_resident(self, rows: Any, model: str, context: int) -> bool:
+        return bool(self._matching_ollama_residents(rows, model, context))
 
     def _stale_loaded_alias_error(
         self, model: str, *, deadline: float, should_stop: Any | None = None,
@@ -972,7 +1042,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 "retryable": False,
             }
         try:
-            installed_raw = digest_reader(model, force_refresh=True, single_attempt=True)
+            installed_raw = digest_reader(model, force_refresh=True, single_attempt=True, native_ollama=True)
         except Exception:
             installed_raw = None
         installed = installed_raw.removeprefix("sha256:").lower() if isinstance(installed_raw, str) else ""
@@ -1070,10 +1140,44 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         on_request_attempt: Any | None = None,
         task_strategy: str | None = None,
     ) -> dict[str, Any]:
+        from .model_retirement import retired_inference_response
+        if rejection := retired_inference_response(endpoint, payload):
+            return rejection
+        started = time.monotonic()
+        parent_deadline = current_deadline()
+        if parent_deadline is not None:
+            deadline = min(deadline, parent_deadline.deadline) if deadline is not None else parent_deadline.deadline
+        if timeout is not None:
+            deadline = min(deadline, started + max(0.0, float(timeout))) if deadline is not None else started + max(0.0, float(timeout))
+        elif getattr(self, "timeout", None) is not None:
+            deadline = min(deadline, started + self.timeout) if deadline is not None else started + self.timeout
+        if deadline is not None and time.monotonic() >= deadline:
+            return {"error": "Ollama request deadline expired", "timed_out": True,
+                    "operation_not_started": True, "request_not_sent": True}
+        if _stop_requested(should_stop):
+            return {"success": False, "preempted": True, "operation_not_started": True, "request_not_sent": True}
         emitted = False
-        payload, identity_error = self._recheck_expected_model_digest(endpoint, payload)
-        if identity_error is not None:
-            return identity_error
+        # A mixed route may fall back to a different provider. Keep its
+        # expected digest until the actual transport is selected.
+        config = getattr(self, "config", {})
+        llama_cfg = config.get("llama_cpp", {}) if isinstance(config, dict) else {}
+        mixed = isinstance(llama_cfg, dict) and llama_cfg.get("managed_with_ollama") is True
+        basalt = getattr(self, "basalt", None)
+        model = payload.get("model", "") if isinstance(payload, dict) else ""
+        basalt_selected = not force_ollama and basalt is not None and basalt.supports(str(model))
+        if not mixed or force_ollama or basalt_selected:
+            native = force_ollama or (isinstance(config, dict)
+                and config.get("ollama", {}).get("enabled") is True and not basalt_selected)
+            with (deadline_scope(MonotonicDeadline.from_deadline(deadline)) if deadline is not None else nullcontext()):
+                payload, identity_error = self._recheck_expected_model_digest(
+                    endpoint, payload, **({"provider": "ollama"} if native and isinstance(payload, dict)
+                                           and "expected_model_digest" in payload else {})
+                )
+            if identity_error is not None:
+                return identity_error
+        if deadline is not None and time.monotonic() >= deadline:
+            return {"error": "Ollama request deadline expired", "timed_out": True,
+                    "operation_not_started": True, "request_not_sent": True}
 
         if callable(on_chunk):
             def forward(text: str) -> None:
@@ -1155,7 +1259,10 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         task_strategy: str | None = None,
     ) -> dict[str, Any]:
         started = time.monotonic()
-        timeout_budget = max(0.05, float(timeout if timeout is not None else self.timeout))
+        timeout_budget = max(0.0, float(timeout if timeout is not None else self.timeout))
+        parent_deadline = current_deadline()
+        if parent_deadline is not None:
+            deadline = min(deadline, parent_deadline.deadline) if deadline is not None else parent_deadline.deadline
         request_deadline = started + timeout_budget
         if deadline is not None:
             request_deadline = min(request_deadline, float(deadline))
@@ -1165,6 +1272,18 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             return {"error": "Ollama request deadline expired", "timed_out": True, "_lah_provider": "ollama"}
         if _stop_requested(should_stop):
             return {"success": False, "preempted": True, "error": "request cancelled before start", "_lah_provider": "ollama"}
+        def verify_dispatch(provider: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+            # Resolve the expected digest only after selecting the transport.
+            # Keep the original payload for any separately verified fallback.
+            if not isinstance(payload, dict) or "expected_model_digest" not in payload:
+                return payload, None
+            with deadline_scope(MonotonicDeadline.from_deadline(request_deadline)):
+                clean, error = self._recheck_expected_model_digest(endpoint, payload, provider=provider)
+            if time.monotonic() >= request_deadline:
+                return None, {"error": "request deadline expired", "timed_out": True,
+                              "request_not_sent": True, "operation_not_started": True}
+            return clean, error
+
         llama_router = getattr(self, "llama_cpp", None)
         from .llama_cpp import current_managed_vision_proof
         vision = current_managed_vision_proof()
@@ -1188,6 +1307,13 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                     "_lah_provider": "llama.cpp-cpu",
                 }
         basalt = getattr(self, "basalt", None)
+        from .basalt_routes import is_basalt_model_id
+        model = payload.get("model") if isinstance(payload, dict) else None
+        if is_basalt_model_id(model) and (force_ollama or basalt is None or not basalt.supports(model)):
+            return {"success": False, "error": "Selected Basalt native route is unavailable",
+                    "error_code": "basalt_route_unavailable", "request_not_sent": True,
+                    "operation_not_started": True, "terminal": True, "retryable": False,
+                    "_lah_provider": "basalt-cuda"}
         from .basalt_profiles import experimental_mini
         if (isinstance(payload, dict) and experimental_mini(str(payload.get("model", "")))
                 and (force_ollama or basalt is None or not basalt.supports(str(payload["model"])))):
@@ -1195,14 +1321,14 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                     "retryable": False, "_lah_provider": "basalt-cuda"}
         if (not force_ollama and isinstance(payload, dict) and basalt is not None
                 and basalt.supports(str(payload.get("model", "")))):
+            payload, identity_error = verify_dispatch("basalt-cuda")
+            if identity_error is not None:
+                return identity_error
             from .basalt_transport import PROVIDER
             from .work_contracts import claim_work_model_first_attempt
             rejection = admit_transport(self, endpoint, payload, provider=PROVIDER, device_kind="gpu")
             if rejection is not None:
                 return rejection
-            if experimental_mini(str(payload.get("model", ""))) and task_strategy not in {"fast", "generic", None}:
-                return {"error": "Experimental MiniCPM is admitted only for simple text requests",
-                        "request_not_sent": True, "retryable": False, "_lah_provider": PROVIDER}
             if claim_work_model_first_attempt() is False:
                 return {"error": "work model-call budget exhausted", "terminal": True,
                         "retryable": False, "_lah_provider": PROVIDER}
@@ -1282,6 +1408,11 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         if vision is not None and not llama_dispatch:
             return {"error": "Managed vision route unavailable", "error_code": "managed_vision_not_resident",
                     "request_not_sent": True, "operation_not_started": True, "retryable": False, "terminal": True}
+        llama_payload = payload
+        if llama_dispatch:
+            llama_payload, identity_error = verify_dispatch(provider_name)
+            if identity_error is not None:
+                return identity_error
         llama_attempt_admitted: bool | None = None
         if llama_dispatch:
             from .work_contracts import claim_work_model_first_attempt
@@ -1291,7 +1422,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 return {"error": "work model-call budget exhausted", "error_code": "work_model_call_budget_exhausted",
                         "terminal": True, "retryable": False, "_lah_provider": "llama.cpp"}
         llama_result = llama_router.request_stream(
-            endpoint, payload, llama_chunk if callable(on_chunk) else None, timeout=remaining,
+            endpoint, llama_payload, llama_chunk if callable(on_chunk) else None, timeout=remaining,
             on_thinking=llama_thinking if callable(on_thinking) else None,
             should_stop=should_stop, deadline=request_deadline,
             work_attempt_admitted=llama_attempt_admitted is True,
@@ -1349,20 +1480,16 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             except Exception:
                 ollama_snapshot = None
             rows = ollama_snapshot.get("models") if isinstance(ollama_snapshot, dict) else None
+            expected_context = self.model_policy.profile(
+                str(payload["model"]), resource_device=resource_device_for_model(self, str(payload["model"])),
+                **({"task_strategy": task_strategy} if task_strategy is not None else {}),
+            ).num_ctx
+            options = payload.get("options")
+            if isinstance(options, dict) and "num_ctx" in options:
+                expected_context = options["num_ctx"]
             if (not isinstance(ollama_snapshot, dict) or ollama_snapshot.get("complete") is not True
-                    or not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)
-                    or rows[0].get("backend") != "ollama" or rows[0].get("name") != payload.get("model")):
-                return {"success": False, "error": "Ollama fallback residency is not verified; prepare the model again",
-                        "error_code": "model_preparation_required", "operation_not_started": True, "_lah_provider": "ollama"}
-            context = rows[0].get("context_length")
-            if (not isinstance(context, int) or isinstance(context, bool)
-                    or context < self.model_policy.profile(
-                        str(payload["model"]), resource_device=resource_device_for_model(
-                            self, str(payload["model"]),
-                        ),
-                        **({"task_strategy": task_strategy} if task_strategy is not None else {}),
-                    ).num_ctx):
-                return {"success": False, "error": "Ollama fallback context is not verified; prepare the model again",
+                    or not self._has_verified_ollama_resident(rows, str(payload["model"]), expected_context)):
+                return {"success": False, "error": "Ollama fallback digest or context is not verified; prepare the model again",
                         "error_code": "model_preparation_required", "operation_not_started": True, "_lah_provider": "ollama"}
         if llama_attempt_admitted is True:
             from .work_contracts import reserve_work_model_candidate_attempt
@@ -1371,6 +1498,9 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 return {"error": "work model-call budget exhausted", "error_code": "work_model_call_budget_exhausted",
                         "terminal": True, "retryable": False, "_lah_provider": "ollama"}
         if provider == "ollama" and endpoint in {"/api/chat", "/api/generate"}:
+            payload, identity_error = verify_dispatch("ollama")
+            if identity_error is not None:
+                return identity_error
             model = payload.get("model") if isinstance(payload, dict) else None
             if isinstance(model, str) and model.strip():
                 identity_error = self._stale_loaded_alias_error(
@@ -2063,6 +2193,23 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             "gpu_overhead_bytes": int(cfg.get("gpu_overhead_bytes", 0) or 0),
         }
 
+    def owns_inventory_row(self, row: dict[str, Any]) -> bool:
+        """Only an owned listener authorizes an automatic handoff unload."""
+        backend = row.get("backend")
+        endpoint = row.get("endpoint_id") or row.get("endpoint_url")
+        if not isinstance(endpoint, str) or not endpoint:
+            return False
+        if backend == "ollama":
+            owner = self._read_managed_owner()
+            return (owner is not None
+                    and process_owner_state(owner, self.state_dir, self.managed_name) == "owned"
+                    and endpoint.rstrip("/") == self.base_url.rstrip("/"))
+        if backend in {"llama.cpp-sycl", "llama.cpp-cuda", "llama.cpp-cpu", "llama.cpp-vulkan"}:
+            identity = self.llama_cpp_managed.process_identity()
+            _, url = self.llama_cpp_managed._port_and_url()
+            return identity is not None and isinstance(url, str) and endpoint.rstrip("/") == url.rstrip("/")
+        return False
+
     def managed_profile_status(self) -> dict[str, Any]:
         owner = self._read_managed_owner()
         managed = owner is not None and process_owner_state(owner, self.state_dir, self.managed_name) == "owned"
@@ -2247,7 +2394,22 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 if normalized_digest is not None:
                     digests[name.strip().casefold()] = normalized_digest
             llama = getattr(self, "config", {}).get("llama_cpp", {})
-            if isinstance(llama, dict) and llama.get("managed_with_ollama") is True:
+            if (isinstance(llama, dict) and llama.get("lazy_load_models") is True
+                    and llama.get("mode") == "on" and llama.get("backend") == "cuda"):
+                managed = set(managed_model_names(llama))
+                models = [name for name in models if name not in managed]
+                for name in managed:
+                    listing_details.pop(name.strip().casefold(), None)
+                managed_runtime = getattr(self, "llama_cpp_managed", None)
+                native_rows = managed_runtime.lazy_model_listing() if managed_runtime is not None else []
+                inventory_complete = inventory_complete and managed == {row["name"] for row in native_rows}
+                for row in native_rows:
+                    models.append(row["name"])
+                    listing_details[row["name"].strip().casefold()] = {
+                        "installed": True, "backend": row["backend"], "size_bytes": row["size"],
+                        "context_length": row.get("context_length"), "digest": row["digest"],
+                    }
+            elif isinstance(llama, dict) and llama.get("managed_with_ollama") is True:
                 managed = set(managed_model_names(llama))
                 online = (self._online_llama_cpp_models(deadline=deadline) if deadline is not None
                           else self._online_llama_cpp_models())
@@ -2378,15 +2540,39 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             return None
         return self.model_digest(model)
 
+    def _is_lazy_managed_model(self, model: str) -> bool:
+        settings = getattr(self, "config", {}).get("llama_cpp", {})
+        return (isinstance(settings, dict) and settings.get("lazy_load_models") is True
+                and settings.get("mode") == "on" and settings.get("backend") == "cuda"
+                and model in managed_model_names(settings))
+
+    def _lazy_installed_model(self, model: str) -> dict[str, Any] | None:
+        """Read verified installed identity without loading a managed runner."""
+        if not self._is_lazy_managed_model(model):
+            return None
+        managed = getattr(self, "llama_cpp_managed", None)
+        if managed is None:
+            return None
+        return next((row for row in managed.lazy_model_listing() if row.get("name") == model), None)
+
     def model_digest(
         self, model: str, *, force_refresh: bool = False, single_attempt: bool = False,
+        native_ollama: bool = False,
     ) -> str | None:
         """Return the installed exact model artifact digest where observed."""
-        basalt = getattr(self, "basalt", None)
-        if basalt is not None and basalt.supports(model):
-            return basalt.model_digest(model)
+        if not native_ollama:
+            basalt = getattr(self, "basalt", None)
+            if basalt is not None and basalt.supports(model):
+                return basalt.model_digest(model)
+            installed = self._lazy_installed_model(model)
+            if installed is not None:
+                return installed["digest"]
+            if self._is_lazy_managed_model(model):
+                return None
         config = getattr(self, "config", {})
-        if installed_policy(config) and not config.get("ollama", {}).get("enabled", False):
+        if native_ollama and not config.get("ollama", {}).get("enabled", False):
+            return None
+        if not native_ollama and installed_policy(config) and not config.get("ollama", {}).get("enabled", False):
             from .backend_execution_identity import observe_llama_cpp_identity
             identity = observe_llama_cpp_identity(self, model, deadline=current_deadline())
             return str(identity["model_digest"]) if identity is not None else None
@@ -2463,7 +2649,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             return None
         options = {"timeout": timeout, "should_stop": None,
                    "deadline": deadline.deadline if deadline is not None else None}
-        initial_digest = self.model_digest(model, force_refresh=True)
+        initial_digest = self.model_digest(model, force_refresh=True, native_ollama=True)
         if not initial_digest:
             return None
         details = self._request_json_interruptible("/api/show", {"model": model}, **options)
@@ -2474,7 +2660,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         placement = self._request_json_interruptible("/api/ps", None, **options)
         # Fence the entire show/version/ps observation, including alias changes
         # while the resident inventory is being read.
-        digest = self.model_digest(model, force_refresh=True)
+        digest = self.model_digest(model, force_refresh=True, native_ollama=True)
         if digest != initial_digest:
             return None
         info = details.get("model_info", {})
@@ -2492,6 +2678,10 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             return normalized if re.fullmatch(r"[0-9a-f]{64}", normalized) else None
 
         normalized_digest = digest.removeprefix("sha256:").lower()
+        # Native show often omits a digest. If supplied, it must agree with
+        # the fenced tags identity rather than attesting another artifact.
+        if "digest" in details and loaded_digest(details) != normalized_digest:
+            return None
         request_options = payload.get("options", {}) if isinstance(payload, dict) else {}
         if not isinstance(request_options, dict):
             return None
@@ -2584,6 +2774,8 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             context_length = raw_context if type(raw_context) is int and raw_context > 0 else None
             rows.append({
                 "name": str(raw.get("name", raw.get("model", ""))),
+                "backend": "ollama",
+                "digest": raw.get("digest"),
                 "parameter_size": str(details["parameter_size"]) if details.get("parameter_size") else None,
                 "quantization": str(details["quantization_level"]) if details.get("quantization_level") else None,
                 "size_bytes": size,

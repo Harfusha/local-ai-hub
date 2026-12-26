@@ -39,3 +39,11 @@ def test_router_primary_and_specialized_roles_are_independent():
     assert router.model_for_role("reasoning") == "chosen"
     assert router.model_for_role("vision") == "image"
     assert router.model_for_role("background_code") == ""
+
+
+def test_missing_foreground_role_does_not_pick_between_distinct_models():
+    router = ModelRouter({"models": {"fast_code": "first", "reasoning": "second"}})
+    assert router.model_for_role("fast_code") == "first"
+    assert router.model_for_role("reasoning") == "second"
+    assert router.model_for_role("general") == ""
+    assert ModelRouter({"models": {"reasoning": "only"}}).model_for_role("general") == "only"

@@ -38,7 +38,7 @@ def test_vision_model_selection_preserves_disabled_cloud_and_missing_errors() ->
     _, missing_error = select_vision_model({}, {"models": {"vision": ""}})
     assert missing_error is not None
     assert missing_error["error"] == (
-        "Vision model is not configured; set models.vision to qwen3-vl:4b or another Ollama vision model."
+        "Vision model is not configured; set models.vision or supply a model explicitly."
     )
 
 

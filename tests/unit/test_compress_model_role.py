@@ -44,7 +44,23 @@ def test_compress_fast_code_role_uses_configured_fast_model() -> None:
     assert service.generated_models == ["qwen3.5:4b-nvfp4"]
 
 
-def test_compress_integrated_profile_uses_foreground_fast_model_by_default() -> None:
+def test_compress_uses_primary_with_distinct_legacy_roles() -> None:
+    service = _service()
+    service.config["models"]["primary"] = "primary"
+    result = service.compress({"text": "repository search findings"})
+    assert result["success"] is True
+    assert service.generated_models == ["primary"]
+
+
+def test_compress_explicit_general_preserves_override() -> None:
+    service = _service()
+    service.config["models"]["primary"] = "primary"
+    result = service.compress({"text": "repository search findings", "model_role": "general"})
+    assert result["success"] is True
+    assert service.generated_models == ["qwen3.5:9b-nvfp4"]
+
+
+def test_compress_integrated_profile_uses_configured_general_model_by_default() -> None:
     service = _service()
     service.config["models"]["background_code"] = "qwen2.5-coder:0.5b"
     service.config["_hardware"] = {"profile": "integrated"}
@@ -52,7 +68,7 @@ def test_compress_integrated_profile_uses_foreground_fast_model_by_default() -> 
     result = service.compress({"text": "repository search findings"})
 
     assert result["success"] is True
-    assert service.generated_models == ["qwen3.5:4b-nvfp4"]
+    assert service.generated_models == ["qwen3.5:9b-nvfp4"]
 
 
 def test_compress_falls_back_once_on_resource_pressure() -> None:
@@ -62,7 +78,7 @@ def test_compress_falls_back_once_on_resource_pressure() -> None:
 
     def generate(model: str, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
         service.generated_models.append(model)
-        if model == "qwen3.5:4b-nvfp4":
+        if model == "qwen3.5:9b-nvfp4":
             return {
                 "success": False,
                 "error_code": "model_empty_response",
@@ -77,11 +93,11 @@ def test_compress_falls_back_once_on_resource_pressure() -> None:
     assert result["success"] is True
     assert result["model"] == "qwen2.5-coder:1.5b"
     assert result["model_fallback"] == {
-        "from": "qwen3.5:4b-nvfp4",
+        "from": "qwen3.5:9b-nvfp4",
         "to": "qwen2.5-coder:1.5b",
         "reason": "resource_pressure",
     }
-    assert service.generated_models == ["qwen3.5:4b-nvfp4", "qwen2.5-coder:1.5b"]
+    assert service.generated_models == ["qwen3.5:9b-nvfp4", "qwen2.5-coder:1.5b"]
 
 
 def test_compress_does_not_fallback_for_explicit_model() -> None:

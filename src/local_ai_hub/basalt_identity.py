@@ -8,6 +8,7 @@ status/dispatch observation only compares previously verified file identities.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -36,9 +37,15 @@ _QWEN4_ENCODER_FILES = ("serve/models/qwen4.py", "serve/models/qwen4_encoding.py
                        "serve/models/__init__.py", "serve/frontend.py", "serve/server.py")
 
 
+@lru_cache(maxsize=256)
+def _sha256_json(content: str) -> str:
+    # Only canonical metadata enters this cache, never model file contents.
+    return hashlib.sha256(content.encode()).hexdigest()
+
+
 def _hash(value: Any) -> str:
-    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
-                                     separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+    content = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return _sha256_json(content)
 
 
 def _stat_key(value: Any) -> dict[str, int]:

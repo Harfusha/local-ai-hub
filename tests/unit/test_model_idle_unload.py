@@ -70,6 +70,15 @@ def test_idle_timer_never_claims_busy_disabled_or_foreign_model(attribute, value
         assert scheduler._claim_idle_unload(1000) is None
 
 
+def test_idle_timer_does_not_unload_uncertain_cpu_work():
+    scheduler = _scheduler()
+    scheduler._active_execution_resource = {"model": "owned"}
+    scheduler._cpu_model_leases = {"owned": {"outcome_unknown": True}}
+    with scheduler._cond:
+        assert scheduler._claim_idle_unload(1000) is None
+        assert not scheduler._switching
+
+
 def test_unconfirmed_release_drops_affinity_without_retry_loop():
     scheduler = _scheduler()
     scheduler.runtime = SimpleNamespace(unload_model=lambda *_args, **_kwargs: False)

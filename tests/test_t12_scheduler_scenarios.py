@@ -15,6 +15,10 @@ _FRESH_GPU_TELEMETRY = {"available": True, "telemetry_stale": False, "sample_age
 
 def _scheduler(runtime: Any) -> AffinityScheduler:
     scheduler = object.__new__(AffinityScheduler)
+    import threading
+    scheduler._cond = threading.Condition()
+    scheduler._model_vram_bytes = {}
+    scheduler._vram_context_gaps = {}
     scheduler.runtime = runtime
     scheduler._internal_gpu_uncertain = False
     return scheduler
@@ -98,7 +102,8 @@ def test_t12_model_switch_uses_fresh_post_unload_vram_and_records_admission() ->
     scheduler = _scheduler(runtime)
     scheduler._cond = threading.Condition()
     scheduler._pending = [SimpleNamespace(
-        model="target-model", done=threading.Event(), cancel_event=None, deadline=None,
+        model="target-model", done=threading.Event(), cancel_event=None, deadline=None, task_strategy=None,
+        background=False, execution_resource=None,
         model_switch_receipt=None, admission={}, error=None,
     )]
     scheduler._model_vram_bytes = {"resident-model": 5 * 1024**3, "target-model": 7 * 1024**3}
@@ -156,7 +161,8 @@ def test_t12_post_unload_rejection_is_reported_without_model_cooldown() -> None:
     scheduler = _scheduler(runtime)
     scheduler._cond = threading.Condition()
     pending = SimpleNamespace(
-        model="target-model", done=threading.Event(), cancel_event=None, deadline=None,
+        model="target-model", done=threading.Event(), cancel_event=None, deadline=None, task_strategy=None,
+        background=False, execution_resource=None,
         model_switch_receipt=None, admission={"state": "degraded"}, error=None,
     )
     scheduler._pending = [pending]
@@ -233,8 +239,8 @@ def test_t12_scheduler_seeds_startup_vram_for_loaded_models() -> None:
     class Runtime:
         def loaded_model_details(self, *, deadline: float | None = None) -> list[dict[str, Any]]:
             return [
-                {"name": "resident-model", "context_length": 8192, "vram_bytes": 1_234_567},
-                {"name": "second-resident", "context_length": 8192, "vram_bytes": 2_345_678},
+                {"name": "resident-model", "context_length": 8192, "vram_bytes": 1_234_567, "placement_observed": True},
+                {"name": "second-resident", "context_length": 8192, "vram_bytes": 2_345_678, "placement_observed": True},
             ]
 
         def loaded_models(self) -> list[str]:
@@ -347,7 +353,7 @@ def test_t12_model_switch_admission_does_not_overstate_measured_reclaimable_vram
 
     assert admission["state"] in {"rejected", "degraded"}
     assert admission["vram_admission"] == "rejected"
-    assert admission["vram_admission_budget_bytes"] == 1020 * 1024 * 1024 + 5_542_636_418
+    assert admission["vram_admission_budget_bytes"] == 1020 * 1024 * 1024
     assert admission["vram_admission_budget_bytes"] < admission["vram_incremental_required_bytes"]
 
 
@@ -460,9 +466,9 @@ def test_t12_scheduler_observes_loaded_model_vram_bytes() -> None:
     class Runtime:
         def loaded_model_details(self, *, should_stop=None, deadline=None) -> list[dict[str, Any]]:
             return [
-                {"name": "other-model", "vram_bytes": 512},
-                {"name": "target-model", "vram_bytes": 1024},
-                {"name": "TARGET-MODEL", "vram_bytes": 2048},
+                {"name": "other-model", "vram_bytes": 512, "placement_observed": True},
+                {"name": "target-model", "vram_bytes": 1024, "placement_observed": True},
+                {"name": "TARGET-MODEL", "vram_bytes": 2048, "placement_observed": True},
             ]
 
     scheduler = _scheduler(Runtime())
@@ -475,7 +481,7 @@ def test_t12_scheduler_observes_loaded_model_vram_bytes() -> None:
 def test_t12_scheduler_observes_vram_from_facade_without_optional_keywords() -> None:
     class Runtime:
         def loaded_model_details(self, *, deadline: float | None = None) -> list[dict[str, Any]]:
-            return [{"name": "target-model", "vram_bytes": 2048}]
+            return [{"name": "target-model", "vram_bytes": 2048, "placement_observed": True}]
 
     scheduler = _scheduler(Runtime())
 
@@ -487,7 +493,7 @@ def test_t12_scheduler_observes_vram_from_facade_without_optional_keywords() -> 
 def test_t12_scheduler_treats_zero_vram_report_as_unmeasured() -> None:
     class Runtime:
         def loaded_model_details(self, *, should_stop=None, deadline=None) -> list[dict[str, Any]]:
-            return [{"name": "target-model", "vram_bytes": 0}]
+            return [{"name": "target-model", "vram_bytes": 0, "placement_observed": True}]
 
     scheduler = _scheduler(Runtime())
 

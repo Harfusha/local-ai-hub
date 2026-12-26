@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import itertools
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -435,7 +436,7 @@ class LlamaCppRoutingTests(unittest.TestCase):
                          patch("local_ai_hub.ollama._open_interruptible_response",
                                return_value=_Response(lines=[b'{"response":"ok","done":true}\n'])) as ollama_call:
                         result = runtime.request_stream(
-                            "/api/generate", {"model": model, "prompt": "x"},
+                            "/api/generate", {"model": model, "prompt": "x", "options": {"num_ctx": 32768}},
                             lambda _chunk: None, timeout=1,
                         )
                 finally:
@@ -936,7 +937,7 @@ class LlamaCppRoutingTests(unittest.TestCase):
             runtime = OllamaRuntime(config)
             stop = threading.Event()
             should_stop = stop.is_set
-            with patch("local_ai_hub.ollama.time.monotonic", side_effect=[100.0, 100.1]), \
+            with patch("local_ai_hub.ollama.time.monotonic", side_effect=itertools.chain([100.0], itertools.repeat(100.1))), \
                  patch.object(runtime.llama_cpp, "request_stream", return_value={"success": False, "preempted": True}) as stream:
                 result = runtime.request_stream(
                     "/api/generate", {"model": "qwen2.5-coder:1.5b", "prompt": "hi"}, lambda _text: None,

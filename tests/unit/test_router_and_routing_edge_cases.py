@@ -24,14 +24,14 @@ def test_review_diff_complexity_edge_cases():
 def test_model_router_init_with_invalid_configs():
     # None or empty config
     router = ModelRouter(None)  # type: ignore
-    assert router.model_for_role("fast_code")
+    assert router.model_for_role("fast_code") == ""
     assert router.is_complex_term("architecture") is True
     assert router.is_semantic_term("explore") is True
 
     # classify with None and null bytes
     route = router.classify(None, context="sample\x00ctx")  # type: ignore
     assert route["task_type"]
-    assert route["model"]
+    assert route["model"] == ""
 
     # apply_model_override with None route
     overridden = router.apply_model_override(None)  # type: ignore

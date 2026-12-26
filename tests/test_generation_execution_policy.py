@@ -372,6 +372,17 @@ def test_disabled_cache_does_not_expose_internal_write_flag(tmp_path):
     assert len(runtime.calls) == 1
 
 
+def test_cached_generation_does_not_report_a_new_backend_load(tmp_path):
+    service, runtime, _ = _service(tmp_path)
+    runtime.behavior = lambda **_kwargs: {**runtime.completed(), "load_duration": 123,
+                                         "eval_duration": 456, "total_duration": 789}
+    fresh = _generate(service)
+    reused = _generate(service)
+    assert fresh["load_duration_ns"] == 123
+    assert reused["cache_hit"] and reused["load_duration_ns"] is None
+    assert reused["eval_duration_ns"] is None and len(runtime.calls) == 1
+
+
 def test_stale_cache_read_failure_preserves_provider_error(tmp_path):
     service, runtime, _ = _service(tmp_path)
     runtime.behavior = lambda **_kwargs: {"error": "connection refused"}
@@ -901,6 +912,29 @@ def test_generation_rejects_full_input_that_exceeds_context_without_sending_pref
     assert result["operation_not_started"] is True
     assert not runtime.calls
 
+
+def test_fallback_skips_insufficient_context_without_dispatching_or_opening_breaker(tmp_path):
+    from dataclasses import replace
+
+    service, runtime, _ = _service(tmp_path)
+    original_profile = service.model_policy.profile
+
+    def profile(model, **kwargs):
+        value = original_profile(model, **kwargs)
+        return replace(value, prompt_budget_tokens=64) if model == "too-small" else value
+
+    service.model_policy.profile = profile
+    service._fallback_models = lambda _model: ["too-small", "fits"]
+    runtime.behavior = lambda **_kwargs: ({"error": "connection refused"}
+                                           if len(runtime.calls) == 1 else runtime.completed())
+    budget = ExecutionBudget.from_request(service.config, {"execution_budget": {
+        "max_model_calls": 2, "max_model_switches": 1, "max_retries": 1}})
+    with execution_budget_scope(budget, independent=True):
+        result = service._generate(MODEL, "evidence " * 100, SYSTEM, 64, 0.0,
+                                   source="delegate:worker", priority=5, route=ROUTE, use_cache=False)
+    assert result["success"] is True, result
+    assert [call["payload"]["model"] for call in runtime.calls] == [MODEL, "fits"]
+
 def test_attempt_telemetry_failure_does_not_discard_successful_inference(tmp_path):
     service, runtime, _ = _service(tmp_path)
     service.telemetry.record_stage = MagicMock(side_effect=RuntimeError("telemetry unavailable"))
@@ -917,6 +951,7 @@ def test_configured_fallback_does_not_depend_on_model_name_qualification(tmp_pat
     service, runtime, _scheduler = _service(tmp_path)
     fallback = "custom-local:latest"
     service.config["models"]["general"] = fallback
+    service.config["resilience"]["model_fallbacks"] = {MODEL: [fallback]}
     service.model_policy = ModelExecutionPolicy(service.config)
 
     def behavior(**_kwargs):
@@ -946,6 +981,7 @@ def test_shared_configured_fallback_respects_explicit_model(tmp_path, explicit):
     service, runtime, _scheduler = _service(tmp_path)
     fallback = "custom-local:latest"
     service.config["models"]["general"] = fallback
+    service.config["resilience"]["model_fallbacks"] = {MODEL: [fallback]}
     service.model_policy = ModelExecutionPolicy(service.config)
 
     def behavior(**_kwargs):
@@ -973,6 +1009,7 @@ def test_shared_configured_fallback_respects_explicit_model(tmp_path, explicit):
 def test_shared_fallback_respects_budget_and_unknown_outcomes(tmp_path, uncertain):
     service, runtime, _scheduler = _service(tmp_path)
     service.config["models"]["general"] = "custom-local:latest"
+    service.config["resilience"]["model_fallbacks"] = {MODEL: ["custom-local:latest"]}
     service.model_policy = ModelExecutionPolicy(service.config)
 
     def behavior(**_kwargs):
@@ -1058,6 +1095,7 @@ def test_terminal_model_failure_does_not_return_stale_success(tmp_path):
 def test_terminal_fallback_does_not_inherit_primary_retryability(tmp_path):
     service, runtime, _scheduler = _service(tmp_path)
     service.config["models"]["general"] = "custom-local:latest"
+    service.config["resilience"]["model_fallbacks"] = {MODEL: ["custom-local:latest"]}
     service.model_policy = ModelExecutionPolicy(service.config)
 
     def behavior(**_kwargs):
@@ -1474,6 +1512,7 @@ def test_caveman_fallback_uses_its_own_policy_and_original_prompt(tmp_path):
     service, runtime, _ = _service(tmp_path)
     fallback = "qwen3.8:27b"
     service.config["models"]["general"] = fallback
+    service.config["resilience"]["model_fallbacks"] = {MODEL: [fallback]}
     service.config["token_saving"] = {"concise_local_output": True, "compress_local_input": True, "caveman_by_model": {"qwen*": False}}
     service.model_policy = ModelExecutionPolicy(service.config)
     runtime.behavior = lambda **_: {"error": "connection refused"} if len(runtime.calls) == 1 else runtime.completed()

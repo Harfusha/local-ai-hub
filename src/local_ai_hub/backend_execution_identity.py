@@ -35,6 +35,7 @@ _MAX_METADATA_BYTES = 64 * 1024**2
 _HASH_CACHE: OrderedDict[tuple, dict[str, Any]] = OrderedDict()
 _MEMORY_CACHE: OrderedDict[tuple, _GGUFMemoryMetadata] = OrderedDict()
 _MEMORY_FLIGHTS = SingleFlightGroup(default_timeout_seconds=5)
+_HASH_FLIGHTS = SingleFlightGroup(default_timeout_seconds=180)
 _CACHE_LOCK = threading.Lock()
 _SCALARS = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
 _ALIASES = {"m": "model", "t": "threads", "tb": "threads-batch", "ngl": "n-gpu-layers",
@@ -144,6 +145,28 @@ class _GGUFReader:
 
 
 def _file_identity(path: Path, deadline: MonotonicDeadline, *, gguf: bool) -> dict[str, Any]:
+    """Coalesce hashing of the same observed artifact across callers."""
+    deadline.check("native artifact identity")
+    if not path.is_absolute() or path.is_symlink():
+        raise ValueError("native model/executable must be an absolute regular local file")
+    resolved = path.resolve(strict=True)
+    observed = model_file_identity.model_file_stat_identity(resolved)
+
+    class WaitBudget:
+        def is_set(self) -> bool:
+            deadline.check("native artifact identity wait")
+            return False
+
+    key = repr((str(resolved), gguf, observed))
+    result, _ = _HASH_FLIGHTS.do(key, lambda: _read_file_identity(resolved, deadline, gguf=gguf),
+                                 timeout_seconds=deadline.remaining_seconds, cancel_event=WaitBudget())
+    if model_file_identity.model_file_stat_identity(resolved) != result["change_identity"]:
+        raise ValueError("native artifact changed while hashing")
+    deadline.check("native artifact identity")
+    return dict(result)
+
+
+def _read_file_identity(path: Path, deadline: MonotonicDeadline, *, gguf: bool) -> dict[str, Any]:
     deadline.check("native artifact identity")
     if not path.is_absolute() or path.is_symlink():
         raise ValueError("native model/executable must be an absolute regular local file")
@@ -152,7 +175,10 @@ def _file_identity(path: Path, deadline: MonotonicDeadline, *, gguf: bool) -> di
     maximum = _MAX_FILE_BYTES if gguf else 512 * 1024**2
     if not stat.S_ISREG(info.st_mode) or not 1 <= info.st_size <= maximum:
         raise ValueError("native artifact size/type is unsupported")
-    cache_key = (str(path), gguf, *_stat_key(info))
+    # Windows st_ctime is creation time. Include the native change identity so
+    # restoring mtime after an in-place rewrite cannot reuse an old digest.
+    change_identity = model_file_identity.model_file_stat_identity(path)
+    cache_key = (str(path), gguf, *_stat_key(info), change_identity)
     with _CACHE_LOCK:
         cached = _HASH_CACHE.get(cache_key)
         if cached is not None:
@@ -207,10 +233,14 @@ def _file_identity(path: Path, deadline: MonotonicDeadline, *, gguf: bool) -> di
                 raise ValueError("native artifact grew beyond the byte bound")
             digest.update(chunk)
         if (total != info.st_size or _stat_key(os.fstat(handle.fileno())) != _stat_key(opened_info)
-                or _stat_key(path.stat()) != _stat_key(info)):
+                or _stat_key(path.stat()) != _stat_key(info)
+                or model_file_identity.model_file_stat_identity(path) != change_identity):
             raise ValueError("native artifact changed while hashing")
+    change_ns = ((change_identity[-1] - 116444736000000000) * 100
+                 if os.name == "nt" else change_identity[-1])
     result = {**details, "digest": digest.hexdigest(), "size_bytes": info.st_size,
-              "modified_ns": max(info.st_mtime_ns, info.st_ctime_ns), "file_identity": _stat_key(info)}
+              "modified_ns": max(info.st_mtime_ns, change_ns), "file_identity": _stat_key(info),
+              "change_identity": change_identity}
     with _CACHE_LOCK:
         _HASH_CACHE[cache_key] = dict(result)
         while len(_HASH_CACHE) > 64:
@@ -532,7 +562,9 @@ def observe_llama_cpp_identity(runtime: Any, model: str, *, payload: Any = None,
             if type(context) is not int or not 1 <= context <= min(settings["n_ctx"], artifact["model_context_tokens"]):
                 return None
         if (not serving["process"].is_running() or serving["process"].create_time() != serving["started"]
-                or _stat_key(path.stat()) != artifact["file_identity"]):
+                or _stat_key(path.stat()) != artifact["file_identity"]
+                or model_file_identity.model_file_stat_identity(path) != artifact["change_identity"]
+                or model_file_identity.model_file_stat_identity(serving["executable"]) != executable["change_identity"]):
             return None
         return {"model": model, "model_digest": artifact["digest"], "provider": "llama.cpp-cpu",
                 "quantization": artifact["quantization"], "tokenizer_digest": artifact["tokenizer_digest"],

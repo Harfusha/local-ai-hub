@@ -70,12 +70,6 @@ def review_diff_complexity(
     return "fast" if complexity == "fast" else "auto"
 
 
-def reason_preparation_needed(route: dict[str, Any]) -> bool:
-    """One-shot reasoning preparation, only for a detected nontrivial problem."""
-    return (route.get("task_type") == "reasoning" and route.get("requested_complexity") != "simple"
-            and (route.get("complexity") == "heavy" or _safe_int(route.get("complexity_score")) > 0))
-
-
 class ModelRouter:
     def __init__(self, config: dict[str, Any] | None = None):
         cfg = config if isinstance(config, dict) else {}
@@ -100,16 +94,22 @@ class ModelRouter:
 
     def model_for_role(self, role: str) -> str:
         clean_role = str(role or "").strip().lower()
+        def valid(model: Any) -> bool:
+            return isinstance(model, str) and bool(model) and model == model.strip() and "\x00" not in model
+
+        model = self.models.get(clean_role)
+        if valid(model):
+            return model
         if clean_role in {"fast_code", "heavy_code", "reasoning", "general", "opencode"}:
             primary = self.models.get("primary")
-            if isinstance(primary, str) and primary and primary == primary.strip() and "\x00" not in primary:
+            if valid(primary):
                 return primary
-        candidates = ((clean_role,) if clean_role in {"vision", "background_code", "draft_code"} else
-                      (clean_role, "fast_code", "general", "heavy_code", "reasoning"))
-        for candidate in candidates:
-            model = self.models.get(candidate)
-            if isinstance(model, str) and model.strip() and model == model.strip() and "\x00" not in model:
-                return model
+            # A single configured foreground identity is unambiguous. Never
+            # choose among different models by a hardcoded role priority.
+            candidates = {self.models[role] for role in ("fast_code", "general", "heavy_code", "reasoning", "opencode")
+                          if valid(self.models.get(role))}
+            if len(candidates) == 1:
+                return candidates.pop()
         return ""
 
     def complexity_score(self, task: str, context: str = "") -> int:
@@ -148,16 +148,24 @@ class ModelRouter:
         if c_type == "heavy":
             score = max(score, heavy_threshold)
         # fast is a latency preference, never an exemption from detected
-        # reasoning depth, connected evidence or risk. The score chooses the
-        # default role; an explicit configured model can still override it.
+        # reasoning depth, connected evidence or risk.
         heavy = score >= heavy_threshold
         if t_type in {"code", "review"}:
-            model = self.model_for_role("heavy_code" if heavy else "fast_code")
+            # Keep task identity stable as the reasoning budget changes.
+            role = "heavy_code" if t_type == "review" else "fast_code"
+            model = self.model_for_role(role)
+            if not model:
+                model = self.model_for_role("fast_code" if role == "heavy_code" else "heavy_code")
         elif t_type == "reasoning":
-            # Fall back to the configured fast tier when a complex tier is absent.
-            model = self.model_for_role("reasoning" if heavy and self.models.get("reasoning") else "heavy_code")
+            # Reasoning identity is independent of the requested depth.
+            model = self.model_for_role("reasoning")
+            if not model:
+                model = self.model_for_role("heavy_code")
         else:
             model = self.model_for_role("general")
+        # Role resolution already falls back to primary when the role is
+        # unconfigured. Preserve an explicit role choice from the effective
+        # configuration; task depth only changes execution strategy.
 
         return {
             "task_type": t_type,

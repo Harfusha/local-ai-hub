@@ -1,13 +1,15 @@
 """Pure explicit Basalt registry and role selection; no hardware probing or loading."""
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from typing import Any
 
 from .basalt_profiles import MINICPM_PROFILE, experimental_mini, mini_route_valid, valid_prefill_chunk
 
-_TEXT_ROLES = ("fast_code", "heavy_code", "reasoning", "general", "background_code",
-               "draft_code", "opencode", "vision", "compression_fallback", "context_relevance_model")
+
+def is_basalt_model_id(model: Any) -> bool:
+    """Reserved native identities must never be dispatched as Ollama tags."""
+    return isinstance(model, str) and model.strip().casefold().startswith("basalt:")
 
 
 def configured_basalt_routes(config: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
@@ -59,31 +61,3 @@ def configured_basalt_model_ids(config: Mapping[str, Any], *, distinct_only: boo
     """Namespaced IDs have no ambiguous ordinary provider fallback identity."""
     ids = configured_basalt_routes(config)
     return frozenset(name for name in ids if not distinct_only or name.startswith("basalt:"))
-
-
-def qualified_basalt_role_models(config: Mapping[str, Any], *, physically_qualified_ids: Collection[str],
-                                 requested_roles: Mapping[str, Any] | None = None) -> dict[str, str]:
-    """Intersect explicit role choices with independently accepted provider IDs.
-
-    This is selection only; a hardware candidate, installed pack or configured
-    alias never qualifies a model. Native acceptance must independently supply
-    the exact logical IDs eligible for this hardware and workload. Roles needing
-    images or tool calling also require their explicit route capabilities.
-    """
-    roles = requested_roles if requested_roles is not None else config.get("models", {})
-    if not isinstance(roles, Mapping) or isinstance(physically_qualified_ids, (str, bytes)):
-        return {}
-    routes = configured_basalt_routes(config)
-    output: dict[str, str] = {}
-    for role in _TEXT_ROLES:
-        name = roles.get(role)
-        if not isinstance(name, str) or name not in routes or name not in physically_qualified_ids:
-            continue
-        route = routes[name]
-        if experimental_mini(name) and role != "fast_code":
-            continue
-        if (role == "vision" and route.get("allow_images") is not True
-                or role == "opencode" and route.get("allow_tools") is not True):
-            continue
-        output[role] = name
-    return output

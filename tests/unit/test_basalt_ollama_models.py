@@ -78,6 +78,18 @@ def test_missing_basalt_pack_rejected_before_inventory_or_eviction(tmp_path):
     assert router.preparation_blocker("basalt-model") is None
 
 
+def test_stq3_unqualified_identity_rejected_before_eviction():
+    from local_ai_hub.basalt_distribution import STQ3_REFERENCE
+    r = Runtime()
+    model = STQ3_REFERENCE['logical_model']
+    r.basalt = SimpleNamespace(supports=lambda target: target == model,
+        preparation_blocker=lambda _model: None, native_admission_valid=lambda _model: False)
+    with pytest.raises(ModelPreparationAdmissionRejected) as exc:
+        r.prepare_model(model, post_unload_admission=lambda: pytest.fail('unexpected admission'))
+    assert exc.value.admission['reason'] == 'basalt_native_identity_unverified'
+    assert r.events == [] and r.other
+
+
 def test_basalt_fresh_prepare_after_exact_other_unload_and_admission():
     r = Runtime()
     def admit():

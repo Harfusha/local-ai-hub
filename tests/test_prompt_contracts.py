@@ -43,6 +43,13 @@ def test_operation_prompt_does_not_limit_custom_models_by_catalog_identity():
     assert known.capability.model != custom.capability.model
 
 
+def test_general_reasoning_does_not_require_repository_citations_or_single_pass():
+    package = build_prompt(operation="reason", model="custom", profile="integrated", task="Explain the calculation")
+    assert "Every line must cite" not in package.user
+    assert "repository-specific claims when available" in package.user
+    assert "do not broaden the search" not in package.system
+
+
 @pytest.mark.parametrize("model", [
     "custom-coder:3b", "unregistered-coder:14b", "tiny-17b", "huge-13b",
     "custom-vl:4b", "deepseek-r1-custom", "qwen2.5-coder:7b-finetuned",
@@ -312,4 +319,28 @@ def test_compress_prompt_returns_only_compressed_context():
     assert "1. SUMMARY:" not in response
     assert "EVIDENCE:" not in response
     assert "Každý řádek" not in package.user
+
+
+def test_review_does_not_assume_a_guard_is_correct_for_a_model():
+    arguments = dict(
+        operation="review", task="Find defects in the supplied code.",
+        context="value = json.loads(raw)\nif invalid: raise ValueError(value)",
+    )
+    legacy = build_prompt(model="qwen2.5-coder:3b", **arguments)
+    current = build_prompt(model="custom-model", **arguments)
+    assert legacy.system == current.system
+    assert legacy.user == current.user
+    assert "A guard raising ValueError correctly rejects invalid input" not in legacy.user
+    assert "REQUIRED RESPONSE" in legacy.user
+def test_required_task_and_context_are_not_silently_clipped():
+    from local_ai_hub.prompt_contracts import build_prompt
+
+    task = "task constraint " * 400 + "FINAL_TASK_CONSTRAINT"
+    context = "changed source line\n" * 1000 + "FINAL_SOURCE_LINE"
+    paths = [f"src/file_{index}.py" for index in range(20)]
+    facts = "fact " * 500 + "FINAL_FACT"
+    package = build_prompt(operation="review", model="fixture", task=task, context=context,
+                           changed_paths=paths, static_facts=facts)
+    assert task in package.user and context in package.user
+    assert paths[-1] in package.user and facts in package.user
 

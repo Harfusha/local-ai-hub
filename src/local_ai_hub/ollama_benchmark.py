@@ -10,6 +10,7 @@ import time
 from typing import Any
 
 from . import model_quality
+from .model_retirement import retired_benchmark_response
 
 
 class OllamaBenchmarkMixin:
@@ -120,6 +121,9 @@ class OllamaBenchmarkMixin:
             or not isinstance(floor, (int, float)) or not 0 <= float(floor) <= 100
         ):
             return {"success": False, "error_type": "invalid_scenario_inputs"}
+        for candidate in (model, fallback_model) if name == "fallback" else (model,):
+            if rejection := retired_benchmark_response(candidate):
+                return {**rejection, "error_type": "retired_benchmark_model"}
         overload_count = inputs.get("overload_count", len(normalized_items))
         if name == "overload" and (
             isinstance(overload_count, bool) or not isinstance(overload_count, int)

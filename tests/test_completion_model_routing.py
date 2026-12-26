@@ -85,7 +85,7 @@ def test_completion_preserves_full_prefix_and_suffix():
             return super().request(endpoint, payload, timeout)
 
     services = object.__new__(_PolicyTestServices)
-    services.config = {"models": {"fast_code": "qwen2.5-coder:3b"}}
+    services.config = {"models": {"fast_code": "qwen2.5-coder:7b"}}
     services.scheduler = CaptureScheduler()
     services.runtime = PromptRuntime()
     services.generation_cache = ImmediateCache()
@@ -143,7 +143,7 @@ class CompletionModelRoutingTests(unittest.TestCase):
         services = object.__new__(_PolicyTestServices)
         services.config = {"models": {
             "background_code": "qwen2.5-coder:0.5b",
-            "fast_code": "qwen2.5-coder:3b",
+            "fast_code": "qwen2.5-coder:7b",
         }}
         services.scheduler = CaptureScheduler()
         services.runtime = CaptureRuntime()
@@ -151,8 +151,8 @@ class CompletionModelRoutingTests(unittest.TestCase):
 
         result = services.complete_code({"prefix": "def answer():"})
 
-        self.assertEqual(result["model"], "qwen2.5-coder:3b")
-        self.assertEqual(services.runtime.model, "qwen2.5-coder:3b")
+        self.assertEqual(result["model"], "qwen2.5-coder:7b")
+        self.assertEqual(services.runtime.model, "qwen2.5-coder:7b")
 
     def test_code_completion_records_model_request_and_output_in_trace(self):
         services = object.__new__(_PolicyTestServices)
@@ -169,20 +169,20 @@ class CompletionModelRoutingTests(unittest.TestCase):
         self.assertEqual(observer.model_payload["model"], "qwen2.5-coder:7b")
         self.assertEqual("".join(observer.output), "return 42")
 
-    def test_code_completion_falls_back_to_fast_default(self):
+    def test_code_completion_uses_primary_when_fast_role_is_missing(self):
         services = object.__new__(_PolicyTestServices)
-        services.config = {"models": {"background_code": "qwen2.5-coder:0.5b"}}
+        services.config = {"models": {"background_code": "background", "primary": "qwen2.5-coder:7b"}}
         services.scheduler = CaptureScheduler()
         services.runtime = CaptureRuntime()
         services.generation_cache = ImmediateCache()
 
         result = services.complete_code({"prefix": "def answer():"})
 
-        self.assertEqual(result["model"], "qwen2.5-coder:3b")
+        self.assertEqual(result["model"], "qwen2.5-coder:7b")
 
     def test_code_completion_rejects_empty_completion(self):
         services = object.__new__(_PolicyTestServices)
-        services.config = {"models": {}}
+        services.config = {"models": {"fast_code": "fixture"}}
         services.scheduler = CaptureScheduler()
         services.runtime = CaptureRuntime({"response": "  "})
         services.generation_cache = ImmediateCache()
@@ -194,7 +194,7 @@ class CompletionModelRoutingTests(unittest.TestCase):
 
     def test_code_completion_rejects_null_completion(self):
         services = object.__new__(_PolicyTestServices)
-        services.config = {"models": {}}
+        services.config = {"models": {"fast_code": "fixture"}}
         services.scheduler = CaptureScheduler()
         services.runtime = CaptureRuntime({"response": None})
         services.generation_cache = ImmediateCache()
@@ -206,7 +206,7 @@ class CompletionModelRoutingTests(unittest.TestCase):
 
     def test_code_completion_is_not_marked_validated(self):
         services = object.__new__(_PolicyTestServices)
-        services.config = {"models": {}}
+        services.config = {"models": {"fast_code": "fixture"}}
         services.scheduler = CaptureScheduler()
         services.runtime = CaptureRuntime({"response": "return 42"})
         services.generation_cache = ImmediateCache()
@@ -218,7 +218,7 @@ class CompletionModelRoutingTests(unittest.TestCase):
 
     def test_code_completion_reports_unavailable_runtime(self):
         services = object.__new__(_PolicyTestServices)
-        services.config = {"models": {}}
+        services.config = {"models": {"fast_code": "fixture"}}
         services.scheduler = CaptureScheduler()
         services.runtime = CaptureRuntime({"error": "runtime unavailable"})
         services.generation_cache = ImmediateCache()

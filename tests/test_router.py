@@ -16,12 +16,12 @@ def _router():
     })
 
 
-def test_review_score_three_stays_on_fast_model():
+def test_review_score_three_keeps_review_identity():
     route = _router().classify("review one two tri\n" * 161)
 
     assert route["task_type"] == "review"
     assert route["complexity_score"] == 3
-    assert route["model"] == "fast"
+    assert route["model"] == "smart"
 
 
 def test_review_score_threshold_is_reachable_and_manual_override_selects_configured_model():
@@ -41,7 +41,7 @@ def test_review_score_threshold_is_reachable_and_manual_override_selects_configu
 
     assert below_threshold["complexity_score"] == 4
     assert below_threshold["complexity"] == "fast"
-    assert below_threshold["model"] == "fast"
+    assert below_threshold["model"] == "smart"
     assert at_threshold["complexity_score"] == 5
     assert at_threshold["complexity"] == "heavy"
     assert at_threshold["model"] == "smart"
@@ -63,6 +63,16 @@ def test_explicit_heavy_review_uses_smart_model():
     assert route["model"] == "smart"
 
 
+@pytest.mark.parametrize(("task_type", "identity"), [("code", "fast"), ("review", "smart")])
+def test_task_identity_is_stable_across_depth(task_type, identity):
+    router = _router()
+    shallow = router.classify("task", task_type=task_type, complexity="fast")
+    deep = router.classify("task", task_type=task_type, complexity="heavy")
+    assert shallow["model"] == deep["model"] == identity
+    assert shallow["complexity"] == "fast"
+    assert deep["complexity"] == "heavy"
+
+
 def test_large_mechanical_input_does_not_increase_reasoning_complexity():
     router = _router()
     task = "Extract fields from this record"
@@ -82,7 +92,7 @@ def test_classification_source_words_do_not_escalate_reasoning():
     assert route["complexity_score"] == 0
 
 
-def test_reasoning_uses_basic_qwen_until_complexity_requires_smart_model():
+def test_reasoning_identity_does_not_change_with_complexity():
     from local_ai_hub.router import ModelRouter
 
     router = ModelRouter({
@@ -101,11 +111,13 @@ def test_reasoning_uses_basic_qwen_until_complexity_requires_smart_model():
         task_type="reasoning",
     )
 
-    assert basic["model"] == "qwen2.5-coder:3b"
+    assert basic["model"] == "qwen2.5-coder:7b"
     assert complex_task["model"] == "qwen2.5-coder:7b"
+    assert basic["complexity"] == "fast"
+    assert complex_task["complexity"] == "heavy"
 
 
-def test_balanced_profile_reserves_9b_for_extreme_reasoning():
+def test_reasoning_strategy_preserves_configured_identity():
     from local_ai_hub.router import ModelRouter
 
     router = ModelRouter({
@@ -121,7 +133,7 @@ def test_balanced_profile_reserves_9b_for_extreme_reasoning():
     ordinary = router.classify("Explain this failure", task_type="reasoning", complexity="fast")
     extreme = router.classify("Analyze the root cause across modules", task_type="reasoning", complexity="heavy")
 
-    assert ordinary["model"] == "qwen2.5-coder:7b"
+    assert ordinary["model"] == "qwen3.5:9b"
     assert extreme["model"] == "qwen3.5:9b"
 
 
@@ -213,12 +225,12 @@ def test_detected_hardware_profile_feeds_profile_models_to_router(
     review = router.classify("review", task_type="review", complexity="heavy")
     reasoning = router.classify("analyze root cause", task_type="reasoning", complexity="heavy")
     assert models["heavy_code"] == expected_heavy
-    assert models["reasoning"] == expected_reasoning
+    assert models["reasoning"] == (expected_reasoning or expected_heavy)
     assert review["model"] == (expected_heavy or models["fast_code"])
     assert reasoning["model"] == (expected_reasoning or expected_heavy or models["fast_code"])
 
 
-def test_second_opinion_uses_basic_qwen_by_default():
+def test_second_opinion_uses_configured_reasoning_identity():
     from local_ai_hub.router import ModelRouter
     from local_ai_hub.services import LocalAIServices
 
@@ -239,7 +251,7 @@ def test_second_opinion_uses_basic_qwen_by_default():
         {"question": "Why does this function fail?", "candidate": "It has a bug."},
     )
 
-    assert result["model"] == "qwen2.5-coder:3b"
+    assert result["model"] == "qwen2.5-coder:7b"
 
 
 def test_second_opinion_allows_configured_model_and_rejects_unknown_model():

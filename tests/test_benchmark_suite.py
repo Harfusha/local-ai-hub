@@ -77,6 +77,24 @@ def test_latest_summary_distinguishes_unmeasured_metrics_from_zero(tmp_path: Pat
     assert measured_zero["timestamp"] == 0.0
 
 
+def test_failed_attempt_supersedes_stale_successful_summary_without_prompt_storage(tmp_path: Path) -> None:
+    path = tmp_path / "benchmarks.json"
+    runner = HardwareBenchmarkRunner(path, runtime=MagicMock(), config={"models": {}})
+    path.write_text(json.dumps([{
+        "model": "old-model", "timestamp": 10.0, "tokens_per_second": 40.0,
+        "hardware_score": 21.0, "token_count_estimated": False,
+        "token_count_method": "backend_eval_count",
+    }]), encoding="utf-8")
+    result = runner.run(model="candidate", prompt="private sentinel", num_tokens=2)
+    summary = runner.get_latest_summary()
+    history = json.loads(path.read_text(encoding="utf-8"))
+    assert result["success"] is False and result["attempt_recorded"] is True
+    assert summary["available"] is False and summary["state"] == "failed_attempt"
+    assert summary["model"] == "candidate" and "tokens_per_second" not in summary
+    assert "private sentinel" not in json.dumps(history)
+    assert history[-1]["success"] is False
+
+
 @pytest.mark.parametrize("metadata,expected", [
     ({"token_count_estimated": False, "token_count_method": "backend_eval_count"},
      (False, "backend_eval_count")),
@@ -158,7 +176,7 @@ def test_benchmark_records_backend_reported_model_digest_and_exact_loaded_vram(t
     runtime.generate_stream.side_effect = lambda *_args, **_kwargs: iter(["one ", "two ", "three"])
     runtime.model_digest.return_value = "a" * 64
     runtime.loaded_model_details.return_value = [
-        {"name": "selected-model", "vram_bytes": 1234},
+        {"name": "selected-model", "vram_bytes": 1234, "placement_observed": True},
         {"name": "other-model", "vram_bytes": 9876},
     ]
     benchmarks_file = tmp_path / "benchmarks.json"
@@ -194,6 +212,43 @@ def test_benchmark_marks_model_evidence_unavailable_without_exact_runtime_data(t
     assert result["loaded_model_vram_status"] == "unavailable"
 
 
+def test_benchmark_does_not_report_planned_or_ambiguous_vram_as_observed(tmp_path: Path) -> None:
+    runtime = MagicMock()
+    runtime.generate_stream.side_effect = lambda *_args, **_kwargs: iter(["one"])
+    runtime.loaded_model_details.return_value = [
+        {"name": "selected-model", "vram_bytes": 1234, "placement_observed": False},
+    ]
+    runner = HardwareBenchmarkRunner(benchmarks_path=tmp_path / "benchmarks.json", runtime=runtime)
+    result = runner.run(model="selected-model", prompt="prompt", num_tokens=1)
+    assert result["loaded_model_vram_bytes"] is None
+    assert result["loaded_model_vram_status"] == "unavailable"
+
+
+def test_benchmark_preserves_observed_zero_vram(tmp_path: Path) -> None:
+    runtime = MagicMock()
+    runtime.generate_stream.side_effect = lambda *_args, **_kwargs: iter(["one"])
+    runtime.loaded_model_details.return_value = [
+        {"name": "selected-model", "vram_bytes": 0, "placement_observed": True},
+    ]
+    runner = HardwareBenchmarkRunner(benchmarks_path=tmp_path / "benchmarks.json", runtime=runtime)
+    result = runner.run(model="selected-model", prompt="prompt", num_tokens=1)
+    assert result["loaded_model_vram_bytes"] == 0
+    assert result["loaded_model_vram_status"] == "observed_loaded_model"
+
+
+def test_benchmark_rejects_duplicate_placement(tmp_path: Path) -> None:
+    runtime = MagicMock()
+    runtime.generate_stream.side_effect = lambda *_args, **_kwargs: iter(["one"])
+    runner = HardwareBenchmarkRunner(benchmarks_path=tmp_path / "benchmarks.json", runtime=runtime)
+    runtime.loaded_model_details.return_value = [
+        {"name": "selected-model", "vram_bytes": 1234, "placement_observed": True},
+        {"name": "selected-model", "vram_bytes": 5678, "placement_observed": True},
+    ]
+    result = runner.run(model="selected-model", prompt="prompt", num_tokens=1)
+    assert result["loaded_model_vram_bytes"] is None
+    assert result["loaded_model_vram_status"] == "unavailable"
+
+
 def test_benchmark_measures_ttft_after_queue_and_vram_after_scheduler_preparation(tmp_path: Path) -> None:
     class Scheduler:
         inside_execution = False
@@ -212,7 +267,7 @@ def test_benchmark_measures_ttft_after_queue_and_vram_after_scheduler_preparatio
     class Runtime:
         def loaded_model_details(self, *, force_refresh=False):
             if scheduler.inside_execution:
-                return [{"name": "selected-model", "vram_bytes": 4321}]
+                return [{"name": "selected-model", "vram_bytes": 4321, "placement_observed": True}]
             return []
 
         def generate_stream(self, *_args, **_kwargs):
@@ -251,7 +306,7 @@ def test_benchmark_uses_callback_streaming_runtime_for_true_ttft(tmp_path: Path)
     class Runtime:
         def loaded_model_details(self, *, force_refresh=False):
             if scheduler.inside_execution:
-                return [{"name": "selected-model", "vram_bytes": 4321}]
+                return [{"name": "selected-model", "vram_bytes": 4321, "placement_observed": True}]
             return []
 
         def request_stream(self, endpoint, payload, on_chunk, timeout=None):
@@ -344,7 +399,8 @@ def test_benchmark_runner_does_not_treat_error_response_as_success(tmp_path: Pat
     assert result["success"] is False
     assert result["model"] == "qwen3.5:9b"
     assert "404" in result["error"]
-    assert not (tmp_path / "benchmarks.json").exists()
+    history = json.loads((tmp_path / "benchmarks.json").read_text(encoding="utf-8"))
+    assert history[-1]["record_type"] == "hardware_attempt" and history[-1]["success"] is False
 
 
 def test_hardware_benchmark_uses_scheduler_for_model_preparation(tmp_path: Path) -> None:
@@ -395,7 +451,7 @@ def test_managed_mixed_backend_benchmark_fails_closed_without_scheduler(tmp_path
 
     assert result["success"] is False
     assert "Scheduler required" in result["error"]
-    assert not benchmarks_file.exists()
+    assert json.loads(benchmarks_file.read_text(encoding="utf-8"))[-1]["success"] is False
 
 
 def test_hardware_benchmark_preserves_scheduler_admission_failure(tmp_path: Path) -> None:
@@ -420,7 +476,7 @@ def test_hardware_benchmark_preserves_scheduler_admission_failure(tmp_path: Path
     assert result["success"] is False
     assert result["error_code"] == "model_preparation_required"
     assert result["operation_not_started"] is True
-    assert not benchmarks_file.exists()
+    assert json.loads(benchmarks_file.read_text(encoding="utf-8"))[-1]["error_code"] == "model_preparation_required"
 
 
 def test_hardware_benchmark_preserves_scheduler_queue_rejection_reason(tmp_path: Path) -> None:
@@ -457,7 +513,7 @@ def test_hardware_benchmark_preserves_scheduler_queue_rejection_reason(tmp_path:
     assert result["retryable"] is False
     assert result["terminal"] is True
     assert result["vram_admission"] == "rejected"
-    assert not benchmarks_file.exists()
+    assert json.loads(benchmarks_file.read_text(encoding="utf-8"))[-1]["error_code"] == "vram_budget"
 
 
 def test_hardware_benchmark_reports_peak_device_vram_during_generation(tmp_path: Path) -> None:
@@ -525,7 +581,8 @@ def test_benchmark_runner_rejects_thinking_only_stream(tmp_path: Path) -> None:
 
     assert result["success"] is False
     assert result["measurement_warning"] == "thinking_only_output"
-    assert not (tmp_path / "benchmarks.json").exists()
+    history = json.loads((tmp_path / "benchmarks.json").read_text(encoding="utf-8"))
+    assert history[-1]["record_type"] == "hardware_attempt" and history[-1]["success"] is False
 
 
 def test_benchmark_runner_reports_model_load_duration_from_runtime(tmp_path: Path) -> None:
@@ -624,8 +681,8 @@ def test_run_t12_case_reports_live_metrics_and_persists_no_prompt_or_output(tmp_
     assert result["queue_wait_ms"] == 12.5
     assert result["ttft_ms"] >= 0.0
     assert result["load_duration_ms"] == 200.0
-    assert result["model_load_event"] is True
-    assert result["model_reuse_event"] is False
+    assert result["model_load_event"] is None
+    assert result["model_reuse_event"] is None
     assert result["prefill_tokens"] == 6
     assert result["peak_vram_bytes"] == 110 * 1024 * 1024
     assert result["peak_vram_scope"] == "device_wide_sampled_during_inference"
@@ -674,7 +731,7 @@ def test_run_t12_case_omits_unobserved_live_metrics(tmp_path: Path) -> None:
     assert "peak_vram_bytes" not in result
 
 
-def test_run_t12_case_reports_model_reuse_only_from_zero_backend_load(tmp_path: Path) -> None:
+def test_run_t12_case_does_not_infer_reuse_from_zero_backend_load(tmp_path: Path) -> None:
     class Runtime:
         def generate(self, model, prompt, options=None):
             return {"response": '{"answer":"42"}', "load_duration": 0}
@@ -700,8 +757,8 @@ def test_run_t12_case_reports_model_reuse_only_from_zero_backend_load(tmp_path: 
     )
 
     assert result["load_duration_ms"] == 0.0
-    assert result["model_load_event"] is False
-    assert result["model_reuse_event"] is True
+    assert result["model_load_event"] is None
+    assert result["model_reuse_event"] is None
     assert result["routed_profile"] == "fast_code"
 
 
@@ -734,20 +791,54 @@ def test_hardware_benchmark_respects_requested_output_and_budget(tmp_path):
 
     calls = []
 
-    def request_stream(_path, payload, on_delta, **_kwargs):
+    def request_stream(_path, payload, on_delta, **kwargs):
         calls.append(payload["options"]["num_predict"])
         on_delta("OK")
+        callback = kwargs.get("on_request_attempt")
+        if callable(callback):
+            callback(time.monotonic(), True, "")
         return {"done": True, "response": "OK", "eval_count": 1}
 
     policy = SimpleNamespace(apply_payload=lambda _model, payload, **_kwargs:
                              (payload, SimpleNamespace(prompt_budget_tokens=65536)))
-    runtime = SimpleNamespace(request_stream=request_stream, model_policy=policy)
+    runtime = SimpleNamespace(request_stream=request_stream, model_policy=policy,
+                              _supports_http_attempt_telemetry=True)
     runner = HardwareBenchmarkRunner(tmp_path / "benchmarks.json", runtime=runtime,
         config={"_execution_manifest": {}, "hardware": {"profile": "cpu"}})
     result = runner.run(model="fixture", prompt="test", num_tokens=512)
     assert result["success"] is True, result.get("error")
     assert calls == [512]
+    assert result["inference_attempts"] == 1
+    assert result["inference_attempts_status"] == "observed"
     denied = runner.run(model="fixture", prompt="test", num_tokens=512,
                         execution_budget={"max_output_tokens": 64})
     assert denied["error_code"] == "execution_budget_exceeded"
+    assert denied["inference_attempts"] == 0
+    assert denied["inference_attempts_status"] == "observed_zero"
     assert calls == [512]
+
+
+def test_hardware_benchmark_provider_preflight_rejection_is_zero_attempt(tmp_path):
+    from types import SimpleNamespace
+
+    def request_stream(_path, _payload, _on_delta, **_kwargs):
+        return {"success": False, "error": "provider mismatch", "error_code": "execution_contract_mismatch",
+                "operation_not_started": True, "terminal": True, "retryable": False}
+
+    policy = SimpleNamespace(apply_payload=lambda _model, payload, **_kwargs:
+                             (payload, SimpleNamespace(prompt_budget_tokens=65536)))
+    runtime = SimpleNamespace(request_stream=request_stream, model_policy=policy,
+                              _supports_http_attempt_telemetry=True)
+    path = tmp_path / "benchmarks.json"
+    runner = HardwareBenchmarkRunner(path, runtime=runtime,
+        config={"_execution_manifest": {}, "hardware": {"profile": "cpu"}})
+
+    result = runner.run(model="fixture", prompt="test", num_tokens=32)
+
+    assert result["error_code"] == "execution_contract_mismatch"
+    assert result["operation_not_started"] is True
+    assert result["inference_attempts"] == 0
+    assert result["inference_attempts_status"] == "observed_zero"
+    persisted = json.loads(path.read_text(encoding="utf-8"))[-1]
+    assert persisted["inference_attempts"] == 0
+    assert persisted["inference_attempts_status"] == "observed_zero"

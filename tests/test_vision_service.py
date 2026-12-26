@@ -1220,7 +1220,7 @@ def test_missing_vision_model_is_explicitly_unsupported(tmp_path: Path) -> None:
     assert result["success"] is False
     assert result["unsupported"] is True
     assert result["degraded"] is True
-    assert "qwen3-vl:4b" in result["error"]
+    assert "models.vision" in result["error"]
     runtime.request.assert_not_called()
 
 
@@ -1597,7 +1597,7 @@ def test_vision_model_has_separate_single_slot_policy(tmp_path: Path) -> None:
     profile = policy.profile("qwen3-vl:4b", role="vision")
     override_profile = policy.profile("custom-vl:latest", role="vision")
 
-    assert policy.tier_for("qwen3-vl:4b") == "vision"
+    assert policy.profile("qwen3-vl:4b").tier == "generic"
     assert profile.tier == "vision"
     assert profile.parallel_limit == 1
     assert override_profile.tier == "vision"

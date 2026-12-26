@@ -41,10 +41,28 @@ def test_explicit_primary_shares_foreground_identity_only(tmp_path):
         encoding="utf-8",
     )
     models = load_config(path, probe_hardware=False)["models"]
-    assert all(models[role] == "local-text" for role in ("fast_code", "heavy_code", "reasoning", "general", "opencode"))
+    assert all(models[role] == "local-text" for role in ("fast_code", "heavy_code", "reasoning", "general"))
+    assert models["opencode"] == "agent-model"
     assert models["vision"] == "image-model"
     assert models["background_code"] == "background-model"
     assert models["embedding"] == "embedding-model"
+
+
+def test_explicit_role_overrides_primary_in_router(tmp_path):
+    from local_ai_hub.router import ModelRouter
+
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
+        '[hardware]\nprofile = "cpu"\nauto_tune = false\n'
+        '[models]\nprimary = "main"\nfast_code = "quick"\n',
+        encoding="utf-8",
+    )
+    router = ModelRouter(load_config(path, probe_hardware=False))
+    assert router.model_for_role("fast_code") == "quick"
+    assert router.model_for_role("reasoning") == "main"
+    assert router.classify("implement helper", task_type="code", complexity="heavy")["model"] == "quick"
+    assert router.classify("explain", task_type="reasoning", complexity="fast")["model"] == "main"
 
 
 @pytest.mark.parametrize("primary", [None, True, " model", "model\x00"])
@@ -199,8 +217,9 @@ def test_auxiliary_only_profiles_publish_same_deferred_and_full_task_surface(tmp
         assert deferred["models"][key] == full["models"][key] == ("explicit:test" if key == "general" and explicit_model else "")
     for cfg in (deferred, full):
         features = FeatureSet(cfg)
-        assert features.tasks is explicit_model
-        assert features.operation_enabled("local_ai_task", "assist") is explicit_model
+        available = explicit_model or cfg is deferred
+        assert features.tasks is available
+        assert features.operation_enabled("local_ai_task", "assist") is available
         assert features.operation_enabled("local_ai_task", "status")
         assert features.operation_enabled("local_ai_task", "cancel")
         assert features.preprocessing and features.laya_enabled and features.reranking_enabled
@@ -208,7 +227,8 @@ def test_auxiliary_only_profiles_publish_same_deferred_and_full_task_surface(tmp
         assert cfg["models"]["reranker"] == "BAAI/bge-reranker-v2-m3"
         assert cfg["ollama_subagents"]["enabled"] is False
         assert not any(item["model"] for item in cfg["ollama_subagents"]["profiles"].values())
-    assert FeatureSet(deferred).supported_task_actions() == FeatureSet(full).supported_task_actions()
+    if explicit_model:
+        assert FeatureSet(deferred).supported_task_actions() == FeatureSet(full).supported_task_actions()
 
 
 def test_mcp_host_snapshot_is_deferred_then_taken_once_when_reranker_evidence_appears(tmp_path: Path, monkeypatch):
@@ -341,11 +361,11 @@ def test_native_cuda_profile_is_selected_without_overwriting_explicit_models(tmp
     path.write_text(base, encoding="utf-8")
     cfg = load_config(str(path))
     assert cfg["models"]["general"] == cfg["models"]["heavy_code"] == mini
-    assert cfg["models"]["reasoning"] == smart
-    assert cfg["models"]["opencode"] == (smart if profile in {"high", "max"} else "")
+    assert cfg["models"]["reasoning"] == mini
+    assert cfg["models"]["opencode"] == mini
     assert cfg["llama_cpp"]["managed_with_ollama"] is True
     assert cfg["llama_cpp"]["models"][mini]["context_length"] == context
-    assert cfg["llama_cpp"]["managed_model_logicals"] == ([mini, smart] if smart.startswith("qwen3.8") else [mini])
+    assert cfg["llama_cpp"]["managed_model_logicals"] == [mini]
     assert cfg["models"]["vision"] == PROFILE_OVERRIDES[profile]["models"]["vision"]
     assert cfg["preprocessing"]["model"] == PROFILE_OVERRIDES[profile]["preprocessing"]["model"]
     path.write_text(base + '[models]\nfast_code = "custom:7b"\n', encoding="utf-8")
@@ -391,8 +411,8 @@ def test_small_hardware_profiles_select_single_sized_text_model(profile, vram, r
                 "ram": {"total_gb": ram}}
     effective = profile_overrides(profile, detected)
     assert effective["models"]["general"] == effective["models"]["fast_code"] == model
-    assert effective["models"]["reasoning"] == effective["models"]["opencode"] == effective["models"]["vision"] == ""
-    assert effective["models"]["heavy_code"] == (model if profile == "balanced" else "")
+    assert effective["models"]["reasoning"] == effective["models"]["opencode"] == model
+    assert effective["models"]["heavy_code"] == model
     assert effective["scheduler"]["max_loaded_models"] == 1
     assert effective["models"]["vision"] == PROFILE_OVERRIDES[profile]["models"]["vision"]
     assert effective["preprocessing"]["model"] == PROFILE_OVERRIDES[profile]["preprocessing"]["model"]
@@ -602,7 +622,6 @@ def test_high_profile_background_ollama_avoids_mcp_http_port(tmp_path: Path):
 
 def test_model_routes_match_install_update_prompts_and_capability_matrix():
     root = Path(__file__).resolve().parents[1]
-    roles = ("background_code", "fast_code", "heavy_code", "reasoning", "general", "vision")
     for name in ("INSTALL_PROMPT.md", "UPDATE_PROMPT.md"):
         prompt = (root / "docs" / name).read_text(encoding="utf-8")
         assert "(MODEL_CAPABILITIES.md)" in prompt
@@ -610,13 +629,11 @@ def test_model_routes_match_install_update_prompts_and_capability_matrix():
 
     capability_doc = (root / "docs" / "MODEL_CAPABILITIES.md").read_text(encoding="utf-8")
     for profile in PROFILE_OVERRIDES:
-        row = "| `" + profile + "` | " + " | ".join(
-            (f"`{PROFILE_OVERRIDES[profile]['models'][role]}`" if PROFILE_OVERRIDES[profile]['models'][role] else "—")
-            for role in roles
-        ) + " |"
-        assert row in capability_doc
         preprocess_model = PROFILE_OVERRIDES[profile].get("preprocessing", {}).get("model", "<default>")
         assert f"`{profile}={preprocess_model}`" in capability_doc
+    assert "Hardware profile candidates" in capability_doc
+    assert "strategies control context" in capability_doc
+    assert "A registered route does not establish" in capability_doc
 
 
 def test_fp4_detection_and_model_overrides():
@@ -667,7 +684,7 @@ def test_medium_portable_provider_reserves_context_capacity(vram, model, context
     cfg = profile_overrides("medium", {"gpus": [{"vendor": "amd", "vram_mb": vram}],
                                       "ram": {"total_gb": 16}})
     assert cfg["models"]["fast_code"] == model
-    assert cfg["models"]["opencode"] == ""
+    assert cfg["models"]["opencode"] == model
     assert cfg["model_execution"]["fast"]["context_tokens"] == context
     assert cfg["model_execution"]["smart"]["max_context_tokens"] <= 32768
     assert cfg["ollama"]["enable_vulkan"] is False
@@ -815,3 +832,17 @@ def test_default_preprocessing_requires_supported_native_cuda_topology(profile, 
     assert cfg["background_gpu"].get("enabled", True) is eligible
     assert cfg["background_gpu"].get("cpu_fallback_enabled", True) is True
     assert cfg["features"]["reranker"] is True
+
+@pytest.mark.parametrize("reasoning,expected", [("shared", "shared"), ("different", "")])
+def test_effective_primary_only_when_foreground_routes_agree(tmp_path, reasoning, expected):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
+        '[hardware]\nprofile = "cpu"\nauto_tune = false\n'
+        '[models]\nfast_code = "shared"\ngeneral = "shared"\nheavy_code = "shared"\n'
+        f'reasoning = "{reasoning}"\nopencode = ""\n',
+        encoding="utf-8",
+    )
+    models = load_config(path, probe_hardware=False)["models"]
+    assert models.get("primary", "") == expected
+    assert models["reasoning"] == reasoning

@@ -260,9 +260,12 @@ class AppLayaRuntimeMixin:
             raise ValueError("local Laya review candidate is invalid")
 
         models = self.config.get("models", {})
-        model = models.get("reasoning") if isinstance(models, Mapping) else None
+        model = (models.get("primary") or models.get("reasoning")) if isinstance(models, Mapping) else None
         if type(model) is not str or not model.strip():
             raise RuntimeError("configured local reasoning model is unavailable")
+        from .model_retirement import is_retired_model_on_host
+        if is_retired_model_on_host(model):
+            raise RuntimeError("configured local reasoning model is retired on this host")
         endpoint_runtime = self.runtime
         runtime_for_model = getattr(self.runtime, "_runtime_for_model", None)
         if callable(runtime_for_model):

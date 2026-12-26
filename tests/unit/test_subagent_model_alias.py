@@ -121,3 +121,10 @@ def test_explicit_override_works_with_empty_profile_model():
     runtime = SimpleNamespace(installed_models=lambda: ["explicit"])
     profile, _ = catalog.resolve_for_runtime("qwen-explorer", runtime, model_override="explicit")
     assert profile.model == "explicit" and not profile.model_fallback
+
+def test_profile_default_uses_primary_before_legacy_fast():
+    catalog = OllamaSubagentCatalog({
+        "ollama": {"enabled": True}, "models": {"primary": "primary", "fast_code": "legacy"},
+        "ollama_subagents": {"enabled": True, "profiles": {"qwen-explorer": {}}},
+    })
+    assert catalog.resolve("qwen-explorer").model == "primary"

@@ -100,8 +100,9 @@ def test_t12_case_reports_backend_throughput_and_end_to_end_latency(tmp_path: Pa
     assert result["prefill_ms"] == 1000.0
     assert result["generation_ms"] == 2000.0
     assert result["inference_ms"] == 3000.0
-    assert result["model_load_event"] is True
-    assert result["model_reuse_event"] is False
+    assert result["model_switch_event"] is True
+    assert result["model_load_event"] is None
+    assert result["model_reuse_event"] is None
     assert result["deadline_generation_ms"] == 2000.0
     assert result["fairness_wait_ms"] == 3.5
     assert result["switch_event_id"] == 7
@@ -136,8 +137,8 @@ def test_t12_case_reports_backend_throughput_and_end_to_end_latency(tmp_path: Pa
         evidence_paths=[],
     )
     assert warm_result["load_duration_ms"] == 2.73
-    assert warm_result["model_load_event"] is False
-    assert warm_result["model_reuse_event"] is True
+    assert warm_result["model_load_event"] is None
+    assert warm_result["model_reuse_event"] is None
 
     runner.runtime.load_duration = 500_000_000
     cold_result = runner.run_t12_case(
@@ -148,8 +149,8 @@ def test_t12_case_reports_backend_throughput_and_end_to_end_latency(tmp_path: Pa
         expected={"answer": "42"},
         evidence_paths=[],
     )
-    assert cold_result["model_load_event"] is True
-    assert cold_result["model_reuse_event"] is False
+    assert cold_result["model_load_event"] is None
+    assert cold_result["model_reuse_event"] is None
 
 
 def test_scheduler_tracks_same_priority_wait_and_oldest_first_order() -> None:
@@ -191,7 +192,7 @@ def test_scheduler_switch_receipt_records_eviction_and_vram_boundaries() -> None
             del kwargs
             if not self.loaded:
                 return []
-            return [{"name": "target-model", "vram_bytes": 512}]
+            return [{"name": "target-model", "vram_bytes": 512, "placement_observed": True}]
 
         def prepare_model(self, model, **kwargs):
             del model, kwargs

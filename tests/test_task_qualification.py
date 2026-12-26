@@ -16,9 +16,25 @@ from local_ai_hub.model_capability_matrix import execution_settings_identity, lo
 from local_ai_hub.model_policy import ModelExecutionPolicy
 from local_ai_hub.preprocess_contract import FILE_CARD_PROMPT_VERSION
 from local_ai_hub.task_qualification import (
-    BackendMemorySampler, _validated_suite, evaluate_task_qualification, persist_task_qualification,
+    BackendMemorySampler, _ollama_load_state, _validated_suite, evaluate_task_qualification, persist_task_qualification,
     profile_evidence_rows, run_task_cases,
 )
+
+
+@pytest.mark.parametrize(("rows", "complete", "expected"), [
+    ([{"backend": "ollama", "name": "alias", "digest": "a" * 64, "context_length": 4096}], True, "warm"),
+    ([{"backend": "ollama", "name": "requested", "digest": "b" * 64, "context_length": 4096}], True, "cold"),
+    ([{"backend": "ollama", "name": "requested", "digest": "a" * 64, "context_length": 2048}], True, "cold"),
+    ([{"backend": "ollama", "name": "requested", "digest": "a" * 64}], True, "unknown"),
+    ([], False, "unknown"),
+    ([], True, "cold"),
+])
+def test_ollama_load_state_requires_fresh_digest_and_context(rows, complete, expected):
+    runtime = SimpleNamespace(
+        model_digest=lambda model, **kwargs: "a" * 64 if kwargs.get("force_refresh") else None,
+        loaded_model_inventory=lambda **kwargs: {"complete": complete, "models": rows},
+    )
+    assert _ollama_load_state(runtime, "requested", 4096, 123.0) == expected
 
 
 def suite(count=20, *, latency_budget_ms=30_000):
@@ -90,7 +106,7 @@ class FakeRuntime:
         return {"success": True, "eval_count": 12, "load_duration": 200_000_000,
                 "eval_duration": 30_000_000, "prompt_eval_count": 140, "prompt_eval_duration": 2_000_000}
 
-    def model_digest(self, model):
+    def model_digest(self, model, **_kwargs):
         return self.digest
 
     def loaded_model_details(self, **_kwargs):

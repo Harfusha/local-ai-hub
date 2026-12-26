@@ -114,10 +114,10 @@ class _Breakers:
     def allow(self, _key):
         return CircuitBreakerAdmission(True)
 
-    def success(self, _key, *, probe_generation=None):
+    def success(self, _key, *, probe_generation=None, admission_epoch=None):
         return None
 
-    def failure(self, _key, *, probe_generation=None):
+    def failure(self, _key, *, probe_generation=None, admission_epoch=None):
         return None
 
 
@@ -582,6 +582,7 @@ def test_generate_fallback_does_not_downgrade_model_tier(allow_model_fallback) -
     services = _offline_services()
     requested_model = "qwen2.5-coder:7b"
     fallback_model = "qwen2.5-coder:14b"
+    services.config["resilience"]["model_fallbacks"] = {requested_model: [fallback_model]}
     services.config["models"] = {
         "fast_code": "qwen2.5-coder:3b",
         "general": "qwen2.5-coder:3b",
@@ -648,6 +649,7 @@ def test_generate_fallback_does_not_downgrade_model_tier(allow_model_fallback) -
 def test_repetition_fallback_requires_confirmed_completion(extra):
     services = _offline_services()
     services.config["models"] = {"heavy_code": "code:7b", "reasoning": "reason:14b"}
+    services.config["resilience"]["model_fallbacks"] = {"code:7b": ["reason:14b"]}
     services.model_policy = ModelExecutionPolicy(services.config)
     calls = []
 

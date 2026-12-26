@@ -95,7 +95,7 @@ def test_hardware_benchmark_preserves_oom_context_recovery_metadata(tmp_path):
     )
 
     result = runner.run(
-        model="qwen2.5-coder:3b", prompt="long prompt", num_tokens=3, context_tokens=8192,
+        model="fixture-coder", prompt="long prompt", num_tokens=3, context_tokens=8192,
     )
 
     assert result["success"] is True
@@ -126,7 +126,7 @@ def test_hardware_benchmark_preserves_context_recovery_on_empty_output(tmp_path)
         benchmarks_path=tmp_path / "benchmarks.json",
         runtime=Runtime(),
         vram_balancer=VRAMBalancer(),
-    ).run(model="qwen2.5-coder:3b", prompt="long prompt", num_tokens=3, context_tokens=8192)
+    ).run(model="fixture-coder", prompt="long prompt", num_tokens=3, context_tokens=8192)
 
     assert result["success"] is False
     assert result["error"] == "benchmark produced no visible output"
@@ -153,11 +153,11 @@ def test_hardware_benchmark_records_loaded_model_context(tmp_path):
             return {"response": "done"}
 
         def loaded_model_details(self, **_kwargs):
-            return [{"name": "qwen2.5-coder:3b", "context_length": 4096, "vram_bytes": 1234}]
+            return [{"name": "fixture-coder", "context_length": 4096, "vram_bytes": 1234}]
 
     result = HardwareBenchmarkRunner(
         benchmarks_path=tmp_path / "benchmarks.json", runtime=Runtime(),
-    ).run(model="qwen2.5-coder:3b", prompt="short prompt", num_tokens=3)
+    ).run(model="fixture-coder", prompt="short prompt", num_tokens=3)
 
     assert result["loaded_model_context_tokens"] == 4096
 
@@ -243,7 +243,7 @@ def test_hardware_benchmark_marks_explicit_context_unknown_without_runner_observ
         benchmarks_path=tmp_path / "benchmarks.json",
         runtime=Runtime(),
         vram_balancer=VRAMBalancer(),
-    ).run(model="qwen2.5-coder:3b", prompt="short prompt", num_tokens=3, context_tokens=8192)
+    ).run(model="fixture-coder", prompt="short prompt", num_tokens=3, context_tokens=8192)
 
     assert result["context_qualification_status"] == "unknown"
     assert result["context_qualified"] is False
@@ -287,7 +287,7 @@ def test_hardware_benchmark_does_not_reuse_pre_request_context_when_runner_disap
         def loaded_model_details(self, **_kwargs):
             self.call_count += 1
             if self.call_count == 1:
-                return [{"name": "qwen2.5-coder:3b", "context_length": 16384, "vram_bytes": 1234}]
+                return [{"name": "fixture-coder", "context_length": 16384, "vram_bytes": 1234}]
             return []
 
     class VRAMBalancer:
@@ -298,7 +298,7 @@ def test_hardware_benchmark_does_not_reuse_pre_request_context_when_runner_disap
         benchmarks_path=tmp_path / "benchmarks.json",
         runtime=Runtime(),
         vram_balancer=VRAMBalancer(),
-    ).run(model="qwen2.5-coder:3b", prompt="short prompt", num_tokens=3, context_tokens=8192)
+    ).run(model="fixture-coder", prompt="short prompt", num_tokens=3, context_tokens=8192)
 
     assert result.get("loaded_model_context_tokens") is None
     assert result["context_qualification_status"] == "unknown"
@@ -347,6 +347,62 @@ def test_hardware_benchmark_requires_live_vram_budget_for_explicit_context(tmp_p
     assert runtime.called is False
 
 
+def test_cpu_benchmark_context_uses_scheduler_without_vram(tmp_path):
+    class Runtime:
+        def cpu_route_device_for_model(self, model):
+            return "none"
+
+        def request_stream(self, endpoint, payload, on_chunk, timeout=None, **_kwargs):
+            assert payload["options"]["num_gpu"] == 0
+            assert payload["options"]["num_ctx"] == 8192
+            on_chunk("ok")
+            return {"response": "ok", "done": True, "eval_count": 1}
+
+    class Scheduler:
+        def submit(self, model, *, execute, **kwargs):
+            assert kwargs["cpu_context_tokens"] == kwargs["request_context_tokens"] == 8192
+            return execute()
+
+    class VRAMBalancer:
+        def sample_vram(self):
+            pytest.fail("CPU benchmark must not sample VRAM")
+
+    result = HardwareBenchmarkRunner(
+        benchmarks_path=tmp_path / "benchmarks.json", runtime=Runtime(), scheduler=Scheduler(),
+        vram_balancer=VRAMBalancer(),
+    ).run(model="fixture", prompt="test", context_tokens=8192)
+    assert result["success"] is True
+    assert result["context_qualification_status"] == "unknown"
+    assert result["vram_measurement_state"] == "not_applicable"
+
+
+@pytest.mark.parametrize(
+    ("sample", "expected_state"),
+    [
+        ({"available": True, "vram_used_mb": 0.0}, "sampled"),
+        ({"available": False, "vram_used_mb": 0.0}, "unavailable"),
+    ],
+)
+def test_hardware_benchmark_vram_state_uses_sample_availability_not_dict_truthiness(
+    tmp_path, sample, expected_state,
+):
+    class Runtime:
+        def request_stream(self, endpoint, payload, on_chunk, timeout=None):
+            on_chunk("ok")
+            return {"response": "ok"}
+
+    class VRAMBalancer:
+        def sample_vram(self):
+            return sample
+
+    result = HardwareBenchmarkRunner(
+        benchmarks_path=tmp_path / "benchmarks.json", runtime=Runtime(), vram_balancer=VRAMBalancer(),
+    ).run(model="fixture", prompt="test", num_tokens=1)
+
+    assert result["success"] is True
+    assert result["vram_measurement_state"] == expected_state
+
+
 def test_hardware_benchmark_forwards_cached_vram_pressure_to_request_policy(tmp_path):
     class Runtime:
         config = {"_execution_manifest": {}}
@@ -380,7 +436,7 @@ def test_hardware_benchmark_forwards_cached_vram_pressure_to_request_policy(tmp_
     assert result["success"] is True
     assert vram_balancer.status_calls == 1
     assert len(runtime.request_payloads) == 1
-    assert runtime.request_payloads[0]["keep_alive"] == "0s"
+    assert "keep_alive" not in runtime.request_payloads[0]
 
 
 @pytest.mark.parametrize("context_tokens", [True, 4095, 32769, "32768"])

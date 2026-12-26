@@ -17,7 +17,7 @@ from .monotonic_deadline import DeadlineExceededError
 _TRANSPORT_POLICY: ContextVar[tuple[Mapping[str, Any], str, Mapping[str, Any]] | None] = ContextVar(
     "qualified_transport_policy", default=None,
 )
-_QUALIFICATION_TRANSPORT: ContextVar[tuple[str, str, str, str] | None] = ContextVar(
+_QUALIFICATION_TRANSPORT: ContextVar[tuple[str, str | None, str, str] | None] = ContextVar(
     "explicit_qualification_transport", default=None,
 )
 
@@ -30,7 +30,7 @@ def _qualification_payload_identity(payload: Mapping[str, Any]) -> str:
 
 @contextmanager
 def qualification_boundary(config: Mapping[str, Any], *, endpoint: str,
-                           payload: Mapping[str, Any], provider: str = "ollama"):
+                           payload: Mapping[str, Any], provider: str | None = None):
     """Allow one reserved payload from an explicit offline evaluation owner.
 
     A client flag cannot establish this context. Another provider, model,
@@ -70,6 +70,7 @@ def explicit_evaluation_request(
     payload: Mapping[str, Any],
     *,
     on_delta: Any = None,
+    on_request_attempt: Any = None,
     context_budget_factor: float = 1.0,
     vram_free_mb: int | None = None,
 ) -> dict[str, Any]:
@@ -100,10 +101,17 @@ def explicit_evaluation_request(
     from .async_jobs import current_job_should_stop
     cancel = CURRENT_REQUEST_CANCEL_EVENT.get()
     with qualification_boundary(getattr(runtime, "config", {}), endpoint="/api/generate", payload=applied):
+        request_kwargs = {
+            "timeout": budget.deadline.remaining_seconds,
+            "deadline": budget.deadline.deadline,
+            "should_stop": lambda: bool((cancel is not None and cancel.is_set()) or current_job_should_stop()),
+        }
+        if (callable(on_request_attempt)
+                and getattr(runtime, "_supports_http_attempt_telemetry", False) is True):
+            request_kwargs["on_request_attempt"] = on_request_attempt
         result = runtime.request_stream(
             "/api/generate", applied, on_delta or (lambda _value: None),
-            timeout=budget.deadline.remaining_seconds, deadline=budget.deadline.deadline,
-            should_stop=lambda: bool((cancel is not None and cancel.is_set()) or current_job_should_stop()))
+            **request_kwargs)
     ticket.complete(input_tokens=measured_usage(result, "prompt_eval_count"),
                     output_tokens=measured_usage(result, "eval_count"),
                     confirmed=result.get("done") is True and not result.get("_lah_retry_count") and not any(
@@ -236,12 +244,37 @@ def admit_transport(runtime: Any, endpoint: str, payload: Mapping[str, Any], *,
         return None
     if provider == "ollama" and _pure_model_load(endpoint, payload):
         return None
+    def reject(code: str, message: str) -> dict[str, Any]:
+        return {"success": False, "complete": False, "error_code": code, "error": message,
+                "operation_not_started": True, "terminal": True, "retryable": False}
+
+    # Qualification reserves an exact physical attempt; it does not change the
+    # route's data-sharing policy. Enforce local-only against the final provider
+    # before allowing the reserved-attempt shortcut below.
+    if policy is not None:
+        _config, _source, route = policy
+        if route.get("local_only") is True:
+            basalt = getattr(runtime, "basalt", None)
+            owns_basalt = (provider == "basalt-cuda" and basalt is not None
+                           and basalt.supports(str(payload.get("model", ""))))
+            if not (provider == "ollama" or provider.startswith("llama.cpp") or owns_basalt):
+                return reject("external_dispatch_not_allowed", "This operation is configured for the local inference backend.")
+
     evaluation = _QUALIFICATION_TRANSPORT.get()
     budget = current_execution_budget()
     if evaluation is not None and budget is not None:
-        if evaluation == (endpoint, provider, _qualification_payload_identity(payload), budget.budget_id):
+        expected_endpoint, expected_provider, expected_payload, expected_budget = evaluation
+        if (endpoint == expected_endpoint and _qualification_payload_identity(payload) == expected_payload
+                and budget.budget_id == expected_budget):
             budget.check("explicit qualification transport")
-            return None
+            if expected_provider is None:
+                # The runtime selects its actual configured backend inside this
+                # adapter. Pin that first physical identity, then require it for
+                # every later admission under the same evaluation scope.
+                _QUALIFICATION_TRANSPORT.set((endpoint, provider, expected_payload, expected_budget))
+                return None
+            if provider == expected_provider:
+                return None
         return capability_rejection("An evaluation cannot change its reserved payload or provider.")
     if policy is None:
         config = getattr(runtime, "config", {})
@@ -255,22 +288,19 @@ def admit_transport(runtime: Any, endpoint: str, payload: Mapping[str, Any], *,
             }
         return None
     _config, source, route = policy
-    def reject(code: str, message: str) -> dict[str, Any]:
-        return {"success": False, "complete": False, "error_code": code, "error": message,
-                "operation_not_started": True, "terminal": True, "retryable": False}
 
     basalt = getattr(runtime, "basalt", None)
     owns_basalt = (provider == "basalt-cuda" and basalt is not None
-                    and basalt.supports(str(payload.get("model", "")))
-                    and basalt.ready_for_model(str(payload.get("model", ""))))
+                    and basalt.supports(str(payload.get("model", ""))))
     if source == "context-relevance":
         from .monotonic_deadline import current_resident_relevance_deadline
         deadline = current_resident_relevance_deadline()
-        if deadline is not None and (deadline.is_expired or not owns_basalt):
+        # Resident-only work needs a fresh inventory. Ordinary dispatch checks
+        # worker readiness and identity at the provider, without another health read.
+        if deadline is not None and (deadline.is_expired or not owns_basalt
+                or not basalt.ready_for_model(str(payload.get("model", "")))):
             return {**reject("resident_basalt_unavailable", "Exact resident Basalt is unavailable."),
                     "request_not_sent": True}
-    if route.get("local_only") is True and not (provider == "ollama" or provider.startswith("llama.cpp") or owns_basalt):
-        return reject("external_dispatch_not_allowed", "This operation is configured for the local inference backend.")
     if (advisory_local_vision_generation(source, route)
             and endpoint == "/api/generate" and not payload.get("tools")):
         if payload.get("model") != route["model"]:

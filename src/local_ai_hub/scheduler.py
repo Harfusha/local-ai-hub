@@ -218,7 +218,7 @@ def _host_resource_pressure_level(resource: Mapping[str, Any]) -> str | None:
     return "nominal"
 
 
-def _fresh_host_memory_headroom(resource: Mapping[str, Any]) -> bool:
+def _fresh_host_memory_headroom(resource: Mapping[str, Any], *, allow_zero: bool = False) -> bool:
     """Require current host RAM, plus Windows commit, before runner-owned MoE fit."""
     now = time.time()
     total = resource.get("host_ram_total_bytes")
@@ -226,7 +226,7 @@ def _fresh_host_memory_headroom(resource: Mapping[str, Any]) -> bool:
     sampled_at = resource.get("host_ram_sample_timestamp")
     if (
         type(total) is not int or total <= 0
-        or type(available) is not int or not 0 < available <= total
+        or type(available) is not int or not (0 if allow_zero else 1) <= available <= total
         or isinstance(sampled_at, bool) or not isinstance(sampled_at, (int, float))
         or not math.isfinite(sampled_at)
         or not 0 <= now - float(sampled_at) <= _MAX_HOST_RESOURCE_SAMPLE_AGE_SECONDS
@@ -237,7 +237,7 @@ def _fresh_host_memory_headroom(resource: Mapping[str, Any]) -> bool:
         commit_sampled_at = resource.get("host_commit_sample_timestamp")
         if (
             resource.get("host_commit_sample_state") != "available"
-            or type(commit) is not int or commit <= 0
+            or type(commit) is not int or commit < (0 if allow_zero else 1)
             or isinstance(commit_sampled_at, bool)
             or not isinstance(commit_sampled_at, (int, float))
             or not math.isfinite(commit_sampled_at)
@@ -550,6 +550,9 @@ class AffinityScheduler:
         self._preparing_execution_resource: dict[str, Any] | None = None
         self._preparing_gpu_job: Job | None = None
         self._moe_replan_latch: str | None = None
+        self._moe_host_replan_latch: str | None = None
+        self._moe_host_growth_sample: tuple[str, float] | None = None
+        self._moe_host_refit_at = 0.0
         self._cpu_sample_lock = threading.Lock()
         self._cpu_sample_previous: tuple[float, float, float] | None = None
         self._cpu_sample_usage: tuple[float, float] | None = None
@@ -781,6 +784,7 @@ class AffinityScheduler:
     def _record_profile_vram(self, rows: list[dict[str, Any]]) -> dict[str, int]:
         """Keep raw totals for receipts, but never extrapolate a smaller KV cache."""
         sizes: dict[str, int] = {}
+        unknown: set[str] = set()
         unsuitable: set[str] = set()
         short: set[str] = set()
         profile = getattr(getattr(self, "model_policy", None), "profile", None)
@@ -790,8 +794,15 @@ class AffinityScheduler:
             name = str(row.get("name", row.get("model", "")) or "").strip()
             key = name.casefold()
             size = row.get("vram_bytes")
-            if (not key or isinstance(size, bool) or not isinstance(size, (int, float))
-                    or not math.isfinite(size) or size <= 0):
+            if not key:
+                continue
+            if (row.get("placement_observed") is not True or isinstance(size, bool)
+                    or not isinstance(size, (int, float)) or not math.isfinite(size) or size < 0):
+                unknown.add(key)
+                continue
+            if size == 0:
+                # Known CPU-only rows contribute zero to a complete inventory.
+                sizes.setdefault(key, 0)
                 continue
             sizes[key] = sizes.get(key, 0) + int(round(size))
             if callable(profile):
@@ -802,8 +813,19 @@ class AffinityScheduler:
                         short.add(key)
         # A partial sum across multiple runners would underestimate capacity.
         # Missing telemetry cannot undo a proven context mismatch.
-        if callable(profile) and sizes:
+        for key in unknown:
+            sizes.pop(key, None)  # Partial inventories cannot establish total VRAM.
+        zero = {key for key, size in sizes.items() if size == 0}
+        for key in zero:
+            sizes.pop(key)
+        if unknown or zero or (callable(profile) and sizes):
             with self._cond:
+                for key in unknown:
+                    self._model_vram_bytes.pop(key, None)
+                    self._vram_context_gaps[key] = "unknown"
+                for key in zero:
+                    self._model_vram_bytes.pop(key, None)
+                    self._vram_context_gaps[key] = "cpu_only"
                 for key, size in sizes.items():
                     if key in short:
                         self._vram_context_gaps[key] = "short"
@@ -958,7 +980,7 @@ class AffinityScheduler:
         if not isinstance(required_context, int) or isinstance(required_context, bool) or required_context <= 0:
             return False
         target = str(model or "").strip().casefold()
-        return any(
+        candidates = [row for row in rows if (
             isinstance(row, dict)
             and str(row.get("name", row.get("model", ""))).strip().casefold() == target
             and row.get("placement_observed") is True
@@ -968,8 +990,27 @@ class AffinityScheduler:
             and row["vram_bytes"] + row["cpu_bytes"] == row["size_bytes"]
             and type(row.get("context_length")) is int
             and row["context_length"] >= required_context
-            for row in rows
-        ) if isinstance(rows, list) and target else False
+        )] if isinstance(rows, list) and target else []
+        if not candidates:
+            return False
+        # A mutable tag can point to new weights while its old runner is warm.
+        # Only a matching installed artifact grants zero-increment residency.
+        try:
+            route_reader = getattr(runtime, "resident_model_digest", None)
+            reader = getattr(runtime, "model_digest", None)
+            if callable(route_reader):
+                installed = route_reader(model, task_strategy=task_strategy)
+            elif callable(reader):
+                installed = reader(model, force_refresh=True)
+            else:
+                return False
+        except Exception:
+            return False
+        def digest(value: Any) -> str | None:
+            normalized = value.removeprefix("sha256:").lower() if isinstance(value, str) else ""
+            return normalized if re.fullmatch(r"[0-9a-f]{64}", normalized) else None
+        installed_digest = digest(installed)
+        return installed_digest is not None and any(digest(row.get("digest")) == installed_digest for row in candidates)
 
     def _post_unload_vram_admission(
         self, model: str, *, background: bool = False,
@@ -1032,7 +1073,7 @@ class AffinityScheduler:
         adaptive_fit = runner_fit_available and measured is None
         if adaptive_fit:
             configured = None
-        if adaptive_refit and adaptive_fit and not _fresh_host_memory_headroom(resource):
+        if adaptive_refit and not _fresh_host_memory_headroom(resource):
             # The old residency is about to be discarded. Native fit can choose
             # its new GPU/RAM placement, but it still needs a current host RAM
             # sample and (on Windows) commit headroom after the unload.
@@ -1756,7 +1797,7 @@ class AffinityScheduler:
         if blocked_until:
             self._model_blocked_until.pop(model, None)
             self._model_last_error.pop(model, None)
-        admission = (self._cpu_execution_admission(execution_resource)
+        admission = (self._cpu_execution_admission(execution_resource, preprocessing=source.startswith("preprocess:"))
                      if execution_resource is not None else self._admission(
                          background=background, model=model, cpu_memory_estimate=cpu_memory_estimate,
                          request_context_tokens=request_context_tokens, task_strategy=task_strategy,
@@ -2364,7 +2405,7 @@ class AffinityScheduler:
         if job.done.is_set():
             return False
         if job.execution_resource is not None:
-            admission = self._claim_cpu_execution(job.execution_resource)
+            admission = self._claim_cpu_execution(job.execution_resource, preprocessing=job.source.startswith("preprocess:"))
             job.admission = {key: value for key, value in admission.items() if key != "payload"}
             if admission.get("state") != "accepted":
                 return self._defer_or_reject_capacity_locked(job, admission)
@@ -3171,11 +3212,14 @@ class AffinityScheduler:
             "provider_settings_hash", "execution_settings_hash", "required_memory_bytes", "cpu_threads",
         )} | {"payload": copy.deepcopy(dict(payload))}
 
-    def _cpu_execution_admission(self, resource: dict[str, Any]) -> dict[str, Any]:
-        from .operational_mode import load_operational_mode, operational_mode_gate_error
+    def _cpu_execution_admission(self, resource: dict[str, Any], *, preprocessing: bool = False) -> dict[str, Any]:
+        from .operational_mode import load_operational_mode, operational_mode_gate_error, preprocessing_generation_gate_error
 
-        mode = load_operational_mode(configured_state_dir(self.config))
-        if operational_mode_gate_error(mode, "model_execution") is not None:
+        state_dir = configured_state_dir(self.config)
+        mode = load_operational_mode(state_dir)
+        rejection = (preprocessing_generation_gate_error(state_dir, mode) if preprocessing
+                     else operational_mode_gate_error(mode, "model_execution"))
+        if rejection is not None:
             return {"state": "rejected", "reason": "operational_mode_blocked", "retryable": True, "device": "cpu"}
         key = self._cpu_execution_key(resource)
         records = getattr(self, "_cpu_model_leases", {})
@@ -3196,9 +3240,9 @@ class AffinityScheduler:
             exclude_owner=existing["owner"] if existing else None,
         )
 
-    def _claim_cpu_execution(self, resource: dict[str, Any]) -> dict[str, Any]:
+    def _claim_cpu_execution(self, resource: dict[str, Any], *, preprocessing: bool = False) -> dict[str, Any]:
         with self._cond:
-            admission = self._cpu_execution_admission(resource)
+            admission = self._cpu_execution_admission(resource, preprocessing=preprocessing)
             if admission["state"] != "accepted":
                 return admission
             key = self._cpu_execution_key(resource)
@@ -3385,9 +3429,71 @@ class AffinityScheduler:
                     and not (job.cancel_event is not None and job.cancel_event.is_set())]
         return ready
 
+    def unload_idle_model(self, model: str, *, cancel_event: Any = None, timeout: float = 5.0) -> dict[str, Any]:
+        """Release a requested model only while scheduler work is fenced out."""
+        from .ollama_models import ollama_model_identity
+        deadline = time.monotonic() + min(5.0, max(0.0, timeout))
+        with self._cond:
+            if (not self._active_model or self._idle_owned_model != self._active_model
+                    or ollama_model_identity(self._active_model) != ollama_model_identity(model)):
+                return {"success": False, "error_code": "model_residency_not_owned", "operation_not_started": True,
+                        "terminal": True, "retryable": False}
+            if (not self._running or self._pending or self._inflight or self._switching
+                    or self._gpu_prepare_in_progress or self._background_gpu_lease
+                    or self._external_gpu_reserved() or self._capacity_sharing_active()
+                    or any(row.get("outcome_unknown") for row in self._cpu_model_leases.values())
+                    or not self._claim_internal_gpu()):
+                return {"success": False, "error_code": "resource_release_busy", "operation_not_started": True,
+                        "terminal": True, "retryable": True}
+            self._switching = self._gpu_prepare_in_progress = True
+        verified = False
+        attempted = False
+        try:
+            stopped = lambda: not self._running or (cancel_event is not None and cancel_event.is_set())
+            unload = getattr(self.runtime, "unload_model", None)
+            try:
+                attempted = callable(unload) and not stopped() and time.monotonic() < deadline
+                released = attempted and unload(model, should_stop=stopped, deadline=deadline)
+            except Exception:
+                released = False
+            inventory = getattr(self.runtime, "loaded_model_inventory", None)
+            if released and callable(inventory) and time.monotonic() < deadline:
+                try:
+                    snapshot = inventory(should_stop=stopped, deadline=deadline, force_refresh=True)
+                except Exception:
+                    snapshot = None
+                target = ollama_model_identity(model)
+                rows = snapshot.get("models") if isinstance(snapshot, dict) else None
+                valid_rows = isinstance(rows, list) and all(
+                    isinstance(row, dict) and any(isinstance(row.get(key), str) and row[key].strip()
+                        for key in ("name", "model")) for row in rows)
+                verified = (isinstance(snapshot, dict) and snapshot.get("complete") is True
+                    and snapshot.get("backend_available") is True and snapshot.get("errors") == {}
+                    and valid_rows and not any(isinstance(row.get(key), str) and row[key].strip()
+                        and ollama_model_identity(row[key]) == target for row in rows for key in ("name", "model")))
+            return {"success": verified, "done": verified, "model": model, "unload_verified": verified,
+                    **({"done_reason": "unload"} if verified else {"error": "model unload unconfirmed",
+                       "outcome_unknown": bool(attempted), "retryable": False})}
+        finally:
+            with self._cond:
+                if attempted and self._active_model == model:
+                    self._active_model = self._active_task_strategy = self._idle_owned_model = None
+                    self._active_execution_resource = None
+                    self._active_since = 0.0
+                    self._active_dispatched = 0
+                if verified:
+                    self._release_cpu_model_leases_locked(model)
+                elif attempted:
+                    self._mark_internal_gpu_uncertain_locked()
+                self._switching = self._gpu_prepare_in_progress = False
+                self._release_internal_gpu()
+                self._cond.notify_all()
+
     def _claim_idle_unload(self, now: float) -> str | None:
         """Caller holds _cond; reserve residency before releasing that lock."""
         cpu_only = getattr(self, "_active_execution_resource", None) is not None
+        if cpu_only and any(record.get("outcome_unknown") for record in getattr(self, "_cpu_model_leases", {}).values()):
+            return None
         if (not self._running or self.idle_timeout_seconds <= 0 or self._switching
                 or self._pending or self._inflight
                 or (not cpu_only and (self._background_gpu_lease or self._external_gpu_reserved()
@@ -3477,16 +3583,72 @@ class AffinityScheduler:
         self._active_dispatched += 1
         self._stats["affinity_dispatches"] += 1
 
-    def _moe_replan_needed(self, model: str) -> bool:
-        """One native refit per sustained, freshly observed VRAM pressure episode."""
-        reserve_reader = getattr(self.runtime, "moe_replan_reserve_mib", None)
-        if not callable(reserve_reader) or not callable(getattr(self.runtime, "replan_moe_model", None)):
-            return False
+    def _moe_host_replan_needed(self, model: str, resource: Mapping[str, Any], plan: Any) -> bool:
+        """Host pressure is independent of GPU availability and device type."""
         try:
-            reserve = reserve_reader(model)
+            if isinstance(plan, dict) and _fresh_host_memory_headroom(resource, allow_zero=True):
+                cache, host_reserve = plan.get("effective_mib"), plan.get("reserve_mib")
+                if type(cache) is int and cache > 0 and type(host_reserve) is int and host_reserve > 0:
+                    available = resource["host_ram_available_bytes"]
+                    if os.name == "nt":
+                        available = min(available, resource["host_commit_available_bytes"])
+                    available_mib = available // (1024 ** 2)
+                    if getattr(self, "_moe_host_replan_latch", None) == model:
+                        if available_mib >= host_reserve + max(256, cache // 4):
+                            self._moe_host_replan_latch = None
+                    elif available_mib < host_reserve:
+                        self._moe_host_replan_latch = model
+                        self._moe_host_refit_at = time.monotonic()
+                        self._moe_host_growth_sample = None
+                        return True
+                requested = plan.get("requested_mib")
+                if (type(cache) is int and cache >= 0 and type(requested) is int and requested > cache
+                        and type(host_reserve) is int and host_reserve > 0):
+                    available = resource["host_ram_available_bytes"]
+                    if os.name == "nt":
+                        available = min(available, resource["host_commit_available_bytes"])
+                    # Reload only for a meaningful gain confirmed by two distinct
+                    # samples, and avoid oscillating after a pressure-driven trim.
+                    gain = min(requested - cache, max(256, requested // 4))
+                    sample = float(resource["host_ram_sample_timestamp"])
+                    previous = getattr(self, "_moe_host_growth_sample", None)
+                    if (available // (1024 ** 2) >= host_reserve + gain
+                            and time.monotonic() - getattr(self, "_moe_host_refit_at", 0.0) >= 60):
+                        if previous is not None and previous[0] == model and sample > previous[1]:
+                            self._moe_host_growth_sample = None
+                            self._moe_host_refit_at = time.monotonic()
+                            return True
+                        self._moe_host_growth_sample = (model, sample)
+                    else:
+                        self._moe_host_growth_sample = None
+        except Exception:
+            return False
+        return False
+
+    def _moe_replan_observation(self, model: str) -> dict[str, Any]:
+        """Read process ownership and telemetry outside the queue lock."""
+        try:
+            reserve_reader = getattr(self.runtime, "moe_replan_reserve_mib", None)
+            if not callable(reserve_reader) or not callable(getattr(self.runtime, "replan_moe_model", None)):
+                return {}
+            host_reader = getattr(self.runtime, "moe_ram_replan_budget", None)
+            gpu_reader = getattr(self.runtime, "moe_gpu_replan_enabled", None)
+            return {"resource": self._resource_status(), "reserve": reserve_reader(model),
+                    "plan": host_reader(model) if callable(host_reader) else None,
+                    "gpu_enabled": gpu_reader(model) if callable(gpu_reader) else True}
+        except Exception:
+            return {}
+
+    def _moe_replan_needed(self, model: str, observation: Mapping[str, Any] | None = None) -> bool:
+        """One native refit per sustained, freshly observed VRAM pressure episode."""
+        try:
+            observation = self._moe_replan_observation(model) if observation is None else observation
+            resource = observation.get("resource", {})
+            if self._moe_host_replan_needed(model, resource, observation.get("plan")):
+                return True
+            reserve = observation.get("reserve")
             if type(reserve) is not int or reserve <= 0:
                 return False
-            resource = self._resource_status()
             if (resource.get("available") is not True or _gpu_telemetry_freshness_reason(resource) is not None
                     or str(resource.get("vendor", "")).casefold() != "nvidia"
                     or resource.get("integrated") is True or resource.get("shared_memory") is True):
@@ -3499,6 +3661,8 @@ class AffinityScheduler:
                     or name(cuda[0].get("name")) != name(resource.get("gpu_name"))):
                 return False
             free = resource.get("vram_available_mb")
+            if observation.get("gpu_enabled") is not True:
+                return False
             if isinstance(free, bool) or not isinstance(free, (int, float)) or not math.isfinite(free) or free < 0:
                 return False
             if self._moe_replan_latch == model:
@@ -3514,6 +3678,7 @@ class AffinityScheduler:
 
     def _dispatch_loop(self) -> None:
         pending_initial_inventory: set[str] | None = None
+        pending_moe_observation: tuple[str, dict[str, Any]] | None = None
         next_idle_maintenance = 0.0
         while self._running:
             if pending_initial_inventory is None and time.monotonic() >= next_idle_maintenance:
@@ -3525,6 +3690,7 @@ class AffinityScheduler:
             selected: Job | None = None
             preparation_job: Job | None = None
             replan_moe = False
+            read_moe_model: str | None = None
             with self._cond:
                 while self._running:
                     now = time.monotonic()
@@ -3540,6 +3706,10 @@ class AffinityScheduler:
                             and not getattr(self, "_shared_preprocessing_gpu_lease", None)):
                         self._release_internal_gpu()
                     eligible = self._eligible_jobs(now)
+                    if pending_moe_observation is not None and (
+                        pending_moe_observation[0] != self._active_model or not eligible
+                    ):
+                        pending_moe_observation = None
                     # Reservation snapshots take a file lock. CPU-only work
                     # does not need a GPU admission decision either.
                     gpu_blocked = (self._external_gpu_blocks_scheduler()
@@ -3627,14 +3797,20 @@ class AffinityScheduler:
                         if (self._inflight == 0 and not self._capacity_sharing_active()
                                 and not self._external_gpu_reserved()):
                             candidate = self._choose_job_for_active_model(now, eligible)
-                            if candidate is not None and not candidate.background and self._moe_replan_needed(self._active_model):
-                                preparation_job = candidate
-                                target_switch = candidate.model
-                                replan_moe = True
-                                self._preparing_gpu_job = candidate
-                                self._switching = self._gpu_prepare_in_progress = True
-                                self._switch_not_started = False
-                                break
+                            if candidate is not None and not candidate.background:
+                                if pending_moe_observation is None:
+                                    read_moe_model = self._active_model
+                                    break
+                                _, observation = pending_moe_observation
+                                pending_moe_observation = None
+                                if self._moe_replan_needed(self._active_model, observation):
+                                    preparation_job = candidate
+                                    target_switch = candidate.model
+                                    replan_moe = True
+                                    self._preparing_gpu_job = candidate
+                                    self._switching = self._gpu_prepare_in_progress = True
+                                    self._switch_not_started = False
+                                    break
                         if self._should_switch(now, eligible) and self._inflight == 0:
                             preparation_job = self._choose_next_job(
                                 eligible, exclude=self._active_model, now=now,
@@ -3682,6 +3858,12 @@ class AffinityScheduler:
                 pending_initial_inventory = self._read_initial_model_inventory()
                 continue
 
+            if read_moe_model is not None:
+                # The queue and its active owner may change during process or
+                # telemetry reads. Recheck both before acting on the result.
+                pending_moe_observation = (read_moe_model, self._moe_replan_observation(read_moe_model))
+                continue
+
             if idle_unload is not None:
                 self._perform_idle_unload(idle_unload)
                 continue
@@ -3705,6 +3887,7 @@ class AffinityScheduler:
                     self._perform_switch(
                         target_switch,
                         background=bool(preparation_job and preparation_job.background),
+                        preprocessing=bool(preparation_job and preparation_job.source.startswith("preprocess:")),
                         should_stop=lambda target=target_switch, resource=execution_resource: not self._has_active_preparation_waiter(
                             target, resource, preparation_job.task_strategy if preparation_job is not None else None,
                         ),
@@ -3994,6 +4177,7 @@ class AffinityScheduler:
         target: str,
         *,
         background: bool = False,
+        preprocessing: bool = False,
         should_stop: Callable[[], bool] | None = None,
         deadline: float | None = None,
         execution_resource: dict[str, Any] | None = None,
@@ -4039,7 +4223,7 @@ class AffinityScheduler:
                     execution_resource = self._validated_execution_resource(target, execution_resource)
                     with self._cond:
                         new_cpu_lease = resource_key not in self._cpu_model_leases
-                    cpu_admission = self._claim_cpu_execution(execution_resource)
+                    cpu_admission = self._claim_cpu_execution(execution_resource, preprocessing=preprocessing)
                     if cpu_admission["state"] != "accepted":
                         raise QueueFullError("CPU resource admission rejected", reason=cpu_admission["reason"],
                                              admission={**cpu_admission, "operation_not_started": True})
@@ -4585,7 +4769,9 @@ class AffinityScheduler:
                     self._idle_owned_model = None
                 self._inflight -= 1
                 self._last_model_activity = job.finished_at
-                if self._job_matches_active_route(job):
+                if fence_required and self._idle_owned_model == job.model:
+                    self._idle_owned_model = None
+                elif not fence_required and self._job_matches_active_route(job):
                     self._idle_owned_model = job.model
                 self._inflight_jobs.pop(job.id, None)
                 if job.background:

@@ -89,24 +89,23 @@ def basalt_hardware_candidate(hardware: Mapping[str, Any], *, requested_profile:
     total_ram = _number(ram.get("total_gb")) if isinstance(ram, Mapping) else None
     available_ram = _number(ram.get("available_gb")) if isinstance(ram, Mapping) else None
     free_vram = _number(gpu.get("vram_free_mb"))
-    if vram is None or total_ram is None:
+    if vram is None:
         return {**result, "reason": "unknown_total_memory"}
     # 256 MiB allowance accommodates reserved device reporting, not pooled VRAM.
     tier = next(((size, pack) for size, pack in _PACKS if vram >= size * 1024 - 256), None)
     if tier is None:
         return {**result, "reason": "below_published_6gb_pack_tier"}
-    if total_ram < 24:
-        return {**result, "reason": "below_conservative_host_memory_floor"}
     size, pack = tier
+    reference_context = size == 16 and total_ram is not None and total_ram >= 32
     candidate = {
         "model": "Qwen4-35B-A3B", "pack": f"Qwen4-35B-A3B-STQ-{pack}.basalt",
-        "vram_tier_gib": size, "context_tokens": 32768 if size == 16 and total_ram >= 32 else 4096,
+        "vram_tier_gib": size, "context_tokens": 32768 if reference_context else 4096,
         "vram_reserve_mib": 2048, "host_physical_cap_bytes": _HOST_PHYSICAL_CAP_BYTES,
         "host_physical_cap_mib": _HOST_PHYSICAL_CAP_MIB,
         "host_free_floor_mib": 6144, "kv": "int8", "qualification": "unverified",
-        "basis": "reference_16gb_32gb_32768_measurement" if size == 16 and total_ram >= 32 else "theoretical_published_pack_tier",
+        "basis": "reference_16gb_32gb_32768_measurement" if reference_context else "theoretical_published_pack_tier",
         "available_vram_after_reserve_mib": max(0, int(free_vram) - 2048) if free_vram is not None and free_vram <= vram else None,
-        "host_budget_available_mib": min(_HOST_PHYSICAL_CAP_MIB, max(0, int(available_ram * 1024) - 6144)) if available_ram is not None and available_ram <= total_ram else None,
+        "host_budget_available_mib": min(_HOST_PHYSICAL_CAP_MIB, max(0, int(available_ram * 1024) - 6144)) if available_ram is not None and total_ram is not None and available_ram <= total_ram else None,
     }
     candidate["requires_fresh_admission"] = True
     reason = "native_doctor_and_planner_required"

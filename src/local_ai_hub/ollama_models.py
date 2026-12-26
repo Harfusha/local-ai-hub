@@ -65,6 +65,12 @@ class OllamaModelsMixin:
     def moe_replan_reserve_mib(self, model: str) -> int | None:
         return self.llama_cpp.moe_replan_reserve_mib(model)
 
+    def moe_ram_replan_budget(self, model: str) -> dict[str, Any] | None:
+        return self.llama_cpp.moe_ram_replan_budget(model)
+
+    def moe_gpu_replan_enabled(self, model: str) -> bool:
+        return self.llama_cpp.moe_gpu_replan_enabled(model)
+
     def replan_moe_model(self, model: str, *, post_unload_admission: Any,
                          should_stop: Any, deadline: float | None = None,
                          task_strategy: str | None = None) -> list[str]:
@@ -93,6 +99,16 @@ class OllamaModelsMixin:
                         and r.get("endpoint_url") == selected[1] and r.get("status") == "loaded"), None) if isinstance(rows, list) else None
             if row is None or not measured_cuda_resident_bytes(row, selected[0].get("context_length")):
                 return keep_existing()
+            cap = None
+            old_plan = getattr(managed, "_moe_ram_cache_plan", None)
+            planner = getattr(managed, "_plan_moe_ram_cache", None)
+            if isinstance(old_plan, dict) and callable(planner):
+                previous = old_plan.get("effective_mib")
+                if type(previous) is int and previous > 0:
+                    new_plan = planner(previous)
+                    effective = new_plan.get("effective_mib")
+                    if type(effective) is int and 0 <= effective < previous:
+                        cap = effective
             if not router._quiesce_for_recovery(model, selected[1], limit, should_stop):
                 raise RuntimeError("native MoE unload unconfirmed")
             admission = post_unload_admission()
@@ -102,9 +118,17 @@ class OllamaModelsMixin:
                      "reason": "moe_refit_admission_rejected"}, [model])
             if _stop_requested(should_stop) or time.monotonic() >= limit:
                 raise ModelPreparationCancelled("MoE replan cancelled after unload")
-            if not router.ensure_model(model, timeout=max(0.05, limit - time.monotonic()),
-                                       should_stop=should_stop, deadline=limit):
-                raise RuntimeError("native MoE refit load unconfirmed")
+            previous_cap = getattr(managed, "_moe_ram_cache_cap_mib", None)
+            # Preserve a host-pressure reduction across unload. Freed cache pages
+            # would otherwise make the startup planner immediately allocate them again.
+            if cap is not None:
+                managed._moe_ram_cache_cap_mib = cap
+            try:
+                if not router.ensure_model(model, timeout=max(0.05, limit - time.monotonic()),
+                                           should_stop=should_stop, deadline=limit):
+                    raise RuntimeError("native MoE refit load unconfirmed")
+            finally:
+                managed._moe_ram_cache_cap_mib = previous_cap
             return [model]
 
     def _prepare_runtime_cpu_model(
@@ -321,6 +345,7 @@ class OllamaModelsMixin:
         ))
         evicted: list[str] = []
         keep_current = False
+        matching = self._matching_ollama_residents(snapshot["models"], model, profile.num_ctx, require_digest=True)
         for row in snapshot["models"]:
             check()
             if not isinstance(row, dict) or row.get("backend") != "ollama":
@@ -328,7 +353,7 @@ class OllamaModelsMixin:
             name = str(row.get("name") or row.get("model") or "")
             if not name:
                 raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "ollama_fallback_inventory_invalid"}, evicted)
-            if ollama_model_identity(name) == ollama_model_identity(model) and int(row.get("context_length", 0) or 0) >= profile.num_ctx:
+            if row in matching:
                 keep_current = True
                 continue
             if ollama_model_identity(name) != ollama_model_identity(model) and not unload_others:
@@ -339,10 +364,11 @@ class OllamaModelsMixin:
         if evicted:
             check()
             verified = self.loaded_model_inventory(should_stop=should_stop, deadline=deadline, force_refresh=True, include_llama=False)
+            remaining = verified.get("models") if isinstance(verified, dict) else None
+            verified_matches = self._matching_ollama_residents(remaining, model, profile.num_ctx, require_digest=True) if remaining else []
             if (not isinstance(verified, dict) or verified.get("complete") is not True
-                    or not isinstance(verified.get("models"), list)
-                    or any(not isinstance(row, dict) or row.get("name") != model or row.get("name") in evicted
-                           for row in verified["models"])):
+                    or not isinstance(remaining, list)
+                    or any(row not in verified_matches or row.get("name") in evicted for row in remaining)):
                 raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "ollama_fallback_unload_unconfirmed"}, evicted)
         if keep_current:
             return evicted
@@ -371,11 +397,8 @@ class OllamaModelsMixin:
         self._invalidate_loaded_cache()
         verified = self.loaded_model_inventory(should_stop=should_stop, deadline=deadline, force_refresh=True, include_llama=False)
         rows = verified.get("models") if isinstance(verified, dict) and verified.get("complete") is True else None
-        if (not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)
-                or rows[0].get("backend") != "ollama"
-                or not isinstance(rows[0].get("name", rows[0].get("model")), str)
-                or ollama_model_identity(rows[0].get("name", rows[0].get("model"))) != ollama_model_identity(model)
-                or type(rows[0].get("context_length")) is not int or rows[0]["context_length"] < profile.num_ctx):
+        if (not isinstance(rows, list) or len(rows) != 1
+                or not self._has_verified_ollama_resident(rows, model, profile.num_ctx)):
             raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "ollama_fallback_residency_unverified"}, evicted)
         return evicted
 
@@ -398,12 +421,20 @@ class OllamaModelsMixin:
         scheduler/background callers so all adapters share one contract.
         ``cpu_only`` is for the background worker after it verifies endpoint ownership.
         """
+        from .model_retirement import is_retired_model_on_host
+        if is_retired_model_on_host(model):
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "model_retired_on_host",
+                                                       "operation_not_started": True, "retryable": False})
         basalt = getattr(self, "basalt", None)
         basalt_target = basalt is not None and basalt.supports(model)
         from .basalt_profiles import experimental_mini
         if experimental_mini(model) and not basalt_target:
             raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "basalt_experimental_route_unavailable",
                                                        "operation_not_started": True})
+        from .basalt_routes import is_basalt_model_id
+        if is_basalt_model_id(model) and not basalt_target:
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "basalt_route_unavailable",
+                                                       "operation_not_started": True, "retryable": False})
         required_device = required_inference_device()
         if basalt_target and (cpu_only or execution_admission is not None or required_device is not None):
             raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "basalt_gpu_only", "operation_not_started": True})
@@ -502,10 +533,11 @@ class OllamaModelsMixin:
             blocker = basalt.preparation_blocker(model)
             if blocker:
                 reject(blocker)
+            from .basalt_distribution import STQ3_REFERENCE
+            if model == STQ3_REFERENCE["logical_model"] and not basalt.native_admission_valid(model):
+                reject("basalt_native_identity_unverified")
             from .basalt_profiles import experimental_mini
             if experimental_mini(model):
-                if task_strategy not in {"fast", "generic", None}:
-                    reject("basalt_experimental_role_unsupported")
                 if not basalt.native_admission_valid(model):
                     reject("basalt_experimental_identity_missing")
         if selected and not callable(post_unload_admission):
@@ -667,7 +699,8 @@ class OllamaModelsMixin:
                 ):
                     return
                 reason = "ollama_cpu_offload_forbidden" if cpu > 0 else "ollama_gpu_residency_unverified"
-            unloaded = self.unload_model(model, should_stop=stopped, deadline=prepare_deadline)
+            resident_name = row.get("name") if isinstance(row, dict) else None
+            unloaded = self.unload_model(resident_name or model, should_stop=stopped, deadline=prepare_deadline)
             raise ModelPreparationAdmissionRejected({
                 "state": "rejected",
                 "reason": reason,
@@ -843,14 +876,30 @@ class OllamaModelsMixin:
         details = self.loaded_model_details(should_stop=stopped, deadline=prepare_deadline)
         check_active()
         evicted: list[str] = []
-        current = next((row for row in details if str(row.get("name", "")) == model), None)
+        if self._is_embedding_model(model):
+            current = next((row for row in details if str(row.get("name", "")) == model), None)
+        else:
+            matches = self._matching_ollama_residents(details, model, profile.num_ctx, require_digest=True)
+            current = matches[0] if matches else None
 
         if unload_others:
             for row in details:
                 check_active()
                 name = str(row.get("name", "") or "")
-                if name and name != model and self.unload_model(name, should_stop=stopped, deadline=prepare_deadline):
+                if row is not current and name and self.unload_model(name, should_stop=stopped, deadline=prepare_deadline):
                     evicted.append(name)
+                check_active()
+
+        # A same-name runner with a different or unknown digest/context must
+        # not be reused, even when unrelated models are allowed to remain.
+        if current is None and not self._is_embedding_model(model) and model not in evicted:
+            stale = next((row for row in details if row.get("name") == model), None)
+            if stale is not None:
+                check_active()
+                if self.unload_model(model, should_stop=stopped, deadline=prepare_deadline):
+                    evicted.append(model)
+                else:
+                    raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "ollama_unload_unconfirmed"}, evicted)
                 check_active()
 
         if current is not None:
@@ -934,7 +983,12 @@ class OllamaModelsMixin:
         self._invalidate_loaded_cache()
         details = self.loaded_model_details(should_stop=stopped, deadline=prepare_deadline)
         check_active()
-        require_model_residency(next((row for row in details if str(row.get("name", "")) == model), None))
+        if self._is_embedding_model(model):
+            loaded = next((row for row in details if str(row.get("name", "")) == model), None)
+        else:
+            matches = self._matching_ollama_residents(details, model, profile.num_ctx)
+            loaded = matches[0] if matches else None
+        require_model_residency(loaded)
         return evicted
 
     def supports_post_unload_admission(self, model: str) -> bool:

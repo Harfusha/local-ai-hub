@@ -55,6 +55,19 @@ def test_exact_vision_preset_changes_only_explicit_image_minimum(tmp_path):
     assert runtime._vision_preset_proof["preset_sha256"] != old._vision_preset_proof["preset_sha256"]
 
 
+def test_vision_preset_hot_path_checks_identity_without_rehash(tmp_path, monkeypatch):
+    runtime = _runtime(_config(tmp_path))
+    runtime._write_preset(device="CUDA0", supported_options=OPTIONS, require_capabilities=True)
+    proof = runtime._vision_preset_proof
+    assert runtime._vision_preset_matches(proof)
+    monkeypatch.setattr(runtime, "_sha256", lambda *_: pytest.fail("hot-path preset hash"))
+    assert runtime._vision_preset_matches(proof)
+    preset = runtime.runtime_dir / "hub.models.ini"
+    with preset.open("ab") as stream:
+        stream.write(b"\n# changed\n")
+    assert not runtime._vision_preset_matches(proof)
+
+
 @pytest.mark.parametrize("minimum", [True, 0, -1, 8192, 8193, "1024", 1.5])
 def test_reject_invalid_image_minimum(tmp_path, minimum):
     config = _config(tmp_path, minimum=minimum)

@@ -228,6 +228,7 @@ class ServiceGenerationMixin:
             OperationalModeSnapshot,
             load_operational_mode,
             operational_mode_gate_error,
+            preprocessing_generation_gate_error,
         )
 
         admission_action = source.split(":", 1)[0].strip().replace("-", "_")
@@ -240,15 +241,23 @@ class ServiceGenerationMixin:
         if admission_action not in known_actions:
             admission_action = "delegate"
         state_dir = self.config.get("server", {}).get("state_dir")
+        generation_action = "preprocess_generation" if source.startswith("preprocess:") else admission_action
+
+        def generation_gate_error(mode, directory):
+            if generation_action == "preprocess_generation":
+                return preprocessing_generation_gate_error(directory, mode)
+            return operational_mode_gate_error(mode, admission_action)
+
         if state_dir:
             try:
                 mode = load_operational_mode(state_dir)
             except Exception:
                 mode = None
-            rejection = operational_mode_gate_error(mode, admission_action)
+            rejection = generation_gate_error(mode, state_dir)
             if rejection is not None:
                 return rejection
         trace_system = system if trace_system_override is None else str(trace_system_override)
+        model_was_omitted = model == ""
         from .request_budget import current_request_budget, remaining_request_seconds, reserve_request_call
         mode_pause_result: dict[str, Any] | None = None
         effective_route = ({"model": model, "model_override": True, "local_only": True} if warm_relevance
@@ -284,13 +293,20 @@ class ServiceGenerationMixin:
                     "heavy_code" if admission_action in {"review", "review_diff", "second_opinion"} else
                     "fast_code"
                 )
-                model = router.model_for_role(role_hint)
+                model = (router.model_for_role(project_role) if project_role else
+                         router.model_for_role("primary") or router.model_for_role(role_hint))
         if type(model) is not str or not model or model != model.strip() or "\x00" in model:
             return {
                 "success": False, "error": "no configured model is available for this route",
                 "error_code": "model_unavailable", "status_code": 503,
                 "operation_not_started": True, "terminal": True, "retryable": False,
             }
+        if (not source.startswith("preprocess:") and effective_route.get("model_override") is not True
+                and (model_was_omitted or isinstance(route, Mapping))):
+            from .model_retirement import is_retired_model_on_host
+            if is_retired_model_on_host(model):
+                return {"success": False, "error_code": "model_retired", "operation_not_started": True,
+                        "request_not_sent": True, "terminal": True, "retryable": False}
         saving = self.config.get("token_saving", {})
         original_prompt, original_system = prompt, system
 
@@ -325,7 +341,7 @@ class ServiceGenerationMixin:
                 raise ValueError("request_timeout_seconds must be finite and positive") from exc
             if not math.isfinite(timeout_override) or timeout_override <= 0:
                 raise ValueError("request_timeout_seconds must be finite and positive")
-            request_timeout = min(request_timeout, max(0.05, timeout_override))
+            request_timeout = min(request_timeout, timeout_override)
         request_budget_remaining = remaining_request_seconds()
         if request_budget_remaining is not None:
             if request_budget_remaining <= 0:
@@ -626,6 +642,7 @@ class ServiceGenerationMixin:
             cancel_requested = False
             scheduler_state = ""
             work_budget_exhausted = False
+            context_rejected = False
             from .work_contracts import reserve_work_model_candidate_attempt
 
             def record_attempt_failures(*, recovered: bool) -> None:
@@ -645,6 +662,28 @@ class ServiceGenerationMixin:
                     timeout_error = True
                     errors.append("model request deadline exceeded before next attempt")
                     break
+                candidate_role = (
+                    str(effective_route.get("resident_execution_role") or role)
+                    if candidate == str(effective_route.get("model") or "") else role
+                )
+                attempt_prompt, attempt_system = candidate_text(candidate)
+                attempt_fixed_tokens = fixed_input_tokens + estimate_tokens(attempt_system) - estimate_tokens(system)
+                candidate_hint = self.model_policy.profile(
+                    candidate, role=candidate_role, task_strategy=task_strategy,
+                    input_tokens=estimate_tokens(attempt_prompt) + attempt_fixed_tokens,
+                    output_tokens=max_tokens, background=background_generation,
+                    vram_free_mb=vram_free, context_budget_factor=context_budget_factor,
+                    resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate),
+                    fixed_resident_context_tokens=resident_context,
+                )
+                candidate_prompt_budget = min(int(saving.get("max_local_input_tokens", 56000)),
+                                              candidate_hint.prompt_budget_tokens - attempt_fixed_tokens)
+                if candidate_prompt_budget < 64 or estimate_tokens(attempt_prompt) > candidate_prompt_budget:
+                    # A different configured fallback may fit. No backend attempt,
+                    # circuit probe or model-call slot has been consumed here.
+                    context_rejected = True
+                    errors.append(f"{candidate}: complete input exceeds context budget")
+                    continue
                 breaker_key = f"model:{candidate}"
                 breaker_admission = self.breakers.allow(breaker_key)
                 if not breaker_admission:
@@ -662,21 +701,6 @@ class ServiceGenerationMixin:
                     break
 
                 candidate_state: dict[str, Any] = {}
-                candidate_role = (
-                    str(effective_route.get("resident_execution_role") or role)
-                    if candidate == str(effective_route.get("model") or "")
-                    else role
-                )
-                attempt_prompt, attempt_system = candidate_text(candidate)
-                attempt_fixed_tokens = fixed_input_tokens + estimate_tokens(attempt_system) - estimate_tokens(system)
-                candidate_hint = self.model_policy.profile(
-                    candidate, role=candidate_role, task_strategy=task_strategy,
-                    input_tokens=estimate_tokens(attempt_prompt) + attempt_fixed_tokens,
-                    output_tokens=max_tokens, background=background_generation,
-                    vram_free_mb=vram_free, context_budget_factor=context_budget_factor,
-                    resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate),
-                    fixed_resident_context_tokens=resident_context,
-                )
 
                 def run(candidate_model: str = candidate, candidate_state: dict[str, Any] = candidate_state) -> dict[str, Any]:
                     nonlocal mode_pause_result
@@ -784,10 +808,17 @@ class ServiceGenerationMixin:
                             return {"success": False, "error": "Local inference outcome is unknown.",
                                     "error_code": "backend_outcome_unknown", "outcome_unknown": True,
                                     "cleanup_unconfirmed": True, "terminal": False, "retryable": False}
-                        except Exception:
+                        except Exception as exc:
                             if attempt_started_at is not None:
                                 record_http_attempt(attempt_started_at, False, "backend_attempt_failed")
-                            raise
+                            if getattr(exc, "request_not_sent", False) is True:
+                                return {"success": False, "error": "Local inference was not sent.",
+                                        "request_not_sent": True, "terminal": False, "retryable": True}
+                            # Once the provider call began, an arbitrary exception
+                            # cannot prove that inference stopped or never started.
+                            return {"success": False, "error": "Local inference outcome is unknown.",
+                                    "error_code": "backend_outcome_unknown", "outcome_unknown": True,
+                                    "cleanup_unconfirmed": True, "terminal": False, "retryable": False}
                         if attempt_started_at is not None:
                             success = (
                                 isinstance(response, dict)
@@ -823,7 +854,7 @@ class ServiceGenerationMixin:
                                 trace_observer.model_request(trace_payload)
                             stream_kwargs = {
                                 "on_thinking": getattr(trace_observer, "thinking_delta", None) if trace_observer is not None else None,
-                                "timeout": max(0.05, request_deadline - time.monotonic()),
+                                "timeout": max(0.0, request_deadline - time.monotonic()),
                                 "deadline": request_deadline,
                                 "should_stop": cancel_event.is_set,
                             }
@@ -842,7 +873,7 @@ class ServiceGenerationMixin:
                             attempt_kwargs = {"on_request_attempt": record_http_attempt} if reports_http_attempts else {}
                             result = invoke_backend(lambda: interruptible(
                                 "/api/generate", payload, should_stop=cancel_event.is_set,
-                                timeout=max(0.05, request_deadline - time.monotonic()),
+                                timeout=max(0.0, request_deadline - time.monotonic()),
                                 deadline=request_deadline, **attempt_kwargs, **strategy_kwargs,
                             ), record_handoff=single_direct_handoff and not reports_http_attempts)
                             if trace_observer is not None and isinstance(result, dict) and result.get("response"):
@@ -900,7 +931,7 @@ class ServiceGenerationMixin:
                     if callable(admission):
                         # Recheck at backend handoff; scheduler delay can stale the
                         # earlier mode snapshot. Do not hold the mode lock over I/O.
-                        with admission(admission_action) as rejection:
+                        with admission(generation_action) as rejection:
                             if rejection is not None:
                                 if rejection.get("code") == "operational_mode_blocked":
                                     rejection_mode = OperationalModeSnapshot(
@@ -909,8 +940,8 @@ class ServiceGenerationMixin:
                                         None,
                                         bool(rejection.get("operational_mode_degraded", False)),
                                     )
-                                    mode_rejection = operational_mode_gate_error(
-                                        rejection_mode, admission_action,
+                                    mode_rejection = generation_gate_error(
+                                        rejection_mode, configured_state_dir(self.config, create=False),
                                     )
                                     if mode_rejection is not None:
                                         mode_pause_result = mode_rejection
@@ -925,7 +956,7 @@ class ServiceGenerationMixin:
                             mode = load_operational_mode(configured_state_dir(self.config, create=False))
                         except Exception:
                             mode = None
-                        mode_rejection = operational_mode_gate_error(mode, admission_action)
+                        mode_rejection = generation_gate_error(mode, configured_state_dir(self.config, create=False))
                         if mode_rejection is not None:
                             mode_pause_result = mode_rejection
                             return mode_rejection
@@ -1050,12 +1081,12 @@ class ServiceGenerationMixin:
                         "text": clean_text, "thinking": thinking,
                         "final_response_produced": True,
                         "final_response_status": "produced",
-                        "load_duration_ns": response.get("load_duration", 0), "eval_count": response.get("eval_count", 0),
-                        "prompt_eval_count": response.get("prompt_eval_count", 0),
+                        "load_duration_ns": measured_usage(response, "load_duration"), "eval_count": measured_usage(response, "eval_count"),
+                        "prompt_eval_count": measured_usage(response, "prompt_eval_count"),
                         "backend_eval_count": measured_usage(response, "eval_count"),
                         "backend_prompt_eval_count": measured_usage(response, "prompt_eval_count"),
-                        "prompt_eval_duration_ns": response.get("prompt_eval_duration", 0),
-                        "eval_duration_ns": response.get("eval_duration", 0), "total_duration_ns": response.get("total_duration", 0),
+                        "prompt_eval_duration_ns": measured_usage(response, "prompt_eval_duration"),
+                        "eval_duration_ns": measured_usage(response, "eval_duration"), "total_duration_ns": measured_usage(response, "total_duration"),
                         "_lah_retry_count": int(response.get("_lah_retry_count", 0) or 0),
                         "execution_profile": candidate_profile.to_dict(),
                         **({"context_recovery": response["context_recovery"]} if response.get("context_recovery") is not None else {}),
@@ -1097,7 +1128,8 @@ class ServiceGenerationMixin:
                             prime_cpu = getattr(self.scheduler, "prime_cpu_resource_status", None)
                             if callable(prime_cpu) and not cancel_event.is_set():
                                 prime_cpu(deadline=request_deadline, should_stop=cancel_event.is_set)
-                        if cancel_event.is_set() or time.monotonic() >= request_deadline:
+                        remaining_wait = request_deadline - time.monotonic()
+                        if cancel_event.is_set() or remaining_wait <= 0:
                             if probe_generation is not None:
                                 self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
                             return {"success": False, "cancelled": cancel_event.is_set(),
@@ -1108,13 +1140,13 @@ class ServiceGenerationMixin:
                             result = self.scheduler.submit_resident_basalt(
                                 candidate, source=source, execute=run,
                                 context_tokens=candidate_hint.num_ctx,
-                                wait_timeout=max(0.05, request_deadline - time.monotonic()),
+                                wait_timeout=remaining_wait,
                                 cancel_event=cancel_event,
                             )
                         else:
                             result = self.scheduler.submit(
                                 candidate, source=source if index == 0 else f"{source}:fallback", execute=run, priority=priority,
-                                wait_timeout=max(0.05, request_deadline - time.monotonic()),
+                                wait_timeout=remaining_wait,
                                 cancel_event=cancel_event, task_strategy=task_strategy, **scheduler_options,
                             )
                 except SchedulerCancelledError as exc:
@@ -1215,7 +1247,7 @@ class ServiceGenerationMixin:
                             self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
                         record_attempt_failures(recovered=False)
                         return interrupted
-                    self.breakers.failure(breaker_key, probe_generation=probe_generation)
+                    self.breakers.failure(breaker_key, probe_generation=probe_generation, admission_epoch=breaker_admission.epoch)
                     attempt_failures.append({"error": str(interrupted["error"]),
                                              "error_type": "model_attempt_interrupted", "error_code": "model_attempt_interrupted",
                                              "retryable": False})
@@ -1231,7 +1263,7 @@ class ServiceGenerationMixin:
                 if result.get("error_code") == "output_schema_mismatch":
                     # The backend completed; its output failed the caller's
                     # contract. Preserve it without retrying or tripping transport.
-                    self.breakers.success(breaker_key, probe_generation=probe_generation)
+                    self.breakers.success(breaker_key, probe_generation=probe_generation, admission_epoch=breaker_admission.epoch)
                     record_attempt_failures(recovered=False)
                     return result
                 if result.get("cancelled") is True:
@@ -1243,7 +1275,7 @@ class ServiceGenerationMixin:
                     return {**result, "success": False, "model": candidate,
                             "terminal": True, "retryable": False, "_cacheable": False}
                 if result.get("output_truncated") is True:
-                    self.breakers.success(breaker_key, probe_generation=probe_generation)
+                    self.breakers.success(breaker_key, probe_generation=probe_generation, admission_epoch=breaker_admission.epoch)
                     _record_generation_telemetry(self.telemetry, "record_stage", action=source, stage="model_attempt", model=candidate,
                                                 success=False, degraded=index > 0, error_type="model_output_truncated")
                     safe_completed_preprocess = (
@@ -1282,7 +1314,7 @@ class ServiceGenerationMixin:
                     record_attempt_failures(recovered=False)
                     return result
                 if result.get("success"):
-                    self.breakers.success(breaker_key, probe_generation=probe_generation)
+                    self.breakers.success(breaker_key, probe_generation=probe_generation, admission_epoch=breaker_admission.epoch)
                     if candidate != requested_model:
                         self.fallback_count += 1
                     record_attempt_failures(recovered=True)
@@ -1315,7 +1347,7 @@ class ServiceGenerationMixin:
                     if probe_generation is not None:
                         self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
                 else:
-                    self.breakers.failure(breaker_key, probe_generation=probe_generation)
+                    self.breakers.failure(breaker_key, probe_generation=probe_generation, admission_epoch=breaker_admission.epoch)
                 attempt_error = str(result.get("error", "failed"))
                 attempt_retries = int(result.get("_lah_retry_count", 0) or 0)
                 not_started = result.get("operation_not_started") is True
@@ -1353,6 +1385,11 @@ class ServiceGenerationMixin:
                     "error_code": "work_model_call_budget_exhausted", "terminal": True,
                     "retryable": False, "_cacheable": False,
                 }
+
+            if context_rejected and not attempt_failures and not timeout_error and not circuit_open_error:
+                return {"success": False, "error": "; ".join(errors), "model": requested_model,
+                        "error_code": "context_budget_exceeded", "operation_not_started": True,
+                        "request_not_sent": True, "terminal": True, "retryable": False, "_cacheable": False}
 
             retryable_error = bool(attempt_failures and attempt_failures[-1].get("retryable") is True)
             # Same exact prompt may be served stale only as a resilience fallback.
@@ -1601,9 +1638,19 @@ class ServiceGenerationMixin:
                 )
 
         result = copy.deepcopy(raw)
-        queue_wait_ms = float(result.get("_lah_scheduler_queue_wait_ms", 0) or 0) if cache_layer == "ollama" else 0.0
-        service_ms = float(result.get("_lah_scheduler_service_ms", 0) or 0) if cache_layer == "ollama" else 0.0
         physical_result = cache_layer in {"ollama", "disabled"} and not coalesced
+        def scheduler_timing(key: str) -> float | None:
+            value = result.get(key) if physical_result else None
+            if type(value) not in (int, float):
+                return None
+            try:
+                value = float(value)
+            except OverflowError:
+                return None
+            return value if math.isfinite(value) and value >= 0 else None
+
+        queue_wait_ms = scheduler_timing("_lah_scheduler_queue_wait_ms")
+        service_ms = scheduler_timing("_lah_scheduler_service_ms")
         reported_retries = result.get("_lah_retry_count", result.get("retry_count", 0))
         retry_count = max(0, reported_retries) if physical_result and type(reported_retries) is int else 0
         for internal_key in ["_cacheable", "_lah_observed_attempts", "_lah_cache_origin", "_lah_semantic_similarity", "_lah_scheduler_queue_wait_ms", "_lah_scheduler_service_ms", "_lah_scheduler_background", "_lah_retry_count"]:
@@ -1639,6 +1686,10 @@ class ServiceGenerationMixin:
         result["cache_layer"] = cache_layer
         result["semantic_similarity"] = round(float(semantic_score), 5) if cache_layer == "semantic" else None
         result["coalesced"] = coalesced
+        if effective_cache_hit or coalesced:
+            # These timings belong to the original dispatch, not this caller.
+            for key in ("load_duration_ns", "prompt_eval_duration_ns", "eval_duration_ns", "total_duration_ns"):
+                result[key] = None
         result["prompt_budget"] = {
             "estimated_tokens": prepared.estimated_tokens, "original_estimated_tokens": prepared.original_tokens,
             "truncated": prepared.truncated,
@@ -1647,17 +1698,18 @@ class ServiceGenerationMixin:
         full_text = str(result.get("text", ""))
         full_output_tokens = estimate_tokens(full_text)
         provider_usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
-        try:
-            cache_read_tokens = max(0, int(
-                result.get("cache_read_tokens", provider_usage.get("cache_read_tokens", 0)) or 0
-            ))
-        except (TypeError, ValueError, OverflowError):
-            cache_read_tokens = 0
+        raw_cache_read_tokens = result.get("cache_read_tokens", provider_usage.get("cache_read_tokens"))
+        cache_read_tokens = (
+            raw_cache_read_tokens if type(raw_cache_read_tokens) is int and raw_cache_read_tokens >= 0 else None
+        )
+        if effective_cache_hit or coalesced:
+            # Provider counters belong to the original dispatch.
+            cache_read_tokens = None
         if (not internal) and bool(saving.get("compact_responses", True)):
             result = self.artifacts.compact(result, kind=source)
         result["latency"] = {
-            "queue_wait_ms": round(max(0.0, queue_wait_ms), 1),
-            "service_ms": round(max(0.0, service_ms), 1),
+            "queue_wait_ms": round(queue_wait_ms, 1) if queue_wait_ms is not None else None,
+            "service_ms": round(service_ms, 1) if service_ms is not None else None,
         }
         inline_tokens = estimate_tokens(str(result.get("text", "")))
         compact_saved = max(0, full_output_tokens - inline_tokens)
@@ -1686,7 +1738,10 @@ class ServiceGenerationMixin:
             task_type=source.split(":", 1)[1] if source.startswith("delegate:") else source.split(":", 1)[0],
             avoided_cloud_tokens=max(0, int(measured_cloud_context_tokens)) + compact_saved,
             duration_ms=(time.perf_counter() - started) * 1000, queue_wait_ms=queue_wait_ms, service_ms=service_ms,
-            load_duration_ms=float(result.get("load_duration_ns", 0) or 0) / 1_000_000,
+            load_duration_ms=(result["load_duration_ns"] / 1_000_000
+                              if type(result.get("load_duration_ns")) is int
+                              and result.get("load_duration_ns") >= 0
+                              and cache_layer == "ollama" and not coalesced else None),
             success=success, fallback_used=bool(result.get("fallback_used", False)), retry_count=retry_count,
             degraded=bool(result.get("stale_fallback", False) or result.get("fallback_used", False)), error_type=error_type,
         )

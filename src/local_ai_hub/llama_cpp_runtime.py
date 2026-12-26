@@ -13,6 +13,7 @@ import shutil
 import socket
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -41,14 +42,7 @@ from .inference_route import required_inference_device
 from .llm_context_recovery import recovery_route
 
 LLAMA_VERSION = "b10964"
-DEFAULT_MANAGED_MODEL_FILENAME = "hub-qwen-15.gguf"
-MODEL_REVISION = "38f6bab61d341b23a6c00226f32c0d6148bf9f43"
-MODEL_FILENAME = "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"
-MODEL_SHA256 = "cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046"
-MODEL_URL = (
-    "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/"
-    f"{MODEL_REVISION}/{MODEL_FILENAME}?download=true"
-)
+DEFAULT_MANAGED_MODEL_FILENAME = "hub-managed.gguf"
 MAX_MODEL_BYTES = 2_000_000_000
 # Known downloadable managed artifacts. Exact identities are intentionally
 # selected by both logical route and filename; custom files remain local-only.
@@ -84,6 +78,18 @@ MANAGED_MODEL_ASSETS = {
         "1bce504dfecd84153666928a41d8a66706f0158d3a317bc5196b72819d7dc529",
     ),
 }
+
+
+def catalog_pinned_model_entry(logical: str, entry: dict[str, Any]) -> dict[str, Any]:
+    """Bind exact catalog files to their digest when the route omits it."""
+    asset = MANAGED_MODEL_ASSETS.get(logical)
+    if asset and entry.get("model_filename") == asset[2]:
+        expected = entry.get("model_sha256")
+        if expected is not None and expected != asset[4]:
+            raise ValueError(f"Configured model digest conflicts with the pinned catalog: {logical}")
+        if expected is None:
+            return {**entry, "model_sha256": asset[4]}
+    return entry
 MAX_RUNTIME_BYTES = 2_000_000_000
 MAX_EXTRACTED_BYTES = 8_000_000_000
 _CPU_VARIANTS_REQUIRING_AVX512_OR_AVX_VNNI = frozenset({
@@ -274,6 +280,7 @@ class LlamaCppManagedRuntime:
         self._retry_after = 0.0
         self._last_error = ""
         self._moe_ram_cache_plan: dict[str, Any] | None = None
+        self._moe_ram_cache_cap_mib: int | None = None
         self._startup_failure_reason: str | None = None
         self._startup_attempted = False
         self._startup_cleanup_confirmed = False
@@ -458,7 +465,7 @@ class LlamaCppManagedRuntime:
             shutil.copy2(source, archive)
         return True
 
-    def provision(self, *, allow_download: bool = True) -> Path:
+    def provision(self, *, allow_download: bool = True, allow_model_download: bool = False) -> Path:
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         self.model_dir.mkdir(parents=True, exist_ok=True)
         gpus = (self.config.get("_hardware", {}) or {}).get("gpus", [])
@@ -549,11 +556,10 @@ class LlamaCppManagedRuntime:
                 if not self.model_path.is_file() or not self._verify_model_asset_once(self.model_path, self.managed_model_sha256):
                     raise RuntimeError("The configured managed model is missing or has the wrong SHA-256 digest")
             elif self.model_path.name == DEFAULT_MANAGED_MODEL_FILENAME:
-                if not self.model_path.is_file() or not self._verify_model_asset_once(self.model_path, MODEL_SHA256):
-                    raise RuntimeError("Default managed model is not provisioned; configure a model route")
+                raise RuntimeError("Default managed model is not provisioned; configure a model route and SHA-256")
             elif not self.model_path.is_file():
                 raise RuntimeError(f"The configured local managed model is missing: {self.model_path.name}")
-        if allow_download:
+        if allow_download and allow_model_download:
             self._provision_catalog_models()
         if self._configured_routes()[1]:
             self._write_preset()
@@ -680,6 +686,34 @@ class LlamaCppManagedRuntime:
                          "size": identity[0], "digest": digest, "context_length": entry.get("context_length")})
         return rows
 
+    def verified_preset_model_digest(self, model: str) -> str | None:
+        """Return a startup-verified asset digest while its preset and file remain unchanged."""
+        proof = getattr(self, "_verified_preset_models", {}).get(model)
+        if not isinstance(proof, dict):
+            return None
+        try:
+            from .model_file_identity import model_file_stat_identity
+            entry = self.llama_config.get("models", {}).get(model, {})
+            path = proof["path"]
+            if (not isinstance(entry, dict) or entry.get("model_filename") != path.name
+                    or entry.get("model_sha256") != proof["digest"]
+                    or path.is_symlink() or path.resolve().parent != self.model_dir.resolve()
+                    or model_file_stat_identity(path) != proof["stat"]
+                    or model_file_stat_identity(self.runtime_dir / "hub.models.ini") != proof["preset_stat"]):
+                return None
+            return proof["digest"]
+        except (OSError, ValueError, TypeError, KeyError):
+            return None
+
+    def launched_model_digest(self, model: str) -> str | None:
+        """Return the artifact verified before this owned process was launched."""
+        identity = self.process_identity()
+        snapshot = getattr(self, "_launched_model_digests", None)
+        if identity is None or not isinstance(snapshot, tuple) or snapshot[0] != identity:
+            return None
+        digest = snapshot[1].get(model)
+        return digest if digest and self.verified_preset_model_digest(model) == digest else None
+
     def _configured_routes(self) -> tuple[int, list[tuple[str, str]]]:
         models = self.llama_config.get("models", {})
         selected = managed_model_names(self.llama_config)
@@ -745,6 +779,8 @@ class LlamaCppManagedRuntime:
 
         model_dir = self.model_dir.resolve()
         lazy_assets: dict[str, dict[str, Any]] = {}
+        verified_models: dict[str, dict[str, Any]] = {}
+        verified_asset_stats: dict[Path, tuple[int, ...]] = {}
         vision_assets: dict[str, dict[str, Any]] = {}
         self._vision_preset_proof = None
         lazy_policy = self.llama_config.get("lazy_load_models") is True
@@ -768,13 +804,25 @@ class LlamaCppManagedRuntime:
                 raise RuntimeError(f"The configured llama.cpp asset is missing: {filename}")
             resolved = path.resolve()
             lazy = lazy_policy and filename_key == "model_filename"
-            before = self._lazy_asset_stat(resolved) if lazy or (vision and expected is not None) else None
+            strong_before = None
+            if filename_key == "model_filename" and expected is not None:
+                from .model_file_identity import model_file_stat_identity
+                try:
+                    strong_before = model_file_stat_identity(resolved)
+                except OSError:
+                    pass
+            before = self._lazy_asset_stat(resolved) if lazy or (filename_key == "model_filename" and expected is not None) or (vision and expected is not None) else None
             if expected is not None and not self._verify_model_asset_once(path, expected):
                 raise RuntimeError(f"The configured llama.cpp asset has the wrong SHA-256 digest: {filename}")
             if before is not None:
                 if expected is None or before != self._lazy_asset_stat(resolved):
                     raise RuntimeError(f"Managed lazy model changed during verification: {filename}")
                 record = {"filename": filename, "sha256": expected, "stat": before}
+                if strong_before is not None:
+                    from .model_file_identity import model_file_stat_identity
+                    if model_file_stat_identity(resolved) != strong_before:
+                        raise RuntimeError(f"Managed model changed during verification: {filename}")
+                    verified_asset_stats[resolved] = strong_before
                 if lazy:
                     lazy_assets[filename] = record
                 if vision:
@@ -845,10 +893,16 @@ class LlamaCppManagedRuntime:
             entry = configured.get(logical, {}) if isinstance(configured, dict) else {}
             if not isinstance(entry, dict):
                 entry = {}
+            entry = catalog_pinned_model_entry(logical, entry)
             vision = device == "CUDA0" and logical == self.vision_model_logical and bool(entry.get("mmproj_filename"))
             model_path = asset_path(entry, "model_filename", "model_sha256", default=self.model_path, vision=vision)
             if model_path is None:
                 raise ValueError(f"No managed llama.cpp model file is configured for {logical}")
+            if model_path in verified_asset_stats:
+                verified_models[logical] = {
+                    "path": model_path, "digest": entry["model_sha256"],
+                    "stat": verified_asset_stats[model_path],
+                }
             path_value = str(model_path).replace("\\", "/")
             resolved_model_options: dict[str, str] = {}
             draft_model_path = asset_path(entry, "spec_draft_model_filename", "spec_draft_model_sha256")
@@ -1072,8 +1126,23 @@ class LlamaCppManagedRuntime:
                     recoveries[str(logical)] = fallback
         preset = self.runtime_dir / "hub.models.ini"
         preset.write_text("\n".join(sections), encoding="utf-8")
+        from .model_file_identity import model_file_stat_identity
+        try:
+            preset_stat = model_file_stat_identity(preset)
+        except OSError:
+            preset_stat = None
+        self._verified_preset_models = (
+            {logical: {**proof, "preset_stat": preset_stat} for logical, proof in verified_models.items()}
+            if preset_stat is not None else {}
+        )
         if set(vision_assets) == {"model_filename", "mmproj_filename"}:
-            self._vision_preset_proof = {"route": self._vision_route_digest(), "preset_sha256": self._sha256(preset), "assets": vision_assets}
+            from .model_file_identity import model_file_stat_identity
+            preset_stat = list(model_file_stat_identity(preset))
+            preset_digest = self._sha256(preset)
+            if list(model_file_stat_identity(preset)) != preset_stat:
+                raise RuntimeError("Vision preset changed during verification")
+            self._vision_preset_proof = {"route": self._vision_route_digest(), "preset_sha256": preset_digest,
+                                         "preset_stat": preset_stat, "assets": vision_assets}
         if lazy_policy:
             verified = {logical: lazy_assets[configured[logical]["model_filename"]]
                         for logical in managed_model_names(self.llama_config)}
@@ -1306,6 +1375,10 @@ class LlamaCppManagedRuntime:
                 and supported_options is not None
                 and "env:LLAMA_MOE_RAM_CACHE_MIB" in supported_options):
             plan = self._plan_moe_ram_cache(ram_cache_mib)
+            cap = getattr(self, "_moe_ram_cache_cap_mib", None)
+            if type(cap) is int and cap >= 0 and plan["effective_mib"] > cap:
+                plan["effective_mib"] = cap
+                plan["reason"] = "request_boundary_host_pressure"
             self._moe_ram_cache_plan = plan
             if child_env is None:
                 child_env = os.environ.copy()
@@ -1319,7 +1392,7 @@ class LlamaCppManagedRuntime:
     @staticmethod
     def _plan_moe_ram_cache(requested_mib: int) -> dict[str, Any]:
         """Bound the optional cache by both physical and commit headroom at startup."""
-        from .hardware import _windows_commit_available_bytes, available_memory_mb
+        from .hardware import _windows_commit_available_bytes, available_memory_mb, linux_cgroup_headroom_bytes
 
         try:
             physical = available_memory_mb()
@@ -1330,14 +1403,23 @@ class LlamaCppManagedRuntime:
         except Exception:
             commit = None
         reserve_mib = 4096  # Same headroom retained by the native MoE auto-pin policy.
-        if type(physical) is not int or physical < 0 or type(commit) is not int or commit < 0:
+        commit_required = os.name == "nt"
+        cgroup_known, cgroup_headroom = (linux_cgroup_headroom_bytes() if sys.platform.startswith("linux")
+                                         else (True, None))
+        if (type(physical) is not int or physical < 0
+                or not cgroup_known or (commit_required and (type(commit) is not int or commit < 0))):
             effective, reason = 0, "memory_headroom_unknown"
         else:
-            headroom = max(0, min(physical, commit // (1024 ** 2)) - reserve_mib)
+            available = min(physical, commit // (1024 ** 2)) if commit_required else physical
+            if cgroup_headroom is not None:
+                available = min(available, cgroup_headroom // (1024 ** 2))
+            headroom = max(0, available - reserve_mib)
             effective = min(requested_mib, headroom)
             reason = "memory_headroom" if effective < requested_mib else "requested"
         return {"requested_mib": requested_mib, "effective_mib": effective,
                 "physical_available_mib": physical, "commit_available_bytes": commit,
+                "commit_required": commit_required,
+                "cgroup_headroom_bytes": cgroup_headroom, "cgroup_observed": cgroup_known,
                 "reserve_mib": reserve_mib, "reason": reason, "phase": "startup"}
 
     def _explicit_vision_loads_selected(self) -> bool:
@@ -1506,10 +1588,12 @@ class LlamaCppManagedRuntime:
         return owner
 
     def _vision_preset_matches(self, proof: Any) -> bool:
+        from .model_file_identity import model_file_stat_identity
         if not isinstance(proof, dict) or proof.get("route") != self._vision_route_digest():
             return False
         preset = self.runtime_dir / "hub.models.ini"
-        if preset.is_symlink() or preset.stat().st_size > 1024 * 1024 or self._sha256(preset) != proof.get("preset_sha256"):
+        if (preset.is_symlink() or preset.stat().st_size > 1024 * 1024
+                or list(model_file_stat_identity(preset)) != proof.get("preset_stat")):
             return False
         route = self.llama_config.get("models", {}).get(self.vision_model_logical, {})
         assets = proof.get("assets")
@@ -1591,7 +1675,12 @@ class LlamaCppManagedRuntime:
         executable.resolve(strict=True).relative_to(self.runtime_dir.resolve(strict=True))
         before = self._lazy_asset_stat(preset)
         executable_stat = self._lazy_asset_stat(executable)
-        sha = self._sha256(preset)
+        from .model_file_identity import MODEL_VERIFICATION_CACHE, model_file_stat_identity
+        sha = MODEL_VERIFICATION_CACHE.verify(
+            ("managed-preset", str(preset.resolve())),
+            observe=lambda: model_file_stat_identity(preset),
+            verify=lambda: self._sha256(preset),
+        )
         if self._lazy_asset_stat(preset) != before or self._lazy_asset_stat(executable) != executable_stat:
             return None
         return {"route": self._vision_route_digest(), "preset_sha256": sha, "executable_stat": executable_stat}
@@ -1829,7 +1918,7 @@ class LlamaCppManagedRuntime:
             return False
 
     def _ready(self, url: str, timeout: float, process: subprocess.Popen[Any], *, should_stop: Any | None = None) -> bool:
-        deadline = time.monotonic() + max(1.0, timeout)
+        deadline = time.monotonic() + max(0.0, timeout)
         default_alias = self._default_alias()
         while time.monotonic() < deadline:
             if should_stop is not None and should_stop():
@@ -1837,9 +1926,14 @@ class LlamaCppManagedRuntime:
             if process.poll() is not None:
                 return False
             try:
-                with urlopen(f"{url}/models", timeout=1.0) as response:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                with urlopen(f"{url}/models", timeout=min(1.0, remaining)) as response:
                     import json
                     body = json.loads(response.read().decode("utf-8", errors="replace") or "{}")
+                if time.monotonic() >= deadline or (should_stop is not None and should_stop()):
+                    return False
                 rows = body.get("data", []) if isinstance(body, dict) else []
                 for row in rows if isinstance(rows, list) else []:
                     if isinstance(row, dict) and row.get("id") == default_alias:
@@ -1854,7 +1948,9 @@ class LlamaCppManagedRuntime:
                             return False
             except Exception:
                 pass
-            time.sleep(0.25)
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(0.25, remaining))
         return False
 
     @staticmethod
@@ -1980,10 +2076,9 @@ class LlamaCppManagedRuntime:
                 return False
             self._startup_attempted = True
             try:
-                if self.llama_config.get("lazy_load_models") is True:
-                    self.provision(allow_download=False)
-                else:
-                    self.provision()
+                # Request-time startup may reuse installed artifacts only.
+                # Downloading a runtime belongs to explicit setup provisioning.
+                self.provision(allow_download=False)
             except Exception as exc:
                 self._last_error = str(exc)
                 self._retry_after = time.monotonic() + 60.0
@@ -2061,6 +2156,10 @@ class LlamaCppManagedRuntime:
                 if os.name != "nt":
                     kwargs["start_new_session"] = True
                 proc: subprocess.Popen[Any] | None = None
+                launch_digests = {
+                    name: digest for name in getattr(self, "_verified_preset_models", {})
+                    if (digest := self.verified_preset_model_digest(name)) is not None
+                }
                 self._startup_cleanup_confirmed = False
                 with self.log_path.open("ab") as log_file:
                     try:
@@ -2102,6 +2201,10 @@ class LlamaCppManagedRuntime:
                     self._managed_process = proc
                     self._managed_process_identity = process_identity
                     self._managed_device = device
+                    if listener_owned:
+                        self._launched_model_digests = (
+                            (proc.pid, process_identity["creation_identity"]), launch_digests
+                        )
                     if listener_owned:
                         self._owned_startup_generation = (url, proc.pid, process_identity["creation_identity"])
                     self._recovery_process = proc

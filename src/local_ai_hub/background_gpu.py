@@ -49,7 +49,11 @@ def _host_memory_admission(minimum_bytes: int = 256 * 1024**2) -> str | None:
             return "system_memory_telemetry_unavailable"
         # Windows may have free RAM while new allocations exhaust commit.
         commit_available = _windows_commit_available_bytes()
+        if os.name == "nt" and (type(commit_available) is not int or commit_available < 0):
+            return "system_memory_telemetry_unavailable"
         if commit_available is not None:
+            if type(commit_available) is not int or commit_available < 0:
+                return "system_memory_telemetry_unavailable"
             available = min(available, commit_available)
         # Respect Linux cgroup v2 limits when present; malformed or partial
         # measurements cannot establish available capacity.
@@ -107,6 +111,11 @@ def _isolated_igpu_config(config: dict[str, Any], model: str) -> dict[str, Any] 
     from .hardware import measured_meteor_lake_igpu
     measured_e2b = (model == "gemma4:e2b-it-qat-q4_0" and len(entries) == 1
                     and measured_meteor_lake_igpu(config.get("_hardware", {})))
+    if measured_e2b:
+        # The qualified Meteor Lake profile requests 16k for production cards.
+        # Admission still checks the actual allocation before a request is sent.
+        background = config.get("model_execution", {}).get("background", {})
+        context = max(4096, min(16384, int(background.get("context_tokens", 8192))))
     # Preserve the measured b13584 E2B cache and attention settings. Quantized
     # KV / flash-attention were not the qualified A/B configuration.
     measured_route = {"cache_type_k": "f16", "cache_type_v": "f16", "flash_attention": "off"} if measured_e2b else {}
@@ -407,11 +416,17 @@ class IdleGPUWorker:
             "parallel": self.cpu_parallel,
             "max_prompt_tokens": max(1024, int(self.cfg.get("cpu_max_prompt_tokens", cpu_context - 2048))),
         })
+        self._cpu_route_unavailable = False
+        self._cpu_route_recheck_at = 0.0
         if cpu_ollama.get("enabled") is not True or native_only:
             cpu_ollama["enabled"] = False
             native_cpu = _isolated_cpu_config(config, self.model, cpu_context, self._cpu_threads)
             if native_cpu is not None:
                 cpu_config.update(native_cpu)
+            elif native_only:
+                # The registered route cannot run without its complete local
+                # role graph. Do not start a disabled provider on every retry.
+                self._cpu_route_unavailable = True
         self.cpu_runtime = OllamaRuntime(cpu_config, managed_name="ollama-background-cpu")
         self.cpu_policy = ModelExecutionPolicy(cpu_config)
         self._cpu_config = cpu_config
@@ -1053,7 +1068,53 @@ class IdleGPUWorker:
                 and isinstance(preprocessing, dict)
                 and preprocessing.get("cpu_runs_during_foreground") is True)
 
+    def _refresh_registered_cpu_route(self) -> None:
+        """Recover after local artifacts appear, without starting a provider."""
+        if not getattr(self, "_cpu_route_unavailable", False):
+            return
+        if not self._setup_lock.acquire(blocking=False):
+            return
+        try:
+            now = time.monotonic()
+            if self._closed or not self._cpu_route_unavailable or now < self._cpu_route_recheck_at:
+                return
+            self._cpu_route_recheck_at = now + 5.0
+            context = self._cpu_config["model_execution"]["background"]["context_tokens"]
+            route = _isolated_cpu_config(self.config, self.model, context, self._cpu_threads)
+            if route is None:
+                return
+            cpu_config = {**self._cpu_config, **route}
+            runtime = OllamaRuntime(cpu_config, managed_name="ollama-background-cpu")
+            policy = ModelExecutionPolicy(cpu_config)
+            self.cpu_runtime, self.cpu_policy, self._cpu_config = runtime, policy, cpu_config
+            self._cpu_route_unavailable = False
+            if self.cfg.get("enabled", True) and not self.enabled:
+                gpu_route = _native_gpu_preprocessing_config(self.config, self.model)
+                if gpu_route is not None:
+                    bg_config = copy.deepcopy(self._bg_config)
+                    bg_config.update(gpu_route)
+                    bg_config.setdefault("ollama", {})["enabled"] = False
+                    bg_config["scheduler"]["max_parallel"] = 1
+                    bg_config["ollama"]["num_parallel"] = 1
+                    bg_config.setdefault("model_execution", {}).setdefault("background", {})["parallel"] = 1
+                    gpu_runtime = OllamaRuntime(bg_config, managed_name="ollama-background")
+                    gpu_policy = ModelExecutionPolicy(bg_config)
+                    self.runtime, self.policy, self._bg_config = gpu_runtime, gpu_policy, bg_config
+                    self.parallel = self._normal_parallel = self._exclusive_parallel = 1
+                    self.enabled = True
+        finally:
+            self._setup_lock.release()
+
+    def preprocessing_route_error(self) -> str | None:
+        """Report a configured route blocker only when no GPU lane can serve."""
+        self._refresh_registered_cpu_route()
+        if (not self.enabled and self.cpu_fallback_enabled
+                and getattr(self, "_cpu_route_unavailable", False)):
+            return "registered_preprocessing_cpu_route_unavailable"
+        return None
+
     def ready(self, *, server_online: bool | None = None) -> bool:
+        self._refresh_registered_cpu_route()
         try:
             from .operational_mode import load_operational_mode, preprocessing_mode_ready
             state_dir = self.config.get("server", {}).get("state_dir")
@@ -1067,7 +1128,8 @@ class IdleGPUWorker:
                 return False
         except (AttributeError, ImportError, OSError, TypeError, ValueError):
             return False
-        cpu_available = (bool(getattr(self, "cpu_fallback_enabled", False)) and
+        cpu_available = (not getattr(self, "_cpu_route_unavailable", False) and
+                         bool(getattr(self, "cpu_fallback_enabled", False)) and
                          (exclusive_ready or (mode.mode == "active" and
                           (not self.scheduler.foreground_busy() or self._cpu_during_foreground_allowed()))))
         gpu_startup_blocked = self.enabled and not self._gpu_startup_candidate_ready()
@@ -1208,7 +1270,12 @@ class IdleGPUWorker:
         model = requested_model or self.model
         if not self.supports_preprocessing_model(model):
             return False
+        self._refresh_registered_cpu_route()
         with self._setup_lock:
+            if getattr(self, "_cpu_route_unavailable", False):
+                self._cpu_admission_reason = "registered_preprocessing_cpu_route_unavailable"
+                self._cpu_admission_retryable = False
+                return False
             if self._closed or not self.cpu_fallback_enabled or not model:
                 self._cpu_admission_reason = None
                 self._cpu_admission_retryable = False
@@ -1789,9 +1856,9 @@ class IdleGPUWorker:
                               "truncated": prepared.estimated_tokens < original_tokens,
                               "source_excerpt": source_excerpt},
             "execution_profile": profile.cache_scope(),
-            "load_duration_ns": response.get("load_duration", 0),
-            "prompt_eval_count": response.get("prompt_eval_count", 0),
-            "eval_count": response.get("eval_count", 0),
+            "load_duration_ns": measured_usage(response, "load_duration"),
+            "prompt_eval_count": measured_usage(response, "prompt_eval_count"),
+            "eval_count": measured_usage(response, "eval_count"),
         }
 
     def generate_many(self, tasks: list[dict[str, Any]], *, preprocessing: bool = False) -> list[dict[str, Any]]:
@@ -1983,6 +2050,7 @@ class IdleGPUWorker:
         return result[0] if result else {"success": False, "error": "background worker unavailable"}
 
     def status(self) -> dict[str, Any]:
+        self._refresh_registered_cpu_route()
         with self._lock:
             stats = dict(self._stats)
             lease = self._lease
@@ -2016,6 +2084,9 @@ class IdleGPUWorker:
             "parallel": self.parallel,
             "cpu_fallback": {
                 "enabled": self.cpu_fallback_enabled,
+                "route_available": not getattr(self, "_cpu_route_unavailable", False),
+                "route_error": ("registered_preprocessing_cpu_route_unavailable"
+                                if getattr(self, "_cpu_route_unavailable", False) else None),
                 "endpoint": self.cpu_endpoint,
                 "parallel": self.cpu_parallel,
                 "server_online": bool(self._cpu_lease and self.cpu_runtime.is_online()),

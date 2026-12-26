@@ -77,6 +77,30 @@ def test_cpu_route_ignores_unknown_or_zero_gpu_headroom():
     assert adjustment["reasons"] == []
     assert adjustment["vram_free_mb"] is None
 
+
+@pytest.mark.parametrize("free_vram", [None, 0, 1024, 4096])
+def test_observed_resident_context_is_reused_under_pressure(free_vram):
+    policy = ModelExecutionPolicy({"model_execution": {"fast": {
+        "context_tokens": 32768, "large_context_tokens": 32768, "max_context_tokens": 32768,
+    }}})
+    payload, profile = policy.apply_payload(
+        "fixture", {"prompt": "test"}, role="fast", input_tokens=20000, output_tokens=512,
+        vram_free_mb=free_vram, resource_device="gpu", resident_context_tokens=32768,
+    )
+    assert profile.num_ctx == payload["options"]["num_ctx"] == 32768
+    assert profile.prompt_budget_tokens >= 20000
+    assert profile.to_dict()["context_adjustment"]["reasons"] == []
+
+
+def test_resident_context_does_not_authorize_larger_allocation():
+    policy = ModelExecutionPolicy({"model_execution": {"fast": {
+        "context_tokens": 32768, "large_context_tokens": 32768, "max_context_tokens": 32768,
+    }}})
+    profile = policy.profile("fixture", role="fast", vram_free_mb=0, resource_device="gpu",
+                             resident_context_tokens=16384)
+    assert profile.num_ctx == 16384
+    assert profile.to_dict()["context_adjustment"]["reasons"] == ["vram_headroom"]
+
 def test_reasoning_effort_and_caveman_preserve_payloads():
     policy = ModelExecutionPolicy({
         "models": {"fast_code": "minicpm5", "heavy_code": "qwen3", "opencode": "gpt-oss"},
@@ -123,7 +147,7 @@ def test_max_effort_uses_highest_native_gpt_oss_level():
     _, fast = policy.apply_payload("qwen3", request, role="fast", input_tokens=100, output_tokens=512, host_memory_free_mb=8192)
     assert fast.reasoning_effort == "medium"
     _, simple = policy.apply_payload("qwen3", request, role="classify", input_tokens=100, output_tokens=64, host_memory_free_mb=8192)
-    assert simple.reasoning_effort == "low"
+    assert simple.think is False and simple.reasoning_effort == "none"
     payload, highest = policy.apply_payload("gpt-oss", request, role="opencode", host_memory_free_mb=8192)
     assert highest.reasoning_effort == "max" and payload["think"] == "high"
     assert "deepest useful reasoning" in payload["system"]
@@ -196,7 +220,7 @@ def test_basalt_qwen4_native_effort_matches_selected_task_strategy():
                             "smart": {"reasoning_effort": "high"},
                             "opencode": {"reasoning_effort": "max"}},
     })
-    for role, expected in (("fast", "medium"), ("smart", "high"), ("opencode", "max"), ("classify", "low")):
+    for role, expected in (("fast", "medium"), ("smart", "high"), ("opencode", "max")):
         payload, profile = policy.apply_payload(name, {"model": name, "prompt": "Classify this."},
                                                 role=role, input_tokens=100, output_tokens=128,
                                                 host_memory_free_mb=8192)
@@ -206,6 +230,13 @@ def test_basalt_qwen4_native_effort_matches_selected_task_strategy():
         native = build_chat_payload("/api/generate", payload, "Qwen4-35B-A3B", context=32768,
                                     effort=payload["reasoning_effort"])
         assert native["reasoning_effort"] == expected
+    payload, profile = policy.apply_payload(name, {"model": name, "prompt": "Classify this."},
+                                            role="classify", input_tokens=100, output_tokens=128)
+    assert profile.think is False and profile.reasoning_effort == "none"
+    assert build_chat_payload("/api/generate", payload, "Qwen4-35B-A3B", context=32768)["reasoning_effort"] == "none"
+    payload, profile = policy.apply_payload(name, {"model": name, "prompt": "Classify this.", "reasoning_effort": "low"},
+                                            role="classify", input_tokens=100, output_tokens=128)
+    assert profile.think is True and payload["reasoning_effort"] == "low"
     payload, profile = policy.apply_payload(name, {"model": name, "prompt": "Extract.", "think": False},
                                             role="smart", host_memory_free_mb=8192)
     assert profile.think is False and payload["think"] is False
@@ -288,3 +319,10 @@ def test_reference_cuda_profile_enables_exact_qwen_generation_identity(profile, 
     assert caveman_flags(cfg, model) == (True, True)
     assert caveman_flags(cfg, alias) == (True, True)
     assert caveman_flags(cfg, cfg["models"]["vision"]) == (False, False)
+def test_explicit_smaller_context_does_not_allocate_default_window():
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+
+    policy = ModelExecutionPolicy({})
+    profile = policy.profile("fixture", task_strategy="fast", requested_ctx=8192,
+                             resource_device="cpu")
+    assert profile.num_ctx == 8192

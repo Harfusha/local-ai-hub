@@ -34,6 +34,18 @@ def _reported_digest(row: Mapping[str, Any]) -> str | None:
 
 
 def tags_response(runtime: Any) -> dict[str, Any]:
+    """Bound installed inventory without loading or warming a model."""
+    deadline = MonotonicDeadline.from_timeout(2.0)
+    with deadline_scope(deadline) as effective:
+        if effective.is_expired:
+            return {"models": [], "complete": False, "error": "model inventory deadline exceeded"}
+        result = _tags_response(runtime)
+        if effective.is_expired:
+            return {**result, "complete": False, "error": "model inventory deadline exceeded"}
+        return result
+
+
+def _tags_response(runtime: Any) -> dict[str, Any]:
     """Project installed inventory; unknown identity and size stay null."""
     inventory_reader = getattr(runtime, "model_listing_inventory", None)
     inventory_complete = True
@@ -53,6 +65,9 @@ def tags_response(runtime: Any) -> dict[str, Any]:
         except Exception:
             details = None
     if not isinstance(details, list):
+        deadline = current_deadline()
+        if deadline is not None and deadline.is_expired:
+            return {"models": [], "complete": False, "error": "model inventory deadline exceeded"}
         try:
             names = runtime.installed_models()
         except Exception:
@@ -63,13 +78,16 @@ def tags_response(runtime: Any) -> dict[str, Any]:
 
     models: list[dict[str, Any]] = []
     seen: set[str] = set()
+    inventory_coverage_complete = inventory_complete
     identity_complete = inventory_complete
     for row in details:
         if not isinstance(row, Mapping) or not isinstance(row.get("name"), str):
+            inventory_coverage_complete = False
             identity_complete = False
             continue
         name = row["name"].strip()
         if not name or name in seen:
+            inventory_coverage_complete = False
             identity_complete = False
             continue
         seen.add(name)
@@ -84,14 +102,18 @@ def tags_response(runtime: Any) -> dict[str, Any]:
             "context_length": _positive_int(row.get("context_length")),
             "identity_available": digest is not None,
         })
-    return {"models": models, "complete": identity_complete}
+    return {
+        "models": models,
+        "complete": inventory_coverage_complete,
+        "identity_complete": identity_complete,
+    }
 
 
 def ps_response(runtime: Any, *, timeout_seconds: float = 2.0) -> tuple[int, dict[str, Any]]:
     """Project confirmed loaded rows without converting unknown placement to zero."""
     if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)) or not math.isfinite(timeout_seconds):
         raise ValueError("timeout_seconds must be finite")
-    deadline = time.monotonic() + max(0.05, min(float(timeout_seconds), 5.0))
+    deadline = time.monotonic() + min(float(timeout_seconds), 5.0)
     parent = current_deadline()
     if parent is not None:
         deadline = min(deadline, parent.deadline)
@@ -104,6 +126,8 @@ def ps_response(runtime: Any, *, timeout_seconds: float = 2.0) -> tuple[int, dic
         snapshot = reader(deadline=deadline, force_refresh=True)
     except Exception:
         return 503, {"models": [], "complete": False, "error": "loaded model inventory unavailable"}
+    if time.monotonic() >= deadline:
+        return 503, {"models": [], "complete": False, "error": "loaded model inventory deadline exceeded"}
     if not isinstance(snapshot, Mapping) or not isinstance(snapshot.get("models"), list):
         return 503, {"models": [], "complete": False, "error": "loaded model inventory malformed"}
     complete = snapshot.get("complete") is True
@@ -113,7 +137,9 @@ def ps_response(runtime: Any, *, timeout_seconds: float = 2.0) -> tuple[int, dic
     # select a different provider snapshot and repeat backend requests.
     listing_reader = getattr(runtime, "model_listing_inventory", None)
     installed: dict[str, str | None] | None = None
-    if callable(listing_reader):
+    # An empty resident inventory needs no installed-identity comparison.
+    # Avoid probing unrelated providers for a cold, non-loading status read.
+    if callable(listing_reader) and rows:
         installed = {}
         if time.monotonic() < deadline:
             try:
@@ -147,9 +173,17 @@ def ps_response(runtime: Any, *, timeout_seconds: float = 2.0) -> tuple[int, dic
         if not isinstance(name, str) or not name.strip():
             identity_complete = False
             continue
-        observed = row.get("placement_observed") is True
+        size = _positive_int(row.get("size_bytes"))
+        vram = row.get("vram_bytes")
+        cpu = row.get("cpu_bytes")
+        observed = (row.get("placement_observed") is True and size is not None
+                    and type(vram) is int and 0 <= vram <= size
+                    and (cpu is None or (type(cpu) is int and cpu >= 0 and cpu + vram == size)))
         digest = _reported_digest(row)
-        if digest is None and row.get("backend") == "basalt-cuda":
+        if row.get("backend") == "basalt-cuda":
+            # A worker-bound receipt is not a fresh verification of the
+            # installed artifact. Resolve both through the provider.
+            digest = None
             identity_reader = getattr(runtime, "execution_identity", None)
             if callable(identity_reader) and time.monotonic() < deadline:
                 try:
@@ -185,8 +219,8 @@ def ps_response(runtime: Any, *, timeout_seconds: float = 2.0) -> tuple[int, dic
             "name": name.strip(),
             "model": name.strip(),
             "digest": digest,
-            "size": _positive_int(row.get("size_bytes")) if observed else None,
-            "size_vram": row.get("vram_bytes") if observed and type(row.get("vram_bytes")) is int and row["vram_bytes"] >= 0 else None,
+            "size": size if observed else None,
+            "size_vram": vram if observed else None,
             "context_length": context_length,
             "placement_observed": observed,
             "placement_source": row.get("placement_source", "unknown") if observed else "unknown",
@@ -217,7 +251,11 @@ def show_response(runtime: Any, model: str, *, timeout_seconds: float = 2.0) -> 
             "error": "selected runtime cannot provide native model metadata",
             "terminal": True, "retryable": False,
         }
-    deadline = time.monotonic() + max(0.05, min(float(timeout_seconds), 5.0))
+    deadline = time.monotonic() + min(float(timeout_seconds), 5.0)
+    # Native providers support a single attempt for bounded metadata reads.
+    from .ollama import OllamaRuntime
+    from .tiered_ollama import TieredOllamaRuntime
+    metadata_options = {"single_attempt": True} if isinstance(runtime, (OllamaRuntime, TieredOllamaRuntime)) else {}
     parent = current_deadline()
     if parent is not None:
         deadline = min(deadline, parent.deadline)
@@ -228,15 +266,22 @@ def show_response(runtime: Any, model: str, *, timeout_seconds: float = 2.0) -> 
             return None
         try:
             with deadline_scope(MonotonicDeadline.from_deadline(deadline)):
-                value = reader(model, force_refresh=True)
+                value = reader(model, force_refresh=True, **metadata_options)
             return _reported_digest({"digest": value})
         except Exception:
             return None
 
     before = installed_digest()
+    if time.monotonic() >= deadline:
+        return 503, {
+            "success": False, "error_code": "model_metadata_deadline_exceeded",
+            "error": "model metadata deadline exceeded before dispatch",
+            "operation_not_started": True, "terminal": True, "retryable": False,
+        }
     try:
         with deadline_scope(MonotonicDeadline.from_deadline(deadline)):
-            result = request("/api/show", {"model": model}, timeout=max(0.001, deadline - time.monotonic()))
+            result = request("/api/show", {"model": model}, timeout=max(0.001, deadline - time.monotonic()),
+                             **metadata_options)
     except Exception:
         return 502, {
             "success": False, "error_code": "model_metadata_unavailable",
@@ -255,11 +300,21 @@ def show_response(runtime: Any, model: str, *, timeout_seconds: float = 2.0) -> 
     if result.get("success") is False or result.get("error"):
         status = result.get("status_code")
         return (status if type(status) is int and 400 <= status <= 599 else 502), result
+    metadata_present = (
+        any(isinstance(result.get(key), Mapping) and bool(result[key]) for key in ("details", "model_info"))
+        or any(isinstance(result.get(key), str) and result[key].strip() for key in ("modelfile", "template"))
+        or (isinstance(result.get("capabilities"), list) and bool(result["capabilities"]))
+    )
+    if not metadata_present:
+        return 502, {"success": False, "error_code": "model_metadata_unavailable",
+                     "error": "selected runtime returned no model metadata", "terminal": True, "retryable": False}
     after = installed_digest() if before is not None else None
+    if time.monotonic() >= deadline:
+        return 503, {"success": False, "error_code": "model_metadata_deadline_exceeded",
+                     "error": "model metadata deadline exceeded", "terminal": True, "retryable": False}
     if before is not None and after is not None and before != after:
         return 409, {"success": False, "error_code": "model_identity_changed",
                      "error": "installed model changed while reading metadata", "terminal": True, "retryable": False}
-    if before is not None:
-        result["digest"] = before if before == after else None
-        result["identity_available"] = before == after
+    result["digest"] = before if before is not None and before == after else None
+    result["identity_available"] = before is not None and before == after
     return 200, result

@@ -88,3 +88,24 @@ def test_vram_balancer_preserves_sample_timestamp_and_age_when_provided():
     })
     assert status_no_ts["sample_timestamp"] is None
     assert status_no_ts["sample_age_seconds"] is None
+
+def test_local_lint_is_not_blocked_by_model_pressure(tmp_path):
+    scheduler = SimpleNamespace(resource_status=lambda: {
+        "available": True, "pressure_level": "critical", "throttle_background": True,
+        "context_budget_factor": 0.25,
+    })
+    manager = AsyncJobManager(
+        {"server": {"state_dir": str(tmp_path / "state")},
+         "models": {"general": "test-model"}, "speculative_lint": {"enabled": True}},
+        scheduler, SimpleNamespace(), lambda *_args: {"success": True},
+    )
+    try:
+        lint = manager.submit("speculative_lint", {"root": str(tmp_path), "paths": ["a.py"]},
+                              dispatch_delay_seconds=30)
+        inference = manager.submit("reason", {"task": "test"}, dispatch_delay_seconds=30)
+        assert lint["success"] is True
+        assert lint["admission"]["reason"] == "model_resources_not_required"
+        assert inference["success"] is False
+        assert inference["admission"]["reason"] == "resource_pressure"
+    finally:
+        manager.close()

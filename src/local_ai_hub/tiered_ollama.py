@@ -21,6 +21,26 @@ class _CPUDispatchRejected(RuntimeError):
         return capability_rejection(str(self))
 
 
+class _IdentityDispatchRejected(RuntimeError):
+    def __init__(self, result: dict[str, Any]) -> None:
+        super().__init__("model identity rejected before handoff")
+        self.result = result
+
+
+def configured_sidecar_model(config: Mapping[str, Any]) -> str:
+    settings = config.get("smart_ollama", {})
+    models = config.get("models", {})
+    if not isinstance(settings, Mapping) or not isinstance(models, Mapping) or settings.get("enabled") is not True:
+        return ""
+    model = settings.get("model")
+    if not isinstance(model, str) or not model.strip():
+        return ""
+    primary = {str(models.get(key) or "").strip() for key in ("primary", "general")}
+    if not any(primary):
+        primary.add(str(models.get("fast_code") or "").strip())
+    return model.strip() if model.strip() not in primary else ""
+
+
 class TieredOllamaRuntime:
     """Route smart models through a Hub-owned Ollama sidecar.
 
@@ -79,7 +99,7 @@ class TieredOllamaRuntime:
         ollama["flash_attention"] = bool(smart_cfg.get("flash_attention", True))
         ollama["kv_cache_type"] = "q4_0"
         ollama["startup_timeout_seconds"] = float(smart_cfg.get("startup_timeout_seconds", 30))
-        model = str(smart_cfg.get("model") or cfg.get("models", {}).get("heavy_code", ""))
+        model = self._sidecar_model()
         if model:
             cfg.setdefault("models", {})["heavy_code"] = model
             cfg["models"]["reasoning"] = model
@@ -91,31 +111,25 @@ class TieredOllamaRuntime:
         execution["parallel"] = 1
         return cfg
 
+    def _sidecar_model(self) -> str:
+        # A separate runtime is opt-in by model identity. Task-role aliases
+        # must not silently select a second model or process.
+        return configured_sidecar_model(self.config)
+
     def _runtime_for_model(self, model: str, task_strategy: str | None = None) -> tuple[str, Any, Any]:
         basalt = getattr(self.fast, "basalt", None)
         if basalt is not None and basalt.supports(model):
             return "fast", self.fast, self.smart
-        strategy = str(task_strategy or "").strip().lower()
-        config = getattr(self, "config", {})
+        # A task strategy changes request options, never the physical provider
+        # owning a model identity. The sidecar may not have arbitrary models.
+        config = self.config
         models = config.get("models", {})
-        primary = {str(models.get(key) or "").strip() for key in ("general", "fast_code")} if isinstance(models, Mapping) else set()
-        smart_config = config.get("smart_ollama", {})
-        smart_model = smart_config.get("model") if isinstance(smart_config, Mapping) else None
-        if model and model in primary and smart_model and smart_model != model:
-            return "fast", self.fast, self.smart
-        if model and model in primary and not smart_model and "smart" not in self.policy.identity_tiers(model):
-            return "fast", self.fast, self.smart
-        if (strategy == "smart" if strategy else self.policy.tier_for(model) == "smart"):
-            # Keep one physical runner for shared foreground roles when its
-            # configured context covers both. Strategy still controls request
-            # reasoning and context; background remains independently routed.
-            tiers = self.policy.identity_tiers(model)
-            if "fast" in tiers and "smart" in tiers:
-                smart_model = self.config.get("smart_ollama", {}).get("model")
-                fast_profile = self.policy.profile(model, task_strategy="fast", resource_device="cpu")
-                smart_profile = self.policy.profile(model, task_strategy="smart", resource_device="cpu")
-                if (not smart_model or smart_model == model) and fast_profile.max_ctx >= smart_profile.max_ctx:
-                    return "fast", self.fast, self.smart
+        primary = ({str(models.get(key) or "").strip() for key in ("primary", "general")}
+                   if isinstance(models, Mapping) else set())
+        if not any(primary) and isinstance(models, Mapping):
+            primary.add(str(models.get("fast_code") or "").strip())
+        smart_model = self._sidecar_model()
+        if model and model == smart_model and model not in primary:
             return "smart", self.smart, self.fast
         return "fast", self.fast, self.smart
 
@@ -123,9 +137,8 @@ class TieredOllamaRuntime:
         """Coalesce only proven same-runner, equal-context foreground strategies."""
         if task_strategy not in {"fast", "smart"}:
             return None
-        tiers = self.policy.identity_tiers(model)
-        if not {"fast", "smart"}.issubset(tiers):
-            return None
+        # Strategy compatibility depends on the physical runner and its
+        # residency settings, even when only primary is configured.
         if self._runtime_for_model(model, "fast")[1] is not self._runtime_for_model(model, "smart")[1]:
             return None
         fast = self.policy.profile(model, task_strategy="fast", resource_device="cpu")
@@ -149,10 +162,34 @@ class TieredOllamaRuntime:
         except Exception:
             return False
 
+    def cpu_route_device_for_model(self, model: str) -> str | None:
+        """Expose only the selected physical provider's guaranteed CPU route."""
+        _, target, _ = self._runtime_for_model(model)
+        reader = getattr(target, "cpu_route_device_for_model", None)
+        return reader(model) if callable(reader) else None
+
+    def cpu_memory_estimate_for_model(
+        self, model: str, context_tokens: int, *, deadline: float | None = None,
+    ) -> dict[str, int] | None:
+        """Keep CPU admission on the same provider as the eventual dispatch."""
+        _, target, _ = self._runtime_for_model(model)
+        reader = getattr(target, "cpu_memory_estimate_for_model", None)
+        return reader(model, context_tokens, deadline=deadline) if callable(reader) else None
+
     def moe_replan_reserve_mib(self, model: str) -> int | None:
         _, target, _ = self._runtime_for_model(model)
         reader = getattr(target, "moe_replan_reserve_mib", None)
         return reader(model) if callable(reader) else None
+
+    def moe_ram_replan_budget(self, model: str) -> dict[str, Any] | None:
+        _, target, _ = self._runtime_for_model(model)
+        reader = getattr(target, "moe_ram_replan_budget", None)
+        return reader(model) if callable(reader) else None
+
+    def moe_gpu_replan_enabled(self, model: str) -> bool:
+        _, target, _ = self._runtime_for_model(model)
+        reader = getattr(target, "moe_gpu_replan_enabled", None)
+        return reader(model) is True if callable(reader) else False
 
     def replan_moe_model(self, model: str, *, post_unload_admission: Any,
                          should_stop: Any, deadline: float | None = None,
@@ -170,13 +207,26 @@ class TieredOllamaRuntime:
         finally:
             self._lock.release()
 
-    def model_digest(self, model: str, *, force_refresh: bool = False) -> str | None:
+    def model_digest(self, model: str, *, force_refresh: bool = False, single_attempt: bool = False) -> str | None:
         """Read identity from the serving tier without initiating a handoff."""
         _, runtime, _ = self._runtime_for_model(model)
         reader = getattr(runtime, "model_digest", None)
         if not callable(reader):
             return None
-        return reader(model, force_refresh=True) if force_refresh else reader(model)
+        options = {"force_refresh": True} if force_refresh else {}
+        if single_attempt and isinstance(runtime, OllamaRuntime):
+            options["single_attempt"] = True
+        return reader(model, **options)
+
+    def resident_model_digest(self, model: str, *, task_strategy: str | None = None) -> str | None:
+        """Check the selected resident route once, without retrying metadata reads."""
+        _, runtime, _ = self._runtime_for_model(model, task_strategy)
+        reader = getattr(runtime, "model_digest", None)
+        if not callable(reader):
+            return None
+        if isinstance(runtime, OllamaRuntime):
+            return reader(model, force_refresh=True, single_attempt=True)
+        return reader(model, force_refresh=True)
 
     def _recheck_expected_model_digest(
         self, endpoint: str, payload: dict[str, Any] | None,
@@ -266,8 +316,20 @@ class TieredOllamaRuntime:
         if foreign:
             self._last_handoff_error = f"peer runtime holds externally managed model: {foreign[0]}"
             raise RuntimeError(self._last_handoff_error)
+        owns_row = getattr(peer, "owns_inventory_row", None)
+        def confirmed_owned(row: dict[str, Any]) -> bool:
+            try:
+                return callable(owns_row) and owns_row(row) is True
+            except (OSError, RuntimeError, ValueError):
+                return False
+
+        if any(not confirmed_owned(row) for row in rows):
+            self._last_handoff_error = "peer runtime contains models without confirmed Hub ownership"
+            raise RuntimeError(self._last_handoff_error)
         for row in rows:
             self._check_handoff(should_stop, deadline)
+            if not confirmed_owned(row):
+                raise RuntimeError("peer runtime ownership changed before unload")
             model = str(row.get("name", "") or "")
             unload_inventory_row = getattr(peer, "unload_inventory_model", None)
             try:
@@ -373,6 +435,22 @@ class TieredOllamaRuntime:
                 task_strategy: str | None = None,
                 should_stop: Any = None, deadline: float | None = None) -> tuple[Any, str]:
         name, target, peer = self._runtime_for_model(model, task_strategy)
+        if isinstance(payload, Mapping) and "expected_model_digest" in payload:
+            checker = getattr(target, "_recheck_expected_model_digest", None)
+            if not callable(checker) and callable(getattr(target, "model_digest", None)):
+                checker = lambda endpoint, body: OllamaRuntime._recheck_expected_model_digest(target, endpoint, body)
+            if not callable(checker):
+                raise _IdentityDispatchRejected({
+                    "success": False, "error_code": "model_identity_unknown", "status_code": 503,
+                    "request_not_sent": True, "operation_not_started": True,
+                    "terminal": True, "retryable": False,
+                })
+            from .monotonic_deadline import MonotonicDeadline, deadline_scope
+            from contextlib import nullcontext
+            with (deadline_scope(MonotonicDeadline.from_deadline(deadline)) if deadline is not None else nullcontext()):
+                _, error = checker("/api/chat", dict(payload))
+            if error is not None:
+                raise _IdentityDispatchRejected(error)
         options = payload.get("options", {}) if isinstance(payload, Mapping) else {}
         if isinstance(options, Mapping) and options.get("num_gpu") == 0:
             self._check_handoff(should_stop, deadline if deadline is not None else float("inf"))
@@ -399,8 +477,10 @@ class TieredOllamaRuntime:
     def request(self, endpoint: str, payload: dict[str, Any] | None = None, timeout: float | None = None, *,
                 should_stop: Any = None, deadline: float | None = None,
                 on_request_attempt: Any | None = None,
-                task_strategy: str | None = None) -> dict[str, Any]:
+                task_strategy: str | None = None, single_attempt: bool = False) -> dict[str, Any]:
         limits = {"should_stop": should_stop, "deadline": deadline} if should_stop is not None or deadline is not None else {}
+        if single_attempt:
+            limits["single_attempt"] = True
         if endpoint in {"/api/show", "/api/tags", "/api/version", "/api/ps"}:
             name = (payload or {}).get("model", (payload or {}).get("name"))
             runtime = self._runtime_for_model(name, task_strategy)[1] if isinstance(name, str) and name else self.fast
@@ -422,6 +502,8 @@ class TieredOllamaRuntime:
             try:
                 target, _ = self._target(model, payload=payload, task_strategy=task_strategy,
                                          should_stop=should_stop, deadline=effective_deadline)
+            except _IdentityDispatchRejected as exc:
+                return exc.result
             except _CPUDispatchRejected as exc:
                 return exc.result()
             except _HandoffCancelled as exc:
@@ -487,6 +569,8 @@ class TieredOllamaRuntime:
             try:
                 target, _ = self._target(model, payload=payload, task_strategy=task_strategy,
                                          should_stop=should_stop, deadline=lock_deadline)
+            except _IdentityDispatchRejected as exc:
+                return exc.result
             except _CPUDispatchRejected as exc:
                 return exc.result()
             except _HandoffCancelled as exc:
@@ -540,6 +624,8 @@ class TieredOllamaRuntime:
             try:
                 target, _ = self._target(model, payload=payload, task_strategy=task_strategy,
                                          should_stop=should_stop, deadline=lock_deadline)
+            except _IdentityDispatchRejected as exc:
+                return exc.result
             except _CPUDispatchRejected as exc:
                 return exc.result()
             except _HandoffCancelled as exc:

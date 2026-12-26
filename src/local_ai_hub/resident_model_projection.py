@@ -187,6 +187,12 @@ def resident_general_route(app: Any) -> dict[str, Any]:
             if not router.supports(model):
                 route["reason"] = "provider_unavailable"
                 return result
+            blocker_fn = getattr(router, "preparation_blocker", None)
+            blocker = blocker_fn(model) if callable(blocker_fn) else None
+            from .basalt_profiles import UNAVAILABLE_BASALT_FILES
+            if isinstance(blocker, str) and (blocker in UNAVAILABLE_BASALT_FILES or blocker == "basalt_route_missing"):
+                route["reason"] = blocker
+                return result
             digest = router.model_digest(model)
             if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
                 route["reason"] = "identity_unverified"
@@ -205,6 +211,16 @@ def resident_general_route(app: Any) -> dict[str, Any]:
                     or row.get("backend") != "basalt-cuda" or row.get("status") != "loaded"
                     or type(row.get("context_length")) is not int or row["context_length"] < 4096):
                 route["reason"] = "resident_mismatch"
+                return result
+            # Installed pack identity alone does not identify the running worker.
+            identity = router.execution_identity(model)
+            if (not isinstance(identity, dict) or identity.get("identity_verified") is not True
+                    or identity.get("model") != model or identity.get("model_digest") != digest
+                    or identity.get("provider") != "basalt-cuda"):
+                route["reason"] = "identity_unverified"
+                return result
+            if deadline.is_expired:
+                route["reason"] = "deadline_exceeded"
                 return result
             route.update(eligible=True, reason="resident_available", model={
                 "id": model, "backend": "basalt-cuda", "context_length": row["context_length"],
@@ -236,8 +252,11 @@ def resident_vision_route(app: Any) -> dict[str, Any]:
     if not enabled:
         route["reason"] = "vision_disabled"
         return result
-    if not dispatch or config.get("llama_cpp", {}).get("explicit_model_loads") is not True:
-        route["reason"] = "explicit_load_policy_unavailable"
+    if not dispatch:
+        route["reason"] = "resident_dispatch_unavailable"
+        return result
+    if config.get("llama_cpp", {}).get("explicit_model_loads") is not True:
+        route["reason"] = "explicit_load_policy_disabled"
         return result
     runtime = app.runtime
     verify = getattr(runtime, "_managed_vision_identity", None)

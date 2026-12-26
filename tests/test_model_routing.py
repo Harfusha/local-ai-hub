@@ -27,8 +27,12 @@ class ReviewDiffRoutingTests(unittest.TestCase):
             "Analyze the root cause", task_type="reasoning", complexity="heavy"
         )
 
-        self.assertEqual(basic["model"], "qwen2.5-coder:3b")
+        # Reasoning identity follows the configured reasoning role at both
+        # depths; only the execution strategy changes with complexity.
+        self.assertEqual(basic["model"], "qwen2.5-coder:7b")
         self.assertEqual(complex_route["model"], "qwen2.5-coder:7b")
+        self.assertEqual(basic["complexity"], "fast")
+        self.assertEqual(complex_route["complexity"], "heavy")
 
     def test_model_override_requires_a_configured_tier(self):
         router = ModelRouter(
@@ -120,7 +124,10 @@ class ReviewDiffRoutingTests(unittest.TestCase):
             "routing": {"heavy_min_score": 2},
         })
         result = router.classify("Investigate concurrency deadlock", task_type="code", complexity="fast")
-        self.assertEqual(result["model"], "strong-model")
+        # A fast preference does not suppress complexity detection, but task
+        # identity still selects the configured fast-code model.
+        self.assertEqual(result["model"], "fast-model")
+        self.assertEqual(result["complexity"], "heavy")
         self.assertEqual(result["requested_complexity"], "fast")
 
 

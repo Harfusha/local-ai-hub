@@ -61,7 +61,7 @@ def test_tool_schema_is_part_of_real_input_budget(qualified):
     assert result["operation_not_started"] and not result["retryable"]
 
 
-def test_explicit_evaluation_forwards_cached_vram_pressure_to_runtime(qualified):
+def test_explicit_evaluation_preserves_lifetime_under_vram_pressure(qualified):
     config = qualified[0]
     budget = ExecutionBudget.from_request(config, {})
     observed_payloads = []
@@ -86,7 +86,7 @@ def test_explicit_evaluation_forwards_cached_vram_pressure_to_runtime(qualified)
         result = explicit_evaluation_request(runtime, payload, vram_free_mb=1024)
 
     assert result["done"] is True
-    assert observed_payloads[0]["keep_alive"] == "0s"
+    assert observed_payloads[0]["keep_alive"] == "10m"
 
 
 def test_transport_does_not_depend_on_quality_receipt_or_revocation(qualified):
@@ -205,6 +205,24 @@ def test_speculative_draft_admission_is_local_and_budgeted_without_quality_recei
             assert wrong_context["error_code"] == "context_budget_exceeded"
 
 
+def test_qualification_scope_cannot_bypass_local_only_external_dispatch(qualified):
+    from local_ai_hub.execution_admission import qualification_boundary
+
+    cfg, _, payload, _, _, runtime = qualified
+    route = {"model": payload["model"], "advisory_model": payload["model"], "local_only": True}
+    budget = ExecutionBudget.from_request(cfg, {})
+    with execution_budget_scope(budget):
+        budget.reserve(payload["model"], 64, 128)
+        with generation_boundary(cfg, "assist:classify", route):
+            with qualification_boundary(
+                cfg, endpoint="/api/generate", payload=payload, provider="openai-compatible",
+            ):
+                result = admit_transport(runtime, "/api/generate", payload, provider="openai-compatible")
+    assert result is not None
+    assert result["error_code"] == "external_dispatch_not_allowed"
+    assert result["operation_not_started"] is True
+
+
 def test_bounded_assist_uses_configured_local_advisory_admission_without_quality_receipt(qualified):
     cfg, _, payload, _, _, runtime = qualified
     route = {
@@ -302,7 +320,7 @@ def test_capability_snapshot_separates_configured_actions_from_evaluations():
 
     cpu_manifest = {**manifest, "profile": "cpu"}
     cpu = capability_snapshot({"hardware": {"profile": "cpu"}, "features": {"tasks": True, "local_models": True}}, cpu_manifest)
-    assert "advisory_text" not in cpu["available_kinds"]
+    assert "advisory_text" in cpu["available_kinds"]
 
 def test_chat_image_bytes_are_not_counted_as_text_tokens():
     from local_ai_hub.execution_admission import model_input_tokens

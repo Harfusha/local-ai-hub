@@ -42,6 +42,18 @@ def test_vision_capability_only_never_claims_loaded_or_polls(qualified, enabled,
     instance.runtime.loaded_model_inventory.assert_not_called(); instance.runtime.prepare_model.assert_not_called()
 
 
+def test_vision_reports_disabled_policy_separately_from_missing_dispatch():
+    instance = app(enabled=False)
+    route = resident_model_projection.resident_vision_route(instance)["role_projection"]
+    assert route["reason"] == "explicit_load_policy_disabled"
+    instance.scheduler = SimpleNamespace()
+    route = resident_model_projection.resident_vision_route(instance)["role_projection"]
+    assert route["reason"] == "resident_dispatch_unavailable"
+    assert not route["eligible"] and not route["resident_model_verified"]
+    instance.runtime.loaded_model_inventory.assert_not_called()
+    instance.runtime.prepare_model.assert_not_called()
+
+
 def test_http_vision_capability_exact_role_does_not_change_ordinary_or_unknown(monkeypatch):
     monkeypatch.setattr(http_server, 'APP', app())
     ordinary = {'success': True, 'loaded_model_details': []}

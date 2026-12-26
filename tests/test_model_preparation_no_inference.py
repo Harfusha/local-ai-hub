@@ -22,6 +22,7 @@ def runtime(embedding):
     result.loaded_model_inventory = lambda **_kw: {"complete": True, "models": []}
     result._invalidate_loaded_cache = lambda: None
     result._is_embedding_model = lambda _model: embedding
+    result.model_digest = lambda _model, **_kw: "a" * 64
     return result
 
 
@@ -51,12 +52,83 @@ def test_mixed_provider_fallback_load_explicitly_disables_generation():
     calls = []
     backend._request_stream_tracked = lambda endpoint, payload, *_args, **kwargs: calls.append((endpoint, payload)) or {"done": True}
     backend.loaded_model_inventory = lambda **_kw: {"complete": True, "models": [
-        {"backend": "ollama", "name": "code", "context_length": 4096}
+        {"backend": "ollama", "name": "code", "context_length": 4096, "digest": "a" * 64}
     ] if calls else []}
     assert backend._prepare_ollama_fallback("code", unload_others=False, post_unload_admission=None,
         should_stop=lambda: False, deadline=time.monotonic() + 1) == []
     assert calls[0][0] == "/api/generate"
     assert calls[0][1]["prompt"] == "" and calls[0][1]["options"]["num_predict"] == 0
+
+
+def test_fallback_reuses_verified_warm_alias_without_loading_or_unloading():
+    backend = runtime(False)
+    backend.loaded_model_inventory = lambda **_kw: {"complete": True, "models": [
+        {"backend": "ollama", "name": "warm:latest", "context_length": 4096, "digest": "a" * 64}
+    ]}
+    backend._request_stream_tracked = lambda *_a, **_kw: pytest.fail("unexpected load")
+    backend.unload_inventory_model = lambda *_a, **_kw: pytest.fail("unexpected unload")
+    assert backend._prepare_ollama_fallback("code", unload_others=False, post_unload_admission=None,
+        should_stop=lambda: False, deadline=time.monotonic() + 1) == []
+
+
+def test_normal_preparation_reuses_verified_warm_alias():
+    backend = runtime(False)
+    backend.loaded_model_details = lambda **_kw: [{
+        "backend": "ollama", "name": "warm:latest", "digest": "a" * 64, "context_length": 4096,
+        "size_bytes": 100, "vram_bytes": 100, "cpu_bytes": 0, "placement_observed": True,
+    }]
+    backend.unload_model = lambda *_a, **_kw: pytest.fail("unexpected unload")
+    backend.request = lambda *_a, **_kw: pytest.fail("unexpected load")
+    assert backend.prepare_model("code", unload_others=True) == []
+
+
+def test_normal_preparation_verifies_alias_after_load():
+    backend = runtime(False)
+    calls = []
+    backend.request = lambda endpoint, payload, **_kw: calls.append((endpoint, payload)) or {"done": True}
+    backend.loaded_model_details = lambda **_kw: [{
+        "backend": "ollama", "name": "warm:latest", "digest": "a" * 64, "context_length": 4096,
+        "size_bytes": 100, "vram_bytes": 100, "cpu_bytes": 0, "placement_observed": True,
+    }] if calls else []
+    assert backend.prepare_model("code", unload_others=False) == []
+    assert calls[0][0] == "/api/generate" and calls[0][1]["options"]["num_ctx"] == 4096
+
+
+def test_normal_preparation_rejects_unconfirmed_stale_same_name():
+    backend = runtime(False)
+    backend.loaded_model_details = lambda **_kw: [{
+        "backend": "ollama", "name": "code", "digest": "b" * 64, "context_length": 4096,
+    }]
+    unloaded = []
+    backend.unload_model = lambda name, **_kw: unloaded.append(name) or False
+    backend.request = lambda *_a, **_kw: pytest.fail("unexpected load")
+    with pytest.raises(ModelPreparationAdmissionRejected) as exc:
+        backend.prepare_model("code", unload_others=False)
+    assert unloaded == ["code"]
+
+
+def test_unknown_requested_digest_never_unloads_resident():
+    from local_ai_hub.ollama_models import ModelPreparationNotStarted
+    backend = runtime(False)
+    backend.model_digest = lambda *_a, **_kw: None
+    backend.loaded_model_details = lambda **_kw: [{
+        "backend": "ollama", "name": "code", "digest": "b" * 64, "context_length": 4096,
+    }]
+    backend.unload_model = lambda *_a, **_kw: pytest.fail("unexpected unload")
+    backend.request = lambda *_a, **_kw: pytest.fail("unexpected load")
+    with pytest.raises(ModelPreparationNotStarted):
+        backend.prepare_model("code", unload_others=True)
+
+
+def test_unknown_resident_digest_never_unloads_resident():
+    from local_ai_hub.ollama_models import ModelPreparationNotStarted
+    backend = runtime(False)
+    backend.loaded_model_details = lambda **_kw: [{
+        "backend": "ollama", "name": "code", "context_length": 4096,
+    }]
+    backend.unload_model = lambda *_a, **_kw: pytest.fail("unexpected unload")
+    with pytest.raises(ModelPreparationNotStarted):
+        backend.prepare_model("code", unload_others=True)
 
 
 @pytest.mark.parametrize("result", [{"done": True, "outcome_unknown": True}, {"done": False}, {"done": True}])

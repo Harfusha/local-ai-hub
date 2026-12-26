@@ -113,7 +113,8 @@ def test_tags_preserves_known_identity_and_unknown_metadata() -> None:
 
     result = tags_response(runtime)
 
-    assert result["complete"] is False
+    assert result["complete"] is True
+    assert result["identity_complete"] is False
     assert result["models"] == [
         {
             "name": "exact-model:latest",
@@ -181,9 +182,45 @@ def test_tags_does_not_replace_explicit_unknown_snapshot_digest() -> None:
 
     result = tags_response(SnapshotRuntime())
 
-    assert result["complete"] is False
+    assert result["complete"] is True
+    assert result["identity_complete"] is False
     assert result["models"][0]["digest"] is None
     assert result["models"][0]["identity_available"] is False
+
+
+def test_tags_route_serves_complete_inventory_with_unknown_identity(monkeypatch) -> None:
+    class UnknownIdentityRuntime(_Runtime):
+        def model_listing_inventory(self) -> dict[str, object]:
+            return {
+                "complete": True,
+                "models": [{"name": "cold-model:latest", "size_bytes": 4096}],
+            }
+
+    runtime = UnknownIdentityRuntime()
+    monkeypatch.setattr(
+        services_module, "APP", SimpleNamespace(runtime=runtime, recovery=None, debug_traces=None),
+    )
+    monkeypatch.setattr(services_module, "_http_mode_gate_error", lambda *_args, **_kwargs: None)
+    handler = http_server.Handler.__new__(http_server.Handler)
+    handler.path = "/api/tags"
+    handler.headers = {}
+    handler._reject_identity_fields = lambda _query: True
+    handler._reject_retired_http_fields = lambda *_args: None
+    handler._require_authorized = lambda: True
+    handler._begin_trace = lambda *_args: None
+    responses: list[tuple[int, object]] = []
+    handler._send = lambda status, body: responses.append((status, body))
+
+    handler.do_GET()
+
+    assert len(responses) == 1
+    status, body = responses[0]
+    assert status == 200
+    assert body["complete"] is True
+    assert body["identity_complete"] is False
+    assert body["models"][0]["name"] == "cold-model:latest"
+    assert body["models"][0]["digest"] is None
+    assert body["models"][0]["identity_available"] is False
 
 
 def test_ps_keeps_confirmed_hybrid_and_unknown_placement_distinct() -> None:
@@ -232,6 +269,19 @@ def test_installed_cold_model_is_listed_without_becoming_resident() -> None:
     assert ps_status == 200 and ps["models"] == []
     assert ps["complete"] is True
     assert [call[0] for call in runtime.show_calls] == ["/api/show"]
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_empty_residency_does_not_probe_installed_inventory(complete):
+    calls = []
+    runtime = SimpleNamespace(
+        loaded_model_inventory=lambda **kwargs: {"complete": complete, "models": []},
+        model_listing_inventory=lambda: calls.append("listing") or {"complete": False},
+    )
+    status, result = ps_response(runtime)
+    assert status == (200 if complete else 503)
+    assert result["complete"] is complete and result["models"] == []
+    assert calls == []
 
 
 def test_old_resident_alias_digest_is_not_reported_as_current_model() -> None:
@@ -306,7 +356,7 @@ def test_ollama_dispatch_rejects_stale_worker_after_alias_moves(requested) -> No
         }]}
 
     runtime.loaded_model_inventory = inventory
-    runtime.model_digest = lambda model, *, force_refresh=False, single_attempt=False: "a" * 64
+    runtime.model_digest = lambda model, **_kwargs: "a" * 64
 
     result = runtime._request_stream_impl("/api/chat", {
         "model": requested,
@@ -332,7 +382,7 @@ def test_ollama_dispatch_reports_unknown_identity_for_same_name_resident() -> No
     runtime.loaded_model_inventory = lambda **_kwargs: {
         "complete": True, "models": [{"name": "alias:latest", "digest": None}],
     }
-    runtime.model_digest = lambda _model, *, force_refresh=False, single_attempt=False: "a" * 64
+    runtime.model_digest = lambda _model, **_kwargs: "a" * 64
 
     result = runtime._request_stream_tracked("/api/chat", {
         "model": "alias:latest", "expected_model_digest": "a" * 64,
@@ -353,7 +403,7 @@ def test_ollama_dispatch_refuses_unavailable_resident_inventory() -> None:
         return {"complete": False, "models": [], "errors": {"ollama": "unavailable"}}
 
     runtime.loaded_model_inventory = unavailable
-    runtime.model_digest = lambda _model, *, force_refresh=False, single_attempt=False: "a" * 64
+    runtime.model_digest = lambda _model, **_kwargs: "a" * 64
 
     result = runtime._request_stream_impl("/api/chat", {
         "model": "alias:latest", "messages": [{"role": "user", "content": "fixture"}],
@@ -373,6 +423,20 @@ def test_cold_model_identity_check_does_not_probe_digest_or_load_model() -> None
 
     assert runtime._stale_loaded_alias_error("cold:latest", deadline=time.monotonic() + 1.0) is None
     assert calls == []
+
+
+@pytest.mark.parametrize("resident_digest,context,accepted", [
+    ("a" * 64, 4096, True), ("b" * 64, 4096, False),
+    ("a" * 64, 8192, False), ("a" * 64, None, False), (None, 4096, False),
+])
+def test_fallback_resident_alias_requires_fresh_digest_and_exact_context(resident_digest, context, accepted):
+    runtime = OllamaRuntime.__new__(OllamaRuntime)
+    calls = []
+    runtime.model_digest = lambda model, **kwargs: calls.append((model, kwargs)) or "a" * 64
+    rows = [{"backend": "ollama", "name": "warm:latest", "digest": resident_digest,
+             "context_length": context}]
+    assert runtime._has_verified_ollama_resident(rows, "requested:latest", 4096) is accepted
+    assert calls == [("requested:latest", {"force_refresh": True, "single_attempt": True, "native_ollama": True})]
 
 
 def test_http_chat_surfaces_stale_model_identity_as_conflict(monkeypatch) -> None:
@@ -527,7 +591,7 @@ def test_alias_tags_show_ps_rebind_execution_identity_by_digest() -> None:
     runtime._request_json_interruptible = (
         lambda endpoint, _payload, **_kwargs: native_responses[endpoint]
     )
-    runtime.request = lambda endpoint, _payload, *, timeout: MappingProxyType(native_responses[endpoint])
+    runtime.request = lambda endpoint, _payload, *, timeout, single_attempt=False: MappingProxyType(native_responses[endpoint])
 
     tags = tags_response(runtime)
     show_status, show = show_response(runtime, requested)
@@ -550,10 +614,26 @@ def test_alias_tags_show_ps_rebind_execution_identity_by_digest() -> None:
 def test_ollama_compat_routes_work_over_local_http(monkeypatch) -> None:
     runtime = _Runtime()
     runtime.loaded_rows = [runtime.loaded_rows[0]]
+    assistant_text = "Synthetic completed answer from the selected local route."
+    proxy_calls: list[tuple[str, dict[str, object], str, object]] = []
+
+    def proxy_request(endpoint, payload, *, source, repository_root=None):
+        proxy_calls.append((endpoint, payload, source, repository_root))
+        return {
+            "success": True, "done": True, "model": "exact-model:latest",
+            "message": {"role": "assistant", "content": assistant_text},
+            "prompt_eval_count": 5, "eval_count": 9,
+        }
+
     monkeypatch.setattr(
         services_module,
         "APP",
-        SimpleNamespace(runtime=runtime, recovery=None, config={"server": {}}),
+        SimpleNamespace(
+            runtime=runtime,
+            services=SimpleNamespace(proxy_request=proxy_request),
+            recovery=None,
+            config={"server": {}},
+        ),
     )
     monkeypatch.setattr(services_module, "_http_mode_gate_error", lambda *_args, **_kwargs: None)
 
@@ -593,6 +673,17 @@ def test_ollama_compat_routes_work_over_local_http(monkeypatch) -> None:
         )
         with urlopen(request, timeout=3) as response:
             show = json.loads(response.read())
+        chat_request = Request(
+            f"{base}/api/chat",
+            data=json.dumps({
+                "model": "exact-model:latest",
+                "messages": [{"role": "user", "content": "Return a short synthetic answer."}],
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(chat_request, timeout=3) as response:
+            chat = json.loads(response.read())
     finally:
         server.shutdown()
         thread.join(timeout=3)
@@ -604,3 +695,12 @@ def test_ollama_compat_routes_work_over_local_http(monkeypatch) -> None:
     assert ps["models"][0]["identity_state"] == "verified"
     assert show["details"]["format"] == "gguf"
     assert runtime.show_calls[0][0:2] == ("/api/show", {"model": "exact-model:latest"})
+    assert chat["done"] is True
+    assert chat["message"] == {"role": "assistant", "content": assistant_text}
+    assert (chat["prompt_eval_count"], chat["eval_count"]) == (5, 9)
+    assert proxy_calls == [(
+        "/api/chat",
+        {"model": "exact-model:latest", "messages": [{"role": "user", "content": "Return a short synthetic answer."}]},
+        "proxy:/api/chat",
+        None,
+    )]

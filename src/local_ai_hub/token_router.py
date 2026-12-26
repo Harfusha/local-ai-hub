@@ -10,6 +10,8 @@ from . import __version__
 from .budget import estimate_tokens
 from .cache import SQLiteCache, TieredCache, _completed_cache_result, stable_hash
 from .normalizer import tokenize_query_terms
+from .model_retirement import is_retired_model_on_host
+from .model_policy import explicit_relevance_model
 
 
 def _safe_int(val: Any, default: int, min_val: int | None = None, max_val: int | None = None) -> int:
@@ -305,15 +307,23 @@ class LosslessTokenRouter:
             return {"success": True, "context": clean_text, "evidence": [], "routed": False, "estimated_tokens": estimate_tokens(clean_text)}
         mode = self._infer_mode(text, path)
         models = self.config.get("models", {})
-        fast_model = models.get("primary") or models.get("fast_code")
-        if not isinstance(fast_model, str) or not fast_model.strip():
-            return {"success": True, "context": clean_text, "evidence": [], "routed": False,
-                    "reason": "model_not_configured", "estimated_tokens": estimate_tokens(clean_text)}
+        fast_model = explicit_relevance_model(self.config) or (
+            (models.get("primary") or models.get("fast_code")) if isinstance(models, dict) else None
+        )
+        features = self.config.get("features", {})
+        models_disabled = isinstance(features, dict) and features.get("local_models") is False
+        state_dir = self.config.get("server", {}).get("state_dir")
+        mode_blocked = False
+        if state_dir is not None:
+            from .operational_mode import load_operational_mode, operational_mode_gate_error
+            mode_blocked = operational_mode_gate_error(load_operational_mode(state_dir), "route_selector") is not None
+        retired = isinstance(fast_model, str) and is_retired_model_on_host(fast_model)
+        has_selector_model = not mode_blocked and not models_disabled and not retired and isinstance(fast_model, str) and bool(fast_model.strip())
         scope = stable_hash({
             "text": stable_hash(text), "query": query, "path": path,
             "cache_namespace": cache_namespace,
-            "mode": mode, "model": fast_model, "force_local": force_local,
-            "selector_contract": 2,
+            "mode": mode, "model": fast_model, "force_local": force_local, "models_disabled": models_disabled,
+            "retired": retired, "mode_blocked": mode_blocked, "selector_contract": 3,
             "selector_profile": {
                 "max_ranges": self.max_ranges,
                 "context_lines": self.context_lines,
@@ -341,7 +351,8 @@ class LosslessTokenRouter:
         terms = self._terms(query)
         top_score = max((float(x[2]) for x in baseline), default=0.0)
         deterministic_sufficient = len(terms) >= self.deterministic_skip_min_terms and top_score >= self.deterministic_skip_score
-        if force_local or (estimate_tokens(text) >= self.local_threshold_tokens and not deterministic_sufficient):
+        wants_selector = force_local or (estimate_tokens(text) >= self.local_threshold_tokens and not deterministic_sufficient)
+        if wants_selector and has_selector_model:
             # Send a numbered, bounded view to the cheap local selector. For huge input,
             # deterministic candidates are expanded into windows first to keep selector context bounded.
             if len(lines) > self.max_scan_lines or len(text) > self.max_selector_chars:
@@ -387,6 +398,8 @@ class LosslessTokenRouter:
             "local_selector_used": local_used, "deterministic_selector_sufficient": deterministic_sufficient, "input_tokens_est": estimate_tokens(text),
             "estimated_tokens": estimate_tokens(context), "reduction_ratio": round(1.0 - min(1.0, len(context) / max(1, len(text))), 5),
             "cache_hit": False,
+            **({"degraded": True, "selector_unavailable": "operational_mode_blocked" if mode_blocked else "local_models_disabled" if models_disabled else "model_retired" if retired else "model_not_configured"}
+               if wants_selector and not has_selector_model else {}),
             **({"degraded": True, "selector_fallback": True} if selector_attempted and not local_used else {}),
         }
         from .client import CURRENT_REQUEST_CANCEL_EVENT

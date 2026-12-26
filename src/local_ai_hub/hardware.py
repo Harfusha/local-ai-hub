@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import time
 from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from .process_utils import hidden_run_kwargs
@@ -51,6 +52,35 @@ def _windows_commit_available_bytes() -> int | None:
     if not 0 <= status.ullAvailPageFile <= status.ullTotalPageFile or status.ullTotalPageFile == 0:
         raise ValueError("invalid Windows commit telemetry")
     return int(status.ullAvailPageFile)
+
+
+def linux_cgroup_headroom_bytes(*, cgroup_file: Path = Path('/proc/self/cgroup'),
+                                mount: Path = Path('/sys/fs/cgroup')) -> tuple[bool, int | None]:
+    """Return whether cgroup v2 was read and its tightest finite headroom."""
+    try:
+        entries = cgroup_file.read_text(encoding='ascii').splitlines()
+        paths = [line[3:] for line in entries if line.startswith('0::')]
+        if len(paths) != 1 or not paths[0].startswith('/'):
+            return False, None
+        relative = Path(paths[0].lstrip('/'))
+        if '..' in relative.parts:
+            return False, None
+        current = mount / relative
+        limits = []
+        while True:
+            limit = (current / 'memory.max').read_text(encoding='ascii').strip()
+            if limit != 'max':
+                used = (current / 'memory.current').read_text(encoding='ascii').strip()
+                if not limit.isdecimal() or not used.isdecimal():
+                    return False, None
+                limits.append(max(0, int(limit) - int(used)))
+            if current == mount:
+                break
+            current = current.parent
+        # An unlimited hierarchy imposes no additional constraint.
+        return True, min(limits) if limits else None
+    except (OSError, UnicodeError, ValueError):
+        return False, None
 
 
 def _memory_bytes() -> tuple[int, int]:
@@ -651,7 +681,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         "cpu_retrieval": {"embedding_batch_size": 20, "reranker_batch_size": 6},
         "routing": {
             "max_fast_context_chars": 120000,
-            "reasoning_resident_fallback": True,
+            "reasoning_resident_fallback": False,
         },
         "token_saving": {
             "default_repo_context_tokens": 16000,
@@ -690,7 +720,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         "cpu_retrieval": {"embedding_batch_size": 20, "reranker_batch_size": 6},
         "routing": {
             "max_fast_context_chars": 120000,
-            "reasoning_resident_fallback": True,
+            "reasoning_resident_fallback": False,
         },
         "token_saving": {
             "default_repo_context_tokens": 16000,
@@ -826,7 +856,7 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
             models = _text_roles("")
         elif profile_name == "low":
             model = ""
-            if 4 * 1024 <= dedicated_mb < 6 * 1024 and ram_gb >= 8:
+            if dedicated_mb >= 4 * 1024 and ram_gb >= 8:
                 model = _QWEN_4 if dedicated_mb >= 5 * 1024 and ram_gb >= 12 else affordable
             models = _text_roles(model)
             # Select the measured GPU candidate only when this one adapter can

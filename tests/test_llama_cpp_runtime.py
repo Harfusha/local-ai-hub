@@ -25,6 +25,23 @@ from local_ai_hub.inference_route import scoped_required_inference_device
 from local_ai_hub.ollama import OllamaRuntime
 
 
+@pytest.mark.parametrize(("allow_download", "allow_models", "expected"), [
+    (True, False, 0), (False, True, 0), (True, True, 1),
+])
+def test_provision_requires_separate_model_download_consent(tmp_path, allow_download, allow_models, expected):
+    runtime = LlamaCppManagedRuntime({"server": {"state_dir": str(tmp_path)}, "llama_cpp": {"mode": "on"}})
+    runtime.runtime_dir.mkdir(parents=True, exist_ok=True)
+    binary = runtime.runtime_dir / "llama-server.exe"
+    binary.write_bytes(b"synthetic server")
+    (runtime.runtime_dir / ".runtime-sha256").write_text(runtime.runtime_asset()[1], encoding="utf-8")
+    with patch.object(runtime, "_find_server", return_value=binary), \
+         patch.object(runtime, "_uses_global_model_file", return_value=False), \
+         patch.object(runtime, "_configured_routes", return_value=((), ())), \
+         patch.object(runtime, "_provision_catalog_models") as provision_models:
+        assert runtime.provision(allow_download=allow_download, allow_model_download=allow_models) == binary
+        assert provision_models.call_count == expected
+
+
 def test_preprocessing_sycl_qualifies_by_name_and_rejects_ambiguity():
     from local_ai_hub.llama_cpp_runtime import qualified_sycl_device
     output = "SYCL0: Intel(R) Arc A770 (8192 MiB)\nSYCL1: Intel(R) Iris(R) Xe Graphics (4096 MiB)"
@@ -182,6 +199,8 @@ class LlamaCppRuntimeTests(unittest.TestCase):
         ))
 
     def _prepared_fallback(self, runtime):
+        # These fixtures represent the installed Ollama artifact without contacting a server.
+        runtime.model_digest = lambda _model, **_kwargs: "a" * 64
         port, _ = runtime.llama_cpp_managed._port_and_url()
         probe = socket.socket()
         try:
@@ -387,10 +406,11 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                 runtime.model_digest = lambda _model, **_kwargs: "a" * 64
                 if fallback:
                     self._prepared_fallback(runtime)
-                with (patch.object(runtime, "loaded_model_inventory", return_value={"complete": True, "models": [{"name": "candidate", "backend": "ollama", "context_length": 131072, "digest": "a" * 64}]}),
+                with (patch.object(runtime, "loaded_model_inventory", return_value={"complete": True, "models": [{"name": "warm-alias", "backend": "ollama", "context_length": 131072, "digest": "a" * 64}]}),
                       patch("local_ai_hub.ollama.socket.create_connection", side_effect=ConnectionRefusedError),
                       patch("local_ai_hub.ollama.urlopen", return_value=io.BytesIO(b'{"message":{"content":"ok"},"done":true}\n')) as opener):
-                    result = runtime.request_stream("/api/chat", {"model": "candidate", "messages": []}, None, timeout=10)
+                    result = runtime.request_stream("/api/chat", {"model": "candidate", "messages": [],
+                                                                  "options": {"num_ctx": 131072}}, None, timeout=10)
                 self.addCleanup(runtime._release_mixed_fallback_guard, "candidate")
                 if expected == "ollama":
                     self.assertEqual(result.get("message", {}).get("content"), "ok", result)
@@ -464,7 +484,7 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                 finally:
                     other.close()
                 return io.BytesIO(b'{"message":{"content":"fallback"},"done":true}\n')
-            with (patch.object(runtime, "loaded_model_inventory", return_value={"complete": True, "models": [{"name": "candidate", "backend": "ollama", "context_length": 131072, "digest": "a" * 64}]}),
+            with (patch.object(runtime, "loaded_model_inventory", return_value={"complete": True, "models": [{"name": "candidate", "backend": "ollama", "context_length": runtime.model_policy.profile("candidate").num_ctx, "digest": "a" * 64}]}),
                   patch("local_ai_hub.ollama.urlopen", side_effect=ollama_response)):
                 result = runtime.request_stream("/api/chat", {"model": "candidate", "messages": []}, None, timeout=10)
             self.assertEqual(result.get("message", {}).get("content"), "fallback", result)
@@ -515,7 +535,7 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             runtime.llama_cpp = SimpleNamespace(request_stream=lambda *args, **kwargs: None)
             self._prepared_fallback(runtime)
             self.addCleanup(runtime._release_mixed_fallback_guard, "candidate")
-            with (patch.object(runtime, "loaded_model_inventory", return_value={"complete": True, "models": [{"name": "candidate", "backend": "ollama", "context_length": 131072, "digest": "a" * 64}]}),
+            with (patch.object(runtime, "loaded_model_inventory", return_value={"complete": True, "models": [{"name": "candidate", "backend": "ollama", "context_length": runtime.model_policy.profile("candidate").num_ctx, "digest": "a" * 64}]}),
                   patch("local_ai_hub.ollama.urlopen", side_effect=TimeoutError("unknown outcome")) as request):
                 result = runtime.request_stream("/api/chat", {"model": "candidate", "messages": []}, None, timeout=10)
             self.assertIn("error", result)
@@ -575,7 +595,7 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                               "models": {"candidate": {"url": "http://127.0.0.1:12438"}}},
             })
             self._prepared_fallback(runtime)
-            snapshot = {"complete": True, "models": [{"name": "candidate", "backend": "ollama", "context_length": 128}]}
+            snapshot = {"complete": True, "models": [{"name": "candidate", "backend": "ollama", "context_length": 128, "digest": "a" * 64}]}
             with (patch.object(runtime, "loaded_model_inventory", return_value=snapshot),
                   patch("local_ai_hub.ollama.urlopen") as request):
                 result = runtime.request_stream("/api/chat", {"model": "candidate", "messages": []}, None, timeout=1)
@@ -713,7 +733,7 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             })
             runtime.llama_cpp = SimpleNamespace(request_stream=lambda *args, **kwargs: {"done": True})
             runtime.model_digest = lambda _model, **_kwargs: "a" * 64
-            inventory = {"complete": True, "models": [{"name": "candidate", "backend": "ollama", "context_length": 131072, "digest": "a" * 64}]}
+            inventory = {"complete": True, "models": [{"name": "candidate", "backend": "ollama", "context_length": runtime.model_policy.profile("candidate").num_ctx, "digest": "a" * 64}]}
             self._prepared_fallback(runtime)
             with (patch.object(runtime, "loaded_model_inventory", return_value=inventory),
                   patch("local_ai_hub.ollama.urlopen", return_value=io.BytesIO(b'{"message":{"content":"fallback"},"done":true}\n'))):
@@ -913,10 +933,11 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             })
             guard = SimpleNamespace(close=lambda: None)
             events = []
-            other = {"name": "other", "backend": "ollama", "context_length": 4096}
+            other = {"name": "other", "backend": "ollama", "context_length": 4096, "digest": "b" * 64}
             snapshots = [{"complete": False}, {"complete": True, "models": [other]}, {"complete": True, "models": []},
-                         {"complete": True, "models": [{"name": "candidate", "backend": "ollama", "context_length": 131072, "digest": "a" * 64}]}]
-            with (patch.object(runtime.llama_cpp_managed, "ensure_running", return_value=True),
+                         {"complete": True, "models": [{"name": "candidate", "backend": "ollama", "context_length": runtime.model_policy.profile("candidate").num_ctx, "digest": "a" * 64}]}]
+            with (patch.object(runtime, "model_digest", return_value="a" * 64),
+                  patch.object(runtime.llama_cpp_managed, "ensure_running", return_value=True),
                   patch.object(runtime, "loaded_model_inventory", side_effect=snapshots),
                   patch.object(runtime, "_reserve_mixed_cuda_endpoint", return_value=guard),
                   patch.object(runtime, "ensure_running", return_value=True),
@@ -1135,7 +1156,8 @@ class LlamaCppRuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             runtime = LlamaCppManagedRuntime({"server": {"state_dir": temp}, "llama_cpp": {"mode": "on"}})
             cancelled = [False]
-            def provision():
+            def provision(*, allow_download):
+                self.assertFalse(allow_download)
                 cancelled[0] = True
                 return runtime.runtime_dir / "llama-server.exe"
             with (patch.object(runtime, "is_online", return_value=False),
@@ -1143,6 +1165,7 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                   patch("local_ai_hub.llama_cpp_runtime.popen_managed") as popen):
                 self.assertFalse(runtime.ensure_running(should_stop=lambda: cancelled[0]))
             popen.assert_not_called()
+            self.assertTrue(cancelled[0])
 
     def test_mixed_start_does_not_provision_while_fallback_reserves_port(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1269,6 +1292,20 @@ class LlamaCppRuntimeTests(unittest.TestCase):
         validate_config(canonical({"llama_cpp": {**base, "models": {"candidate": {
             "url": "http://127.0.0.1:12438", "moe_ram_cache_mib": 0,
         }}}}))
+        validate_config(canonical({"llama_cpp": {**base, "models": {"candidate": {
+            "url": "http://127.0.0.1:12438", "moe_cache_cpu_share": 0.25, "moe_cache_fit": True,
+        }}}}))
+        for incomplete_cache in (
+            {"moe_cache_cpu_share": 0.25},
+            {"moe_cache_cpu_share": 0.25, "n_cpu_moe": 11},
+            {"moe_cache_cpu_share": 0.25, "moe_cache_mib": 1024},
+            {"moe_cache_cpu_share": 0.25, "moe_cache_fit": True, "n_cpu_moe": 0},
+            {"moe_cache_cpu_share": 0.25, "moe_cache_fit": True, "moe_cache_mib": 0},
+        ):
+            with self.subTest(incomplete_cache=incomplete_cache), self.assertRaises(ConfigError):
+                validate_config(canonical({"llama_cpp": {**base, "models": {"candidate": {
+                    "url": "http://127.0.0.1:12438", **incomplete_cache,
+                }}}}))
         for key, invalid in (("n_cpu_moe", True), ("n_cpu_moe", -1), ("n_cpu_moe", 1000),
                              ("moe_cache_mib", False), ("moe_cache_mib", -1), ("moe_cache_mib", 262145),
                              ("moe_cache_mib", "512"), ("load_mode", "direct-io"), ("load_mode", []),
@@ -1505,7 +1542,7 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             with (
                 patch.object(runtime, "_host_platform", return_value=("win32", "amd64")),
                 patch("local_ai_hub.llama_cpp_runtime.CUDA_WINDOWS_X64", specs),
-                patch("local_ai_hub.llama_cpp_runtime.MODEL_SHA256", hashlib.sha256(b"model").hexdigest()),
+                patch.object(runtime, "managed_model_sha256", hashlib.sha256(b"model").hexdigest()),
                 patch.object(runtime, "_download", side_effect=download),
             ):
                 binary = runtime.provision()
@@ -1517,7 +1554,7 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             with (
                 patch.object(runtime, "_host_platform", return_value=("win32", "amd64")),
                 patch("local_ai_hub.llama_cpp_runtime.CUDA_WINDOWS_X64", specs),
-                patch("local_ai_hub.llama_cpp_runtime.MODEL_SHA256", hashlib.sha256(b"model").hexdigest()),
+                patch.object(runtime, "managed_model_sha256", hashlib.sha256(b"model").hexdigest()),
                 patch.object(runtime, "_download", side_effect=download),
             ):
                 runtime.provision()
@@ -1558,7 +1595,7 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             with (
                 patch.object(runtime, "_host_platform", return_value=("win32", "amd64")),
                 patch("local_ai_hub.llama_cpp_runtime.CUDA_WINDOWS_X64", specs),
-                patch("local_ai_hub.llama_cpp_runtime.MODEL_SHA256", hashlib.sha256(b"model").hexdigest()),
+                patch.object(runtime, "managed_model_sha256", hashlib.sha256(b"model").hexdigest()),
                 patch("local_ai_hub.llama_cpp_runtime._windows_avx512f_available", return_value=False),
                 patch.object(runtime, "_download", side_effect=download),
             ):
@@ -1952,6 +1989,7 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             capability = frozenset({"env:LLAMA_MOE_RAM_CACHE_MIB"})
             with (patch.dict("os.environ", {"LLAMA_MOE_RAM_CACHE_MIB": "7"}),
                   patch("local_ai_hub.hardware.available_memory_mb", return_value=8192),
+                  patch("local_ai_hub.hardware.linux_cgroup_headroom_bytes", return_value=(True, None)),
                   patch("local_ai_hub.hardware._windows_commit_available_bytes", return_value=8192 * 1024**2)):
                 child_env = runtime._child_environment("CUDA0", capability)
                 self.assertIsNotNone(child_env)
@@ -1961,12 +1999,17 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                 self.assertEqual(runtime._child_environment("none", capability)["LLAMA_MOE_RAM_CACHE_MIB"], "0")
 
     def test_moe_ram_cache_plan_respects_physical_commit_and_unknown(self):
-        with (patch("local_ai_hub.hardware.available_memory_mb", return_value=6000),
+        from types import SimpleNamespace
+        with (patch("local_ai_hub.llama_cpp_runtime.os", SimpleNamespace(name="nt")),
+              patch("local_ai_hub.llama_cpp_runtime.sys", SimpleNamespace(platform="win32")),
+              patch("local_ai_hub.hardware.available_memory_mb", return_value=6000),
               patch("local_ai_hub.hardware._windows_commit_available_bytes", return_value=5000 * 1024**2)):
             plan = LlamaCppManagedRuntime._plan_moe_ram_cache(2048)
             self.assertEqual(plan["effective_mib"], 904)
             self.assertEqual(plan["reason"], "memory_headroom")
-        with (patch("local_ai_hub.hardware.available_memory_mb", return_value=6000),
+        with (patch("local_ai_hub.llama_cpp_runtime.os", SimpleNamespace(name="nt")),
+              patch("local_ai_hub.llama_cpp_runtime.sys", SimpleNamespace(platform="win32")),
+              patch("local_ai_hub.hardware.available_memory_mb", return_value=6000),
               patch("local_ai_hub.hardware._windows_commit_available_bytes", return_value=None)):
             plan = LlamaCppManagedRuntime._plan_moe_ram_cache(2048)
             self.assertEqual(plan["effective_mib"], 0)
@@ -2020,7 +2063,7 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                 }},
             })
             runtime.is_online = lambda: False
-            runtime.provision = lambda: None
+            runtime.provision = lambda **_kwargs: None
             runtime._find_server = lambda _directory: Path("llama-server.exe")
             runtime.device_attempts = lambda: [("CUDA0", 1.0)]
             runtime._runner_options = lambda _binary: frozenset()

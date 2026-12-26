@@ -50,7 +50,7 @@ def test_explicit_opencode_model_uses_its_dedicated_context_ceiling():
         }},
     })
 
-    assert policy.tier_for("gemma4:12b-128k") == "opencode"
+    assert policy.profile("gemma4:12b-128k").tier == "generic"
     profile = policy.profile(
         "gemma4:12b-128k", role="proxy", task_strategy="opencode",
         requested_ctx=131072, vram_free_mb=16384,
@@ -296,7 +296,7 @@ def test_shared_identity_strategy_follows_request_role(role, expected):
     policy = ModelExecutionPolicy({"models": {key: model for key in (
         "fast_code", "general", "heavy_code", "reasoning", "opencode", "background_code", "vision")}})
     assert policy.profile(model, role=role).tier == expected
-    assert policy.tier_for(model) == "fast"
+    assert policy.profile(model).tier == "generic"
 
 
 def test_worker_strategy_follows_intent_independently_of_model_identity():
@@ -316,3 +316,9 @@ def test_unscoped_request_does_not_inherit_model_role(model):
     assert policy.profile(model).tier == "generic"
     assert policy.profile(model, role="vision").tier == "vision"
     assert policy.profile(model, task_strategy="smart").tier == "smart"
+def test_draft_and_context_relevance_use_fast_strategy_independent_of_identity():
+    from local_ai_hub.model_policy import task_strategy_for_role
+
+    assert task_strategy_for_role("draft_code") == "fast"
+    assert task_strategy_for_role("context_relevance_model") == "fast"
+    assert task_strategy_for_role("draft_code", background=True) == "background"

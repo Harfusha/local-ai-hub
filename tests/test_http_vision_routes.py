@@ -57,6 +57,8 @@ def test_browser_capability_capture_and_review_routes_are_explicit_and_origin_sc
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))
+    # The vision service is stubbed below. Declare its provider for capability admission.
+    app.config["ollama"] = {"enabled": True}
     app.config["features"]["vision"] = True
     app.config["hardware"]["profile"] = "balanced"
     app.config["_hardware"]["profile"] = "balanced"
@@ -280,6 +282,8 @@ def test_native_vision_upload_dispatch_reaches_live_task_vision_route(
 
     config_path.write_text(config(11498), encoding="utf-8")
     app = LocalAIApp(str(config_path))
+    # This test replaces the vision service with a local capture stub.
+    app.config["ollama"] = {"enabled": True}
     app.config["features"]["vision"] = True
     app.config["hardware"]["profile"] = "balanced"
     app.config["_hardware"]["profile"] = "balanced"
@@ -494,6 +498,8 @@ def test_tokenless_bridge_and_review_require_configured_origin(tmp_path: Path) -
         ]))), encoding="utf-8"
     )
     app = LocalAIApp(str(config_path))
+    # The vision service is stubbed below. Declare its provider for capability admission.
+    app.config["ollama"] = {"enabled": True}
     app.config["features"]["vision"] = True
     app.config["hardware"]["profile"] = "balanced"
     app.config["_hardware"]["profile"] = "balanced"

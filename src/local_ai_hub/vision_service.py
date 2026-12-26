@@ -11,6 +11,7 @@ from dataclasses import asdict
 from typing import Any
 from .execution_admission import generation_boundary, installed_policy, measured_usage, model_input_tokens, request_budgeted
 from .request_budget import BudgetExceededError, current_execution_budget
+from .monotonic_deadline import current_deadline
 from .scheduler import QueueFullError, SchedulerAdmissionTimeoutError, SchedulerCancelledError, SchedulerTimeoutError
 from .service_cancellation import resolve_request_cancel_event
 
@@ -25,6 +26,18 @@ from .vision_payload import vision_success_payload
 from .vision_request import build_vision_request, select_vision_model, vision_feature_error, vision_request_timeout
 from .vision_runtime import vision_capability_error, vision_generation_error
 from .telemetry_attempts import inference_attempt_callback
+
+
+def _metadata_timeout(limit: float, deadline: float | None = None) -> float:
+    parent = current_deadline()
+    if parent is not None:
+        deadline = min(deadline, parent.deadline) if deadline is not None else parent.deadline
+    return max(0.0, min(limit, deadline - time.monotonic())) if deadline is not None else limit
+
+
+def _metadata_stopped() -> dict[str, Any]:
+    return {"success": False, "error_code": "model_request_timeout", "timed_out": True,
+            "request_not_sent": True, "operation_not_started": True, "terminal": True, "retryable": False}
 
 
 class VisionService:
@@ -96,7 +109,16 @@ class VisionService:
         if type(threads) is not int or not 1 <= threads <= 256:
             threads = max(1, min(4, os.cpu_count() or 1))
             options["num_thread"] = threads
-        tags = self.runtime.request("/api/tags", {}, timeout=1.5)
+        timeout = _metadata_timeout(1.5, deadline)
+        if timeout <= 0:
+            return _metadata_stopped()
+        if callable(should_stop) and should_stop():
+            return {**self.cancelled_result(model), "request_not_sent": True, "operation_not_started": True}
+        tags = self.runtime.request("/api/tags", {}, timeout=timeout)
+        if _metadata_timeout(1.5, deadline) <= 0:
+            return _metadata_stopped()
+        if callable(should_stop) and should_stop():
+            return {**self.cancelled_result(model), "request_not_sent": True, "operation_not_started": True}
         rows = tags.get("models") if isinstance(tags, dict) else None
         tag = next((row for row in rows if isinstance(row, dict)
                     and row.get("name", row.get("model")) == model), None) if isinstance(rows, list) else None
@@ -108,7 +130,7 @@ class VisionService:
         if type(size) is not int or size <= 0 or not isinstance(architecture, str) or not architecture.strip():
             return {"success": False, "error_code": "cpu_resource_metadata_unavailable",
                     "error": "Ollama did not provide model size and architecture for CPU admission",
-                    "request_not_sent": True, "operation_not_started": True, "terminal": True, "retryable": False}
+                    "request_not_sent": True, "operation_not_started": True, "terminal": False, "retryable": True}
         prefix = architecture.strip() + "."
         def positive_int(key: str) -> int | None:
             value = model_info.get(prefix + key) if isinstance(model_info, dict) else None
@@ -122,7 +144,7 @@ class VisionService:
                 or type(context) is not int or context <= 0):
             return {"success": False, "error_code": "cpu_resource_metadata_unavailable",
                     "error": "Ollama did not provide a complete CPU context-memory estimate",
-                    "request_not_sent": True, "operation_not_started": True, "terminal": True, "retryable": False}
+                    "request_not_sent": True, "operation_not_started": True, "terminal": False, "retryable": True}
         # Weights use the actual local file size with runtime headroom. KV uses
         # fp16 K+V at the requested context and the model's GQA head ratio.
         kv_bytes = math.ceil(context * layers * width * 4 * (kv_heads / heads))
@@ -446,9 +468,14 @@ class VisionService:
                             "retryable": False, "operation_not_started": True, "request_not_sent": True}
                 capability_response, capability_error = {}, None
             else:
+                metadata_timeout = _metadata_timeout(1.0, budget.deadline.deadline if budget is not None else None)
+                if metadata_timeout <= 0:
+                    return _metadata_stopped()
                 capability_response = self.runtime.request(
-                    "/api/show", {"name": model}, timeout=min(timeout, 1.0),
+                    "/api/show", {"name": model}, timeout=min(timeout, metadata_timeout),
                 )
+                if _metadata_timeout(1.0, budget.deadline.deadline if budget is not None else None) <= 0:
+                    return _metadata_stopped()
                 capability_error = vision_capability_error(capability_response, model)
             if is_cancelled():
                 return self.cancelled_result(model)

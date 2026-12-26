@@ -10,6 +10,14 @@ from local_ai_hub import scheduler as scheduler_module
 from local_ai_hub.scheduler import AffinityScheduler, Job
 
 
+@pytest.fixture(autouse=True)
+def _isolate_host_commit(monkeypatch):
+    import local_ai_hub.hardware as hardware
+
+    # Each test supplies synthetic resource observations; never mix in host pressure.
+    monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: None)
+
+
 def _resource(**changes):
     return {"available": True, "sample_age_seconds": 0.1, "telemetry_stale": False,
             "cpu_usage_percent": 20.0, "logical_cores": 4,

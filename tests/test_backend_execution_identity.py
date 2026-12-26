@@ -472,14 +472,19 @@ def test_windows_same_source_stat_change_still_fails_closed(tmp_path, monkeypatc
 
         monkeypatch.setattr(module.os, "fstat", fake_fstat)
     else:
-        real_stat, calls = module.Path.stat, 0
+        real_stat, real_fstat, descriptor_reads = module.Path.stat, module.os.fstat, 0
+
+        def observed_fstat(fd):
+            nonlocal descriptor_reads
+            descriptor_reads += 1
+            return real_fstat(fd)
+
+        monkeypatch.setattr(module.os, "fstat", observed_fstat)
 
         def fake_stat(candidate, *args, **kwargs):
-            nonlocal calls
             info = real_stat(candidate, *args, **kwargs)
-            if candidate == path and kwargs.get("follow_symlinks", True):
-                calls += 1
-                return changed(info) if calls == 2 else info
+            if candidate == path and kwargs.get("follow_symlinks", True) and descriptor_reads >= 2:
+                return changed(info)
             return info
 
         monkeypatch.setattr(module.Path, "stat", fake_stat)

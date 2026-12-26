@@ -1064,19 +1064,42 @@ class LlamaCppRouter:
             return False
 
     def moe_replan_reserve_mib(self, model: str) -> int | None:
-        """Only native, partially automatic CUDA placements can be refitted."""
-        if not self.adaptive_moe_fit_for_model(model):
+        """Allow owned CUDA fit or an explicitly enabled managed RAM cache."""
+        automatic = self.adaptive_moe_fit_for_model(model)
+        cache_plan = self._owned_moe_cache_plan(model)
+        if not automatic and cache_plan is None:
             return None
         selected = self._entry(model)
         if selected is None:
             return None
         entry = selected[0]
         reserve = entry.get("moe_vram_reserve_mib", 2048)
-        if (entry.get("fit") == "off" or type(reserve) is not int or reserve <= 0
+        if ((entry.get("fit") == "off" and cache_plan is None) or type(reserve) is not int or reserve <= 0
                 or type(entry.get("context_length")) is not int or entry["context_length"] <= 0
-                or (entry.get("n_cpu_moe") is not None and entry.get("moe_cache_mib") is not None)):
+                or (entry.get("n_cpu_moe") is not None and entry.get("moe_cache_mib") is not None
+                    and cache_plan is None)):
             return None
         return reserve
+
+    def _owned_moe_cache_plan(self, model: str) -> dict[str, Any] | None:
+        if (self.managed_runtime is None or self.settings.get("mode") != "on"
+                or self.settings.get("managed_with_ollama") is True
+                or self.config.get("ollama", {}).get("enabled") is True):
+            return None
+        selected = self._entry(model)
+        if selected is None or not self._owned_exclusive_inventory_route(selected[1]):
+            return None
+        plan = getattr(self.managed_runtime, "_moe_ram_cache_plan", None)
+        if (not isinstance(plan, dict) or type(plan.get("effective_mib")) is not int
+                or type(plan.get("requested_mib")) is not int or plan["requested_mib"] <= 0):
+            return None
+        return dict(plan) if plan["effective_mib"] >= 0 else None
+
+    def moe_ram_replan_budget(self, model: str) -> dict[str, Any] | None:
+        return self._owned_moe_cache_plan(model)
+
+    def moe_gpu_replan_enabled(self, model: str) -> bool:
+        return self.adaptive_moe_fit_for_model(model)
 
     def _healthy(
         self,
@@ -1388,6 +1411,19 @@ class LlamaCppRouter:
         except (AttributeError, OSError, TypeError, ValueError, RuntimeError):
             return None
 
+    def model_digest(self, model: str, *, force_refresh: bool = False) -> str | None:
+        """Read the verified installed preset identity without starting a runner."""
+        reader = getattr(self.managed_runtime, "verified_preset_model_digest", None)
+        return reader(model) if callable(reader) else None
+
+    def _launched_inventory_digest(self, url: str, served: str, logical: str) -> str | None:
+        owner = self._owned_exclusive_inventory_route(url)
+        reader = getattr(self.managed_runtime, "launched_model_digest", None)
+        if owner is None or (served, logical) not in owner[1] or not callable(reader):
+            return None
+        digest = reader(logical)
+        return digest if self._owned_exclusive_inventory_route(url) == owner else None
+
     def loaded_model_inventory(
         self,
         *,
@@ -1481,6 +1517,7 @@ class LlamaCppRouter:
                             # Raw IDs can collide with configured logical names; do not
                             # let an unverified/ambiguous resident reach an unload lease.
                             raise ValueError("unverified managed model inventory alias")
+                        memory_fields = _runner_memory_fields(detail)
                         active_rows.append({
                             "name": logical_name,
                             "model": logical_name,
@@ -1498,7 +1535,9 @@ class LlamaCppRouter:
                             "backend": backend,
                             "runner_resize_capabilities": runner_resize_capabilities,
                             "endpoint_url": url,
-                            **_runner_memory_fields(detail),
+                            "digest": (self._launched_inventory_digest(url, served_id, logical_name)
+                                       if memory_fields.get("placement_observed") is True else None),
+                            **memory_fields,
                         })
                 rows.extend(active_rows)
                 endpoint_status_by_url[url] = "complete"
@@ -1857,6 +1896,13 @@ class LlamaCppRouter:
         selected = self._entry(model)
         if selected is None:
             return None
+        from .model_retirement import is_model_unload, retired_inference_response
+        if rejection := retired_inference_response(endpoint, payload):
+            return rejection
+        if is_model_unload(endpoint, payload):
+            stopped = self.unload_model(model, should_stop=should_stop, deadline=deadline)
+            return {"success": stopped, "done": stopped, "model": model,
+                    **({"done_reason": "unload"} if stopped else {"error": "llama.cpp unload unconfirmed"})}
         from .work_contracts import claim_work_model_first_attempt
 
         first_attempt_admitted = True if work_attempt_admitted is True else claim_work_model_first_attempt()

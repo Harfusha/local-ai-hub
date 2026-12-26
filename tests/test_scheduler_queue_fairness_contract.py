@@ -213,14 +213,16 @@ def test_dispatch_reads_gpu_reservation_only_for_gpu_work(mode):
 
 
 @pytest.mark.parametrize("contexts_match", [True, False])
-def test_shared_model_reuses_only_compatible_foreground_residency(tmp_path, contexts_match):
+@pytest.mark.parametrize("legacy_aliases", [True, False])
+def test_shared_model_reuses_only_compatible_foreground_residency(tmp_path, contexts_match, legacy_aliases):
     from local_ai_hub.model_policy import ModelExecutionPolicy
     from local_ai_hub.tiered_ollama import TieredOllamaRuntime
 
     model = "small:1.5b"
     fast_context, smart_context = 8192, 8192 if contexts_match else 16384
     cfg = {"server": {"state_dir": str(tmp_path)}, "scheduler": {"switch_cooldown_seconds": 0},
-           "models": {"fast_code": model, "heavy_code": model, "opencode": model}, "model_execution": {
+           "models": ({"fast_code": model, "heavy_code": model, "opencode": model}
+                      if legacy_aliases else {"primary": model}), "model_execution": {
                "fast": {"context_tokens": fast_context, "max_context_tokens": fast_context},
                "smart": {"context_tokens": smart_context, "max_context_tokens": smart_context}}}
     tiered = object.__new__(TieredOllamaRuntime)

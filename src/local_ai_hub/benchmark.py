@@ -7,7 +7,6 @@ import json
 import math
 import os
 import platform
-import re
 import secrets
 import statistics
 import sys
@@ -24,23 +23,12 @@ from . import model_quality
 from .execution_admission import explicit_evaluation_request, installed_policy, request_budgeted
 from .monotonic_deadline import current_deadline
 from .request_budget import BudgetExceededError
+from .model_retirement import retired_benchmark_response as _retired_benchmark_response
 
 
 _T12_EVALUATOR_ID = "model_quality.evaluate_case:t12.v1"
 
 
-def _retired_benchmark_response(model: str) -> dict[str, Any] | None:
-    host = os.environ.get("COMPUTERNAME") or platform.node()
-    # Ollama also accepts the official library prefix and quantized tags.
-    # Match the 3B family only, leaving other sizes and private namespaces alone.
-    retired = re.fullmatch(r"(?:library/)?qwen2\.5-coder:3b(?:-[a-z0-9_]+)*", model.strip().casefold())
-    if host.casefold() == "adampc" and retired:
-        return {"success": False, "error": "Benchmark model is retired on this host",
-                "operation_not_started": True, "terminal": True, "retryable": False}
-    return None
-
-
-_T12_MODEL_LOAD_EVENT_MIN_NS = 100_000_000
 _T12_TASK_MODEL_KEYS = {
     "reason": "reasoning",
     "review": "heavy_code",
@@ -173,9 +161,8 @@ class HardwareBenchmarkRunner:
         self._file_lock = threading.Lock()
 
     def _default_model(self) -> str:
-        models = self.config.get("models", {})
-        value = (models.get("primary") or models.get("fast_code")) if isinstance(models, Mapping) else None
-        return value.strip() if isinstance(value, str) else ""
+        from .model_retirement import default_evaluation_model
+        return default_evaluation_model(self.config.get("models"))
 
     def run_t12_case(
         self,
@@ -206,7 +193,7 @@ class HardwareBenchmarkRunner:
             target_model = requested_model
         else:
             target_model = self._default_model()
-            for role in ("primary", "fast_code"):
+            for role in ("primary", "general", "fast_code", "heavy_code", "reasoning", "opencode"):
                 if target_model and models.get(role) == target_model:
                     routed_profile = role
                     break
@@ -541,16 +528,19 @@ class HardwareBenchmarkRunner:
         if load_duration_ns is not None:
             measurements["load_duration_ms"] = round(load_duration_ns / 1_000_000, 2)
             measurements["deadline_model_load_ms"] = measurements["load_duration_ms"]
-            scheduler_loaded_model = (
-                isinstance(switch_receipt, Mapping)
-                and switch_receipt.get("success") is True
-                and str(switch_receipt.get("model", "")).strip().casefold() == target_model.casefold()
-            )
-            # Ollama can report a few milliseconds of load_duration on warm calls.
-            # Use explicit scheduler switches or a material backend load to count a load.
-            model_load_event = scheduler_loaded_model or load_duration_ns >= _T12_MODEL_LOAD_EVENT_MIN_NS
-            measurements["model_load_event"] = model_load_event
-            measurements["model_reuse_event"] = not model_load_event
+        scheduler_switched = (
+            isinstance(switch_receipt, Mapping)
+            and switch_receipt.get("success") is True
+            and str(switch_receipt.get("model", "")).strip().casefold() == target_model.casefold()
+        )
+        if scheduler_switched:
+            measurements["model_switch_event"] = True
+        if load_duration_ns is not None or scheduler_switched:
+            # Duration and scheduler preparation do not prove a physical load.
+            # A provider may already have the weights resident during a switch.
+            state = switch_receipt.get("load_state") if scheduler_switched else None
+            measurements["model_load_event"] = True if state == "cold" else False if state == "warm" else None
+            measurements["model_reuse_event"] = True if state == "warm" else False if state == "cold" else None
         eval_duration_ns = backend_metrics.get("eval_duration_ns")
         prefill_duration_ns = backend_metrics.get("prefill_duration_ns")
         if prefill_duration_ns is not None:
@@ -881,6 +871,43 @@ class HardwareBenchmarkRunner:
         context_tokens: int | None = None,
         execution_budget: Mapping[str, int | float] | None = None,
     ) -> dict[str, Any]:
+        result = self._run_attempt(model=model, prompt=prompt, num_tokens=num_tokens,
+                                   context_tokens=context_tokens, execution_budget=execution_budget)
+        if "inference_attempts_status" not in result:
+            if result.get("operation_not_started") is True or result.get("request_not_sent") is True:
+                result["inference_attempts"] = 0
+                result["inference_attempts_status"] = "observed_zero"
+            else:
+                result["inference_attempts"] = None
+                result["inference_attempts_status"] = "unknown"
+        if result.get("success") is not True:
+            record = {
+                "record_type": "hardware_attempt", "success": False, "timestamp": time.time(),
+                "model": result.get("model") if isinstance(result.get("model"), str) else model,
+                "error_code": result.get("error_code"),
+                "outcome_unknown": result.get("outcome_unknown") is True,
+                "request_not_sent": result.get("request_not_sent") is True,
+                "operation_not_started": result.get("operation_not_started") is True,
+                "retryable": result.get("retryable") is True,
+                "inference_attempts": result.get("inference_attempts"),
+                "inference_attempts_status": result.get("inference_attempts_status", "unknown"),
+            }
+            self._persist_record(record)
+            return {**result, "attempt_recorded": True}
+        return result
+
+    def _run_attempt(
+        self,
+        model: str = "",
+        prompt: str = "def fibonacci(n: int) -> int:\n    \"\"\"Compute fibonacci recursively.\"\"\"\n",
+        num_tokens: int = 40,
+        context_tokens: int | None = None,
+        execution_budget: Mapping[str, int | float] | None = None,
+    ) -> dict[str, Any]:
+        if (not isinstance(model, str) or not isinstance(prompt, str)
+                or type(num_tokens) is not int or num_tokens < 1):
+            return {"success": False, "error": "model and prompt must be strings and num_tokens a positive integer",
+                    "status_code": 400, "operation_not_started": True, "terminal": True, "retryable": False}
         target_model = model.strip() or self._default_model()
         models = self.config.get("models", {})
         if isinstance(models, Mapping) and target_model in models:
@@ -888,11 +915,12 @@ class HardwareBenchmarkRunner:
             target_model = value.strip() if isinstance(value, str) else ""
         if not target_model:
             return {"success": False, "error": "No benchmark model configured",
-                    "operation_not_started": True, "terminal": True, "retryable": False}
+                    "status_code": 400, "operation_not_started": True, "terminal": True, "retryable": False}
         if rejection := _retired_benchmark_response(target_model):
             return rejection
         if not self.runtime:
-            return {"success": False, "error": "Runtime not configured for benchmark"}
+            return {"success": False, "error": "Runtime not configured for benchmark", "status_code": 503,
+                    "operation_not_started": True, "terminal": True, "retryable": False}
         if context_tokens is not None and (
             type(context_tokens) is not int or not 4096 <= context_tokens <= 32768
         ):
@@ -900,6 +928,7 @@ class HardwareBenchmarkRunner:
                 "success": False,
                 "model": target_model,
                 "error": "context_tokens must be an integer between 4096 and 32768",
+                "status_code": 400, "operation_not_started": True, "terminal": True, "retryable": False,
             }
         generation_options: dict[str, Any] = {
             "num_predict": max(1, int(num_tokens)),
@@ -908,9 +937,16 @@ class HardwareBenchmarkRunner:
         if context_tokens is not None:
             generation_options["num_ctx"] = context_tokens
 
+        from .model_policy import resource_device_for_model
+        cpu_route = resource_device_for_model(self.runtime, target_model) == "cpu"
+        if cpu_route:
+            generation_options["num_gpu"] = 0
+            if not callable(getattr(self.scheduler, "submit", None)):
+                return {"success": False, "model": target_model, "error": "CPU route requires scheduler admission",
+                        "operation_not_started": True, "terminal": True, "retryable": False}
         initial_vram = {}
         sample_vram = getattr(self.vram_balancer, "sample_vram", None)
-        if context_tokens is not None:
+        if context_tokens is not None and not cpu_route:
             if not callable(sample_vram):
                 return {
                     "success": False,
@@ -947,7 +983,7 @@ class HardwareBenchmarkRunner:
                     "model": target_model,
                     "error": "context_tokens exceeds current dynamic VRAM context budget",
                 }
-        elif callable(sample_vram):
+        elif not cpu_route and callable(sample_vram):
             try:
                 initial_vram = sample_vram()
             except Exception:
@@ -973,6 +1009,26 @@ class HardwareBenchmarkRunner:
         loaded_model_vram_bytes: int | None = None
         loaded_model_vram_status = "unavailable"
         loaded_model_context_tokens: int | None = None
+        reports_http_attempts = getattr(self.runtime, "_supports_http_attempt_telemetry", False) is True
+        inference_attempts = 0
+        inference_attempts_lock = threading.Lock()
+
+        def record_inference_attempt(_started_at: float, _success: bool, _error_type: str) -> None:
+            nonlocal inference_attempts
+            with inference_attempts_lock:
+                inference_attempts += 1
+
+        def attempt_observation(result: Mapping[str, Any] | None = None) -> dict[str, Any]:
+            if reports_http_attempts:
+                with inference_attempts_lock:
+                    count = inference_attempts
+                return {"inference_attempts": count,
+                        "inference_attempts_status": "observed" if count else "observed_zero"}
+            if isinstance(result, Mapping) and (
+                result.get("operation_not_started") is True or result.get("request_not_sent") is True
+            ):
+                return {"inference_attempts": 0, "inference_attempts_status": "observed_zero"}
+            return {"inference_attempts": None, "inference_attempts_status": "unknown"}
 
         def observe_loaded_model_vram() -> None:
             nonlocal loaded_model_vram_bytes, loaded_model_vram_status, loaded_model_context_tokens
@@ -1011,13 +1067,14 @@ class HardwareBenchmarkRunner:
                 if isinstance(row, dict)
                 and str(row.get("name", row.get("model", ""))).strip().casefold()
                 == target_model.strip().casefold()
+                and row.get("placement_observed") is True
                 and isinstance(row.get("vram_bytes"), (int, float))
                 and not isinstance(row.get("vram_bytes"), bool)
                 and math.isfinite(row["vram_bytes"])
-                and row["vram_bytes"] > 0
+                and row["vram_bytes"] >= 0
             ]
-            if matching_vram:
-                loaded_model_vram_bytes = sum(matching_vram)
+            if len(matching_vram) == 1:
+                loaded_model_vram_bytes = matching_vram[0]
                 loaded_model_vram_status = "observed_loaded_model"
 
         def sample_vram_once() -> None:
@@ -1056,11 +1113,31 @@ class HardwareBenchmarkRunner:
             nonlocal context_recovery
             nonlocal backend_provider
             dispatch_started = False
+
+            def incomplete_result(value: Mapping[str, Any]) -> dict[str, Any] | None:
+                flags = ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out",
+                         "cancelled", "preempted", "partial", "_lah_partial_response", "output_truncated")
+                if not value.get("error") and value.get("success") is not False and not any(value.get(k) for k in flags):
+                    return None
+                failure = {"success": False, "error": str(value.get("error") or "benchmark inference incomplete"),
+                           "retryable": False}
+                for key in (*flags, "error_code", "job_id", "request_not_sent", "operation_not_started", "terminal"):
+                    if key in value:
+                        failure[key] = value[key]
+                failure.update(attempt_observation(value))
+                if value.get("cleanup_unconfirmed") or value.get("in_progress") or (
+                    value.get("timed_out") and not value.get("request_not_sent") and not value.get("operation_not_started")
+                ):
+                    failure["outcome_unknown"] = True
+                if context_recovery is not None:
+                    failure["context_recovery"] = context_recovery
+                return failure
+
             try:
                 # Scheduler prepares the requested model before invoking this callback.
                 observe_loaded_model_vram()
                 t0 = time.perf_counter()
-                if callable(getattr(self.vram_balancer, "sample_vram", None)):
+                if not cpu_route and callable(getattr(self.vram_balancer, "sample_vram", None)):
                     sampler_thread = threading.Thread(
                         target=sample_vram_loop, name="hardware-benchmark-vram-sampler", daemon=True,
                     )
@@ -1081,11 +1158,10 @@ class HardwareBenchmarkRunner:
                             recovery = chunk.get("context_recovery")
                             if isinstance(recovery, Mapping):
                                 context_recovery = dict(recovery)
-                        if isinstance(chunk, dict) and chunk.get("error"):
-                            failure = {"success": False, "error": str(chunk["error"])}
-                            if context_recovery is not None:
-                                failure["context_recovery"] = context_recovery
-                            return failure
+                        if isinstance(chunk, Mapping):
+                            failure = incomplete_result(chunk)
+                            if failure is not None:
+                                return failure
                         if isinstance(chunk, dict):
                             recovery = chunk.get("context_recovery")
                             if isinstance(recovery, Mapping):
@@ -1162,14 +1238,20 @@ class HardwareBenchmarkRunner:
                         dispatch_started = True
                         result = explicit_evaluation_request(
                             self.runtime, request_payload, on_delta=record_stream_chunk,
+                            on_request_attempt=record_inference_attempt if reports_http_attempts else None,
                             context_budget_factor=0.5 if battery_saver else 1.0,
                             vram_free_mb=vram_free_mb,
                         )
                     else:
                         dispatch_started = True
-                        result = self.runtime.request_stream("/api/generate", request_payload, record_stream_chunk)
+                        request_kwargs = ({"on_request_attempt": record_inference_attempt}
+                                          if reports_http_attempts else {})
+                        result = self.runtime.request_stream(
+                            "/api/generate", request_payload, record_stream_chunk, **request_kwargs,
+                        )
                     if not isinstance(result, dict):
                         return {"success": False, "error": "benchmark stream runtime returned a non-object response"}
+                    result = {**result, **attempt_observation(result)}
                     recovery = result.get("context_recovery")
                     if isinstance(recovery, Mapping):
                         context_recovery = dict(recovery)
@@ -1242,10 +1324,8 @@ class HardwareBenchmarkRunner:
                     provider = res.get("_lah_provider")
                     if isinstance(provider, str) and provider.strip():
                         backend_provider = provider.strip()[:120]
-                    if res.get("error"):
-                        failure = {"success": False, "error": str(res["error"])}
-                        if context_recovery is not None:
-                            failure["context_recovery"] = context_recovery
+                    failure = incomplete_result(res)
+                    if failure is not None:
                         return failure
                     recovery = res.get("context_recovery")
                     if isinstance(recovery, Mapping):
@@ -1268,11 +1348,12 @@ class HardwareBenchmarkRunner:
                 else:
                     return {"success": False, "error": "Runtime does not support generation"}
             except BudgetExceededError as exc:
-                return exc.result()
+                return {**exc.result(), **attempt_observation()}
             except Exception as exc:
                 return {"success": False, "error": f"Benchmark generation failed: {exc}",
                         "retryable": False, **({"outcome_unknown": True} if dispatch_started else
-                        {"operation_not_started": True, "request_not_sent": True})}
+                        {"operation_not_started": True, "request_not_sent": True}),
+                        **attempt_observation()}
             finally:
                 sampler_stop.set()
                 if sampler_thread is not None:
@@ -1280,11 +1361,11 @@ class HardwareBenchmarkRunner:
             if not response_text:
                 failure = {"success": False, "error": "benchmark produced no visible output",
                            "measurement_warning": "thinking_only_output" if thinking_chars else "empty_visible_output",
-                           "thinking_chars": thinking_chars}
+                           "thinking_chars": thinking_chars, **attempt_observation()}
                 if context_recovery is not None:
                     failure["context_recovery"] = context_recovery
                 return failure
-            return {"success": True}
+            return {"success": True, **attempt_observation({"success": True})}
 
         scheduler_result: Mapping[str, Any] = {}
         scheduler_submit = getattr(self.scheduler, "submit", None)
@@ -1305,6 +1386,8 @@ class HardwareBenchmarkRunner:
                 scheduled = scheduler_submit(
                     target_model, source="benchmark", execute=execute_generation, priority=2,
                     wait_timeout=wait_timeout,
+                    **({"cpu_context_tokens": context_tokens, "request_context_tokens": context_tokens}
+                       if cpu_route and context_tokens is not None else {}),
                 )
             except Exception as exc:
                 from .scheduler import QueueFullError, SchedulerTimeoutError
@@ -1411,7 +1494,7 @@ class HardwareBenchmarkRunner:
             score = round(tps_part + latency_part, 1)
 
         final_vram = {}
-        if self.vram_balancer and hasattr(self.vram_balancer, "sample_vram"):
+        if not cpu_route and self.vram_balancer and hasattr(self.vram_balancer, "sample_vram"):
             try:
                 final_vram = self.vram_balancer.sample_vram()
             except Exception:
@@ -1464,6 +1547,15 @@ class HardwareBenchmarkRunner:
             "streaming": streaming,
             "initial_vram": initial_vram,
             "final_vram": final_vram,
+            "vram_measurement_state": (
+                "not_applicable" if cpu_route
+                else "sampled"
+                if isinstance(initial_vram, Mapping) and initial_vram.get("available") is True
+                else "unavailable"
+                if isinstance(initial_vram, Mapping) and initial_vram.get("available") is False
+                else "unknown"
+            ),
+            **attempt_observation({"success": True}),
         }
         if context_tokens is not None:
             record["requested_context_tokens"] = context_tokens
@@ -1570,6 +1662,15 @@ class HardwareBenchmarkRunner:
             )
             if latest is None:
                 return {"available": False}
+            if latest.get("record_type") == "hardware_attempt" and latest.get("success") is False:
+                return {
+                    "available": False, "state": "failed_attempt",
+                    "model": latest.get("model", ""), "timestamp": latest.get("timestamp"),
+                    "outcome_unknown": latest.get("outcome_unknown") is True,
+                    "request_not_sent": latest.get("request_not_sent") is True,
+                    "operation_not_started": latest.get("operation_not_started") is True,
+                    "retryable": latest.get("retryable") is True,
+                }
             ttft_ms = latest.get("ttft_ms")
             call_latency_ms = latest.get("call_latency_ms")
             latency_basis = latest.get("latency_basis")

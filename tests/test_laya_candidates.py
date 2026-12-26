@@ -2252,7 +2252,7 @@ def test_completion_outcome_is_scoped_and_visible_in_candidate_history(candidate
 
 def test_app_local_model_reviewer_uses_installed_reasoning_route_and_attested_metadata():
     app = LocalAIApp.__new__(LocalAIApp)
-    app.config = {"models": {"reasoning": "qwen3.5:9b"}}
+    app.config = {"models": {"primary": "qwen3.5:9b", "reasoning": "legacy"}}
     app.runtime = SimpleNamespace(
         base_url="http://127.0.0.1:11434",
         # Tiered runtimes may report only fast-tier inventory here; model_digest
