@@ -314,3 +314,22 @@ slice and continuation under the minimal response profile for
 `preprocess_status.py` lines 1270–1278. This verifies the previously failing
 projection on the installed service. The running master wheel does not
 include subsequent uncommitted changes in the shared checkout.
+
+### RAG identity recovery
+
+Commit `36d3185e` adds one bounded retry after successful embedding calls
+produce different spaces before publication. A second mismatch still fails
+without publishing vectors. Structural identity checks remain unchanged.
+The isolated incremental-index test file passed 38 tests, with 3 skipped
+because symlinks were unavailable. The new cases cover stabilization and
+continued oscillation.
+
+The offline wheel from `36d3185e` has SHA-256
+`f219a1996583bb0b766bd5126db096df391824ac9f8339a972215961e7c94268`.
+The supported service restart succeeded with `hub_ready=true` and all 680
+installed Python files matching the wheel. The previously failed staging
+root was resumed through `preprocess_resume`, request
+`req_99703aae070d`. Its database state changed to running/inventory with
+pause cleared. Completion and resolution of the original embedding mismatch
+remain unverified. Six missing worktree registrations and four explicitly
+paused projects were left untouched.
