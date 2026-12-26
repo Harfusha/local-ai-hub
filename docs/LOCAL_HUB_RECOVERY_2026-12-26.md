@@ -679,3 +679,16 @@ Read-only SQLite inspection confirmed both stored source SHA-1 hashes match
 the target files and the archive records. The copied source bytes also matched
 the fixture. The new synthetic registration brought the total to 63. Native
 window interaction remains unverified because of the unrelated firewall dialog.
+
+### Live GPU and restored-project search
+
+Installed Hub embedding request `req_58bd434b9f94` succeeded with
+`Harfusha/local-ai-hub-bge-small-en-v1-5-code`, sentence-transformers on CUDA,
+one 384-dimensional vector. Rerank request `req_c6ceb09f481e` succeeded with
+`BAAI/bge-reranker-v2-m3`, torch on CUDA, two results.
+
+Search `req_f481309439c6` against the newly restored synthetic root returned
+two correct file paths in lexical mode. The captured response did not retain
+the semantic fallback reason. The restored vectors exist in the archive and
+database, but semantic ranking for this search is unverified. No search was
+replayed. The Qwen preprocessing GPU route still has no completed session.
