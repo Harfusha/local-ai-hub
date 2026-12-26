@@ -692,3 +692,12 @@ two correct file paths in lexical mode. The captured response did not retain
 the semantic fallback reason. The restored vectors exist in the archive and
 database, but semantic ranking for this search is unverified. No search was
 replayed. The Qwen preprocessing GPU route still has no completed session.
+
+### Small registered project resumed
+
+The waiting `vitkovskeNpc` project had 17 pending cards and no unknown card
+outcomes. One supported resume request, `req_646f41f48a7d`, succeeded. A later
+snapshot showed it running inventory with 17 pending cards. No force refresh
+or repeated resume was issued. The installed scheduler reported background
+admission available at the subsequent observation, with no background GPU
+session yet completed. This is queue progress, not proof of Qwen inference.
