@@ -457,6 +457,10 @@ class ModelExecutionPolicy:
             # This exact native context is already allocated. Fit within the
             # configured background role maximum; never request a new cache.
             fixed_target = min(max_ctx, fixed_resident_context_tokens)
+            if safe_requested_ctx is not None and safe_requested_ctx > 0:
+                # The physical cache may be larger than the caller's logical
+                # window. Reusing it must still respect that request ceiling.
+                fixed_target = min(fixed_target, max(4096, safe_requested_ctx))
             target = fixed_target if isolated_native_card else max(target, fixed_target)
         # No measured context from an isolated native card route is not permission
         # to use a large configured context. Keep small work within the existing

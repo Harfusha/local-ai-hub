@@ -200,6 +200,15 @@ def test_fixed_native_resident_context_obeys_exact_route_and_tier_caps(context):
     assert route_limited.num_ctx == route_limited.max_ctx == 32768
 
 
+def test_isolated_native_card_respects_requested_window_with_larger_resident_cache():
+    policy = ModelExecutionPolicy({"_preprocessing_igpu": {"enabled": True}})
+    profile = policy.profile("fixture", role="file-card", background=True,
+                             requested_ctx=4096, fixed_resident_context_tokens=16384,
+                             resource_device="gpu", output_tokens=512)
+    assert profile.num_ctx == 4096
+    assert profile.prompt_budget_tokens <= 4096 - 512
+
+
 def test_caveman_model_overrides_apply_to_final_backend_payload():
     policy = ModelExecutionPolicy({"token_saving": {"concise_local_output": True, "compress_local_input": True, "caveman_by_model": {"qwen*": False, "minicpm*": True}}})
     for model, enabled in (("qwen3.8:27b", False), ("MiniCPM5:15b", True)):
