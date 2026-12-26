@@ -635,6 +635,7 @@ def test_hot_query_uses_current_search_revision_and_hybrid_contracts(prep, tmp_p
     assert 0 < search_kwargs["deadline"] - time.monotonic() <= 180.0
     prep.services._hybrid_context.assert_called_once_with(
         root, "architecture", workspace="repo-workspace", max_tokens=1800,
+        prefetched_rag_result=prep.rag.search.return_value,
     )
     with closing(prep._connect()) as con:
         assert con.execute("SELECT revision_hash FROM hot_query_state").fetchone()[0] == "revision-current"

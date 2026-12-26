@@ -3673,12 +3673,20 @@ class PreprocessCardsMixin:
             }, deadline)
             if not result.get("success"):
                 raise RuntimeError(str(result.get("error", "hot query failed")))
+            if result.get("index_revision") and result["index_revision"] != revision:
+                # The index changed after this capsule's revision was selected.
+                # Leave it pending for the next scheduler pass.
+                return False
             paths = [str(x.get("path")) for x in result.get("results", [])[:8] if x.get("path")]
-            if result.get("semantic_fallback_used"):
-                # Do not dispatch another semantic search while building a lexical capsule.
-                evidence_ids = [str(x["evidence_id"]) for x in result.get("results", []) if x.get("evidence_id")][:10]
-            else:
-                hybrid = self.services._hybrid_context(root, query, workspace=workspace, max_tokens=int(self.cfg.get("hot_context_tokens", 1800)))
+            evidence_ids = list(dict.fromkeys(
+                str(x["evidence_id"]) for x in result.get("results", []) if x.get("evidence_id")
+            ))[:10]
+            if not evidence_ids and not result.get("semantic_fallback_used"):
+                # Assemble another context only when search supplied no evidence IDs.
+                hybrid = self.services._hybrid_context(
+                    root, query, workspace=workspace, max_tokens=int(self.cfg.get("hot_context_tokens", 1800)),
+                    prefetched_rag_result=result,
+                )
                 evidence_ids = [str(x.get("evidence_id")) for x in (hybrid.get("evidence", []) if isinstance(hybrid, dict) else []) if x.get("evidence_id")][:10]
         capsule = {
             "intent": query,

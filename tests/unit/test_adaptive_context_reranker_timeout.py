@@ -71,6 +71,24 @@ def test_deadline_wait_keeps_unresolved_future_pending():
     assert pending == {unresolved}
 
 
+def test_context_uses_prefetched_rag_without_another_dispatch(tmp_path):
+    services = LocalAIServices.__new__(LocalAIServices)
+    services.config = {"features": {"rag": True}, "rag": {"use_reranker": True}, "search": {}}
+    services.learner = services.deterministic = services.code_index = None
+    services.evidence_store = services.external_tools = services.reranker = None
+    services.rag = _RagBackend("cpu")
+    prefetched = {"success": True, "results": [{
+        "path": "rag-deadline.md", "text": "Prefetched result for context.", "score": 0.95, "chunk_no": 0,
+    }]}
+    result = services._hybrid_context_uncached(
+        str(tmp_path), "context query", workspace="workspace", max_tokens=512,
+        quality_first=True, prefetched_rag_result=prefetched,
+    )
+    assert services.rag.search_calls == []
+    assert result["retrieval"]["backend_states"]["rag"] == "used"
+    assert "Prefetched result for context." in result["context"]
+
+
 def test_adaptive_context_retains_rag_when_cpu_reranking_would_miss_deadline(
     tmp_path, monkeypatch
 ):

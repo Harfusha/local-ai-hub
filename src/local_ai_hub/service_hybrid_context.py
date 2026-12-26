@@ -744,6 +744,7 @@ def _hybrid_context(
     changed_paths: tuple[str, ...] = (),
     retrieval_weights: dict[str, float] | None = None,
     laya_retrieval_strategy: str | None = None,
+    prefetched_rag_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     resolved_root = Path(root).expanduser().resolve(strict=False)
     if not resolved_root.is_dir():
@@ -888,8 +889,12 @@ def _hybrid_context(
         exclude_paths=exclude_paths, force_include_paths=force_include_paths,
         focus=focus, changed_paths=changed_paths,
         retrieval_weights=retrieval_weights,
+        prefetched_rag_result=prefetched_rag_result,
     )
-    if rag_enabled and not rag_revision_available:
+    if prefetched_rag_result is not None:
+        # A caller-owned search result is request-local and must not enter the shared cache.
+        result = compute()
+    elif rag_enabled and not rag_revision_available:
         result = compute()
         if isinstance(result, dict):
             result["workspace_cache"] = {"hit": False, "coalesced": False, "degraded": True, "stale": False, "kind": "rag-revision-unavailable"}
@@ -1108,6 +1113,7 @@ def _hybrid_context_uncached(
     focus: tuple[str, ...] = (),
     changed_paths: tuple[str, ...] = (),
     retrieval_weights: dict[str, float] | None = None,
+    prefetched_rag_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     started_at = time.perf_counter()
     search_cfg = self.config.get("search", {})
@@ -1272,7 +1278,12 @@ def _hybrid_context_uncached(
     if rag_ready and request_optional:
         requested_backends.append("rag")
     rag_cancel_event = None
-    if rag_ready and request_optional and remaining_budget > 0.0:
+    if rag_ready and request_optional and prefetched_rag_result is not None:
+        from concurrent.futures import Future
+        rag_pool = _CONTEXT_BACKEND_POOLS["rag"]
+        rag_future = Future()
+        rag_future.set_result(prefetched_rag_result)
+    elif rag_ready and request_optional and remaining_budget > 0.0:
         rag_pool = _CONTEXT_BACKEND_POOLS["rag"]
         reranker_obj = getattr(self, "reranker", None) or getattr(getattr(self, "rag", None), "reranker", None)
         active_device = str(getattr(reranker_obj, "active_device", "") or getattr(reranker_obj, "device", "") or "").strip().lower()
