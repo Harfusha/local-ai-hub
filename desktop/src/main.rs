@@ -988,6 +988,7 @@ struct Desktop {
     global_operation_offset: i64,
     global_operation_kind: String,
     global_operation_revision: Option<String>,
+    global_operation_scope: Option<(i64, Option<i64>, String)>,
     plan_page_offsets: Vec<i64>,
     plan_request_query: String,
     plan_request_lifecycle: String,
@@ -1293,6 +1294,7 @@ impl Desktop {
             global_operation_offset: 0,
             global_operation_kind: String::new(),
             global_operation_revision: None,
+            global_operation_scope: None,
             plan_page_offsets: vec![0],
             plan_request_query: String::new(),
             plan_request_lifecycle: String::new(),
@@ -2891,6 +2893,7 @@ impl Desktop {
         self.global_operation_offset = 0;
         self.global_operation_kind.clear();
         self.global_operation_revision = None;
+        self.global_operation_scope = None;
         self.plan_page_offsets = vec![0];
         self.plan_request_query.clear();
         self.plan_request_lifecycle.clear();

@@ -5,10 +5,16 @@ use std::collections::BTreeSet;
 const LIMIT: i64 = 50;
 const MAX_OFFSET: u64 = i32::MAX as u64;
 
-fn operation_page_args(kind: &str, offset: i64, scope_revision: Option<&str>) -> Value {
+fn operation_page_args(kind: &str, offset: i64, scope_revision: Option<&str>,
+                       scope: Option<&(i64, Option<i64>, String)>) -> Value {
     let mut args = json!({"kind":kind, "offset":offset, "limit":LIMIT});
     if let Some(revision) = scope_revision {
         args["scope_revision"] = json!(revision);
+    }
+    if let Some((start, end, registry)) = scope {
+        args["scope_offset"] = json!(start);
+        args["registry_revision"] = json!(registry);
+        if let Some(end) = end { args["scope_end"] = json!(end); }
     }
     args
 }
@@ -149,11 +155,13 @@ impl Desktop {
             self.global_operation_kind = kind.to_owned();
             self.global_operation_offset = 0;
             self.global_operation_revision = None;
+            self.global_operation_scope = None;
         }
         if self.global_operation_offset > 0 && self.global_operation_revision.is_none() {
             self.global_operation_offset = 0;
         }
-        let args = operation_page_args(kind, self.global_operation_offset, self.global_operation_revision.as_deref());
+        let args = operation_page_args(kind, self.global_operation_offset,
+            self.global_operation_revision.as_deref(), self.global_operation_scope.as_ref());
         self.submit(
             ctx,
             self.current().into(),
@@ -189,6 +197,11 @@ impl Desktop {
             .filter(|_| {
                 self.global_operation_revision.as_deref().is_none_or(|r| {
                     snapshot.and_then(|v| revision(&v["scope"]["revision"])) == Some(r)
+                })
+                && self.global_operation_scope.as_ref().is_none_or(|(offset, end, registry)| {
+                    snapshot.is_some_and(|v| v["scope"]["offset"].as_i64() == Some(*offset)
+                        && revision(&v["scope"]["registry_revision"]) == Some(registry.as_str())
+                        && end.is_none_or(|n| v["scope"]["end"].as_i64() == Some(n)))
                 })
             });
         let Some(rows) = rows else {
@@ -264,10 +277,18 @@ impl Desktop {
         }
         let next = snapshot["next_offset"].as_i64();
         let rev = revision(&snapshot["scope"]["revision"]).map(str::to_owned);
+        let registry = revision(&snapshot["scope"]["registry_revision"]).map(str::to_owned);
+        let scope_offset = snapshot["scope"]["offset"].as_i64();
+        let scope_end = snapshot["scope"]["end"].as_i64();
+        let next_scope = snapshot["scope"]["next_offset"].as_i64().filter(|n|
+            scope_end == Some(*n) && scope_offset.is_some_and(|start| *n > start));
         let mut page = None;
+        let mut next_projects = false;
+        let mut first_projects = false;
         ui.horizontal_wrapped(|ui| {
             if ui.button(t("Refresh", "Obnovit")).clicked() {
                 page = Some(0);
+                first_projects = true;
             }
             if self.global_operation_offset > 0 && ui.button(t("Previous", "Předchozí")).clicked()
             {
@@ -278,15 +299,37 @@ impl Desktop {
                     page = Some(next);
                 }
             }
+            if next_scope.is_some() && registry.is_some()
+                && ui.button(t("Next projects", "Další projekty")).clicked() {
+                next_projects = true;
+            }
+            if self.global_operation_scope.is_some()
+                && ui.button(t("First projects", "První projekty")).clicked() {
+                page = Some(0);
+                first_projects = true;
+            }
         });
         if let Some((root, id)) = open {
             let destination = self.current();
             self.request_workspace_transition(ctx, drafts::Transition::ProjectItem {
                 root, destination, id,
             });
+        } else if next_projects {
+            self.global_operation_scope = Some((next_scope.unwrap(), None, registry.unwrap()));
+            self.global_operation_offset = 0;
+            self.global_operation_revision = None;
+            self.clear_response();
+            self.refresh_global_operations(ctx);
         } else if let Some(offset) = page {
             self.global_operation_offset = offset;
-            self.global_operation_revision = if offset == 0 { None } else { rev };
+            // Returning to the first item page still belongs to the same
+            // project scope; only a project refresh drops the revision.
+            self.global_operation_revision = if first_projects { None } else { rev };
+            if first_projects {
+                self.global_operation_scope = None;
+            } else if let (Some(start), Some(end), Some(registry)) = (scope_offset, scope_end, registry) {
+                self.global_operation_scope = Some((start, Some(end), registry));
+            }
             self.clear_response();
             self.refresh_global_operations(ctx);
         }
@@ -300,10 +343,13 @@ mod tests {
     #[test]
     fn continuation_sends_observed_scope_revision() {
         let revision = "a".repeat(64);
-        assert!(operation_page_args("work_orders", 0, None).get("scope_revision").is_none());
-        let args = operation_page_args("work_orders", LIMIT, Some(&revision));
+        assert!(operation_page_args("work_orders", 0, None, None).get("scope_revision").is_none());
+        let args = operation_page_args("work_orders", LIMIT, Some(&revision), Some(&(2, Some(5), revision.clone())));
         assert_eq!(args["scope_revision"], revision);
         assert_eq!(args["offset"], LIMIT);
+        assert_eq!(args["scope_offset"], 2);
+        assert_eq!(args["scope_end"], 5);
+        assert_eq!(args["registry_revision"], revision);
     }
 
     #[test]

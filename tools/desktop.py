@@ -297,13 +297,23 @@ class HubControl:
                 # Light status deliberately never loads historical SQLite reports.
                 # An explicitly opened metrics view needs the scoped aggregate.
                 aggregate = client.get(
-                    "/api/metrics?" + urlencode({"scope": period}), **get_options,
+                    "/api/telemetry/report?" + urlencode({"days": 30, "scope": period}), **get_options,
                 )
-                metrics = aggregate.get("metrics")
+                report = aggregate.get("report")
                 if (aggregate.get("success") is not True or aggregate.get("outcome_unknown")
-                        or not isinstance(metrics, dict)):
+                        or not isinstance(report, dict) or not isinstance(report.get("summary"), dict)):
                     raise RuntimeError(str(aggregate.get("error") or "Metrics aggregate unavailable"))
-                data["observability"] = metrics
+                summary = report["summary"]
+                required = {"Model statistics": "by_model", "Agent statistics": "by_agent",
+                            "Cache layers": "cache_layers", "Execution routes": "execution_routes"}[view]
+                data["observability"] = {
+                    **summary,
+                    **{key: report[key] for key in ("by_model", "by_agent", "cache_layers", "execution_routes") if key in report},
+                    "scope": report.get("scope", summary.get("scope")),
+                    "data_available": (report.get("status") != "unavailable" and isinstance(report.get(required), list)
+                                       and summary.get("enabled") is not False and not summary.get("degraded")),
+                    "stale": bool(summary.get("stale") or summary.get("summary_cache_stale")),
+                }
             if view == "Project and diagnostics archives":
                 data["desktop_project_scope"] = {
                     "selected_root": root, "resolved_root": str(root_path),

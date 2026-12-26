@@ -61,7 +61,9 @@ def checked_get(control: Any, path: str, *, offline_fallback: Any = None) -> dic
 def registered_operations_request(control: Any, args: dict[str, Any]) -> dict[str, Any]:
     from local_ai_hub.registered_project_snapshot import MAX_REGISTRY_OFFSET
 
-    if not {"kind", "offset", "limit"} <= set(args) or set(args) - {"kind", "offset", "limit", "scope_revision"}:
+    if not {"kind", "offset", "limit"} <= set(args) or set(args) - {
+        "kind", "offset", "limit", "scope_revision", "scope_offset", "scope_end", "registry_revision"
+    }:
         raise ValueError("Invalid registered operations request")
     kind, offset, limit = args["kind"], args["offset"], args["limit"]
     if (not isinstance(kind, str) or kind not in {"async_jobs", "work_orders", "swarms"} or type(offset) is not int
@@ -72,6 +74,14 @@ def registered_operations_request(control: Any, args: dict[str, Any]) -> dict[st
         if (not isinstance(revision, str) or len(revision) != 64
                 or any(c not in "0123456789abcdef" for c in revision)):
             raise ValueError("Invalid registered operations scope revision")
+    if {"scope_offset", "scope_end", "registry_revision"}.intersection(args):
+        registry = args.get("registry_revision")
+        start, end = args.get("scope_offset", 0), args.get("scope_end")
+        if (not isinstance(registry, str) or len(registry) != 64
+                or any(c not in "0123456789abcdef" for c in registry)
+                or type(start) is not int or not 0 <= start <= MAX_REGISTRY_OFFSET
+                or end is not None and (type(end) is not int or not start < end <= MAX_REGISTRY_OFFSET)):
+            raise ValueError("Invalid registered operations project page")
     from tools.desktop_dispatch_coordination import _offline_operations
     return checked_get(control, "/api/operations/inventory?" + urlencode(args),
                        offline_fallback=lambda: _offline_operations(control, args))

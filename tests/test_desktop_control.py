@@ -1798,13 +1798,15 @@ def test_operational_statistics_use_existing_light_status_endpoint(view):
         client._online.return_value = True
         client.get.side_effect = [
             {"success": True, "observability": {"data_available": False}},
-            {"success": True, "metrics": {"data_available": True, "execution_routes": [{"calls": 2}]}},
+            {"success": True, "report": {"summary": {"enabled": True}, "execution_routes": [{"calls": 2}],
+                                         "by_model": [], "by_agent": [], "cache_layers": []}},
         ]
         result = desktop.HubControl().read(view, period="window")
         paths = [call.args[0] for call in client.get.call_args_list]
         expected = ["/api/live/status?light=1&scope=window"]
         if view in {"Model statistics", "Agent statistics", "Cache layers", "Execution routes"}:
-            expected.append("/api/metrics?scope=window")
+            expected.append("/api/telemetry/report?days=30&scope=window")
+            assert result["observability"]["data_available"] is True
             assert result["observability"]["execution_routes"] == [{"calls": 2}]
         assert paths == expected
         client.close.assert_called_once()
@@ -1818,6 +1820,16 @@ def test_statistics_rejects_missing_aggregate():
         with pytest.raises(RuntimeError, match="unavailable"):
             desktop.HubControl().read("Execution routes", period="process")
         client.close.assert_called_once()
+
+
+def test_statistics_preserves_unavailable_minimal_telemetry():
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.side_effect = [{"success": True}, {"success": True, "report": {
+            "status": "unavailable", "reason": "telemetry_mode_minimal", "summary": {"enabled": True}}}]
+        result = desktop.HubControl().read("Execution routes")["observability"]
+        assert result["data_available"] is False and result["reason"] == "telemetry_mode_minimal"
 
 
 @pytest.mark.parametrize("period", ["process", "window"])

@@ -11,6 +11,21 @@ from tools.desktop_dispatch_coordination import dispatch_coordination
 from tools.desktop_dispatch_observability import registered_operations_request
 
 
+def test_registered_operations_bridge_preserves_project_partition(monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+    from tools import desktop_dispatch_observability as bridge
+
+    paths = []
+    monkeypatch.setattr(bridge, "checked_get", lambda _control, path, **_kw: paths.append(path) or {"success": True})
+    args = {"kind": "work_orders", "offset": 50, "limit": 50, "scope_offset": 2,
+            "scope_end": 5, "registry_revision": "a" * 64, "scope_revision": "b" * 64}
+    assert registered_operations_request(object(), args)["success"]
+    query = parse_qs(urlsplit(paths[0]).query)
+    assert query == {key: [str(value)] for key, value in args.items()}
+    with pytest.raises(ValueError):
+        registered_operations_request(object(), {**args, "scope_end": 2})
+
+
 def test_offline_catalog_reads_only_authorized_existing_registry(tmp_path, monkeypatch):
     root = tmp_path / "allowed"
     root.mkdir()
