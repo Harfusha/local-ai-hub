@@ -120,5 +120,16 @@ def test_http_registration_and_battery_recovery_preserve_project_pause(running_h
         post('resume', roots[0])
         with closing(pre._connect()) as con:
             assert con.execute('SELECT paused FROM projects WHERE root=?', (str(roots[0]),)).fetchone()[0] == 0
+            generation = con.execute('SELECT inventory_request_generation FROM projects WHERE root=?',
+                                     (str(roots[0]),)).fetchone()[0]
+        post('cancel', roots[0])
+        with closing(pre._connect()) as con:
+            cancelled = con.execute('SELECT paused,status,inventory_request_generation FROM projects WHERE root=?',
+                                    (str(roots[0]),)).fetchone()
+            assert tuple(cancelled) == (1, 'paused', generation)
+            assert con.execute('SELECT paused FROM projects WHERE root=?', (str(roots[1]),)).fetchone()[0] == 0
+        post('resume', roots[0])
+        with closing(pre._connect()) as con:
+            assert con.execute('SELECT paused FROM projects WHERE root=?', (str(roots[0]),)).fetchone()[0] == 0
     finally:
         pre.close()
