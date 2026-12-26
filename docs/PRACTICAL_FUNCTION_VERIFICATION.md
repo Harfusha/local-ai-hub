@@ -3914,3 +3914,32 @@ scaffold returns 200 with review required; model-backed generation returns 423.
 Maintenance rejects the scaffold with 423. Focused pytest: 1/1 passed. This
 proves isolated HTTP routing and mode enforcement, not installed desktop or
 production behavior. No model was loaded or downloaded.
+
+## Worker process crash and lease recovery (LAH-418)
+
+`tests/test_async_job_process_crash.py` starts a separate Python process that
+exits abruptly inside the executor after the running state is persisted.
+A new manager preserves the unexpired lease. After the test advances the
+persisted lease boundary, a caller-supplied request ID permits the existing
+batch replay policy; without it the outcome becomes unknown and is not
+dispatched. A third case runs a live worker in a separate process and checks
+that a second manager does not steal its lease; the worker then completes.
+An additional case exits the process immediately after completion and checks
+that the stored result and real SQLite artifact are returned without
+redispatch. Focused serial pytest
+passed 4/4. Lease expiry in the crash cases is simulated
+by a database update. This checks local SQLite process recovery, with a stub
+executor; external side-effect idempotency and actual provider recovery remain
+unverified.
+
+## Installed desktop navigation attempt (LAH-419)
+
+Computer Use located the running Local AI Hub 8.2.1 window and read its
+accessibility tree. Overview reported Hub online and offered Work, Knowledge,
+Models and Diagnostics navigation. Clicking Work failed with
+`point ... is over PickerHost.exe ... not target window`. After window
+reselection and activation, a fresh click failed with
+`call get_window_state before using this window`. No successful navigation
+was established. This tool/window interaction remains unverified; no service
+was restarted or installed. The running executable is the installed 8.2.1
+build, so this cannot verify uninstalled source changes.

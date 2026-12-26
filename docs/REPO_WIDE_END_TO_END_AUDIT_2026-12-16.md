@@ -8337,6 +8337,55 @@ Candidate SHA-256:
 
 The supported `task_runtime` update was acknowledged as `req_cfed91ef4983`;
 the stored next action was read back.
+
+### Preprocessing error diagnostics and recovery guidance
+
+Known storage, access, missing-file and timeout exceptions now produce safe
+codes when no explicit code is supplied. Unknown exceptions remain unclassified.
+The desktop maps these codes to localized guidance, including waiting rows.
+The isolated Python classification and lifecycle tests passed 13/13 in
+13.80 s. `cargo check --offline -j 1 --manifest-path desktop/Cargo.toml`
+exited 0 in 10.72 s with three unrelated warnings. The Rust test and actual
+interactive rendering were not run. No installed service was changed.
+
+SHA-256 at verification:
+- `src/local_ai_hub/preprocess_status.py`: `D20A6B6A595ED3335F74BD5FE8145502EF19F9497A251460732DDD211B567D01`
+- `src/local_ai_hub/preprocess_scheduler.py`: `64D56F3694D7522287C110C28635FC32E1595FA0D881011FF29FFFFE58873ABF`
+- `desktop/src/views/projects.rs`: `99065161DF6FA96FB438330E127743B455BF6BE731CD81D37D4AA5A1462E7B16`
+- `desktop/src/views/i18n/projects.rs`: `A77A36A5310CCFE18422ECC5954F62A308788990AFD3D172C477A890B152D55A`
+- `tests/unit/test_preprocess_error_codes.py`: `16CFF787ECA0132FAE362347DD0A00A32D5F68237883A5D16C79F1F4F7C237B1`
+- `tests/unit/test_preprocess_lifecycle_isolated.py`: `F6000AE1CEA2011A10B8F9835B2D55221E52386427E1AABF7D5F2EFCEA301083`
+
+The supported `task_runtime` update was acknowledged as `req_1a8af2e4240f`
+and the stored next action was read back.
+
+### Unconfirmed preprocessing writes
+
+Write actor timeouts can leave a running transaction with unknown outcome.
+Such failures now close project admission, expose `write_outcome_unknown`,
+and require explicit resume with a fresh inventory request. The in-memory
+fence remains closed if recording the durable pause fails. A process restart
+after a failed pause write cannot preserve this in-memory fence. Rolled-back
+SQLite batches retain their storage error classification.
+
+The focused error, lifecycle and resume tests passed 20/20 in 12.43 s.
+Desktop cargo check exited 0 with three unrelated warnings. Interactive UI
+and installed-service recovery remain unverified.
+
+SHA-256 at verification:
+- `preprocess.py`: `D2B8B03C55B177B5FEF7BFA7BF9BA5E4EDC93B9AC318934ADB56D604CB2C4EC8`
+- `preprocess_controls.py`: `6F1F4A9839262CCE426AA5133DD6C3AA40325B9D4B63401BFC67B5881E7A61A5`
+- `preprocess_storage.py`: `85BB87E32FE0761086AADDAFC5E365F03E36790FADA12C091369E3DC677A780F`
+- `preprocess_registry.py`: `3A9D5E72321C5FF01B38222D8E80C57A6C6727C6C342B4155106FC5A6CA921F8`
+- `preprocess_scheduler.py`: `74D893AB22EE6A806F5EB6FC44B870C1859C11700104A71A7ACA87B187CAA1C5`
+- `preprocess_status.py`: `58DCCF8175A5546679662EEDEA35077B7986FEF3C19B21C5E3E9AC7553A05D8C`
+- `desktop/src/views/projects.rs`: `6D8608D76DA9B5B5D017043CB59A209C9CFAB4FDC12464C0B586755CDC8F74D6`
+- `desktop/src/views/i18n/projects.rs`: `4D1A5D37A492F2DE8774810E39E501E1DCA5A988202241B54D8EB381A677C77A`
+- `tests/unit/test_preprocess_error_codes.py`: `931B684C22B1E52CA9BF6B7001E3A6E5491DEE42A987338EC6D5C14F753E1237`
+- `tests/unit/test_preprocess_lifecycle_isolated.py`: `0169280FBEBF0EC668AB6788060214AA6213DEFB1A419DE9AC0B777984ED557B`
+
+The supported `task_runtime` update was acknowledged as `req_2ab1fa7f85a8`;
+the stored next action was read back.
 - `src/local_ai_hub/rag.py`: `428EB986A3915409E17BF40D71FBD1602BAD8D79C144E3EFCD28281073FA748C`
 - `src/local_ai_hub/mcp_tools_repo.py`: `3606E0945DC69895380576487E65C4EF3CC4354E0923570738C4CEA25A4D5065`
 - `src/local_ai_hub/mcp_server.py`: `95D92A2AA9D9DFA698F5D194706D6DCA7B0B02C932FA708F37A67AC5F90FA585`
