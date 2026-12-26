@@ -441,3 +441,28 @@ navigation was blocked by a Windows Firewall dialog for unrelated auto91.exe
 (unknown publisher). No network permission was granted. Raising the Hub window
 did not remove the overlay, and the click was rejected by the UI controller.
 Full interactive desktop acceptance remains unverified.
+
+### Installed desktop and service alignment
+
+Master ac2ef46e was built from a Git archive. The offline Python wheel
+SHA-256 is f4635133bc438ac8fdfe16a2cd6499e255c9651b274e7d5c6ff64b61971dc0b1.
+All 680 installed Python files match it. The native release built successfully
+with three existing warnings and was installed with SHA-256
+578c84eae733c39c497d8c2926ac46d4f01984e0ce76a3691a8a4152d2b48e1b.
+The old desktop and prior Python wheel remain in
+C:/AI/benchmarks/hub-master-ac2ef46e and hub-master-43716362 respectively.
+The service reports hub_ready and Ollama online. Both config hashes match
+their pre-update values and the desktop and supervisor Run entries remain.
+
+The controlled service restart fenced seven formerly running roots. The
+pre-update 62-root snapshot is stored outside Git under the new build folder.
+For six code-index roots, the inventory/source comparison found no conflicting
+hashes; the code-index worker selects missing or changed content hashes.
+WoodTycoon was in the RAG phase. Scoped resume admissions succeeded under
+req_503731f0405f, req_3e6a4e7cad8f, req_df7b7a805e5e,
+req_e596fb860ad7, req_3628544b6d07, req_02b7558f2f50 and
+req_75512ad4ae53. Admission does not prove completed indexing. DRD-OS
+was also resumed after its live search established a reindex target
+(req_5e01fac96b1d). Six missing roots and four operator-paused roots
+were preserved. Native Overview opened online, but the unrelated firewall
+overlay still blocked navigation. Full desktop and AI acceptance remain open.
