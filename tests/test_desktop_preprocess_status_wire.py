@@ -71,4 +71,13 @@ def test_project_failure_evidence_reaches_desktop(running_http_hub, tmp_path, mo
     result = control.read("Project and diagnostics archives", str(root))
     project = next(item for item in result["projects"] if Path(item["root"]) == root.resolve())
     assert project["waiting"] is True and project["eta_str"] == "—"
+
+    # A failed purge must remain actionable through the desktop HTTP bridge.
+    monkeypatch.setattr(prep, "_purge_project_secondary_indexes", lambda *_args: False)
+    assert not prep.unregister(str(root), purge_data=True)["success"]
+    result = control.read("Project and diagnostics archives", str(root))
+    project = next(item for item in result["projects"] if Path(item["root"]) == root.resolve())
+    assert project["status"] == "error"
+    assert project["error_code"] == "project_cleanup_pending"
+    assert project["recovery_action"] == "inspect_cleanup_pending"
     client.close()

@@ -1185,6 +1185,10 @@ class PreprocessRegistryMixin:
         resolved = self._root(root)
         if not services_module.Path(resolved).is_dir():
             return {"success": False, "error": f"root directory does not exist: {resolved}", "terminal": True, "retryable": False}
+        existing = self._project_row(resolved)
+        if existing is not None and existing["last_error"] == "project_cleanup_pending":
+            return {"success": False, "error_code": "project_cleanup_pending", "operation_not_started": True,
+                    "terminal": True, "retryable": False, "recovery_action": "inspect_cleanup_pending"}
         if source == "tool-agent" and self._is_generated_install_subroot(resolved):
             return {"success": True, "ignored": True, "reason": "generated Hub output is not an automatic project",
                     "project": services_module.Path(resolved).name}
@@ -1347,7 +1351,9 @@ class PreprocessRegistryMixin:
         resolved = self._root(root)
         with self._db_maintenance_lock:
             self._write_retry(
-                lambda con: con.execute("UPDATE projects SET paused=1,status='paused',updated_at=? WHERE root=?", (services_module.time.time(), resolved)),
+                lambda con: con.execute("UPDATE projects SET paused=1,status='paused',updated_at=? WHERE root=? "
+                                        "AND COALESCE(last_error,'')<>'project_cleanup_pending'",
+                                        (services_module.time.time(), resolved)),
                 actor_priority=0,
             )
         self._wake_all(); return self.status(resolved)
@@ -1393,7 +1399,8 @@ class PreprocessRegistryMixin:
             if source == "manual":
                 if getattr(self, "_startup_repair_unconfirmed", False):
                     con.execute("UPDATE projects SET paused=1,status='paused' WHERE status='running'")
-                con.executemany("UPDATE projects SET paused=1,status='paused' WHERE root=?", ((root,) for root in fenced))
+                con.executemany("UPDATE projects SET paused=1,status='paused' WHERE root=? "
+                                "AND COALESCE(last_error,'')<>'project_cleanup_pending'", ((root,) for root in fenced))
             # A global pause also marks completed projects paused. Ordinary
             # resume must preserve their inventory and scheduled check time.
             resume_pending = "paused=1" if recheck_completed else "(paused=1 AND NOT (status='complete' AND phase='complete'))"
@@ -1403,10 +1410,12 @@ class PreprocessRegistryMixin:
                 f"phase=CASE WHEN {resume_pending} THEN 'inventory' ELSE phase END, "
                 f"paused=0, status=CASE WHEN {resume_pending} OR status='paused' THEN 'queued' ELSE status END, "
                 f"retry_after=CASE WHEN {reset_schedule} THEN 0 ELSE retry_after END, "
-                f"next_check_at=CASE WHEN {reset_schedule} THEN ? ELSE next_check_at END, updated_at=?", (now, now),
+                f"next_check_at=CASE WHEN {reset_schedule} THEN ? ELSE next_check_at END, updated_at=? "
+                "WHERE COALESCE(last_error,'')<>'project_cleanup_pending'", (now, now),
             )
             if source == "battery":
-                con.executemany("UPDATE projects SET paused=1,status='error' WHERE root=?", ((root,) for root in fenced))
+                con.executemany("UPDATE projects SET paused=1,status='error' WHERE root=? "
+                                "AND COALESCE(last_error,'')<>'project_cleanup_pending'", ((root,) for root in fenced))
             if source == "manual":
                 self._retry_exhausted_card_failures(con, now)
             if recheck_completed:
@@ -1448,6 +1457,10 @@ class PreprocessRegistryMixin:
             return self.status(resolved)
         def _resume_tx(con: sqlite3.Connection) -> None:
             now = services_module.time.time()
+            pending = con.execute("SELECT 1 FROM projects WHERE root=? AND last_error='project_cleanup_pending'",
+                                  (resolved,)).fetchone()
+            if pending is not None:
+                return
             if resolved in getattr(self, "_unconfirmed_writes", ()):
                 con.execute("UPDATE projects SET paused=1,status='paused' WHERE root=?", (resolved,))
             # Resume must not relabel an already-running step as queued.
@@ -1459,7 +1472,8 @@ class PreprocessRegistryMixin:
                 retry_after=CASE WHEN status='running' AND paused=0 THEN retry_after ELSE 0 END,
                 next_check_at=CASE WHEN status='running' AND paused=0 THEN next_check_at ELSE ? END,
                 last_requested_at=CASE WHEN status='running' AND paused=0 THEN last_requested_at ELSE ? END
-                WHERE root=? AND NOT (paused=0 AND status='complete' AND phase='complete')""", (now, now, resolved))
+                WHERE root=? AND COALESCE(last_error,'')<>'project_cleanup_pending'
+                AND NOT (paused=0 AND status='complete' AND phase='complete')""", (now, now, resolved))
             if source == "manual":
                 self._retry_exhausted_card_failures(con, now, resolved)
             self._rebalance_processing_slots(con, preferred_root=resolved)
@@ -1549,6 +1563,7 @@ class PreprocessRegistryMixin:
                 (services_module.time.time(), root),
             )
             con.commit()
+        self._invalidate_status_cache()
 
     def unregister(self, root: str, purge_data: bool = False) -> dict[str, Any]:
         """Remove scheduler registration; optionally purge workspace derived data."""
@@ -1586,6 +1601,10 @@ class PreprocessRegistryMixin:
                     "SELECT workspace FROM projects WHERE root=?", (resolved,)
                 ).fetchone()
             workspace = str(row["workspace"]) if row is not None else None
+            # Persist the intent before touching any secondary store. A process
+            # interruption must leave a paused, explicitly recoverable record.
+            if row is not None:
+                self._mark_project_cleanup_pending(resolved)
             if not self._purge_project_secondary_indexes(resolved, workspace):
                 self._mark_project_cleanup_pending(resolved)
                 self._wake_all()
@@ -1627,6 +1646,10 @@ class PreprocessRegistryMixin:
             }
 
         with self._db_lock, services_module.closing(self._connect()) as con:
+            row = con.execute("SELECT last_error FROM projects WHERE root=?", (resolved,)).fetchone()
+            if row is not None and row["last_error"] == "project_cleanup_pending":
+                return {"success": False, "error_code": "project_cleanup_pending", "operation_not_started": True,
+                        "terminal": True, "retryable": False, "recovery_action": "inspect_cleanup_pending"}
             cur = con.execute("DELETE FROM projects WHERE root=?", (resolved,))
             con.commit()
         self._forget_project_runtime(resolved)
@@ -1638,7 +1661,7 @@ class PreprocessRegistryMixin:
         with self._db_maintenance_lock:
             return self._cleanup_deleted_projects_locked()
 
-    def _cleanup_deleted_projects_locked(self) -> dict[str, Any]:
+    def _cleanup_deleted_projects_locked(self, *, prune_missing: bool = True) -> dict[str, Any]:
         """Run deleted-project cleanup while the database maintenance lock is held."""
         from . import preprocess as services_module
         pruned: list[str] = []
@@ -1648,6 +1671,9 @@ class PreprocessRegistryMixin:
         deferred: list[str] = []
         for row in rows:
             root = str(row["root"])
+            if not prune_missing and row["last_error"] == "project_cleanup_pending":
+                # Only an explicit purge retry may finish an interrupted removal.
+                continue
             # A paused project may be temporarily offline by operator intent.
             if row["paused"] and not (row["status"] == "error" and row["last_error"] == "project_cleanup_pending"):
                 continue
@@ -1665,6 +1691,13 @@ class PreprocessRegistryMixin:
                 continue
             if state == "inaccessible":
                 failed.append(root)
+                continue
+            if not prune_missing:
+                # A missing checkout may be on a detached or remounted volume.
+                # Preserve registration and derived data during idle maintenance.
+                self._mark_project_waiting_for_unavailable_root(
+                    root, services_module.time.time(), reason="project_root_missing"
+                )
                 continue
 
             lock = self._project_step_lock(root)

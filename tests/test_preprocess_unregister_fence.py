@@ -2,8 +2,64 @@
 import threading
 from types import SimpleNamespace
 
+import pytest
+
 from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.repo_tools import RepositoryTools
+
+
+def test_interrupted_purge_remains_fenced_until_explicit_retry(tmp_path, monkeypatch):
+    config = {
+        "server": {"state_dir": str(tmp_path / "state"), "auto_start_ollama": False},
+        "preprocessing": {"enabled": False, "reject_temp_projects": False,
+                          "fs_watcher_enabled": False, "idle_diagnostics_enabled": False},
+        "features": {"rag": False}, "ollama": {"enabled": False},
+    }
+    root = tmp_path / "project"
+    root.mkdir()
+    rag = SimpleNamespace(workspace_id=lambda path: path, remove_project=lambda *_a, **_kw: None)
+    prep = ProjectPreprocessor(config, SimpleNamespace(), rag,
+                               SimpleNamespace(background_allowed=lambda: True), SimpleNamespace(),
+                               RepositoryTools(config))
+
+    class InterruptedPurge(BaseException):
+        pass
+
+    def interrupt(*_args):
+        row = prep._project_row(str(root))
+        assert (row["status"], row["paused"], row["last_error"]) == ("error", 1, "project_cleanup_pending")
+        raise InterruptedPurge()
+
+    def pending():
+        row = prep._project_row(str(root))
+        return row["status"], row["paused"], row["last_error"]
+
+    try:
+        prep.enabled = True
+        assert prep.register(str(root))["success"]
+        with monkeypatch.context() as scoped:
+            scoped.setattr(prep, "_purge_project_secondary_indexes", interrupt)
+            with pytest.raises(InterruptedPurge):
+                prep.unregister(str(root), purge_data=True)
+        expected = ("error", 1, "project_cleanup_pending")
+        assert pending() == expected
+        # Reopening exercises startup registry repair against the durable fence.
+        prep.close()
+        prep = ProjectPreprocessor(config, SimpleNamespace(), rag,
+                                   SimpleNamespace(background_allowed=lambda: True), SimpleNamespace(),
+                                   RepositoryTools(config))
+        prep.enabled = True
+        assert pending() == expected
+        prep.resume()
+        prep.resume(str(root))
+        prep.pause(str(root))
+        assert prep.refresh(str(root))["error_code"] == "project_cleanup_pending"
+        assert prep.unregister(str(root), purge_data=False)["error_code"] == "project_cleanup_pending"
+        assert pending() == expected
+        assert prep.unregister(str(root), purge_data=True)["success"]
+        assert prep._project_row(str(root)) is None
+    finally:
+        prep.close()
 
 
 def test_unregister_defers_until_project_step_finishes(tmp_path, monkeypatch):
