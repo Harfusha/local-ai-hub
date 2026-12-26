@@ -5287,3 +5287,43 @@ missing-Basalt fallback only after confirmed non-start, contradictory-failure
 rejection, task-scope preservation and no invented replacement for explicit
 custom models. No inference ran; this does not prove the configured STQ3 route
 loads or succeeds on the installed host.
+
+## Installed Loaded models refresh through native desktop (LAH-529)
+
+The running `Local AI Hub` window exposed `Hub online` and the `Loaded models`
+view. Clicking its read-only `Refresh` produced `Loaded models: response
+received`; the target-window accessibility tree still reported `No models in
+memory`. The pending operation indicator cleared on the next observation. No
+model was loaded. The following navigation attempt was stopped by the user's
+physical Escape input. The screenshot channel showed another foreground browser
+window while accessibility remained bound to the Hub window, so this is native
+accessibility/runtime evidence, not screenshot-confirmed visual evidence. It
+does not validate the Installed models view, configured-route availability or
+successful inference.
+
+## Model listing and resident projection contracts (LAH-530)
+
+`python -B -m pytest -q -n 0 --tb=short tests/test_http_models_get_t18.py`
+passed **23/23** in 2.20 seconds on stable `HEAD 0b444af5`. Read-path fixtures
+cover listing-safe digests, empty versus unavailable inventory, one-snapshot
+catalog projection, native Basalt identity and safe estimates, and exact
+resident/warm identity checks that reject cold or unverified mismatches. No
+model was loaded or deleted, and the fixtures do not establish the installed
+catalog's current contents or route inference success.
+
+## Model management deletion safety contracts (LAH-531)
+
+`python -B -m pytest -q -n 0 --tb=short tests/test_http_models_management.py`
+passed **4/4** in 1.72 seconds on stable `HEAD 0b444af5`. Mocked provider cases
+verify configured-endpoint listing, refusal to delete a resident model, exact
+name matching for a verified nonresident deletion, and retryable refusal while
+inference admission remains active. All provider HTTP calls were intercepted;
+no installed model was deleted or provider contacted.
+
+## Follow-up refresh of Loaded models
+
+A later read-only refresh in the installed native desktop reported
+`gemma4:12b-it-q4_K_M` as resident in Ollama: 1.06 GiB resident, 1.06 GiB GPU
+memory, context 8192 tokens. This later observation supersedes the earlier
+empty-list snapshot for current state. It proves one loaded GPU-resident model,
+not Qwen3.5 4B preprocessing or its GPU route.
