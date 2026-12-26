@@ -1,7 +1,9 @@
 import hashlib
 import json
 import subprocess
+from types import SimpleNamespace
 
+from local_ai_hub import knowledge_graph_history
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore, query_repository_knowledge
 
 
@@ -67,3 +69,27 @@ def test_graph_history_reconstructs_removed_relations(tmp_path):
     second = query_repository_knowledge({}, {"root": str(tmp_path), "query": "graph-history: business_rule/paid~" + first["next_cursor"]})["graph_history"]
     assert second["status"] == "available" and not second["truncated"]
     assert second["snapshots"][0]["commit"] == initial
+
+
+def test_graph_history_rejects_truncated_git_inventory(tmp_path, monkeypatch):
+    calls = []
+    commit = "a" * 40
+
+    def run_hidden(argv, **kwargs):
+        calls.append((argv, kwargs))
+        command = argv[3:]
+        if command[:2] == ["rev-parse", "--show-toplevel"]:
+            return SimpleNamespace(stdout=(str(tmp_path) + "\n").encode(), stdout_truncated=False)
+        if command and command[0] == "rev-parse":
+            return SimpleNamespace(stdout=(commit + "\n").encode(), stdout_truncated=False)
+        if command and command[0] == "log":
+            return SimpleNamespace(stdout=(commit + "\n").encode(), stdout_truncated=False)
+        assert command and command[0] == "ls-tree"
+        return SimpleNamespace(stdout=b"partial", stdout_truncated=True)
+
+    monkeypatch.setattr(knowledge_graph_history, "run_hidden", run_hidden)
+    result = knowledge_graph_history.graph_history(
+        tmp_path, "business_rule", "paid", "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+    )
+    assert result == {"status": "unavailable", "snapshots": []}
+    assert calls[-1][1]["max_output_bytes"] == knowledge_graph_history._GRAPH_TREE_OUTPUT_BYTES

@@ -8,13 +8,18 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .process_utils import clean_git_env, hidden_run_kwargs
+from .process_utils import clean_git_env, hidden_run_kwargs, run_hidden
 
 _PATHS = (".local-ai-hub/knowledge", ".local-ai-hub/agent-os/tasks",
           ".local-ai-hub/agent-os/handoffs", ".local-ai-hub/agent-os/memory",
           ".local-ai-hub/agent-os/incidents", ".local-ai-hub/agent-os/questions",
           ".local-ai-hub/project.json")
 _HASH = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_GRAPH_TREE_OUTPUT_BYTES = 1024 * 1024
+_GRAPH_OBJECT_COUNT = 129
+_GRAPH_RECORD_BYTES = 1024 * 1024
+_GRAPH_TOTAL_RECORD_BYTES = 8 * 1024 * 1024
+_GRAPH_BATCH_OUTPUT_BYTES = _GRAPH_TOTAL_RECORD_BYTES + _GRAPH_OBJECT_COUNT * 128
 
 
 def graph_history(root: Path, kind: str, record_id: str, project_id: str, *,
@@ -33,14 +38,22 @@ def graph_history(root: Path, kind: str, record_id: str, project_id: str, *,
         raise ValueError("Invalid graph history scope")
 
     def git(*args: str) -> bytes:
-        return subprocess.run(["git", "--no-pager", "--literal-pathspecs", *args], cwd=root,
-                              capture_output=True, check=True, timeout=5, env=clean_git_env(),
-                              **hidden_run_kwargs()).stdout
+        limit = _GRAPH_TREE_OUTPUT_BYTES if args and args[0] == "ls-tree" else 64 * 1024
+        result = run_hidden(["git", "--no-pager", "--literal-pathspecs", *args], cwd=root,
+                            capture_output=True, check=True, timeout=5, env=clean_git_env(),
+                            max_output_bytes=limit, **hidden_run_kwargs())
+        if result.stdout_truncated:
+            raise ValueError("Graph Git output limit")
+        return result.stdout
 
     def batch(args: list[str], data: bytes) -> bytes:
-        return subprocess.run(["git", "--no-pager", "cat-file", *args], cwd=root, input=data,
-                              capture_output=True, check=True, timeout=5, env=clean_git_env(),
-                              **hidden_run_kwargs()).stdout
+        limit = _GRAPH_BATCH_OUTPUT_BYTES if args == ["--batch"] else 64 * 1024
+        result = run_hidden(["git", "--no-pager", "cat-file", *args], cwd=root, input=data,
+                            capture_output=True, check=True, timeout=5, env=clean_git_env(),
+                            max_output_bytes=limit, **hidden_run_kwargs())
+        if result.stdout_truncated:
+            raise ValueError("Graph Git object output limit")
+        return result.stdout
 
     try:
         if Path(git("rev-parse", "--show-toplevel").decode().rstrip("\r\n")).resolve() != root.resolve():
@@ -57,7 +70,7 @@ def graph_history(root: Path, kind: str, record_id: str, project_id: str, *,
         snapshots = []
         for commit in commits[:limit]:
             tree = git("ls-tree", "-r", "-z", commit, "--", *_PATHS)
-            if len(tree) > 1024 * 1024:
+            if len(tree) > _GRAPH_TREE_OUTPUT_BYTES:
                 raise ValueError("Graph inventory limit")
             entries = []
             for entry in tree.split(b"\0"):
@@ -71,7 +84,7 @@ def graph_history(root: Path, kind: str, record_id: str, project_id: str, *,
                 if mode not in {"100644", "100755"} or typ != "blob" or not _HASH.fullmatch(oid):
                     raise ValueError("Invalid graph entry")
                 entries.append((path, oid))
-            if len(entries) > 129:
+            if len(entries) > _GRAPH_OBJECT_COUNT:
                 raise ValueError("Graph inventory limit")
             objects = list(dict.fromkeys(oid for _, oid in entries))
             sizes = batch(["--batch-check=%(objectname) %(objecttype) %(objectsize)"],
@@ -81,10 +94,10 @@ def graph_history(root: Path, kind: str, record_id: str, project_id: str, *,
             lengths = {}
             for oid, line in zip(objects, sizes, strict=True):
                 actual, typ, size = line.split()
-                if actual != oid or typ != "blob" or not size.isdigit() or not 0 < int(size) <= 1024 * 1024:
+                if actual != oid or typ != "blob" or not size.isdigit() or not 0 < int(size) <= _GRAPH_RECORD_BYTES:
                     raise ValueError("Graph record size limit")
                 lengths[oid] = int(size)
-            if sum(lengths.values()) > 8 * 1024 * 1024:
+            if sum(lengths.values()) > _GRAPH_TOTAL_RECORD_BYTES:
                 raise ValueError("Graph byte limit")
             stream = io.BytesIO(batch(["--batch"], ("\n".join(objects) + "\n").encode("ascii")))
             blobs = {}

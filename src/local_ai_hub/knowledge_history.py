@@ -8,7 +8,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .process_utils import clean_git_env, hidden_run_kwargs
+from .process_utils import clean_git_env, hidden_run_kwargs, run_hidden
+
+_GIT_HISTORY_OUTPUT_BYTES = 256 * 1024
+_GIT_HISTORY_OBJECTS = 16  # Eight commits, each compared with its first parent.
 
 
 def valid_history_branch(branch: str) -> bool:
@@ -20,12 +23,16 @@ def _followed_paths(root: Path, head: str, relative_path: str) -> dict[str, tupl
     """Map each followed commit to its path and first-parent path without exposing either."""
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head):
         raise ValueError("invalid history head")
-    raw = subprocess.run(
+    result = run_hidden(
         ["git", "--no-pager", "--literal-pathspecs", "log", "--follow", "--find-renames=50%",
          "--no-ext-diff", "--no-textconv", "--no-show-signature", "-n20",
          "--format=%x00%H%x00%ct%x00", "--name-status", "-z", head, "--", relative_path],
-        cwd=root, capture_output=True, check=True, timeout=5, env=clean_git_env(), **hidden_run_kwargs(),
-    ).stdout.split(b"\0")
+        cwd=root, capture_output=True, check=True, timeout=5, env=clean_git_env(),
+        max_output_bytes=_GIT_HISTORY_OUTPUT_BYTES, **hidden_run_kwargs(),
+    )
+    if result.stdout_truncated:
+        raise ValueError("Git history output limit")
+    raw = result.stdout.split(b"\0")
     paths = {}
     current = relative_path
     index = 0
@@ -66,8 +73,12 @@ def record_history(root: Path, relative_path: str, *, limit: int = 20,
         raise ValueError("invalid local branch")
 
     def git(*args: str) -> bytes:
-        return subprocess.run(["git", "--no-pager", "--literal-pathspecs", *args], cwd=root, capture_output=True,
-                              check=True, timeout=5, env=clean_git_env(), **hidden_run_kwargs()).stdout
+        result = run_hidden(["git", "--no-pager", "--literal-pathspecs", *args], cwd=root,
+                            capture_output=True, check=True, timeout=5, env=clean_git_env(),
+                            max_output_bytes=_GIT_HISTORY_OUTPUT_BYTES, **hidden_run_kwargs())
+        if result.stdout_truncated:
+            raise ValueError("Git history output limit")
+        return result.stdout
 
     try:
         top = Path(git("rev-parse", "--show-toplevel").decode("utf-8").rstrip("\r\n")).resolve()
@@ -115,9 +126,14 @@ def record_history_changes(root: Path, relative_path: str, history: dict[str, An
         raise ValueError("invalid history commit")
 
     def batch(args: list[str], data: bytes) -> bytes:
-        return subprocess.run(["git", "--no-pager", "cat-file", *args], cwd=root, input=data,
-                              capture_output=True, check=True, timeout=5, env=clean_git_env(),
-                              **hidden_run_kwargs()).stdout
+        maximum = (_GIT_HISTORY_OBJECTS * (_MAX_BYTES + 128)
+                   if args == ["--batch"] else 64 * 1024)
+        result = run_hidden(["git", "--no-pager", "cat-file", *args], cwd=root, input=data,
+                            capture_output=True, check=True, timeout=5, env=clean_git_env(),
+                            max_output_bytes=maximum, **hidden_run_kwargs())
+        if result.stdout_truncated:
+            raise ValueError("Git history object output limit")
+        return result.stdout
 
     try:
         # Compare each commit to its own first parent. Adjacent log entries
