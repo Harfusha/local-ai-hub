@@ -669,3 +669,13 @@ showed 13,647 MiB free, while the balancer's earlier policy sample reported
 8,965 MiB available. These samples have different timestamps and do not prove
 admission would now succeed. The request was not repeated. The live GPU
 resource limits were left unchanged.
+
+### Installed desktop bridge restore
+
+The desktop bridge imported `snapshot-ui-20261226-0105.zip` once into the new
+synthetic target `restore-master-3b25301a`. HTTP 200 returned `complete`.
+The registered target contained two file references, two cards and two RAG files.
+Read-only SQLite inspection confirmed both stored source SHA-1 hashes match
+the target files and the archive records. The copied source bytes also matched
+the fixture. The new synthetic registration brought the total to 63. Native
+window interaction remains unverified because of the unrelated firewall dialog.
