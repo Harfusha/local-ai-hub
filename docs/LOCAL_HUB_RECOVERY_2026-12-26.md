@@ -542,3 +542,10 @@ The response reported zero physical calls and `generation_dispatched=false`.
 The safe error category does not identify which native feasibility condition
 failed. No retry or resource-limit override was made. Basalt generation
 remains unverified.
+
+### Basalt refusal diagnostics follow-up
+
+Source commit f6d53c58 splits the previously ambiguous native planning refusal
+into a refused feasibility verdict and an invalid device count. Neither path
+admits inference. The focused Basalt runtime and diagnostics suites passed
+53/53. This diagnostic change is source-only and has not been installed.
