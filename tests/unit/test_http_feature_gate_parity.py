@@ -7,8 +7,8 @@ from local_ai_hub.http_server import _http_hardware_capability_error
 @pytest.mark.parametrize(
     ("path", "config", "enabled"),
     [
-        ("/api/reason", {"hardware": {"profile": "high"}, "_hardware": {"profile": "high"}}, True),
-        ("/api/reason", {"hardware": {"profile": "high"}, "_hardware": {"profile": "high"}, "features": {"tasks": False}}, False),
+        ("/api/reason", {"hardware": {"profile": "high"}, "_hardware": {"profile": "high"}, "models": {"primary": "fixture:1"}}, True),
+        ("/api/reason", {"hardware": {"profile": "high"}, "_hardware": {"profile": "high"}, "models": {"primary": "fixture:1"}, "features": {"tasks": False}}, False),
         ("/api/task/vision", {"features": {"vision": False}}, False),
         ("/api/solve/repo", {"features": {"repo": False}}, False),
         ("/api/complete", {"ollama": {"enabled": False}, "llama_cpp": {"mode": "off"}}, False),
@@ -84,6 +84,14 @@ def _hardware(profile):
     return {"hardware": {"profile": profile}, "_hardware": {"profile": profile}}
 
 
+def test_cpu_preserves_bounded_work_gate_without_advertising_unconfigured_reasoning():
+    features = FeatureSet(_hardware("cpu"))
+    assert features.operation_enabled("local_ai_work", "submit")
+    assert not features.operation_enabled("local_ai_task", "reason")
+    disabled = FeatureSet({**_hardware("cpu"), "features": {"bounded_local_work": False}})
+    assert not disabled.operation_enabled("local_ai_work", "submit")
+
+
 @pytest.mark.parametrize("profile", ["cpu", "integrated", "low", "balanced", "medium", "high", "max"])
 def test_direct_routes_match_canonical_hardware_capabilities(profile):
     config = _hardware(profile)
@@ -119,7 +127,7 @@ def test_direct_async_checks_child_and_submission_without_blocking_independent_r
 def test_mcp_direct_child_work_and_nested_repo_dispatch_reject_before_transport(monkeypatch, tmp_path):
     from local_ai_hub import mcp_server, mcp_tools_repo, mcp_tools_task, mcp_tools_work
 
-    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet(_hardware("cpu")))
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet({**_hardware("cpu"), "features": {"bounded_local_work": False}}))
     monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_a, **_kw: pytest.fail("disabled operation dispatched"))
     result = mcp_tools_task.local_ai_task(action="submit", job_action="reason", task="analyze it")
     assert result["status_code"] == 403
@@ -127,10 +135,11 @@ def test_mcp_direct_child_work_and_nested_repo_dispatch_reject_before_transport(
     assert mcp_tools_repo._local_ai_repo_impl(action="solve", root=str(tmp_path), task="solve it")["status_code"] == 403
 
 
-def test_direct_work_manager_refuses_submission_and_continuation_on_low(tmp_path):
+def test_direct_work_manager_refuses_submission_and_continuation_when_disabled(tmp_path):
     from local_ai_hub.work_orchestrator import WorkOrchestrator
 
-    manager = WorkOrchestrator(_hardware("low"), tmp_path / "state", object(), None, object(), object())
+    config = {**_hardware("low"), "features": {"bounded_local_work": False}}
+    manager = WorkOrchestrator(config, tmp_path / "state", object(), None, object(), object())
     try:
         assert manager.submit({"root": str(tmp_path), "task": "work", "mode": "bounded"})["status_code"] == 403
         assert manager.continue_work("old", "continue")["status_code"] == 403

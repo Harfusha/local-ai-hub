@@ -55,12 +55,19 @@ def checked_get(control: Any, path: str) -> dict[str, Any]:
 
 
 def registered_operations_request(control: Any, args: dict[str, Any]) -> dict[str, Any]:
-    if set(args) != {"kind", "offset", "limit"}:
+    from local_ai_hub.registered_project_snapshot import MAX_REGISTRY_OFFSET
+
+    if not {"kind", "offset", "limit"} <= set(args) or set(args) - {"kind", "offset", "limit", "scope_revision"}:
         raise ValueError("Invalid registered operations request")
     kind, offset, limit = args["kind"], args["offset"], args["limit"]
     if (not isinstance(kind, str) or kind not in {"async_jobs", "work_orders", "swarms"} or type(offset) is not int
-            or not 0 <= offset <= 100_000 or type(limit) is not int or not 1 <= limit <= 100):
+            or not 0 <= offset <= MAX_REGISTRY_OFFSET or type(limit) is not int or not 1 <= limit <= 100):
         raise ValueError("Invalid registered operations scope or page")
+    if "scope_revision" in args:
+        revision = args["scope_revision"]
+        if (not isinstance(revision, str) or len(revision) != 64
+                or any(c not in "0123456789abcdef" for c in revision)):
+            raise ValueError("Invalid registered operations scope revision")
     return checked_get(control, "/api/operations/inventory?" + urlencode(args))
 
 

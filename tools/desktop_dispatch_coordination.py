@@ -6,6 +6,7 @@ import uuid
 from typing import Any
 
 from local_ai_hub.search_pagination import MAX_PAGE_WINDOW
+from local_ai_hub.registered_project_snapshot import MAX_REGISTRY_OFFSET
 
 
 def _rag_route_project(bridge: Any, control: Any, root: str) -> dict[str, Any]:
@@ -256,12 +257,12 @@ def dispatch_coordination(bridge: Any, control: Any, op: str, args: dict[str, An
         if ("root_offset" not in args or set(args) - {"root_offset", "registry_revision", "plan_offset", "plan_revision"}):
             raise ValueError("Invalid plan catalog request; no root or arbitrary fields allowed")
         offset = args["root_offset"]
-        if type(offset) is not int or not 0 <= offset <= MAX_PAGE_WINDOW:
+        if type(offset) is not int or not 0 <= offset <= MAX_REGISTRY_OFFSET:
             raise ValueError("Invalid plan catalog project offset")
         revision = args.get("registry_revision")
         plan_offset = args.get("plan_offset", 0)
         plan_revision = args.get("plan_revision")
-        if (type(plan_offset) is not int or not 0 <= plan_offset <= 4096
+        if (type(plan_offset) is not int or not 0 <= plan_offset <= MAX_REGISTRY_OFFSET
                 or bool(plan_offset) != bool(plan_revision)
                 or (plan_revision is not None and (not isinstance(plan_revision, str)
                     or re.fullmatch(r"[a-f0-9]{64}", plan_revision) is None))):

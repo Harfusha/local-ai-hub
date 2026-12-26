@@ -1,6 +1,41 @@
 from pathlib import Path
+import pytest
 
 from local_ai_hub.deterministic import DeterministicEngine
+
+
+@pytest.mark.parametrize("profile", ["compact", "minimal"])
+def test_topology_mcp_preserves_unverified_graph(tmp_path, monkeypatch, mcp_diagnostics_enabled, profile):
+    import asyncio
+    from mcp.shared.memory import create_connected_server_and_client_session
+    from local_ai_hub import mcp_server
+
+    (tmp_path / "main.py").write_text("import missing_package\n", encoding="utf-8")
+    calls = []
+
+    def post(path, payload, **kwargs):
+        if path == "/api/telemetry/tool-accounting":
+            return {"success": True}
+        calls.append((path, payload))
+        return DeterministicEngine().repo_topology(payload["root"])
+
+    monkeypatch.setattr(mcp_server.CLIENT, "post", post)
+
+    async def read():
+        async with create_connected_server_and_client_session(mcp_server.mcp) as session:
+            response = await session.call_tool("local_ai_repo", {
+                "action": "topology", "root": str(tmp_path),
+                "response_profile": profile, "max_response_tokens": 4096,
+            })
+            assert not response.isError
+            return response.structuredContent
+
+    result = asyncio.run(read())
+    assert calls == [("/api/repo/topology", {"root": str(tmp_path)})]
+    assert result["success"] is True
+    assert result["architecture_pattern_verified"] is False
+    assert result["module_graph"]["external_imports"]
+    assert "coverage" in result
 
 
 def test_compact_topology_retains_unverified_architecture_and_import_scope():

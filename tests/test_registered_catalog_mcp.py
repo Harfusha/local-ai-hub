@@ -103,3 +103,52 @@ def test_desktop_catalog_continuation_requires_directory_and_registry_revisions(
             with pytest.raises(ValueError):
                 dispatch.dispatch_coordination(Mock(), Mock(), "plan_catalog", {k: v for k, v in args.items() if k != field})
         assert get.call_count == 1
+
+
+def test_desktop_catalog_accepts_backend_cursor_range():
+    import pytest
+    from local_ai_hub.registered_project_snapshot import MAX_REGISTRY_OFFSET
+    from tools import desktop_dispatch_coordination as dispatch
+    from tools import desktop_dispatch_observability as observability
+
+    args = {"root_offset": 100001, "registry_revision": "a" * 64,
+            "plan_offset": 4097, "plan_revision": "b" * 64}
+    with patch.object(observability, "checked_get", return_value={"success": True}) as get:
+        assert dispatch.dispatch_coordination(Mock(), Mock(), "plan_catalog", args)["success"]
+        query = parse_qs(urlsplit(get.call_args.args[1]).query)
+        assert query["root_offset"] == ["100001"] and query["plan_offset"] == ["4097"]
+        for field in ("root_offset", "plan_offset"):
+            for invalid in (-1, True, MAX_REGISTRY_OFFSET + 1):
+                with pytest.raises(ValueError):
+                    dispatch.dispatch_coordination(Mock(), Mock(), "plan_catalog", {**args, field: invalid})
+        assert get.call_count == 1
+
+
+def test_desktop_operations_bridge_accepts_backend_cursor_range():
+    import pytest
+    from local_ai_hub.registered_project_snapshot import MAX_REGISTRY_OFFSET
+    from tools import desktop_dispatch_observability as dispatch
+
+    with patch.object(dispatch, "checked_get", return_value={"success": True}) as get:
+        args = {"kind": "work_orders", "offset": 100001, "limit": 50}
+        assert dispatch.registered_operations_request(Mock(), args)["success"]
+        assert parse_qs(urlsplit(get.call_args.args[1]).query)["offset"] == ["100001"]
+        for invalid in (-1, True, MAX_REGISTRY_OFFSET + 1):
+            with pytest.raises(ValueError):
+                dispatch.registered_operations_request(Mock(), {**args, "offset": invalid})
+        assert get.call_count == 1
+
+
+def test_desktop_operations_bridge_forwards_scope_revision():
+    import pytest
+    from tools import desktop_dispatch_observability as dispatch
+
+    args = {"kind": "work_orders", "offset": 50, "limit": 50, "scope_revision": "a" * 64}
+    with patch.object(dispatch, "checked_get", return_value={"success": True}) as get:
+        assert dispatch.registered_operations_request(Mock(), args)["success"]
+        query = parse_qs(urlsplit(get.call_args.args[1]).query)
+        assert query["scope_revision"] == ["a" * 64] and query["offset"] == ["50"]
+        for invalid in (None, "A" * 64, "a" * 63, 123):
+            with pytest.raises(ValueError):
+                dispatch.registered_operations_request(Mock(), {**args, "scope_revision": invalid})
+        assert get.call_count == 1
