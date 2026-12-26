@@ -13,7 +13,7 @@ from typing import Any, Callable
 from urllib.error import HTTPError
 
 from .basalt_runtime import BasaltConfig, BasaltRuntime, native_image_metadata
-from .basalt_identity import observe_basalt_identity, valid_basalt_file_receipt, valid_minicpm_identity_proof
+from .basalt_identity import observe_basalt_identity, valid_basalt_artifact_proof
 from .basalt_profiles import MINICPM_PROFILE, experimental_mini, mini_route_valid, valid_prefill_chunk
 from .basalt_routes import configured_basalt_routes
 from .basalt_transport import PROVIDER, build_chat_payload, native_chat_request_id, parse_chat_stream
@@ -137,12 +137,7 @@ class BasaltProvider:
         proof = self._read_identity_proof()
         if proof is None:
             return None
-        if self.route.native.native_profile == MINICPM_PROFILE:
-            return proof if valid_minicpm_identity_proof(self.route.native, proof) else None
-        if (not valid_basalt_file_receipt(self.route.native.pack, proof.get("pack"))
-                or not valid_basalt_file_receipt(self.route.native.executable, proof.get("engine"))):
-            return None
-        return proof
+        return proof if valid_basalt_artifact_proof(self.route.native, proof) else None
 
     def native_admission_valid(self) -> bool:
         from .basalt_distribution import STQ3_REFERENCE, WINDOWS_X64_V011
@@ -152,7 +147,9 @@ class BasaltProvider:
             return (proof is not None and proof.get("runtime_version") == WINDOWS_X64_V011["version"]
                     and proof.get("pack", {}).get("sha256") == STQ3_REFERENCE["sha256"]
                     and proof.get("engine", {}).get("sha256") == WINDOWS_X64_V011["engine_sha256"])
-        return self.route.native.native_profile != MINICPM_PROFILE or self._identity_proof() is not None
+        if self.route.native.native_profile == MINICPM_PROFILE or self.route.identity_proof is not None:
+            return self._identity_proof() is not None
+        return True
 
     def model_digest(self, model: str) -> str | None:
         if not self.supports(model):
@@ -204,7 +201,7 @@ class BasaltProvider:
         if not self.supports(model):
             raise ValueError("Basalt model identity mismatch")
         if not self.native_admission_valid():
-            raise ValueError("Experimental MiniCPM native identity proof invalid")
+            raise ValueError("Basalt native identity proof invalid")
         if self.runtime.ready is not None:
             return
         if should_stop and should_stop():
@@ -262,8 +259,8 @@ class BasaltProvider:
         proof = self._read_identity_proof() if binding is not None and binding[0] is ready else None
         bound_digest = None
         if proof is not None and binding is not None and binding[1] == self._proof_identity(proof):
-            pack = proof.get("pack")
-            digest = pack.get("sha256") if isinstance(pack, dict) else None
+            identity = observe_basalt_identity(self.route, ready, proof)
+            digest = identity.get("model_digest") if identity else None
             if isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
                 bound_digest = digest
         return {"complete": True, "models": [{"name": self.route.logical_model,
@@ -322,7 +319,7 @@ class BasaltProvider:
             return _native_request_failure({"error": "Basalt resident identity changed",
                 "error_code": "model_identity_changed", "_lah_provider": PROVIDER}, sent=False)
         if not self.native_admission_valid():
-            return _native_request_failure({"error": "Experimental MiniCPM native identity proof invalid", "_lah_provider": PROVIDER}, sent=False)
+            return _native_request_failure({"error": "Basalt native identity proof invalid", "_lah_provider": PROVIDER}, sent=False)
         try:
             body = build_chat_payload(endpoint, payload, self.route.native.alias,
                                       context=self.route.native.context, effort=effort,

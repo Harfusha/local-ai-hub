@@ -76,6 +76,43 @@ def test_builtin_qwen4_encoder_source_bundle_is_not_fake_jinja(tmp_path):
     assert observe_basalt_identity(route,actual,proof) is None
 
 
+@pytest.mark.parametrize("changed", ["renderer", "weights"])
+def test_inventory_does_not_verify_changed_renderer_or_weights(tmp_path, monkeypatch, changed):
+    from local_ai_hub.basalt_provider import BasaltProvider, BasaltRoute
+    from local_ai_hub.basalt_runtime import BasaltConfig
+
+    weights = pack(tmp_path / "model.basalt", protocol="qwen4", template=False)
+    exe = tmp_path / "bin" / "basalt.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(b"engine")
+    for name in _QWEN4_ENCODER_FILES:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(name.encode())
+    proof = prepare_basalt_identity_receipt(weights, exe, runtime_version="0.11.0")
+    receipt = tmp_path / "proof.json"
+    receipt.write_text(json.dumps(proof), encoding="utf-8")
+    cfg = BasaltConfig(exe, Path("python"), weights, "fixture")
+    native_ready = ready(cfg, "qwen4exp")
+    runtime = SimpleNamespace(ready=native_ready, base_url="local", request_json=lambda *_a, **_k: {
+        "loaded": True, "model": cfg.alias,
+    })
+    provider = BasaltProvider(BasaltRoute("basalt:test", cfg, identity_proof=receipt), runtime=runtime)
+    provider._loaded_proof_binding = (native_ready, provider._proof_identity(proof))
+    monkeypatch.setattr("local_ai_hub.basalt_identity.verify_basalt_file", lambda *_a, **_k: pytest.fail("hot hash"))
+    monkeypatch.setattr("local_ai_hub.basalt_identity.read_basalt_pack_metadata", lambda *_a, **_k: pytest.fail("hot read"))
+    assert provider._identity_proof() is not None
+    assert provider.native_admission_valid()
+    assert provider.inventory()["models"][0]["digest"] == proof["pack"]["sha256"]
+    (tmp_path / _QWEN4_ENCODER_FILES[0] if changed == "renderer" else weights).write_bytes(b"changed artifact")
+    assert provider._identity_proof() is None
+    assert not provider.native_admission_valid()
+    result = provider.request_stream("/api/generate", {"model": "basalt:test", "prompt": "fixture"}, deadline=1)
+    assert result["request_not_sent"] is True
+    row = provider.inventory()["models"][0]
+    assert row["identity_verified"] is False and row["digest"] is None
+
+
 def test_external_digest_without_same_stat_provenance_never_reused(tmp_path):
     p=tmp_path/'asset';p.write_bytes(b'original')
     proof=verify_basalt_file(p,expected_sha256=hashlib.sha256(b'original').hexdigest())

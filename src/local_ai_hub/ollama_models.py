@@ -540,6 +540,8 @@ class OllamaModelsMixin:
             if experimental_mini(model):
                 if not basalt.native_admission_valid(model):
                     reject("basalt_experimental_identity_missing")
+            elif model != STQ3_REFERENCE["logical_model"] and not basalt.native_admission_valid(model):
+                reject("basalt_native_identity_unverified")
         if selected and not callable(post_unload_admission):
             reject("basalt_post_unload_admission_required")
         # Before any mutation, wait briefly for a fresh authoritative inventory.

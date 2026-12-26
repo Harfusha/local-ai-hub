@@ -4,13 +4,15 @@ from local_ai_hub.basalt_provider import BasaltProvider
 from local_ai_hub.model_policy import observe_basalt_context
 
 
-def test_inventory_reports_only_worker_bound_digest():
+def test_inventory_reports_only_worker_bound_digest(monkeypatch):
     ready = SimpleNamespace(alias="native", context=8192, plan={})
     provider = BasaltProvider.__new__(BasaltProvider)
     provider.route = SimpleNamespace(logical_model="basalt:test", allow_images=False, identity_proof="fixture")
     provider.runtime = SimpleNamespace(ready=ready, base_url="local",
                                        request_json=lambda *_args, **_kwargs: {"loaded": True, "model": "native"})
     proof = {"pack": {"sha256": "a" * 64}}
+    monkeypatch.setattr("local_ai_hub.basalt_provider.observe_basalt_identity",
+                        lambda _route, _ready, value: {"model_digest": value["pack"]["sha256"]})
     provider._read_identity_proof = lambda: proof
     import hashlib
     import json

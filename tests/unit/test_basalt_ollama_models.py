@@ -16,6 +16,8 @@ class FakeBasalt:
         return model == "basalt-model"
     def preparation_blocker(self, model):
         return None
+    def native_admission_valid(self, model):
+        return True
     def inventory(self, **kwargs):
         rows = [{"name": "basalt-model", "model": "basalt-model", "backend": "basalt-cuda", "status": "loaded",
                  "endpoint_id": "http://127.0.0.1:9988", "endpoint_url": "http://127.0.0.1:9988",
@@ -87,6 +89,15 @@ def test_stq3_unqualified_identity_rejected_before_eviction():
     with pytest.raises(ModelPreparationAdmissionRejected) as exc:
         r.prepare_model(model, post_unload_admission=lambda: pytest.fail('unexpected admission'))
     assert exc.value.admission['reason'] == 'basalt_native_identity_unverified'
+    assert r.events == [] and r.other
+
+
+def test_other_pinned_basalt_identity_rejected_before_eviction():
+    r = Runtime()
+    r.basalt.native_admission_valid = lambda _model: False
+    with pytest.raises(ModelPreparationAdmissionRejected) as exc:
+        r.prepare_model("basalt-model", post_unload_admission=lambda: pytest.fail("unexpected admission"))
+    assert exc.value.admission["reason"] == "basalt_native_identity_unverified"
     assert r.events == [] and r.other
 
 

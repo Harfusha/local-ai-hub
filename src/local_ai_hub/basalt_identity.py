@@ -283,33 +283,46 @@ def prepare_basalt_identity_receipt(pack: Path | str, executable: Path | str, *,
             **({"native_profile": native_profile} if native_profile != "stable" else {})}
 
 
+def valid_basalt_artifact_proof(cfg: Any, proof: Any) -> bool:
+    """Validate file and renderer receipts without reopening model contents."""
+    try:
+        if not isinstance(proof, Mapping) or proof.get("schema") != "basalt-execution-proof/1":
+            return False
+        if getattr(cfg, "native_profile", "stable") == MINICPM_PROFILE:
+            return valid_minicpm_identity_proof(cfg, proof)
+        if proof.get("native_profile", "stable") != "stable":
+            return False
+        if not valid_basalt_file_receipt(cfg.pack, proof.get("pack")) or not valid_basalt_file_receipt(cfg.executable, proof.get("engine")):
+            return False
+        metadata = proof["metadata"]
+        if (metadata["file_identity"] != proof["pack"]["file_identity"] or not metadata.get("quantization")
+                or not all(isinstance(d, str) and _SHA.fullmatch(d) for d in
+                           (metadata["tokenizer_digest"], proof["template_digest"]))):
+            return False
+        if proof.get("template_source") == "native_qwen4_encoder_source_bundle":
+            renderer = proof["renderer"]
+            root = Path(cfg.executable).resolve().parent.parent
+            if len(renderer) != len(_QWEN4_ENCODER_FILES):
+                return False
+            if not all(valid_basalt_file_receipt(root / name, receipt)
+                       for name, receipt in zip(_QWEN4_ENCODER_FILES, renderer, strict=True)):
+                return False
+            return proof["template_digest"] == _hash({name: receipt["sha256"] for name, receipt in
+                                                     zip(_QWEN4_ENCODER_FILES, renderer, strict=True)})
+        return (proof.get("template_source") == "embedded_chat_template_section"
+                and proof["template_digest"] == metadata.get("embedded_template_digest"))
+    except (AttributeError, KeyError, TypeError, ValueError, OSError):
+        return False
+
+
 def observe_basalt_identity(route: Any, ready: Any, proof: Any) -> dict[str, Any] | None:
     """Bind exact native readiness to prior local artifact proof; stat-only hot path."""
     try:
-        if not isinstance(proof,Mapping) or proof.get("schema")!="basalt-execution-proof/1" or ready is None:
+        if ready is None or not valid_basalt_artifact_proof(route.native, proof):
             return None
         cfg=route.native
-        if not valid_basalt_file_receipt(cfg.pack,proof.get("pack")) or not valid_basalt_file_receipt(cfg.executable,proof.get("engine")):
-            return None
         metadata=proof["metadata"]
-        if metadata["file_identity"]!=proof["pack"]["file_identity"] or not metadata.get("quantization"):
-            return None
-        if not all(isinstance(d,str) and _SHA.fullmatch(d) for d in (metadata["tokenizer_digest"],proof["template_digest"])):
-            return None
-        renderer=proof.get("renderer",[])
         native_profile = getattr(cfg, "native_profile", "stable")
-        if native_profile == MINICPM_PROFILE:
-            if not valid_minicpm_identity_proof(cfg, proof): return None
-        elif proof.get("native_profile", "stable") != "stable":
-            return None
-        elif proof.get("template_source")=="native_qwen4_encoder_source_bundle":
-            if len(renderer)!=len(_QWEN4_ENCODER_FILES): return None
-            root=Path(cfg.executable).resolve().parent.parent
-            if not all(valid_basalt_file_receipt(root/name,r) for name,r in zip(_QWEN4_ENCODER_FILES,renderer,strict=True)):
-                return None
-            if proof["template_digest"]!=_hash({name:r["sha256"] for name,r in zip(_QWEN4_ENCODER_FILES,renderer,strict=True)}): return None
-        elif proof.get("template_source")!="embedded_chat_template_section" or proof["template_digest"]!=metadata.get("embedded_template_digest"):
-            return None
         health, model, plan=ready.health,ready.model,ready.plan
         cards=plan["cards"];memory=plan["memory"]
         if (ready.alias!=cfg.alias or ready.architecture!=metadata["architecture"] or ready.context!=cfg.context
