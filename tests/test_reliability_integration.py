@@ -824,18 +824,18 @@ def test_agent_policy_has_actionable_adoption_triggers_and_recipes():
     policy = generate_global_policy(cfg)
     expected = (
         "Trigger map:",
-        "use bounded repository evidence when it saves effort",
+        "use matching bounded repository evidence first",
         "native command tool",
         "exact located source or stored evidence: bounded `local_ai_artifact` slice/get",
         "durable task state, shared findings, memory, or overlapping edits: `local_ai_coord`",
         "`local_ai_rag` only after indexed repository evidence is insufficient",
-        "Local text actions are optional and advisory: first obtain the smallest sufficient deterministic/indexed evidence",
+        "Local text actions are advisory and Hub-first for matching semantic operations: first obtain the smallest sufficient deterministic/indexed evidence",
         "Skip when exact evidence already satisfies the requested output",
         "Recipe — Explore:",
         "Recipe — Change:",
         "Recipe — Validate:",
     )
-    assert "use bounded repository evidence when it saves effort" in policy
+    assert "use matching bounded Hub evidence first" in policy
     assert "every non-trivial repository task: start with indexed" not in policy
     assert "Single-owner and repository scope contract" in policy
 

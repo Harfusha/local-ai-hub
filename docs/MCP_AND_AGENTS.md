@@ -363,10 +363,13 @@ nested in user documents is preserved.
   result. Retain job/work IDs and use only their supported lifecycle controls.
 - Honor retry hints for replay-safe requests. `outcome_unknown` does not grant
   permission to repeat a mutation; inspect the durable outcome first.
-- If the live schema has no action for an operation, use the authorized native
-  tool directly. After calling an advertised Hub action, native fallback requires
-  explicit `terminal=true` and `retryable=false`; a transport error alone is
-  insufficient. A denial cannot authorize a bypass.
+- Use the matching advertised, enabled, available and authorized Hub action first;
+  reuse sufficient fresh evidence and skip unrelated calls. Use permitted cheap
+  actions in gaming, preprocessing and eco/power-saving modes. Use authorized
+  native tools for inherently native or known unavailable routes before dispatch.
+  After an advertised Hub action, native fallback requires explicit `terminal=true`
+  and `retryable=false`, except a bounded authorized native read after a positively
+  read-only transport failure. A denial or unresolved mutation cannot authorize bypass.
 - Hub-classified unknown commands additionally require
   `native_fallback_allowed=true` and native-tool authorization. A dangerous
   command, a denial or `native_fallback_allowed=false` blocks that fallback.

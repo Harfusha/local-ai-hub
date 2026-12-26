@@ -61,11 +61,11 @@ def test_shipping_agent_policy_advertises_compact_workflow():
         in policy
     )
     assert (
-        "Use plans, tasks and receipts only for requested tracking, formal acceptance, or coordination across owners and sessions."
+        "Use plans, tasks and receipts when substantial work needs durable tracking, formal acceptance or coordination across owners and sessions; no routine solo rituals."
         in policy
     )
     assert "The active MCP `tools/list` schema is authoritative" in policy
-    assert "native fallback requires explicit `terminal=true` and `retryable=false`." in policy
+    assert "native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded authorized native read after a positively read-only transport failure." in policy
     assert "[Git Change Intelligence](docs/GIT_CHANGE_INTELLIGENCE.md)" in policy
     assert "active hardware profile and user overrides" in policy
     assert "`docs/MODEL_CAPABILITIES.md`" in policy

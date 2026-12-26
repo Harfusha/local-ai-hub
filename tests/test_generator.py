@@ -237,7 +237,7 @@ class TestSkillReferences:
 
         for generated in (skill, refs["tools.md"], refs["workflows.md"]):
             normalized = generated.lower()
-            assert "local text actions are optional and advisory" in normalized
+            assert "local text actions are advisory and hub-first for matching semantic operations" in normalized
             assert "semantic output is advisory" in normalized
             assert "state the concrete runtime reason" in normalized
             assert "local_ai_status" not in generated
@@ -255,8 +255,8 @@ class TestSkillReferences:
 
         for generated in (refs["tools.md"], refs["workflows.md"]):
             normalized = generated.lower()
-            assert "native or indexed evidence" in normalized
-            assert "local text actions are optional and advisory" not in normalized
+            assert "native or indexed evidence" in normalized or "use matching hub indexed" in normalized
+            assert "local text actions are advisory and hub-first for matching semantic operations" not in normalized
             if not cfg.get("features", {}).get("tasks", True):
                 assert "local_ai_task" not in generated
             else:
@@ -266,7 +266,7 @@ class TestSkillReferences:
     def test_references_include_semantic_handoff_in_tools_card_when_enabled(self):
         refs = generate_skill_references({"ollama": {"enabled": True}})
 
-        assert "local text actions are optional and advisory" in refs["tools.md"].lower()
+        assert "local text actions are advisory and hub-first for matching semantic operations" in refs["tools.md"].lower()
         assert "state the concrete runtime reason" in refs["tools.md"].lower()
 
     def test_references_required_semantic_second_pass(self):
@@ -276,7 +276,7 @@ class TestSkillReferences:
 
         for generated in (skill, refs["workflows.md"]):
             normalized = generated.lower()
-            assert "local text actions are optional and advisory" in normalized
+            assert "local text actions are advisory and hub-first for matching semantic operations" in normalized
             assert "first obtain the smallest sufficient deterministic/indexed evidence" in normalized
             assert "semantic output is advisory" in normalized
         assert "local_ai_status" in skill
@@ -288,7 +288,7 @@ class TestSkillReferences:
 
         for generated in (skill, refs["workflows.md"]):
             normalized = generated.lower()
-            assert "local text actions are optional and advisory" in normalized
+            assert "local text actions are advisory and hub-first for matching semantic operations" in normalized
             assert "first obtain the smallest sufficient deterministic/indexed evidence" in normalized
             assert "skip when exact evidence already satisfies the requested output" in normalized
         assert "local_ai_status" in skill
@@ -367,10 +367,10 @@ class TestGlobalPolicyGeneration:
         global_policy = generate_global_policy(cfg).lower()
         references = generate_skill_references(cfg)
         assert "local-ai-orchestrator" in global_policy
-        assert "optional local ai hub routes" in global_policy
-        assert "apply the matching route by default" not in global_policy
+        assert "hub-first routes" in global_policy
+        assert "apply the matching route by default" in global_policy
         assert "keep agent os tasks/counters." not in global_policy
-        assert "use bounded repository evidence when it saves effort" in global_policy
+        assert "use matching bounded hub evidence first" in global_policy
         assert "every non-trivial repository task: start with indexed" not in global_policy
 
         for content in generated:
@@ -382,12 +382,12 @@ class TestGlobalPolicyGeneration:
             assert "preprocess\", root=abs_root) exactly once" not in policy
             assert "only when it is unindexed" in policy
             assert "routine edits do not require a separate hub check" in policy
-            assert "optionally use `local_ai_repo(action=\"context\"" in policy
+            assert "use the exposed `local_ai_repo(action=\"context\"" in policy
             assert "only when task scope or repository-specific behavior needs it" in policy
             assert "on first stable-root work" not in policy
             assert "after edits, run the applicable indexed impact/review/security/evidence check" not in policy
-            assert "optional hub routes (use only when they help with the current task)" in policy
-            assert "apply the matching route by default" not in policy
+            assert "hub-first routes for actual task operations" in policy
+            assert "use the matching advertised, enabled, available and authorized hub action first" in policy
             assert "ordinary multi-step solo work needs no task lifecycle" in references["multi-agent.md"].lower()
 
     def test_policy_without_commands_and_rag(self):
@@ -411,7 +411,7 @@ class TestGlobalPolicyGeneration:
         policy = generate_skill_markdown({"ollama": {"enabled": True}})
         normalized = policy.lower()
 
-        assert "local text actions are optional and advisory" in normalized
+        assert "local text actions are advisory and hub-first for matching semantic operations" in normalized
         assert "state the concrete runtime reason" in normalized
         assert "local_ai_task" in policy
 
@@ -426,7 +426,7 @@ class TestGlobalPolicyGeneration:
         policy = generate_skill_markdown({"ollama": {"enabled": True}})
         normalized = policy.lower()
 
-        assert "local text actions are optional and advisory" in normalized
+        assert "local text actions are advisory and hub-first for matching semantic operations" in normalized
         assert "semantic output is advisory" in normalized
         assert "local_ai_task" in policy
 
@@ -434,7 +434,7 @@ class TestGlobalPolicyGeneration:
         policy = generate_skill_markdown({"ollama": {"enabled": True}, "features": {"local_semantic_analysis": True}, "hardware": {"profile": "high"}})
         normalized = policy.lower()
 
-        assert "local text actions are optional and advisory" in normalized
+        assert "local text actions are advisory and hub-first for matching semantic operations" in normalized
         assert "skip when exact evidence already satisfies the requested output" in normalized
         assert "local_ai_task" in policy
 
@@ -592,7 +592,7 @@ class TestMcpSchemasGeneration:
 
         for name in ("local_ai_repo", "local_ai_task"):
             normalized = schemas[name]["description"].lower()
-            assert "local text actions are optional and advisory" in normalized
+            assert "local text actions are advisory and hub-first for matching semantic operations" in normalized
             assert "semantic output is advisory" in normalized
             assert "state the concrete runtime reason" in normalized
 
@@ -601,7 +601,7 @@ class TestMcpSchemasGeneration:
 
         for name in ("local_ai_repo", "local_ai_task"):
             description = schemas[name]["description"]
-            assert "local text actions are optional and advisory" in description.lower()
+            assert "local text actions are advisory and hub-first for matching semantic operations" in description.lower()
             assert "local_ai_status" not in description
 
     @pytest.mark.parametrize(
@@ -615,8 +615,8 @@ class TestMcpSchemasGeneration:
         schemas = generate_mcp_tool_schemas(cfg)
 
         normalized = schemas["local_ai_repo"]["description"].lower()
-        assert "native or indexed evidence" in normalized
-        assert "local text actions are optional and advisory" not in normalized
+        assert "native or indexed evidence" in normalized or "use matching hub indexed" in normalized
+        assert "local text actions are advisory and hub-first for matching semantic operations" not in normalized
         assert "local_ai_task" not in schemas["local_ai_repo"]["description"]
 
 
@@ -717,11 +717,11 @@ def test_model_role_guidance_never_promotes_name_inference_to_task_qualification
     assert "Required semantic second pass" not in skill
 
 
-def test_global_policy_keeps_hub_routing_optional():
+def test_global_policy_uses_matching_hub_route_first():
     from local_ai_hub.generator import generate_global_policy
 
     policy = generate_global_policy({})
-    assert "OPTIONAL LOCAL AI HUB ROUTES" in policy
+    assert "HUB-FIRST ROUTES" in policy
     assert "MUST prioritize" not in policy
     assert "DO NOT use broad native discovery" not in policy
 
@@ -749,7 +749,7 @@ def test_generated_model_guidance_reuses_known_availability():
 def test_workflow_checks_and_context_are_optional_for_routine_edits():
     workflow = generate_skill_references({})["workflows.md"]
     assert "Run a focused host-native check when requested or useful." in workflow
-    assert "Use sufficient native or indexed evidence" in workflow
+    assert "Use matching Hub indexed or source evidence first" in workflow
     assert "Use `context` only when exact evidence is insufficient." in workflow
     assert "Validate with the host-native command tool." not in workflow
 

@@ -1,20 +1,20 @@
 <!-- BEGIN LOCAL AI HUB TOOL POLICY -->
 > [!IMPORTANT]
 > ## LOCAL AI HUB TOOL PRIORITY
-> ## OPTIONAL LOCAL AI HUB ROUTES
-> Use `local-ai` MCP tools when they help with the current task. Ordinary local work may use authorized native tools directly.
+> ## HUB-FIRST ROUTES
+> For each needed operation, use the matching advertised, enabled, available and authorized Hub action first. Prefer indexed/deterministic evidence; reuse sufficient fresh results. No unrelated calls, duplicates or mandatory model/check rituals. Use permitted cheap actions in gaming, preprocessing and eco/power-saving modes. Use authorized native tools for inherently native, absent, or known disabled or unavailable before dispatch routes. After a Hub call, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure; never bypass authorization or repeat an unresolved mutation.
 > - **Enabled Local AI Hub tools** (from current configuration and profile): `local_ai_status`, `local_ai_repo`, `local_ai_task`, `local_ai_rag`, `local_ai_coord`, `local_ai_artifact`, `local_ai_work`. Use only live MCP action enums; runtime authorization, actual backend availability, request/resource limits and concrete action-specific requirements apply. Model evaluation is not a general availability gate for configured advisory actions.
 > - **Git operations**: The active MCP connection and its advertised schema determine which Hub actions are available; instructions do not create tools. When exposed, `git_status` and `git_diff` inspect state; `synthesize_commit` drafts a message. These actions do not run `git commit` or `git push`. Hub prioritization alone does not require a Hub approval or receipt for Git; apply a Hub-only gate only when explicit project instructions require an exposed action. If that required action is unavailable, report the mismatch and stop the mutation. Dashboard diagnostics affect diagnostic detail only; they do not expose or enable tools.
-> - **Unsupported Hub operations**: If the live schema has no action, use the authorized native tool directly without calling Hub. Fallback rules apply only after an advertised Hub action fails terminally and non-retryably.
+> - **Unsupported Hub operations**: If the live schema has no action, use the authorized native tool directly without calling Hub. After dispatch, honor the fallback rule below; a positively read-only unavailable transport can use bounded native reads.
 > - **Plan budgets**: For a large plan, use `plan_board_view` with `plan_id` and the exact task ID in `query`; retain `plan_file_revision`. On budget rejection, narrow the query or fetch a smaller artifact slice; never replay the oversized request or raise its cap.
 > - **Optional checks**: Use native tests, builds, or lint only when requested or useful to diagnose a concrete issue.
-> - **Retries and retrieval**: Reuse fresh evidence and stop when sufficient. For `in_progress`/`outcome_unknown`, do independent work; never poll, repeat, or duplicate retrieval. After an advertised Hub action, fallback requires `terminal=true` and `retryable=false`.
-> - **Repository & Code Search**: Use bounded indexed evidence when useful, or native exact-path reads for focused edits. Avoid broad discovery and full-file dumps.
-> - **Optional task tracking**: Use task, memory, or receipt actions only when the user asks for tracking, coordination, or formal acceptance.
+> - **Retries and retrieval**: Reuse fresh evidence and stop when sufficient. For `in_progress`/`outcome_unknown`, do independent work; never poll, repeat, or duplicate retrieval. After an advertised Hub action, fallback requires `terminal=true` and `retryable=false`, except read-only transport failure.
+> - **Repository & Code Search**: Use matching bounded indexed evidence and source-slice actions first. Avoid broad discovery and full-file dumps; native reads are fallback or inherently native.
+> - **Applicable task tracking**: Use plans, tasks, memory and receipts when substantial work needs durable tracking, coordination, resumption or formal acceptance; skip routine solo rituals.
 > - **Session-bound task writes**: For an existing session-bound task, generic MCP clients call `task_claim` with the exact stored `session_id` and a stable process `client_instance_id`, then retain the returned `attempt_fence`. Fetch `task_get` for the current `binding_revision` and `checkpoint_revision`. Task mutations carry the same session and exact latest fence; replace it with each returned renewed fence. Checkpoint, resume, completion and cancellation carry a stable `idempotency_key` and `expected_binding_revision` from `binding_revision`; checkpoints also require `expected_revision` from `checkpoint_revision`. The server derives the persisted task binding only after that revision, session and fence match. Never invent these values or reuse an expired fence. Generic MCP `task_create` does not accept `session_id`, `client_instance_id` or `attempt_fence`; use the returned task context. The OpenCode metadata channel binds its session and retains its fence internally, so do not extract private checkpoint credentials.
 > - **Semantic Review & Second Opinion**: Use exposed `review` or `second_opinion` only when independent critique is requested or needed for a concrete uncertainty.
 > - **Antigravity lazy tools**: For the native Hub plugin route, the wrapper may use `call_mcp_tool(ServerName="local-ai-hub_local-ai", ToolName="<tool>", Arguments={<same arguments>})`. For a setup-managed standalone route, use the alias advertised by that host. Inspect the live surface before calling; never assume the plugin namespace applies to every installation.
-> - **Native fallback**: Use authorized native tools when the schema has no matching Hub action; after an advertised action fails, fallback requires explicit `terminal=true` and `retryable=false`. Full routing and scope rules are in `local-ai-orchestrator`.
+> - **Native fallback**: Use authorized native tools when the schema has no matching Hub action; after an advertised action fails, fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure. Full routing and scope rules are in `local-ai-orchestrator`.
 
 Load `local-ai-orchestrator` for full ownership, scope and the **Single-owner and repository scope contract** when installed. A checkout alone does not connect MCP tools.
 
@@ -28,9 +28,9 @@ When Agent OS tasks are in use, keep task state and counters consistent. Explici
 
 Explicit approval: `task_repair_session` repairs only unbound tasks via write-authorized broker; require absolute root, task/session IDs and audit reason; bind same task/session to plan.
 
-For repository work, use bounded repository evidence when it saves effort. Detailed triggers live in the installed local-ai-orchestrator skill.
+For repository work, use matching bounded Hub evidence first. Detailed triggers live in the installed local-ai-orchestrator skill.
 
-Use the matching workflow only when it helps the current task.
+Apply the matching route by default for each needed operation; skip unrelated workflows.
 
 Direct ownership is the default. Do not delegate audits, inventory, status checks or routine work; see the simplified workflow spec.
 
@@ -49,7 +49,7 @@ Repository hygiene:
 
 READ-ONLY AUDIT CONTRACT:
 - Read-only excludes Git writes, `git worktree add` or removal, dependency installation, builds/imports, generated artifacts and other workspace side effects. Never label side-effecting work read-only; identify validation separately when needed.
-- For formal audits, retain relevant Hub action, root, status and evidence IDs. Fallback after an advertised action requires `terminal=true` and `retryable=false`.
+- For formal audits, retain relevant Hub action, root, status and evidence IDs. Fallback after an advertised action requires `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure.
 - Keep delegated write scopes disjoint and authorized.
 - Retain relevant evidence and ownership for formal audits.
 
@@ -78,7 +78,7 @@ Model routes above are resolved from active config. Task strategy controls reaso
 - If a result is truncated or too large, request the missing page or a narrower source slice; do not replay an unchanged request.
 - For a response-budget rejection, reduce the requested envelope or fetch a smaller artifact page/slice; do not repeat the same oversized request.
 - If the live MCP schema has no action for an operation, skip Hub and use the authorized native tool directly; no Hub failure or `native_fallback_allowed` signal is needed.
-- After calling an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`.
+- After calling an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure.
 - On `outcome_unknown` or `in_progress`, do independent work; never poll or repeat the identical operation.
 - Prefer `response_profile="minimal"`/`"compact"`; request only decision-grade fields.
 - Pass a stable `reuse_key` for repeated logical queries. Use `response_profile="delta"` when only changes are needed; unchanged calls report `unchanged=true`. Required task memory may remain inline.

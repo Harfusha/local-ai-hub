@@ -38,10 +38,11 @@ Hub ownership, scope, MCP contract, lifecycle, memory, budget, GPU, and receipt
 rules. The active MCP `tools/list` schema is authoritative; bundled action lists
 are snapshots and vary with hardware profile and feature configuration.
 
-- Use indexed Hub evidence when it saves effort. Native source reads are fine
-  for ordinary, focused edits.
-- Use plans, tasks and receipts only for requested tracking, formal acceptance,
-  or coordination across owners and sessions.
+- Use the matching advertised, enabled, available and authorized Hub action first.
+  Prefer bounded indexed/source evidence; reuse fresh results without unrelated calls.
+  Use permitted cheap actions in gaming, preprocessing and eco/power-saving modes.
+- Use plans, tasks and receipts when substantial work needs durable tracking,
+  formal acceptance or coordination across owners and sessions; no routine solo rituals.
 - `local_ai_work` submission requires enabled work orchestration, explicit
   bounded scope and operation permissions. Model evaluation is advisory.
   A visible tool name does not imply that `submit` is available.
@@ -52,11 +53,12 @@ are snapshots and vary with hardware profile and feature configuration.
   [Git Change Intelligence](docs/GIT_CHANGE_INTELLIGENCE.md). Native repository
   work still follows its actual authorization and project publication gates.
 
-If the live schema has no action for an operation, use the authorized native
-tool directly. If a called Hub action fails, preserve its actual result:
-native fallback requires explicit `terminal=true` and `retryable=false`.
-Do not reinterpret a denial, timeout, `outcome_unknown`, or `in_progress` as
-permission to repeat or bypass an operation. A missing Hub integration does
+Use the authorized native tool directly for inherently native operations or if no
+matching Hub route is exposed, enabled or available before dispatch. After a
+called Hub action, native fallback requires explicit `terminal=true` and
+`retryable=false`, except a bounded authorized native read after a positively
+read-only transport failure. Never bypass a denial or repeat a mutation with an
+unresolved outcome; `outcome_unknown` and `in_progress` are not completion. A missing Hub integration does
 not authorize inventing plan updates, receipts, claims, or model results.
 
 Local model policy: Model routing follows the active hardware profile and user overrides; consult `docs/MODEL_CAPABILITIES.md` for foreground role targets. Routing targets do not prove installed-model availability; check the effective backend and installed models before inference.

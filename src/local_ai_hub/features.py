@@ -751,25 +751,25 @@ class FeatureSet:
         if self.status:
             lines.append("- local inference readiness: call `local_ai_status` once when it affects the next step")
         if self.repo:
-            lines.append("- `local_ai_repo`: use bounded repository evidence when it saves effort; exact native source reads are also fine")
+            lines.append("- `local_ai_repo`: use matching bounded repository evidence first; native source reads only for unavailable or inherently native operations")
         if self.artifacts:
             lines.append("- exact located source or stored evidence: bounded `local_ai_artifact` slice/get")
         if self.coord:
             lines.append("- durable task state, shared findings, memory, or overlapping edits: `local_ai_coord`")
             if self.agent_os:
-                lines.append("- use Agent OS for requested tracking, cross-owner coordination or formal acceptance; routine solo work needs no task lifecycle")
+                lines.append("- use Agent OS when substantial work needs tracking, cross-owner coordination or formal acceptance; routine solo work needs no task lifecycle")
                 lines.append("- use scoped memory or negative knowledge when it helps resume work or avoid a repeated failure")
         if self.rag:
             lines.append("- `local_ai_rag` only after indexed repository evidence is insufficient")
         work_actions = set(self.supported_work_actions())
         if self.work_orchestrator and "submit" in work_actions:
-            lines.append("- `local_ai_work(action=\"submit\", mode=\"bounded\")` for scoped implementation when useful; give an absolute root and exact paths, then review the returned diff and command results")
+            lines.append("- `local_ai_work(action=\"submit\", mode=\"bounded\")` for matching bounded delegated implementation; give an absolute root and exact paths, then review the returned diff and command results")
         elif self.work_orchestrator:
             lines.append("- `local_ai_work`: existing work status, wait, get and cancel actions only")
         for spec_line in self.specialized_trigger_lines():
             if any(spec_line.startswith(prefix) for prefix in (
                 "- `local_ai_status`:",
-                "- `local_ai_repo`: optional bounded",
+                "- `local_ai_repo`: matching bounded",
                 "- `local_ai_rag`:",
                 "- `local_ai_artifact`:",
                 "- `local_ai_coord`: substantial task",
@@ -787,7 +787,7 @@ class FeatureSet:
 
         repo = set(self.supported_repo_actions())
         if repo:
-            lines.append("- `local_ai_repo`: optional bounded repository evidence when useful; use indexed lookup or adaptive context only when it reduces work.")
+            lines.append("- `local_ai_repo`: matching bounded repository evidence first; use indexed/source lookup for exact facts and adaptive context when focused evidence is insufficient.")
         if repo and self.search_summaries:
             lines.append("- Search summaries: set `summarize_results=true` only when an advisory summary is useful; exact search results remain authoritative.")
         if repo & {"patch", "revert", "batch_replace", "ast_refactor", "generate_tests", "generate_tests_for_diff", "generate_mocks", "generate_types", "type_stubs", "synthesize_rules", "split_changes", "resolve_imports", "delegate"}:
@@ -798,7 +798,7 @@ class FeatureSet:
         task = set(self.supported_task_actions())
         semantic = [action for action in ("review", "reason", "second_opinion", "explore", "compress", "delegate") if action in task]
         if semantic:
-            lines.append(f"- `local_ai_task`: optional local advisory text when useful; output is not model-qualified or authoritative, so verify it before relying on it. Exposed actions ({'/'.join(semantic)}).")
+            lines.append(f"- `local_ai_task`: matching local advisory text first when semantic work is needed; output is not model-qualified or authoritative, so verify it before relying on it. Exposed actions ({'/'.join(semantic)}).")
             lines.append(f"- Tier-available semantic actions only: `{'|'.join(semantic)}`; unavailable actions stay omitted.")
         specialties = []
         if task & {"complete_code", "scaffold"}:
@@ -850,7 +850,7 @@ class FeatureSet:
                 if "preprocess" in repo_actions else ""
             )
             lines.append(
-                "- Recipe — Explore: reuse current evidence. Prefer bounded indexed/source lookup for exact file or symbol facts; focused native reads are fine. Optional adaptive context can help when evidence is insufficient."
+                "- Recipe — Explore: reuse current evidence. Use matching bounded indexed/source lookup first for exact file or symbol facts. Use adaptive context when focused evidence is insufficient; native only for unavailable or inherently native operations."
                 + preprocessing
             )
             lease_hint = " Claim `local_ai_coord` leases for overlapping paths." if self.coord else ""
@@ -858,7 +858,7 @@ class FeatureSet:
             checks = " or ".join(f"`{name}`" for name in ("review_diff", "security_audit") if name in repo_actions)
             lines.append(
                 "- Recipe — Validate: run bounded checks with the host-native command tool when requested or useful."
-                + (f" Consider {checks} when relevant." if checks else "")
+                + (f" Use matching {checks} when the task needs those checks." if checks else "")
             )
         if self.agent_os:
             knowledge = (
@@ -866,7 +866,7 @@ class FeatureSet:
                 if "knowledge_query" in self.supported_repo_actions() else ""
             )
             lines.append(
-                '- Recipe — Agent OS: use `task_create` for requested tracking, cross-owner coordination or formal acceptance. '
+                '- Recipe — Agent OS: use `task_create` when substantial work needs tracking, cross-owner coordination or formal acceptance. '
                 'Use task/session-scoped memory and checkpoints when resumption needs them. '
                 'Use receipts and `verify_completion` when formal acceptance is requested. '
                 'Routine tracked work needs only the progress information useful for resumption. '
@@ -876,7 +876,7 @@ class FeatureSet:
             )
         if self.rag:
             lines.append("- Recipe — Retrieve: use `local_ai_rag` only after deterministic/indexed paths are exhausted.")
-        lines.append("- Skip unnecessary calls. Native fallback after an advertised action requires explicit `terminal=true` and `retryable=false`.")
+        lines.append("- Skip unnecessary calls. Native fallback after an advertised action requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure; never bypass a denial.")
         return lines
 
     def selection_guide(self, *, include_task_actions: bool = True) -> str:

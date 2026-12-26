@@ -448,3 +448,33 @@ def test_prompt_sync_preserves_workflow_and_rejects_duplicate_policies(tmp_path,
     assert sync.check_prompt_policies()[0] is False
     prompt.write_text(prefix + canonical + "\n<!-- BEGIN LOCAL AI HUB TOOL POLICY -->" + suffix)
     assert sync.check_prompt_policies()[0] is False
+
+
+@pytest.mark.parametrize("profile", ["cpu", "integrated", "low", "balanced", "medium", "high", "max"])
+def test_hub_first_policy_uses_each_matching_authorized_route(profile):
+    from local_ai_hub.generator import (
+        generate_autosetup_policy, generate_codex_plugin_policy,
+        generate_antigravity_skill_policy, generate_token_economy_policy,
+    )
+    cfg = {"hardware": {"profile": profile}, "features": {"local_semantic_analysis": True, "bounded_local_work": True}}
+    docs = [generate_global_policy(cfg), generate_skill_markdown(cfg),
+            generate_skill_references(cfg)["workflows.md"], generate_skill_references(cfg)["tools.md"],
+            generate_antigravity_instructions(cfg), generate_codex_plugin_policy(),
+            generate_antigravity_skill_policy(), generate_token_economy_policy(cfg),
+            generate_autosetup_policy(Path("/fixture/skills"))]
+    for document in docs:
+        assert "use the matching advertised, enabled, available and authorized Hub action first" in document
+        assert "reuse sufficient fresh results" in document
+        assert "gaming, preprocessing and eco/power-saving modes" in document
+        assert "known disabled or unavailable before dispatch" in document
+        assert "terminal=true" in document and "retryable=false" in document
+        assert "never bypass authorization or repeat an unresolved mutation" in document
+        assert "OPTIONAL LOCAL AI HUB ROUTES" not in document
+        assert "when they save effort or provide needed project context" not in document
+        assert "when they help with the current task" not in document
+        assert "Optional Hub routes when useful" not in document
+    # Hub-first does not create mandatory extra work or authorize a mutating fallback.
+    for document in docs:
+        assert "mandatory model/check rituals" in document
+        assert "bounded native read after read-only transport failure" in document
+    assert "routine solo" in docs[1].lower()

@@ -41,7 +41,8 @@ description: Reduce repetitive agent context and tool output while preserving ve
 
 ## Use only needed context
 
-Prefer targeted search and bounded source slices when they answer the task.
+Use matching advertised Hub search and bounded source slices first when they answer the task.
+Use authorized native reads only when the matching route is unavailable or inherently native.
 Read wider context or the full file when needed to understand behavior. Keep
 relevant evidence, errors, uncertainty, and validation details; token use is a
 constraint to manage, not a task outcome to optimize.

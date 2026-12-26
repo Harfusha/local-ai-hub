@@ -18,13 +18,22 @@ from typing import Any
 SINGLE_OWNER_CONTRACT = (
     "Single-owner and repository scope contract: one Local AI Hub installation on one PC serves one human. "
     "Loopback-only Hub access without auth token or tenant partitions. "
-    "Repository root scopes all operations. Use durable Agent OS tasks, memory and verification receipts only for requested tracking, cross-owner/session coordination, or formal acceptance; routine solo work needs none."
+    "Repository root scopes all operations. Use durable Agent OS tasks, memory and verification receipts when substantial work needs tracking, cross-owner/session coordination, or formal acceptance; routine solo work needs none."
+)
+
+
+HUB_FIRST_ROUTING = (
+    "For each needed operation, use the matching advertised, enabled, available and authorized Hub action first. "
+    "Prefer indexed/deterministic evidence; reuse sufficient fresh results. No unrelated calls, duplicates or mandatory model/check rituals. "
+    "Use permitted cheap actions in gaming, preprocessing and eco/power-saving modes. "
+    "Use authorized native tools for inherently native, absent, or known disabled or unavailable before dispatch routes. "
+    "After a Hub call, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure; never bypass authorization or repeat an unresolved mutation."
 )
 
 
 T21_HANDOFF_CONTRACT = """Project configuration and PathHint core: `resolve_project_context(root, state_dir)` provides effective settings. Candidate ranking: `entry_points`, request hints, then saved hints. For tracked tasks and formal acceptance, map declared criteria to authentic test or command results before completion. Routine solo work does not require tasks, receipts or completion gates."""
 
-T19_RUNTIME_PARITY_CONTRACT = """Installed schema is authoritative. Hub modes: `active`, `gaming`, `maintenance`, `preprocessing`. Use Agent OS tasks for requested tracking, coordination across owners or sessions, or formal acceptance. Checkpoint when useful; record verification receipts for formal acceptance. Routine solo work needs none. If live schema lacks an action, use authorized native tool directly. Native fallback after Hub action requires `terminal=true` and `retryable=false`."""
+T19_RUNTIME_PARITY_CONTRACT = """Installed schema is authoritative. Hub modes: `active`, `gaming`, `maintenance`, `preprocessing`. Use Agent OS tasks when substantial work needs tracking, coordination across owners or sessions, or formal acceptance. Checkpoint when useful; record verification receipts for formal acceptance. Routine solo work needs none. If live schema lacks an action, use authorized native tool directly. Native fallback after Hub action requires `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure; never bypass authorization."""
 
 TASK_SESSION_FENCING_CONTRACT = (
     "For an existing session-bound task, generic MCP clients call `task_claim` with the exact stored "
@@ -112,9 +121,9 @@ def _semantic_handoff_contract(fs: FeatureSet) -> str:
         else " No semantic task action is advertised at this profile; do not guess or call hidden actions."
     )
     return (
-        "Local text actions are optional and advisory: first obtain the smallest sufficient deterministic/indexed evidence, then call an exposed `local_ai_task` action when its output is useful. These actions need no quality receipt or balanced hardware profile; the configured local model, request budget, context limit and cancellation still apply. Choose a suitable direct route instead of mandatory small-model scouting; do not repeat unchanged input or add a critic merely because the profile is high. "
+        "Local text actions are advisory and Hub-first for matching semantic operations: first obtain the smallest sufficient deterministic/indexed evidence, then call the matching exposed `local_ai_task` action when semantic work is needed. These actions need no quality receipt or balanced hardware profile; the configured local model, request budget, context limit and cancellation still apply. Choose a suitable direct route instead of mandatory small-model scouting; do not repeat unchanged input or add a critic merely because the profile is high. "
         + (f"This profile advertises `local_ai_task(action={selector})`. " if selector else "No semantic task action is advertised at this profile. ")
-        + "Skip when exact evidence already satisfies the requested output or the cost outweighs expected benefit. State the concrete runtime reason when a call is unavailable. Semantic output is advisory and never replaces deterministic facts, permissions, or model capability limits. Tests and independent review are optional for ordinary local changes."
+        + "Skip when exact evidence already satisfies the requested output; do not invent extra semantic work. State the concrete runtime reason when a call is unavailable. Semantic output is advisory and never replaces deterministic facts, permissions, or model capability limits. Tests and independent review are optional for ordinary local changes."
         + actionable_guidance
         + " Actions unavailable under this profile are omitted."
     )
@@ -302,7 +311,7 @@ def context_pack_guidance(*, preprocessing_enabled: bool = True) -> str:
     """Compact contract for the guarded repository-context operation."""
     return (
         " Reuse fresh sufficient repository evidence. For exact facts, use bounded indexed/source lookup directly; do not preprocess or compile adaptive context first. "
-        'When non-trivial planning, editing, review or testing lacks sufficient fresh evidence, optionally use `local_ai_repo(action="context", mode="adaptive")` if it will reduce the work. Native focused source reads remain available. '
+        'When non-trivial planning, editing, review or testing needs mixed repository evidence, use the exposed `local_ai_repo(action="context", mode="adaptive")` once if focused evidence is insufficient. Use native source reads only for missing or unavailable matching Hub actions. '
         + ("Preprocess only when the root is unindexed or its evidence is stale; never wait, poll or force-refresh preprocessing. " if preprocessing_enabled else "")
         + "The adaptive orchestrator fuses deterministic and "
         "indexed evidence with Serena, the built-in code index, bounded lexical search and RAG when available; "
@@ -314,20 +323,21 @@ def context_pack_guidance(*, preprocessing_enabled: bool = True) -> str:
     )
 
 
-def context_economy_contract(cfg: dict[str, Any] | None = None) -> str:
+def context_economy_contract(cfg: dict[str, Any] | None = None, *, include_hub_first: bool = True) -> str:
     """Shared guidance for bounded evidence and safe tool-result handling."""
     features = FeatureSet.from_config(cfg or {})
     batch_line = '- Use `local_ai_task(action="batch")` for bounded independent tasks.' if "batch" in features.supported_task_actions() else ''
+    hub_first = HUB_FIRST_ROUTING + "\n\n" if include_hub_first else ""
     return f"""## Evidence and tool results
 
-- `response_budget.returned_tokens` measures the serialized response envelope; obey active and explicit limits independently of the context-content budget.
+{hub_first}- `response_budget.returned_tokens` measures the serialized response envelope; obey active and explicit limits independently of the context-content budget.
 - Preserve status, errors, evidence identity, and uncertainty; keep exact detail artifact-backed.
 - Reject `max_response_tokens` below 128; never raise the request silently.
 - For large task responses, omit `max_response_tokens` unless an explicit cap is needed.
 - If a result is truncated or too large, request the missing page or a narrower source slice; do not replay an unchanged request.
 - For a response-budget rejection, reduce the requested envelope or fetch a smaller artifact page/slice; do not repeat the same oversized request.
 - If the live MCP schema has no action for an operation, skip Hub and use the authorized native tool directly; no Hub failure or `native_fallback_allowed` signal is needed.
-- After calling an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`.
+- After calling an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure.
 - On `outcome_unknown` or `in_progress`, do independent work; never poll or repeat the identical operation.
 - Prefer `response_profile=\"minimal\"`/`\"compact\"`; request only decision-grade fields.
 - Pass a stable `reuse_key` for repeated logical queries. Use `response_profile="delta"` when only changes are needed; unchanged calls report `unchanged=true`. Required task memory may remain inline.
@@ -400,14 +410,14 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
     work_owner_note = "The main agent owns task scope, permissions, diff and test review, and final integration. Never infer tool execution or test success from model prose; verify actual tool results or traces. Missing provenance is unknown."
     # Ownership & tiering bullets
     tiering_bullets: list[str] = [
-        "- **Local AI Hub:** use configured Hub tools when they save effort; focused native source reads are fine.",
+        "- **Local AI Hub:** use the matching enabled action first for repository facts, source slices, retrieval and other applicable operations.",
         "- **Native subagents:** use the host's advertised tools only for independent bounded implementation or explicit user requests; never delegate audits or relay work.",
     ]
     if fs.tasks:
         tiering_bullets.append("- **Local model selection:** use configured local routes and check actual provider/model readiness at execution. Evaluation evidence informs quality; advisory requests do not need a qualification receipt.")
         tiering_bullets.append(
             "- **Local model routing:** follow the active profile and user overrides, preserve the configured preprocessing provider, and verify installed model availability. Whisper transcription runs locally on CPU, supports automatic language detection and never downloads missing weights on the installed path. "
-            "Prefer deterministic/indexed Hub actions for exact facts, symbols, diff and tests when they are faster. Advisory model work uses the server-owned request budget and actual runtime resource checks."
+            "Use deterministic/indexed Hub actions first for exact facts, symbols, diffs and matching test discovery. Advisory model work uses the server-owned request budget and actual runtime resource checks."
         )
     if fs.rag:
         tiering_bullets.append(
@@ -453,11 +463,11 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
         )
     if "solve" in fs.supported_repo_actions():
         repo_gate_lines.append(
-            'Use optional `local_ai_repo(action="solve")` for bounded semantic reasoning when it adds value after exact evidence. Its output is advisory; it is not a universal prerequisite for editing.'
+            'Use the exposed `local_ai_repo(action="solve")` for matching bounded semantic reasoning when exact evidence leaves a reasoning gap. Its output is advisory; it is not a universal prerequisite for editing.'
         )
     if fs.repo:
         repo_gate_lines.append(
-            "Use indexed impact, review, security or evidence checks when they answer a concrete question; routine edits do not require a separate Hub check before validation."
+            "Use matching indexed impact, review, security or evidence checks first when the task needs those operations; routine edits do not require a separate Hub check before validation."
         )
 
     if "find_files" in fs.supported_repo_actions():
@@ -504,7 +514,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
             "delegate", "explore", "reason", "review", "second_opinion", "assist", "compress"
         ) if action in semantic_actions)
         if selector:
-            routing_lines.append(f'{r_idx}. `local_ai_task(action={selector})` — optional assistance on configured local routes. Specialized operations use the shared evidence-grounded prompt contract; weak output remains advisory with a warning.{_model_capability_guidance(cfg)}')
+            routing_lines.append(f'{r_idx}. `local_ai_task(action={selector})` — matching advisory assistance on configured local routes. Specialized operations use the shared evidence-grounded prompt contract; weak output remains advisory with a warning.{_model_capability_guidance(cfg)}')
         r_idx += 1
     if fs.artifacts:
         routing_lines.append(f'{r_idx}. `local_ai_artifact` — exact evidence/artifact slices only.')
@@ -596,7 +606,7 @@ Skip profiles when deterministic or indexed Hub evidence already answers the que
         agent_os_section = """
 ## Agent Operating System & Durable Execution
 
-Use Agent OS for requested tracking, coordination across owners, or formal acceptance. Skip routine solo edits. For tracked work retain the actual task ID and use `verify_completion` only for formal acceptance. Read `references/workflows.md` for task creation, resumption, session fences and receipt procedures when needed.
+Use Agent OS when substantial work needs tracking, coordination across owners, or formal acceptance. Skip routine solo edits. For tracked work retain the actual task ID and use `verify_completion` only for formal acceptance. Read `references/workflows.md` for task creation, resumption, session fences and receipt procedures when needed.
 """
 
     batch_replacement_contract = ""
@@ -645,7 +655,8 @@ Read `references/tools.md` for the action inventory and `references/workflows.md
 {laya_guidance}
 {task_action_contract}
 
-Optional Hub routes (use only when they help with the current task):
+Hub-first routes for actual task operations:
+{HUB_FIRST_ROUTING}
 {recipe_lines}
 
 Direct ownership is the default. Do not delegate audits, inventory, status checks, or routine work. Use subagents only for independent bounded implementation that materially shortens the critical path, or on explicit request; see the simplified workflow spec.
@@ -675,7 +686,7 @@ Routine authorized local commits can use native Git after inspecting the selecte
 ## READ-ONLY AUDIT CONTRACT
 
 - Read-only means no Git writes, worktree changes, dependency installation, builds, generated artifacts, or other workspace side effects. Run needed side-effecting validation within the user's authorized scope and identify it separately.
-- Focused native reads and checks may run directly within the authorized scope. For formal audits, retain relevant Hub action, root, status and evidence IDs. If the live schema has no action for an operation, use the authorized native tool directly. After an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`.
+- Use matching bounded Hub reads and checks first; inherently native or unavailable operations use authorized host tools. For formal audits, retain relevant Hub action, root, status and evidence IDs. If the live schema has no action for an operation, use the authorized native tool directly. After an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure.
 {audit_fallback}
 - Respect explicit policy denials and native-tool permissions. An unrecognized command is not itself a denial; apply the fallback rule above only after a Hub action was called.
 - The host controls native subagent permissions per task. Subagents may write only when the host explicitly enables it within the authorized scope, and write work stays in the assigned workspace/worktree. The primary agent remains integrator.
@@ -685,7 +696,7 @@ Routine authorized local commits can use native Git after inspecting the selecte
 
 {repo_gate_section}
 
-{context_economy_contract(cfg)}
+{context_economy_contract(cfg, include_hub_first=False)}
 
 ## Action routing
 
@@ -701,7 +712,7 @@ Routine authorized local commits can use native Git after inspecting the selecte
 - `in_progress=true`: do not duplicate the work.
 - `retryable`/429/503: back off and do independent work.
 - `degraded`/`stale`: verify only the affected slice.
-- If the live schema has no action for an operation, use the authorized native tool directly. After calling an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`. A transport failure without those fields does not authorize fallback. For `outcome_unknown` or `in_progress`, do independent work without polling or repeating the same operation.
+- If the live schema has no action for an operation, use the authorized native tool directly. After calling an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure. A transport failure without those fields permits only a bounded authorized native read for a positively read-only operation, never a repeated mutation or denial bypass. For `outcome_unknown` or `in_progress`, do independent work without polling or repeating the same operation.
 
 Do not fan out overlapping retrieval layers. Stop escalating when evidence is sufficient. Local AI Hub handles its own bounded work; the primary agent handles native subagent scope, review and integration.
 {subagents_section}{agent_os_section}
@@ -786,7 +797,7 @@ def generate_skill_references(cfg: dict[str, Any]) -> dict[str, str]:
         agent_os_reference = f"""
 ## Agent Operating System & Durable Execution
 
-Use Agent OS for requested tracking, coordination across owners or formal acceptance. Skip routine solo edits. When a task contract is requested or already exists, use its returned `task_id` and follow that task's lifecycle.
+Use Agent OS when substantial work needs tracking, coordination across owners or formal acceptance. Skip routine solo edits. When a task contract is requested or already exists, use its returned `task_id` and follow that task's lifecycle.
 
 The basic lifecycle examples below omit session credentials for sessionless tasks. Apply the session-bound protocol when the returned task context contains a session.
 
@@ -844,7 +855,7 @@ For ordinary tracked tasks, use `task_complete` when the work is done. No verifi
   `local_ai_coord(action="negative_knowledge_find", root="ABSOLUTE_REPOSITORY_ROOT", query="timeout")`
 
 """
-    agent_os_summary = "## Agent OS trigger and lifecycle\n\nUse only for requested tracking, cross-owner coordination or formal acceptance. See workflows.md for procedures." if fs.agent_os else ""
+    agent_os_summary = "## Agent OS trigger and lifecycle\n\nUse when substantial work needs tracking, cross-owner coordination or formal acceptance. See workflows.md for procedures." if fs.agent_os else ""
 
     categorized_section = "\n".join(_categorized_operational_triggers(fs))
 
@@ -873,7 +884,7 @@ For ordinary tracked tasks, use `task_complete` when the work is done. No verifi
             f"{step_i}. Establish the absolute root and reuse fresh evidence. Register or refresh an index only when the requested work needs it."
         )
         step_i += 1
-        wf_steps.append(f"{step_i}. Use sufficient native or indexed evidence directly; expand retrieval only for missing facts.")
+        wf_steps.append(f"{step_i}. Use matching Hub indexed or source evidence first; expand retrieval only for missing facts.")
         step_i += 1
         endpoint_notes = ["call available `local_ai_repo` context/search directly from the main agent"]
         if fs.artifacts:
@@ -883,7 +894,7 @@ For ordinary tracked tasks, use `task_complete` when the work is done. No verifi
         if fs.rag:
             endpoint_notes.append("use `local_ai_rag` only after indexed evidence is insufficient")
         wf_steps.append(
-            f"{step_i}. Optional Hub routes when useful: "
+            f"{step_i}. Hub-first routes for matching operations: "
             + "; ".join(endpoint_notes)
             + "."
         )
@@ -893,7 +904,7 @@ For ordinary tracked tasks, use `task_complete` when the work is done. No verifi
         if "context" in analysis_actions:
             analysis_guidance.append("Use `context` only when exact evidence is insufficient.")
         if "solve" in analysis_actions:
-            analysis_guidance.append("Consider `solve` on a configured local route only when exact evidence leaves a reasoning gap.")
+            analysis_guidance.append("Use an exposed `solve` route for needed repository reasoning when exact evidence leaves a gap.")
         if local_semantic_enabled:
             analysis_guidance.insert(0, semantic_handoff)
         if analysis_guidance and local_semantic_enabled:
@@ -901,7 +912,7 @@ For ordinary tracked tasks, use `task_complete` when the work is done. No verifi
         else:
             context_note = " Use `context` only when exact evidence is insufficient." if "context" in analysis_actions else ""
             wf_steps.append(
-                f"{step_i}. Use sufficient native or indexed evidence for exact facts, symbols, and diffs.{context_note}"
+                f"{step_i}. Use matching Hub indexed/source evidence for exact facts, symbols, and diffs.{context_note}"
             )
         step_i += 1
         lease_note = "claim `local_ai_coord` leases for overlapping paths; " if fs.coord else ""
@@ -926,7 +937,7 @@ For ordinary tracked tasks, use `task_complete` when the work is done. No verifi
             task_specific_sections.append(
                 "## Long output and failures\n\n"
                 + " ".join(long_output_guidance)
-                + " Reuse cache/coalesced results, do not duplicate `in_progress` work, and use native fallback only after an explicit Hub result with `terminal=true` and `retryable=false`."
+                + " Reuse cache/coalesced results, do not duplicate `in_progress` work, and use native fallback under the Hub-first failure contract (read-only transport failure or explicit `terminal=true` and `retryable=false`)."
             )
         task_specific_notes = "\n\n".join(task_specific_sections)
         task_notes = f"""
@@ -949,7 +960,7 @@ This profile exposes `local_ai_task` actions: {task_action_list}. Use only expos
         whole_task = """
 ## Whole-task handoff
 
-Use `local_ai_work(action="submit", mode="bounded")` when bounded execution is useful and enabled. Provide an absolute root and task; `allowed_paths` is optional and can narrow work further. Provide `approved_commands` only when the worker needs to run commands; an empty command list runs no shell. The Hub applies safe step and time defaults, records the actual result, and returns a bounded diff for review. Routine local work does not need a model benchmark, formal task contract, separate permissions object, command receipt, or explicit budget. Review the actual changed files and command results before integration. Network access and Git publication stay disabled unless separately authorized.
+Use the exposed `local_ai_work(action="submit", mode="bounded")` when the task calls for bounded delegated execution. Provide an absolute root and task; `allowed_paths` is optional and can narrow work further. Provide `approved_commands` only when the worker needs to run commands; an empty command list runs no shell. The Hub applies safe step and time defaults, records the actual result, and returns a bounded diff for review. Routine local work does not need a model benchmark, formal task contract, separate permissions object, command receipt, or explicit budget. Review the actual changed files and command results before integration. Network access and Git publication stay disabled unless separately authorized.
 
 `continue` is for an existing bounded work item that needs clarification or continuation. If the result is incomplete or uncertain, inspect the returned diff and actual command outcome before deciding whether to continue; do not repeat an unchanged submission. Cancellation and rollback fences apply only while the worker still owns the attempt.
 Candidate model prompt scopes are advisory only; they do not establish model quality, image or tool support, or permission to edit.
@@ -964,6 +975,8 @@ If rollback fails and receipt freshness cannot be established, `receipt_status="
                            'select a narrow non-sensitive preview and optionally request `local_ai_task(action="reason")`. '
                            'The hint does not establish successful validation.\n\n')
     refs["workflows.md"] = f"""# Routing workflows
+
+{HUB_FIRST_ROUTING}
 {whole_task}
 ## Bounded repository change
 
@@ -985,7 +998,7 @@ If rollback fails and receipt freshness cannot be established, `receipt_status="
         if (fs.tasks)
         else f"Local AI Hub: {_disabled_text_inference_label(fs)}"
     )
-    agent_os_multi_agent_note = " Use `local_ai_coord` for requested tracking, cross-owner coordination, or formal acceptance; ordinary multi-step solo work needs no task lifecycle." if fs.agent_os else ""
+    agent_os_multi_agent_note = " Use `local_ai_coord` when work needs tracking, cross-owner coordination, or formal acceptance; ordinary multi-step solo work needs no task lifecycle." if fs.agent_os else ""
     whole_task_multi_agent_note = " For bounded implementation that benefits from a separate local work order, use `local_ai_work`; routine planning and integration stay with the main agent." if (fs.work_orchestrator and "submit" in fs.supported_work_actions()) else ""
     coord_tools_guidance = ""
     if fs.coord:
@@ -1096,7 +1109,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         "> - **Git operations**: The active MCP connection and its advertised schema determine which Hub actions are available; instructions do not create tools. When exposed, `git_status` and `git_diff` inspect state; `synthesize_commit` drafts a message. These actions do not run `git commit` or `git push`. Hub prioritization alone does not require a Hub approval or receipt for Git; apply a Hub-only gate only when explicit project instructions require an exposed action. If that required action is unavailable, report the mismatch and stop the mutation. Dashboard diagnostics affect diagnostic detail only; they do not expose or enable tools."
     )
     prioritization_bullets.append(
-        "> - **Unsupported Hub operations**: If the live schema has no action, use the authorized native tool directly without calling Hub. Fallback rules apply only after an advertised Hub action fails terminally and non-retryably."
+        "> - **Unsupported Hub operations**: If the live schema has no action, use the authorized native tool directly without calling Hub. After dispatch, honor the fallback rule below; a positively read-only unavailable transport can use bounded native reads."
     )
     if "plan_board_view" in fs.supported_coord_actions():
         prioritization_bullets.append(
@@ -1106,15 +1119,15 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         "> - **Optional checks**: Use native tests, builds, or lint only when requested or useful to diagnose a concrete issue."
     )
     prioritization_bullets.append(
-        "> - **Retries and retrieval**: Reuse fresh evidence and stop when sufficient. For `in_progress`/`outcome_unknown`, do independent work; never poll, repeat, or duplicate retrieval. After an advertised Hub action, fallback requires `terminal=true` and `retryable=false`."
+        "> - **Retries and retrieval**: Reuse fresh evidence and stop when sufficient. For `in_progress`/`outcome_unknown`, do independent work; never poll, repeat, or duplicate retrieval. After an advertised Hub action, fallback requires `terminal=true` and `retryable=false`, except read-only transport failure."
     )
     if fs.repo:
         prioritization_bullets.append(
-            "> - **Repository & Code Search**: Use bounded indexed evidence when useful, or native exact-path reads for focused edits. Avoid broad discovery and full-file dumps."
+            "> - **Repository & Code Search**: Use matching bounded indexed evidence and source-slice actions first. Avoid broad discovery and full-file dumps; native reads are fallback or inherently native."
         )
     if fs.agent_os or fs.coord:
         prioritization_bullets.append(
-            "> - **Optional task tracking**: Use task, memory, or receipt actions only when the user asks for tracking, coordination, or formal acceptance."
+            "> - **Applicable task tracking**: Use plans, tasks, memory and receipts when substantial work needs durable tracking, coordination, resumption or formal acceptance; skip routine solo rituals."
         )
     if fs.agent_os:
         prioritization_bullets.append(
@@ -1141,13 +1154,13 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         '> - **Antigravity lazy tools**: For the native Hub plugin route, the wrapper may use `call_mcp_tool(ServerName="local-ai-hub_local-ai", ToolName="<tool>", Arguments={<same arguments>})`. For a setup-managed standalone route, use the alias advertised by that host. Inspect the live surface before calling; never assume the plugin namespace applies to every installation.'
     )
     prioritization_bullets.append(
-        "> - **Native fallback**: Use authorized native tools when the schema has no matching Hub action; after an advertised action fails, fallback requires explicit `terminal=true` and `retryable=false`. Full routing and scope rules are in `local-ai-orchestrator`."
+        "> - **Native fallback**: Use authorized native tools when the schema has no matching Hub action; after an advertised action fails, fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure. Full routing and scope rules are in `local-ai-orchestrator`."
     )
     prioritization_directive = (
         "> [!IMPORTANT]\n"
         "> ## LOCAL AI HUB TOOL PRIORITY\n"
-        "> ## OPTIONAL LOCAL AI HUB ROUTES\n"
-        "> Use `local-ai` MCP tools when they help with the current task. Ordinary local work may use authorized native tools directly.\n"
+        "> ## HUB-FIRST ROUTES\n"
+        f"> {HUB_FIRST_ROUTING}\n"
         + "\n".join(prioritization_bullets)
     )
 
@@ -1160,8 +1173,8 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         + ('Only on the user\'s explicit task instruction, `task_complete` accepts `operator_waiver={"consent":true,"reason":"..."}`. It records unverified completion, not passing receipts; ownership, repository scope, mutation fences and safety checks remain. Retain the instruction; never invent consent.\n\n'
         "When Agent OS tasks are in use, keep task state and counters consistent. Explicit approval: `task_budget_increase` uses write-authorized broker, absolute root, audit reason; canonical loopback needs no token or special owner/admin token. Failed-task increases preserve status/owner; resume separate. Never edit task storage. `curate_dataset` needs absolute root.\n\n"
         "Explicit approval: `task_repair_session` repairs only unbound tasks via write-authorized broker; require absolute root, task/session IDs and audit reason; bind same task/session to plan.\n\n" if fs.agent_os else "")
-        + "For repository work, use bounded repository evidence when it saves effort. Detailed triggers live in the installed local-ai-orchestrator skill.\n\n"
-        "Use the matching workflow only when it helps the current task.\n\n"
+        + "For repository work, use matching bounded Hub evidence first. Detailed triggers live in the installed local-ai-orchestrator skill.\n\n"
+        "Apply the matching route by default for each needed operation; skip unrelated workflows.\n\n"
         "Direct ownership is the default. Do not delegate audits, inventory, status checks or routine work; see the simplified workflow spec.\n"
         f"{task_delegation}\n"
         "- Use native subagents only for independent bounded implementation or an explicit user request.\n"
@@ -1188,7 +1201,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         "- Read-only excludes Git writes, `git worktree add` or removal, dependency installation, builds/imports,"
         " generated artifacts and other workspace side effects. Never label side-effecting work read-only;"
         " identify validation separately when needed.\n"
-        "- For formal audits, retain relevant Hub action, root, status and evidence IDs. Fallback after an advertised action requires `terminal=true` and `retryable=false`.\n"
+        "- For formal audits, retain relevant Hub action, root, status and evidence IDs. Fallback after an advertised action requires `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure.\n"
         + "- Keep delegated write scopes disjoint and authorized.\n"
         "- Retain relevant evidence and ownership for formal audits.\n"
         + ("\nBackground preprocessing may inspect and index project files, but project-derived `validation_commands` execute repository code. Keep `preprocessing.idle_diagnostics_enabled=false` by default; set it to `true` only with explicit operator approval for those commands. On Windows, `.cmd` and `.bat` validation executables are rejected; do not route them through a shell or interpreter.\n" if fs.preprocessing else "")
@@ -1203,7 +1216,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
            "Routine authorized edits need no separate approval or preview.\n\n" if fs.repo and fs.batch_replacement else "")
         + f"{fs.selection_guide(include_task_actions=False)}\n"
         f"{model_default}\n"
-        f"{context_economy_contract(cfg)}\n"
+        f"{context_economy_contract(cfg, include_hub_first=False)}\n"
         + GLOBAL_POLICY_END
     )
 
@@ -1251,7 +1264,8 @@ description: Reduce repetitive agent context and tool output while preserving ve
 
 ## Use only needed context
 
-Prefer targeted search and bounded source slices when they answer the task.
+Use matching advertised Hub search and bounded source slices first when they answer the task.
+Use authorized native reads only when the matching route is unavailable or inherently native.
 Read wider context or the full file when needed to understand behavior. Keep
 relevant evidence, errors, uncertainty, and validation details; token use is a
 constraint to manage, not a task outcome to optimize.
@@ -1301,11 +1315,12 @@ def generate_token_economy_policy(cfg: dict[str, Any] | None = None) -> str:
     """Generate the compact global policy; the installed skill holds details."""
     return (
         "<!-- BEGIN TOKEN ECONOMY POLICY -->\n"
-        "- Before repository work, use `local-ai-orchestrator` (full reference) and `token-economizer` when useful; ordinary local edits can use native tools directly.\n"
-        "- Check the live Hub schema. Use only live Hub actions. `code_index` and `search` are examples when exposed.\n"
-        "- Keep reads bounded; preserve errors and uncertainty. Never invent results.\n"
-        "- Tests, lint, builds, plans, receipts, hashes, backups, and review stay optional for routine solo edits.\n"
-        "- Ask only when scope is unclear or an action has an external, paid, secret-exposing, privileged, or explicitly destructive effect.\n"
+        "- Before repository work, load `local-ai-orchestrator` (full reference).\n"
+        f"- {HUB_FIRST_ROUTING}\n"
+        "- Use only live Hub actions. `code_index`/`search` when exposed.\n"
+        ""
+        "- Routine solo edits need no plan, receipt or review ritual.\n"
+        "- Preserve authorization and truthful evidence.\n"
         + TOKEN_ECONOMY_POLICY_END
     )
 
@@ -1318,7 +1333,7 @@ def generate_autosetup_policy(skills_dir: Path) -> str:
     return (
         f"{AUTOSETUP_POLICY_BEGIN}\n"
         "## Local AI Hub, plan-led work, and Token-economizer automatic setup\n\n"
-        f"- Use `{orch_skill}` and Local AI Hub tools when they save time or provide needed project context; ordinary local edits can use the host's native tools directly.\n"
+        f"- Use `{orch_skill}` for available Hub operations. {HUB_FIRST_ROUTING}\n"
         f"- Use `{tok_skill}` to keep large reads bounded when useful.\n"
         f"- Use `{plan_skill}` only when work needs cross-session tracking, coordination, or explicit acceptance evidence. Routine solo edits do not need a plan, task, checkpoint, receipt, test, or independent review.\n"
         "- Note that missing optional setup helpers do not block ordinary repository work.\n"
@@ -1335,7 +1350,8 @@ def generate_antigravity_skill_policy() -> str:
         "",
         "Installed skills: `~/.gemini/skills/using-superpowers/SKILL.md`, `~/.gemini/skills/caveman/SKILL.md`, and `~/.gemini/skills/local-ai-orchestrator/SKILL.md`. Caveman defaults to full mode; `normal mode` or `stop caveman` turns it off until re-enabled.",
         'For native Hub plugin tools, use `call_mcp_tool(ServerName="local-ai-hub_local-ai", ToolName="<tool>", Arguments={<same arguments>})`. For setup-managed standalone routes, use the alias advertised by that host.',
-        "Use installed skills and Local AI Hub tools when they materially help. For ordinary local coding, inspect relevant files and work directly in the checkout. Use Hub search or exact source slices only when they save effort; use plans, tasks and receipts for work that needs cross-session tracking or explicit acceptance evidence. Tests and independent review are optional for routine changes. Treat the user's direct task as authority for ordinary local source edits; ask only for unclear scope or external, paid, secret-exposing, privileged, or explicitly destructive actions. Keep release and security claims accurate. For exact source, bounded native reads are also suitable. If the user says `normal mode` or `stop caveman`, stop Caveman style unless they explicitly re-enable it.",
+        HUB_FIRST_ROUTING,
+        "Use plans, tasks and receipts for work that needs cross-session tracking or explicit acceptance evidence. Tests and independent review are optional for routine changes. Treat the user's direct task as authority for ordinary local source edits; ask only for unclear scope or external, paid, secret-exposing, privileged, or explicitly destructive actions. Keep release and security claims accurate. If the user says `normal mode` or `stop caveman`, stop Caveman style unless they explicitly re-enable it.",
         "Missing optional skills or Hub tools do not block ordinary local development. Do not claim a tool or skill is active unless it is available.",
         ANTIGRAVITY_POLICY_END,
     ))
@@ -1394,7 +1410,7 @@ def generate_mcp_tool_schemas(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
     if operation_enabled(fs, "local_ai_repo"):
         repo_actions = fs.supported_repo_actions()
         repo_semantic_contract = (
-            " Local text actions are optional and advisory. Use bounded deterministic evidence first. "
+            " Local text actions are advisory and Hub-first for matching semantic operations. Use bounded deterministic evidence first. "
             "Semantic output is advisory; state the concrete runtime reason if unavailable. "
             "No quality receipt is required."
             if local_semantic_enabled
@@ -1432,7 +1448,7 @@ def generate_mcp_tool_schemas(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
         coord_actions = fs.supported_coord_actions()
         coord_description = "Coordination and leases."
         if fs.agent_os:
-            coord_description += " Use task lifecycle to create an Agent OS task when the user asks for tracked work, coordination, or formal acceptance, or when durable tracking is useful. Plans and verification receipts follow the task contract. Routine solo changes do not require a task, checkpoint, or receipt. Enabled families include task lifecycle, scoped memory/relations, context, verification, negative knowledge/incidents, blackboard, swarm, worktree leases, pub/sub, merge simulation, and dataset curation."
+            coord_description += " Use task lifecycle to create an Agent OS task when substantial work needs durable tracking, coordination or formal acceptance. Plans and verification receipts follow the task contract. Routine solo changes do not require a task, checkpoint, or receipt. Enabled families include task lifecycle, scoped memory/relations, context, verification, negative knowledge/incidents, blackboard, swarm, worktree leases, pub/sub, merge simulation, and dataset curation."
         coord_description += _actions_note(coord_actions)
         schemas["local_ai_coord"] = {
             "name": "local_ai_coord",
@@ -1483,10 +1499,10 @@ def generate_antigravity_instructions(cfg: dict[str, Any] | None = None) -> str:
     lines = [
         "# Local AI Hub MCP Instructions for Antigravity & Gemini",
         "",
-        "Use local-ai tools for operations supported by the live MCP schema; use native tools when no matching Hub action exists:",
+        HUB_FIRST_ROUTING,
         "- **Run commands and optional checks**: Use the agent host native command tool. Tests, lint, builds and independent review are optional for ordinary local changes; run them when requested or needed to diagnose a concrete issue.",
         "- **Unsupported operation**: If the live MCP schema has no action for the requested operation, skip Hub and use the authorized native tool directly (for example, `git worktree list`). Do not call Hub or wait for a Hub failure signal.",
-        "- **Advertised action failure**: After calling a Hub action exposed by the live schema, use native fallback only when the result has `terminal=true` and `retryable=false`.",
+        "- **Advertised action failure**: After calling a Hub action exposed by the live schema, use native fallback only when the result has `terminal=true` and `retryable=false` or the operation is positively read-only and the transport failed; never bypass a denial.",
     ]
     if repo_actions:
         lines.append(f"- **Search code & repository facts**: Call an advertised local_ai_repo action ({'|'.join(repo_actions)}) with the project root. Avoid unconstrained directory dumping.")
@@ -1498,7 +1514,7 @@ def generate_antigravity_instructions(cfg: dict[str, Any] | None = None) -> str:
         lines.extend(["", "## Active MCP tools and profile-enabled actions", *active_tool_actions,
                       "", "This generated list reflects configuration and profile feature gates. Runtime permissions and backend availability still apply."])
     if fs.agent_os or fs.coord:
-        lines.append("- **Optional task tracking**: Use task, checkpoint, and memory actions only for requested tracking or cross-session coordination.")
+        lines.append("- **Applicable task tracking**: Use matching task, checkpoint and memory actions when work needs tracking or cross-session coordination.")
     if fs.artifacts:
         lines.append("- **Exact file slices & artifacts**: Call local_ai_artifact actions available in the current schema.")
     lines.extend([
@@ -1509,13 +1525,13 @@ def generate_antigravity_instructions(cfg: dict[str, Any] | None = None) -> str:
 
 def generate_codex_plugin_policy() -> str:
     """Portable integration hints; live installed capabilities remain controlling."""
-    return """<!-- BEGIN LOCAL AI HUB CODEX INSTRUCTIONS -->
+    return f"""<!-- BEGIN LOCAL AI HUB CODEX INSTRUCTIONS -->
 ## Codex Local AI Hub Integration
 
-Use connected Local AI Hub tools when they save effort or provide needed project context. Native source reads and ordinary Git commands are fine for local work.
+{HUB_FIRST_ROUTING}
 - Tests, lint, builds, plans, receipts, hashes, backups and independent review are optional for routine solo changes.
 - Use semantic review when requested or useful for a concrete issue; its output remains advisory.
-- Use plans and task records only for requested tracking, formal acceptance, or coordination across owners or sessions.
+- Use plans, tasks and receipts when substantial work needs tracking, formal acceptance, or coordination across owners or sessions; skip routine solo rituals.
 - Treat the user's direct task as authority for ordinary local source edits. Ask only for unclear scope or an external, paid, secret-exposing, privileged, or explicitly destructive action.
 - Preserve truthful results and existing security boundaries. Ask before external publication unless the user already authorized it.
 <!-- END LOCAL AI HUB CODEX INSTRUCTIONS -->

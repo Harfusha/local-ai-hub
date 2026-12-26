@@ -5,7 +5,7 @@ description: "Track substantial multi-step work in an available Local AI Hub pro
 
 # Plan-led work
 
-Use this workflow only for requested tracking, cross-session coordination or formal acceptance. Routine solo edits need no plan, task, checkpoint, receipt or model review. Run focused checks when requested or useful for a concrete issue.
+Use this workflow when substantial work needs durable tracking, cross-session coordination or formal acceptance. Routine solo edits need no plan, task, checkpoint, receipt or model review. Run focused checks when requested or useful for a concrete issue.
 
 Use the installed Hub's supported project-plan interface. Inspect the active
 schema first; a repository checkout alone does not provide MCP tools. If a
@@ -16,7 +16,7 @@ for authorized work outside a connected Hub.
 
 ## Quick start
 
-- Trigger: Track requested multi-step work, handoffs or formal acceptance.
+- Trigger: Track substantial multi-step work that needs durable progress, handoffs or formal acceptance.
 - Skip: Routine solo edits.
 - Example: `local_ai_coord(action="plan_list", root="/repo")`
 - Expected: Existing plan IDs and task summaries, or an explicit empty result.
