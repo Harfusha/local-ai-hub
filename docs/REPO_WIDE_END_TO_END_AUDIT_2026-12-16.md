@@ -9802,10 +9802,9 @@ A later read-only hash check found this is no longer the current candidate:
 and `test_repo_agent_projection_watch_cache.py` is now
 `942AD5B4DE89269EB652C6AB66BEB4B8EA8C299367630E0BA769E4893B535BF2`.
 `iocp_file_watcher.py` remains `7D36D00F3986895A38173F07F5BC1D9E4E64E7909DC58AA1148E7414AB9568A8`.
-The earlier 34/34 result belongs to the hashes recorded above and does not
-validate the changed source/test pair. These shared dirty paths were left
-untouched; retest is deferred until the current owner finishes and the
-candidate is stable.
+The earlier 34/34 result belongs to the hashes recorded above and did not
+validate the changed source/test pair. Retest was deferred at that snapshot;
+the committed candidate was later tested as recorded below.
 
 ### Installed All projects pagination observation — 26 December
 
@@ -9852,3 +9851,95 @@ Current read-only artifact checks found the configured Basalt STQ3 pack and
 its identity proof file present. This supersedes older audit snapshots that
 described the pack as absent. Presence alone does not prove a live Basalt
 inference; the installed OpenCode request remains blocked by low RAM reserve.
+
+### Projection cache startup retry candidate — 26 December
+
+The candidate was committed as `4caa123a2ddaeed9d173bbef48ee438cbd391b98`.
+Its new startup-event regression passed 1/1 in 0.38s; the full focused module
+`tests/test_repo_agent_projection_watch_cache.py` then passed 6/6 in 9.02s.
+The exact source and test SHA-256 values matched before and after the module
+run:
+
+- `src/local_ai_hub/repo_agent_state.py`: `232144585D09E1FF75902CA3F4FFEFC1BE160493989929D930A4267CBA67FB05`
+- `tests/test_repo_agent_projection_watch_cache.py`: `942AD5B4DE89269EB652C6AB66BEB4B8EA8C299367630E0BA769E4893B535BF2`
+- `src/local_ai_hub/iocp_file_watcher.py`: `7D36D00F3986895A38173F07F5BC1D9E4E7909DC58AA1148E7414AB9568A8`
+
+This verifies the focused projection cache module for that source/test pair;
+it does not rerun the separate cold-task or IOCP watcher modules. At the later
+read, master had advanced to `f77775e10ce1ebbce48c41316aaeb1b549e81541`, with
+205 local commits ahead of `origin/master` and none behind. No remote
+reconciliation was attempted.
+
+### Preprocessing model-route availability — 26 December
+
+One read-only Local AI Hub status call reported 8.2.1 healthy, high profile,
+Ollama online, no active model, GPU admission `available`, and VRAM pressure
+`unknown`. The configured `llama-server` listener on `127.0.0.1:12438` was
+owned by the Local AI Hub runtime. Its `/v1/models` catalog returned five
+presets, all `unloaded`; none was the configured Qwen3.5 4B preprocessing
+identity. A read-only Ollama tag listing returned 14 entries and did not
+include `qwen3.5:4b-q4_K_M`; it did include `qwen3.5:9b-q4_K_M`, which is a
+different variant and is not treated as a substitute. The specifically
+configured model directory under `C:/AI/models/local-ai-hub/trained/preprocessing/llama.cpp`
+contains MiniCPM5 15B, Qwen3.5 9B NVFP4 plus its projector, and Qwen3.8 27B;
+no 4B file was present there. No model was loaded or downloaded.
+
+This establishes a current route-availability gap, not failed GPU admission:
+the generic Hub reports admission available, while the exact configured
+preprocessing model is absent from both observed catalogs. Keep the route and
+role unchanged. Exact-model provisioning is opt-in; actual CUDA preprocessing
+remains unverified until the configured 4B model is available and a real
+workload completes.
+
+The current official Ollama registry lists the exact tag
+[`qwen3.5:4b-q4_K_M`](https://ollama.com/library/qwen3.5%3A4b-q4_K_M) at 3.3 GB.
+Thus the local absence is not evidence that the upstream tag is unavailable.
+The user-scoped `OLLAMA_MODELS` setting is currently `C:/AI/models/ollama`,
+inside the canonical model store; this does not prove which environment the
+already-running Ollama process inherited. No pull was performed.
+
+Subsequent working-tree verification on 26 December found an uncommitted
+four-line source diff in `repo_agent_state.py` changing the retry bound from
+four scans to two. Its current SHA-256 is
+`08AD087BFE4C08D5591691AAA11D7A4F30606847D5CCFE7F97523DE87AD75B29`; the test
+file remains `942AD5B4DE89269EB652C6AB66BEB4B8EA8C299367630E0BA769E4893B535BF2`.
+The 6/6 result above predates this working-tree change and does not validate
+it. The shared source path was left untouched; current working-tree behavior
+remains unverified until its owner stabilizes the candidate.
+
+### Native All projects picker navigation — 26 December
+
+In the installed desktop, the registered-project picker displayed the notice
+“Showing the last loaded project list. Refresh Projects for current data.” and
+an `All projects` button. Clicking that control closed the picker and left the
+top navigation labeled `All projects`. No project was opened and no refresh,
+index or task was started. This verifies the native navigation affordance and
+its stale-list warning only; current registry freshness and end-to-end project
+selection remain unverified.
+
+Source review of `desktop/src/shell.rs` SHA-256
+`96F69444CFEC93C78D369D2D7B126174CAA463A09B35575D4BC336DB8483D1AA` explains
+the picker state: opening the registered-project picker sets a one-shot
+inventory-load flag, and the next render requests the inventory. While no
+current snapshot is present, registered-project mode prefers cached rows and
+shows the last-loaded warning. `registered_project_picker_refreshes_once_on_open`
+tests the one-shot trigger helper only, not a successful fresh desktop-to-Hub
+response or completion. This is static source plus installed UI evidence; no
+desktop source was changed or tested.
+
+### Additional logical commits — 26 December
+
+After the installed package update, two independently reviewed source groups
+were committed on `master`:
+
+- `8d5ae5e3` — strict configured model-fallback limit shared by generation and
+  preprocessing. Focused configured-fallback and preprocessing-enrichment
+  checks passed 253/253.
+- `d07096b3` — unknown or malformed Windows commit telemetry now selects the
+  supported direct-I/O route for auto-fit MoE. `tests/unit/test_llama_adaptive_io.py`
+  passed 5/5.
+
+The shared `repo_agent_state.py` retry-bound edit remains uncommitted and
+untested at its current working-tree hash, per the existing owner-stabilization
+boundary. These commits do not establish end-to-end CUDA preprocessing or
+complete project indexing.
