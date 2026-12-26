@@ -2792,6 +2792,20 @@ fn project_display_name(root: &str) -> &str {
 }
 
 fn render_projects(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Locale) {
+    if snapshot["desktop_read_source"] == "local_registry_hub_unavailable" {
+        ui.weak(match locale {
+            crate::settings::Locale::Czech => "Místní registr. Hub není dostupný, průběh není živý.",
+            _ => "Local registry. Hub is unavailable; progress is not live.",
+        });
+        let unavailable = snapshot["unavailable_count"].as_u64().unwrap_or(0);
+        if unavailable > 0 {
+            let label = match locale {
+                crate::settings::Locale::Czech => "Neověřené kořeny projektů",
+                _ => "Unverified project roots",
+            };
+            ui.weak(format!("{label}: {unavailable}"));
+        }
+    }
     if let Some(projects) = snapshot.get("projects").and_then(Value::as_array) {
         section_card(
             ui,
@@ -2811,6 +2825,18 @@ fn render_projects(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings:
                             .truncate(),
                     )
                     .on_hover_text(root);
+                    if snapshot["desktop_read_source"] == "local_registry_hub_unavailable" {
+                        let label = match locale {
+                            crate::settings::Locale::Czech => "Uložený stav",
+                            _ => "Recorded state",
+                        };
+                        let status = project["recorded_status"].as_str().unwrap_or("unknown");
+                        let phase = project["recorded_phase"].as_str().unwrap_or("unknown");
+                        ui.weak(format!("{label}: {status} · {phase}"));
+                        if let Some(error) = project["last_error_short"].as_str() {
+                            ui.weak(error);
+                        }
+                    }
                     if let Some(progress) = project_progress(project) {
                         crate::theme::meter(ui, progress, Some(&format!("{:.0}%", progress * 100.0)), 280.0, crate::theme::accent(ui));
                     } else {

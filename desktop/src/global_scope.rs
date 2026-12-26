@@ -18,6 +18,7 @@ const TEXT: &[(&str, &str)] = &[
     ("Projects not verified", "Neověřené projekty"),
     ("Invalid plans", "Neplatné plány"),
     ("Plan metadata only. Open a plan for verified execution details.", "Pouze údaje o plánech. Pro ověřené podrobnosti provádění otevřete plán."),
+    ("Local registry snapshot. Hub is unavailable.", "Místní snímek registru. Hub není dostupný."),
     ("Results are incomplete.", "Výsledky nejsou úplné."),
     ("Project results incomplete.", "Výsledky projektu nejsou úplné."),
     ("No registered projects.", "Žádné registrované projekty."),
@@ -246,6 +247,9 @@ impl Desktop {
             ui.label(t("Catalog unavailable or scope not confirmed."));
             return;
         };
+        if snapshot["desktop_read_source"] == "local_registry_hub_unavailable" {
+            ui.small(t("Local registry snapshot. Hub is unavailable."));
+        }
         let checked = snapshot["checked_count"].as_u64().unwrap_or(0);
         let registered = snapshot["registered_count"].as_u64();
         let count: usize = projects.iter().filter_map(|row| row["plans"].as_array()).map(Vec::len).sum();

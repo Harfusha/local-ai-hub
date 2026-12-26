@@ -26,6 +26,7 @@ fn mark_projects_stale(view: &str, snapshot: &mut Value) {
     };
     if view == "Projects" {
         fields.insert("snapshot_stale".into(), Value::Bool(true));
+        fields.insert("registry_invalidated".into(), Value::Bool(true));
     } else if view == "Overview" {
         let dependencies = fields
             .entry("dependency_status")
@@ -246,8 +247,11 @@ pub(super) fn valid_inventory(view: &str, value: &Value) -> bool {
     match view {
         "Projects" => {
             value["projects"].is_array()
-                && value["snapshot_stale"] != true
-                && !records::preprocessing_status_stale(value)
+                && value["registry_invalidated"] != true
+                && ((value["desktop_read_source"] == "local_registry_hub_unavailable"
+                    && value["snapshot_stale"] == true)
+                    || (value["snapshot_stale"] != true
+                        && !records::preprocessing_status_stale(value)))
         }
         "Search workspaces" => value["workspaces"].is_array(),
         "Tasks" | "Run history" => value["tasks"].is_array(),
@@ -658,7 +662,6 @@ impl Desktop {
     pub(super) fn request_projects_inventory(&mut self, ctx: &egui::Context) {
         if self.projects_inventory_pending()
             || !self.inventory_prefetch.enabled
-            || self.service != Some(true)
             || !self.can_edit_context()
         {
             return;
@@ -688,7 +691,6 @@ impl Desktop {
         }
         if !self.inventory_prefetch.enabled
             || self.inventory_prefetch.running.is_some()
-            || self.service != Some(true)
             || !self.operations.is_empty()
             || !self.can_edit_context()
         {
@@ -745,7 +747,9 @@ impl Desktop {
         }
 
         if let Some((value, read_at)) = self.home_projects_snapshot().filter(|(value, read_at)| {
-            read_at.elapsed() < FRESH_FOR && !records::preprocessing_status_stale(value)
+            read_at.elapsed() < FRESH_FOR
+                && (!records::preprocessing_status_stale(value)
+                    || value["desktop_read_source"] == "local_registry_hub_unavailable")
         }) {
             if self.inventory_prefetch.registry_read_at.is_some_and(|previous|
                 read_at <= previous)
@@ -1167,6 +1171,14 @@ mod tests {
             "Projects",
             &json!({"projects": [], "snapshot_stale": true}),
         ));
+        assert!(valid_inventory("Projects", &json!({
+            "projects": [], "snapshot_stale": true,
+            "desktop_read_source": "local_registry_hub_unavailable"
+        })));
+        let mut offline = json!({"projects": [], "snapshot_stale": true,
+            "desktop_read_source": "local_registry_hub_unavailable"});
+        mark_projects_stale("Projects", &mut offline);
+        assert!(!valid_inventory("Projects", &offline));
     }
 
     fn projects(app: &mut Desktop, ctx: &egui::Context) {

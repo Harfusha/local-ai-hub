@@ -137,6 +137,37 @@ def authorized_repository_root(config: Mapping[str, Any], raw: Any) -> str:
     return str(root)
 
 
+def authorized_missing_registration(config: Mapping[str, Any], raw: Any) -> str | None:
+    """Authorize display of a missing registration, never repository operations."""
+    if not isinstance(raw, str) or not raw or len(raw) > 4096 or raw != raw.strip() or "\0" in raw:
+        return None
+    path = Path(raw)
+    if not path.is_absolute() or ".." in path.parts or os.path.normcase(os.path.normpath(raw)) != os.path.normcase(raw):
+        return None
+    ancestor = path
+    while True:
+        try:
+            ancestor.lstat()
+            break
+        except FileNotFoundError:
+            if ancestor == ancestor.parent:
+                return None
+            ancestor = ancestor.parent
+        except OSError:
+            return None
+    if ancestor == path:
+        return None
+    try:
+        # Normal authorization also rejects symlinks and junctions in the
+        # existing components. No operation is authorized on the missing path.
+        allowed = Path(authorized_repository_root(config, str(ancestor)))
+        if allowed != ancestor:
+            return None
+    except (RepositoryScopeError, OSError):
+        return None
+    return str(path)
+
+
 def authorize_async_repository_payload(config: Mapping[str, Any], action: str,
                                        payload: Mapping[str, Any]) -> dict[str, Any]:
     """Bind every repository used by an async job before admission or execution."""

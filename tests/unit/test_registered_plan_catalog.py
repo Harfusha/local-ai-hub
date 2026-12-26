@@ -137,6 +137,28 @@ def test_missing_catalog_never_creates_workspace_directories(tmp_path):
     assert not (tmp_path / ".local-ai-hub").exists()
 
 
+def test_missing_registered_root_is_visible_only_under_authorized_ancestor(tmp_path):
+    allowed = tmp_path / "allowed"
+    denied = tmp_path / "denied"
+    allowed.mkdir()
+    denied.mkdir()
+    missing = allowed / "missing"
+    hidden = denied / "missing"
+
+    def connect(**_kwargs):
+        con = sqlite3.connect(":memory:")
+        con.execute("CREATE TABLE projects(root TEXT PRIMARY KEY, registered_at REAL)")
+        con.executemany("INSERT INTO projects VALUES (?, 1)", [(str(missing),), (str(hidden),)])
+        return con
+
+    status, page = catalog.build_plan_catalog({"security": {"allowed_roots": [str(allowed)]}},
+                                              SimpleNamespace(_read_connection=connect))
+    assert status == 200 and page["unavailable_count"] == 2 and page["partial"]
+    assert [row["root"] for row in page["projects"]] == [str(missing)]
+    assert page["projects"][0]["state"] == "unavailable"
+    assert not missing.exists() and not hidden.exists()
+
+
 def test_catalog_deadline_defers_root_without_skipping_it(tmp_path, monkeypatch):
     from local_ai_hub.registered_project_snapshot import RegisteredProjectRow, RegisteredProjectSnapshot
 

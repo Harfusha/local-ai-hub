@@ -204,6 +204,9 @@ impl Desktop {
             return;
         };
         let snapshot = snapshot.expect("validated inventory");
+        if snapshot["desktop_read_source"] == "local_registry_hub_unavailable" {
+            ui.small(t("Local registry snapshot. Hub is unavailable.", "Místní snímek registru. Hub není dostupný."));
+        }
         let total_label = if snapshot["scope"]["partial"] == true {
             t("Known total", "Známý počet")
         } else {
@@ -243,7 +246,7 @@ impl Desktop {
                 ui.label(operation_state_label(locale, row["state"].as_str().unwrap_or_default()));
                 if ui
                     .add_enabled(
-                        self.can_navigate(),
+                        self.can_navigate() && row["root_available"] != false,
                         egui::Button::new(t("Open details", "Otevřít podrobnosti")),
                     )
                     .clicked()
@@ -252,6 +255,9 @@ impl Desktop {
                 }
             });
             ui.small(root);
+            if row["root_available"] == false {
+                ui.small(t("Project unavailable", "Projekt nedostupný"));
+            }
             if row["cancel_requested"] == true {
                 ui.small(t("Cancellation requested", "Vyžádáno zrušení"));
             }

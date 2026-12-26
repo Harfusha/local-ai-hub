@@ -11,7 +11,9 @@ from typing import Any
 
 from .monotonic_deadline import current_deadline
 from .registered_project_snapshot import MAX_REGISTRY_OFFSET, registered_project_roots
-from .repository_scope import RepositoryScopeError, authorized_repository_root, canonical_repository_root
+from .repository_scope import (
+    RepositoryScopeError, authorized_missing_registration, authorized_repository_root, canonical_repository_root,
+)
 from .features import feature_allowed
 from .repo_plan.models import PlanLifecycle
 from .repo_plan.schema_validation import MAX_PLAN_TASKS, PLAN_ID_REGEX, parse_plan_json
@@ -359,8 +361,17 @@ def build_plan_catalog(config: dict[str, Any], preprocessor: Any, *, root_offset
                 return 409, {"success": False, "error_code": "catalog_changed",
                              "error": "Plan repository scope changed; refresh the plan catalog.",
                              "restart_root_offset": 0, "terminal": True, "retryable": False}
-            # Never return a denied/unverified root path or exception message.
+            # A missing registration can be displayed only when its existing
+            # ancestor independently passes the normal authorization policy.
             if exc.code == "invalid_root":
+                missing = authorized_missing_registration(config, registration.root)
+                if missing is not None:
+                    result["projects"].append({
+                        "root": missing, "root_id": hashlib.sha256(os.path.normcase(os.path.normpath(missing)).encode("utf-8")).hexdigest(),
+                        "label": Path(missing).name or missing, "plans": [], "state": "unavailable",
+                        "partial": True, "invalid_plan_count": 0, "unreadable_plan_count": 0,
+                        "has_more_plans": None, "reason": "root_unavailable",
+                    })
                 result["unavailable_count"] += 1
             else:
                 result["excluded_count"] += 1

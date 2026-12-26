@@ -265,6 +265,10 @@ class HubControl:
         client = self._client()
         try:
             if not self._reachable(client):
+                if view == "Projects":
+                    from tools.desktop_offline_projects import offline_projects
+
+                    return offline_projects(self)
                 raise RuntimeError("Hub is not reachable. Use Start Hub if it is stopped.")
             monitor_resources = (
                 desktop_monitor is True and view == "Tray resources"

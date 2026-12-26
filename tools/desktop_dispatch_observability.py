@@ -39,10 +39,14 @@ def log_cursor(value: Any) -> str:
     return value
 
 
-def checked_get(control: Any, path: str) -> dict[str, Any]:
+def checked_get(control: Any, path: str, *, offline_fallback: Any = None) -> dict[str, Any]:
     client = control._client()
     try:
         if not client._online(timeout=2.0):
+            # No API request has been dispatched. Only explicitly supplied,
+            # read-only local projections may be used here.
+            if offline_fallback is not None:
+                return offline_fallback()
             raise RuntimeError("Hub is not reachable.")
         result = client.get(path, timeout=15.0, requires_heavy_work=False)
         if not isinstance(result, dict) or result.get("success") is not True or result.get("outcome_unknown"):
@@ -68,7 +72,9 @@ def registered_operations_request(control: Any, args: dict[str, Any]) -> dict[st
         if (not isinstance(revision, str) or len(revision) != 64
                 or any(c not in "0123456789abcdef" for c in revision)):
             raise ValueError("Invalid registered operations scope revision")
-    return checked_get(control, "/api/operations/inventory?" + urlencode(args))
+    from tools.desktop_dispatch_coordination import _offline_operations
+    return checked_get(control, "/api/operations/inventory?" + urlencode(args),
+                       offline_fallback=lambda: _offline_operations(control, args))
 
 
 def inventory_offset(args: dict[str, Any]) -> int:

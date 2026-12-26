@@ -2096,7 +2096,7 @@ impl Desktop {
             });
             let using_cached_projects = current_projects.is_none() && cached_projects.is_some();
             let inventory_loaded = current_projects.is_some() || cached_projects.is_some();
-            if self.service == Some(true) && self.can_edit_context() && should_load_project_inventory_on_open(
+            if self.can_edit_context() && should_load_project_inventory_on_open(
                 self.shell.project_folder_mode,
                 std::mem::take(&mut self.shell.project_inventory_load_on_open),
             ) {
@@ -2158,7 +2158,7 @@ impl Desktop {
                         {
                             ui.label(message);
                             if ui.add_enabled(
-                                self.service == Some(true) && self.can_edit_context()
+                                self.can_edit_context()
                                     && !inventory_loading,
                                 egui::Button::new(localized(self.locale, "Refresh")),
                             ).clicked() {

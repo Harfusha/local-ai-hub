@@ -9,6 +9,66 @@ from local_ai_hub.search_pagination import MAX_PAGE_WINDOW
 from local_ai_hub.registered_project_snapshot import MAX_REGISTRY_OFFSET
 
 
+def _offline_registry(control: Any):
+    """Open only the existing registry, with the Hub's configured root policy."""
+    import sqlite3
+    import time
+    from local_ai_hub.config import load_config
+    from local_ai_hub.sqlite_support import connect_sqlite
+    from local_ai_hub.state_paths import configured_state_dir
+
+    config = load_config(control.config, probe_hardware=False, include_capability_evidence=False)
+    if not config.get("server", {}).get("state_dir"):
+        raise RuntimeError("Local project registry is unavailable.")
+    path = configured_state_dir(config, create=False) / "preprocess.sqlite3"
+    if not path.is_file():
+        raise RuntimeError("Local project registry is unavailable.")
+
+    class RegistryReader:
+        def _read_connection(self, *, deadline: float):
+            if time.monotonic() >= deadline:
+                raise sqlite3.OperationalError("Registry read deadline exceeded")
+            con = connect_sqlite(path, timeout_seconds=min(0.1, deadline - time.monotonic()),
+                                 read_only=True, wal=False)
+            try:
+                con.execute("PRAGMA query_only=ON")
+                con.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+                con.execute("BEGIN")
+                return con
+            except Exception:
+                con.close()
+                raise
+
+    return config, RegistryReader(), path.parent
+
+
+def _offline_plan_catalog(control: Any, args: dict[str, Any]) -> dict[str, Any]:
+    from local_ai_hub.registered_plan_catalog import build_plan_catalog
+
+    config, registry, _ = _offline_registry(control)
+    status, result = build_plan_catalog(config, registry, **args)
+    if status != 200 or result.get("success") is not True:
+        raise RuntimeError(str(result.get("error") or "Local plan catalog is unavailable."))
+    return {**result, "desktop_read_source": "local_registry_hub_unavailable"}
+
+
+def _offline_operations(control: Any, args: dict[str, Any]) -> dict[str, Any]:
+    from types import SimpleNamespace
+    from local_ai_hub.registered_operation_inventory import read_registered_operation_inventory
+
+    config, registry, state = _offline_registry(control)
+    files = {"async_jobs": "async_jobs.sqlite3", "work_orders": "work_orders.sqlite3", "swarms": "agent_state.sqlite"}
+    store = state / files[args["kind"]]
+    if not store.is_file():
+        raise RuntimeError("Local operation registry is unavailable.")
+    app = SimpleNamespace(config=config, preprocessor=registry,
+                          async_jobs=SimpleNamespace(path=store),
+                          work_orchestrator=SimpleNamespace(path=store),
+                          swarm=SimpleNamespace(db_path=store))
+    result = read_registered_operation_inventory(app, {key: [str(value)] for key, value in args.items()})
+    return {**result, "desktop_read_source": "local_registry_hub_unavailable"}
+
+
 def _rag_route_project(bridge: Any, control: Any, root: str) -> dict[str, Any]:
     """Only one exact registered project; a legacy server is not a ready route."""
     unavailable = {"root": root, "available": False}
@@ -272,7 +332,8 @@ def dispatch_coordination(bridge: Any, control: Any, op: str, args: dict[str, An
                 raise ValueError("Start a fresh plan catalog without a previous inventory revision")
         elif not isinstance(revision, str) or re.fullmatch(r"[a-f0-9]{64}", revision) is None:
             raise ValueError("A later plan catalog page requires the observed registry revision")
-        return checked_get(control, "/api/coord/plan-catalog?" + urlencode(args))
+        return checked_get(control, "/api/coord/plan-catalog?" + urlencode(args),
+                           offline_fallback=lambda: _offline_plan_catalog(control, args))
 
     if op in {"plans", "plan_board", "plan_detail", "plan_validate", "worktrees", "project_config"}:
         root = bridge.explicit_root(args.get("root"))

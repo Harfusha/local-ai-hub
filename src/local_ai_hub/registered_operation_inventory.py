@@ -12,7 +12,9 @@ from contextlib import contextmanager
 from typing import Any
 
 from .registered_project_snapshot import MAX_REGISTRY_OFFSET, registered_project_roots
-from .repository_scope import RepositoryScopeError, authorized_repository_root, repository_authorization_scope
+from .repository_scope import (
+    RepositoryScopeError, authorized_missing_registration, authorized_repository_root, repository_authorization_scope,
+)
 from .sqlite_support import connect_sqlite
 from .job_progress import job_progress
 from .features import feature_allowed
@@ -134,6 +136,7 @@ def _authorized_scope(app: Any, *, deadline: float, scope_offset: int = 0,
         raise OperationInventoryChanged("Registered operation scope changed")
     roots: list[str] = []
     seen: set[str] = set()
+    missing_roots: set[str] = set()
     checked = 0
     unavailable = 0
     with repository_authorization_scope():
@@ -145,9 +148,14 @@ def _authorized_scope(app: Any, *, deadline: float, scope_offset: int = 0,
             try:
                 canonical = authorized_repository_root(app.config, raw)
             except RepositoryScopeError as exc:
-                if exc.code != "root_not_allowed":
-                    unavailable += 1
-                continue
+                canonical = (authorized_missing_registration(app.config, raw)
+                             if exc.code == "invalid_root" else None)
+                if canonical is None:
+                    if exc.code != "root_not_allowed":
+                        unavailable += 1
+                    continue
+                missing_roots.add(canonical)
+                unavailable += 1
             except (OSError, RuntimeError, TypeError, ValueError):
                 unavailable += 1
                 continue
@@ -159,7 +167,7 @@ def _authorized_scope(app: Any, *, deadline: float, scope_offset: int = 0,
     if checked > registered:
         raise OperationInventoryUnavailable("Registered repository inventory is inconsistent")
     invalid = getattr(snapshot, "invalid_count", 0)
-    excluded = checked - len(roots) - unavailable + invalid
+    excluded = checked - len(roots) - unavailable + len(missing_roots) + invalid
     observed_end = scope_offset + checked
     if scope_end is not None and observed_end != scope_end:
         raise OperationInventoryUnavailable("Operation scope page could not be observed within budget")
@@ -170,7 +178,7 @@ def _authorized_scope(app: Any, *, deadline: float, scope_offset: int = 0,
         raise OperationInventoryUnavailable("Registered repository inventory is inconsistent")
     partial = not snapshot.complete or excluded > 0 or unavailable > 0 or unchecked > 0
     scope_revision = hashlib.sha256(json.dumps(
-        [snapshot.revision, scope_offset, observed_end, roots], ensure_ascii=True, separators=(",", ":"),
+        [snapshot.revision, scope_offset, observed_end, roots, sorted(missing_roots)], ensure_ascii=True, separators=(",", ":"),
     ).encode("utf-8")).hexdigest()
     return tuple(roots), {
         "registered_count": registered, "checked_count": checked + invalid,
@@ -181,6 +189,7 @@ def _authorized_scope(app: Any, *, deadline: float, scope_offset: int = 0,
         "registry_complete": snapshot.complete is True,
         "registry_revision": snapshot.revision, "revision": scope_revision,
         "offset": scope_offset, "end": observed_end,
+        "_missing_roots": sorted(missing_roots),
         "next_offset": observed_end if snapshot.complete and observed_end < len(snapshot.rows) and checked else None,
         "partitioned": scope_offset > 0 or observed_end < len(snapshot.rows),
     }
@@ -356,6 +365,7 @@ def read_registered_operation_inventory(app: Any, query: dict[str, list[str]]) -
             if field in options and (field != "scope_offset" or options[field]):
                 scope_options[field] = options[field]
         roots, scope = _authorized_scope(app, deadline=scope_deadline, **scope_options)
+        missing_roots = frozenset(scope.pop("_missing_roots", ()))
         if time.monotonic() >= total_deadline:
             raise budget_error()
         if options.get("scope_revision") is not None and options["scope_revision"] != scope["revision"]:
@@ -366,6 +376,9 @@ def read_registered_operation_inventory(app: Any, query: dict[str, list[str]]) -
                 total, rows = _page_rows(con, roots, options)
                 allowed = frozenset(roots)
                 items = [_project_row(kind, row, allowed) for row in rows]
+                for item in items:
+                    if item["root"] in missing_roots:
+                        item["root_available"] = False
         if time.monotonic() >= total_deadline:
             raise budget_error()
     except (OperationInventoryUnavailable, OperationInventoryChanged):
