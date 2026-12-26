@@ -1,5 +1,6 @@
 from contextlib import closing
 import threading
+import time
 from types import SimpleNamespace
 
 from local_ai_hub.preprocess import ProjectPreprocessor
@@ -21,7 +22,7 @@ def test_registered_root_replaced_by_file_remains_visible_and_waiting(tmp_path):
         assert prep.register(str(root))["success"]
         root.rmdir()
         root.write_text("temporarily replaced", encoding="utf-8")
-        assert prep.cleanup_deleted_projects()["pruned_count"] == 0
+        assert prep._cleanup_missing_projects_before_interval(time.time())
         row = prep._project_row(str(root.resolve()))
         assert row["status"] == "waiting"
         assert row["last_error"] == "project root is not a directory"

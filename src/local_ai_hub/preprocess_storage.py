@@ -919,8 +919,14 @@ class PreprocessStorageMixin:
             return False
         try:
             with self._db_lock, services_module.closing(self._connect()) as con:
-                roots = [str(row[0]) for row in con.execute("SELECT root FROM projects").fetchall()]
-            if not any(self._project_root_state(root) == "missing" for root in roots):
+                rows = con.execute("SELECT root,status,paused,last_error,next_check_at FROM projects").fetchall()
+            candidates = (
+                row for row in rows
+                if (not row["paused"] or (row["status"] == "error" and row["last_error"] == "project_cleanup_pending"))
+                and not (row["status"] == "waiting" and (row["next_check_at"] or 0) > now)
+            )
+            if not any(self._project_root_state(str(row["root"])) in {"missing", "not_directory", "volume_unavailable"}
+                       for row in candidates):
                 return False
             result = self._cleanup_deleted_projects_locked()
             self._last_db_maintenance = now
