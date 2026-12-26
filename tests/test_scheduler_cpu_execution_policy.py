@@ -211,6 +211,23 @@ def test_cpu_unknown_result_holds_lease_and_blocks_same_model_without_poisoning_
         scheduler.close()
 
 
+def test_unclassified_preparation_failure_reports_only_exception_type(tmp_path):
+    def prepare(_model, _kwargs):
+        raise ValueError("private native command details")
+
+    scheduler, resource, _prepared, _source, _path = _fixture(tmp_path, prepare=prepare)
+    try:
+        scheduler.submit(resource["model"], source="test", execute=lambda: pytest.fail("unexpected generation"),
+                         wait_timeout=2, execution_resource=resource)
+        failure = scheduler._last_model_preparation_failure
+        assert failure["reason"] == "unclassified_failure"
+        assert failure["exception_type"] == "ValueError"
+        assert failure["generation_dispatched"] is False
+        assert "private native command details" not in str(failure)
+    finally:
+        scheduler.close()
+
+
 def test_preparation_failure_after_cpu_load_retains_lease_and_unknown_result(tmp_path):
     from local_ai_hub.ollama_models import ModelPreparationAdmissionRejected
 

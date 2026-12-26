@@ -4337,6 +4337,14 @@ class AffinityScheduler:
                     preparation_failure = {
                         "model": target, "stage": stage, "reason": reason, "generation_dispatched": False,
                     }
+                    if reason == "unclassified_failure":
+                        # Preserve a bounded diagnostic without exposing native messages,
+                        # paths, command lines or credentials.
+                        known_types = (RuntimeError, ValueError, TypeError, AttributeError,
+                                       KeyError, OSError, TimeoutError, MemoryError)
+                        preparation_failure["exception_type"] = (
+                            type(exc).__name__ if type(exc) in known_types else "other"
+                        )
                     error = f"{stage}: {reason}"
                     with self._cond:
                         if bool(getattr(exc, "operation_not_started", False)):
