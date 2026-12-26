@@ -1,15 +1,18 @@
 from contextlib import closing
 import json
+import hashlib
 import logging
 import sqlite3
 import threading
 from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from urllib.parse import urlencode
 
 from local_ai_hub import http_server
 from local_ai_hub.app_runtime import LocalAIApp
 from local_ai_hub.async_jobs import AsyncJobManager
+from local_ai_hub.evidence import EvidenceStore
 from local_ai_hub.repository_scope import RepositoryScopeError, authorize_async_repository_payload
 import pytest
 
@@ -29,7 +32,16 @@ def test_async_submit_and_dispatch_recheck_repository_scope(tmp_path, monkeypatc
     services = SimpleNamespace(review_diff=lambda payload: {"success": True, "path": payload.get("path")})
     app = SimpleNamespace(config=config, async_jobs=jobs, services=services, recovery=None, telemetry=telemetry,
                           logger=logging.getLogger(__name__))
+    app.evidence = EvidenceStore(tmp_path / "evidence-state")
+    source = root / "sample.py"
+    source.write_text("value = 1\n", encoding="utf-8")
+    evidence_id = app.evidence.put(str(root.resolve()), {
+        "path": "sample.py", "file_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+        "start_line": 1, "end_line": 1, "text": "value = 1",
+    })
+    assert evidence_id
     monkeypatch.setattr(http_server, "APP", app)
+    monkeypatch.setattr(http_server, "_http_hardware_capability_error", lambda *_args: None)
     monkeypatch.setattr(http_server.Handler, "_claim_recovery", lambda *_: True)
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -47,6 +59,23 @@ def test_async_submit_and_dispatch_recheck_repository_scope(tmp_path, monkeypatc
                 return exc.code, json.load(exc)
 
     try:
+        with pytest.raises(HTTPError) as denied_leases:
+            urlopen(base + "/api/leases?" + urlencode({"root": str(outside)}), timeout=5)
+        with denied_leases.value as response:
+            assert response.code == 403 and json.load(response)["error_code"] == "root_not_allowed"
+        for endpoint in ("/api/delegate", "/api/reason", "/api/review", "/api/second-opinion", "/api/compress"):
+            for field in ("root", "cwd"):
+                status, response = submit({field: str(outside)}, endpoint)
+                assert status == 403 and response["error_code"] == "root_not_allowed"
+        status, response = submit({"root": str(outside)}, "/api/solve/repo")
+        assert status == 403 and response["error_code"] == "root_not_allowed"
+        status, response = submit({"root": str(outside), "task": "Draft"}, "/api/task/speculative_draft")
+        assert status == 403 and response["error_code"] == "root_not_allowed"
+        for endpoint in ("/api/audit_dependencies", "/api/refactor_impact", "/api/resolve_imports",
+                         "/api/search", "/api/evidence/verify"):
+            status, response = submit({"root": str(outside)}, endpoint)
+            assert status == 403 and response["error_code"] == "root_not_allowed", endpoint
+        assert submit({"tasks": [{"root": str(outside)}]}, "/api/delegate/batch")[0] == 403
         supplied = {"diff": "diff --git a/a.py b/a.py\n+change\n", "path": "a.py"}
         assert submit(supplied, "/api/review/diff")[0] == 200
         assert submit({**supplied, "root": str(outside)}, "/api/review/diff")[0] == 403
@@ -63,6 +92,7 @@ def test_async_submit_and_dispatch_recheck_repository_scope(tmp_path, monkeypatc
         assert not submitted
         assert submit({"action": "submit", "job_action": "review_diff", "root": str(root)})[0] == 200
         assert submitted[0][1]["root"] == str(root.resolve())
+        assert submit({"evidence_id": evidence_id}, "/api/evidence/get")[1]["source_verified"] is True
         scoped = authorize_async_repository_payload(config, "route", {"root": str(root), "path": "note.txt"})
         assert AsyncJobManager._safe_payload(scoped)["path"] == "note.txt"
         database = tmp_path / "jobs.db"
@@ -77,6 +107,9 @@ def test_async_submit_and_dispatch_recheck_repository_scope(tmp_path, monkeypatc
         jobs.result = lambda job_id: {"success": True, "result": "synthetic"}
         assert submit({"action": "result", "job_id": "job"})[0] == 200
         config["security"]["allowed_roots"] = []
+        evidence_status, evidence_denied = submit({"evidence_id": evidence_id}, "/api/evidence/get")
+        assert evidence_status == 404 and evidence_denied["error"] == "evidence not found"
+        assert evidence_denied["success"] is False
         assert submit({"action": "result", "job_id": "job"})[0] == 403
         assert submit({"action": "inventory", "root": str(root)})[0] == 403
         denied = LocalAIApp._execute_async_task_admitted(app, "review_diff", {"root": str(root)})

@@ -543,7 +543,8 @@ class EvidenceStore:
             source_lines.append(line[len(prefix):])
         return "\n".join(source_lines)
 
-    def get(self, evidence_id: str, *, verify: bool = True, root: str | None = None) -> dict[str, Any]:
+    def get(self, evidence_id: str, *, verify: bool = True, root: str | None = None,
+            authorization_config: Mapping[str, Any] | None = None) -> dict[str, Any]:
         eid = _clean_text(evidence_id).strip()
         if not eid:
             return {"success": False, "error": "evidence not found"}
@@ -557,6 +558,12 @@ class EvidenceStore:
                     row = con.execute("SELECT * FROM evidence WHERE id=?", (eid,)).fetchone()
                 if not row:
                     return {"success": False, "error": "evidence not found"}
+                if authorization_config is not None:
+                    from .repository_scope import RepositoryScopeError, authorized_repository_root
+                    try:
+                        authorized_repository_root(authorization_config, row["root"])
+                    except RepositoryScopeError:
+                        return {"success": False, "error": "evidence not found"}
                 # A fetched evidence item is normally reused repeatedly within one
                 # agent turn. Persist recency only once per process/id to avoid a WAL
                 # write for every verification fetch.

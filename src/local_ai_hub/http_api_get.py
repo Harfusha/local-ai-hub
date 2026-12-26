@@ -529,6 +529,7 @@ class HttpGetMixin:
             "/api/symbol_callgraph", "/api/audit_dependencies", "/api/refactor_impact", "/api/test_matrix",
             "/api/resolve_imports", "/api/security_audit", "/api/search",
             "/api/preprocess", "/api/preprocess/status", "/api/coord/worktrees", "/api/project/config",
+            "/api/leases",
         }
         if (
             path.startswith("/api/repo/")

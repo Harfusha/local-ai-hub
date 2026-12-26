@@ -18,6 +18,24 @@ def test_evidence_meta_is_bounded_and_does_not_store_payload():
     }
 
 
+def test_evidence_get_rechecks_stored_repository_permission(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    root.mkdir()
+    source = root / "sample.py"
+    source.write_text("value = 1\n", encoding="utf-8")
+    store = EvidenceStore(tmp_path / "state")
+    evidence_id = store.put(str(root), {
+        "path": "sample.py", "file_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+        "start_line": 1, "end_line": 1, "text": "value = 1",
+    })
+    assert evidence_id
+    allowed = {"security": {"allowed_roots": [str(root)]}}
+    assert store.get(evidence_id, authorization_config=allowed)["source_verified"] is True
+    monkeypatch.setattr(store, "_verify_source_rows", lambda *a: (_ for _ in ()).throw(AssertionError("source read")))
+    denied = store.get(evidence_id, authorization_config={"security": {"allowed_roots": []}})
+    assert denied == {"success": False, "error": "evidence not found"}
+
+
 def test_stale_evidence_cannot_claim_verified():
     result = evidence_meta("repo.search", "abc123", ["E1"], True, "success")
     assert result["status"] == "stale"

@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from typing import Any
 from uuid import uuid4
+import os
 
-from .delivery import transient_request
+from .delivery import HTTP_DELIVERY_ACTIONS, transient_request
 from .http_server_proxy import services_module
 from .search_modes import (RAG_CALLER_TIMEOUT_HEADER, adaptive_rag_search_timeout, rag_search_deadlines,
                            rag_failure_metadata, run_rag_search_with_fallback)
@@ -715,7 +716,7 @@ class HTTPPostRoutesMixin:
             return
         root_scoped_repo_paths = {
             "/api/git/status", "/api/git/diff", "/api/git/history_search",
-            "/api/delegate/repo",
+            "/api/delegate/repo", "/api/solve/repo",
             "/api/repo/state", "/api/repo/hotspots",
             "/api/repo/generate_tests_for_diff",
             "/api/generate_tests_for_diff", "/api/repo/affected_tests",
@@ -733,14 +734,27 @@ class HTTPPostRoutesMixin:
             "/api/rag/index", "/api/rag/search", "/api/rag/docset/index",
             "/api/rag/ingest_document", "/api/rag/ingest_diagram",
         }
-        if (path == "/api/review/diff" and (
-            payload.get("root") or not (
-                isinstance(payload.get("diff"), str) and payload["diff"].strip()
-            )
-        ) and not self._bind_repository_root_payload(payload)):
-            return
-        if path == "/api/route" and payload.get("path") and not self._bind_repository_root_payload(payload):
-            return
+        # These legacy root-taking routes also default to the server's cwd.
+        # Bind the actual default before invoking any filesystem operation.
+        if path in {"/api/audit_dependencies", "/api/refactor_impact", "/api/resolve_imports",
+                    "/api/search", "/api/evidence/verify"}:
+            if "root" not in payload:
+                payload["root"] = os.getcwd()
+            if not self._bind_repository_root_payload(payload):
+                return
+        if path in HTTP_DELIVERY_ACTIONS and path not in root_scoped_repo_paths:
+            from .repository_scope import RepositoryScopeError, authorize_async_repository_payload
+            if not self._reject_identity_fields(payload):
+                return
+            try:
+                bound = authorize_async_repository_payload(services_module.APP.config, HTTP_DELIVERY_ACTIONS[path], payload)
+            except RepositoryScopeError as exc:
+                self._send(exc.status_code, {"success": False, "error": str(exc), "error_code": exc.code,
+                                             "terminal": True, "retryable": False})
+                return
+            payload.update(bound)
+            if bound.get("root"):
+                self._authorization_root = bound["root"]
         if path == "/api/async-jobs" and str(payload.get("action", "")).strip().lower() == "submit":
             from .repository_scope import RepositoryScopeError, authorize_async_repository_payload
             if not self._reject_identity_fields(payload):
@@ -773,6 +787,8 @@ class HTTPPostRoutesMixin:
                                              "terminal": True, "retryable": False})
                 return
         if path == "/api/query/expand" and payload.get("root", "") != "" and not self._bind_repository_root_payload(payload):
+            return
+        if path == "/api/task/speculative_draft" and payload.get("root", "") != "" and not self._bind_repository_root_payload(payload):
             return
         if (
             path in root_scoped_repo_paths
@@ -1361,7 +1377,12 @@ class HTTPPostRoutesMixin:
                 evidence = payload.get("evidence", [])
                 self._send(200, services_module.APP.repo_tools.verify_evidence(str(payload.get("root", ".")), evidence if isinstance(evidence, list) else [])); return
             if 'post_evidence_get_1' in post_route_ids:
-                self._send(200, services_module.APP.evidence.get(str(payload.get("evidence_id", "")), verify=bool(payload.get("verify", True)))); return
+                result = services_module.APP.evidence.get(
+                    str(payload.get("evidence_id", "")), verify=bool(payload.get("verify", True)),
+                    authorization_config=services_module.APP.config,
+                )
+                status = 404 if result.get("error") == "evidence not found" else 200
+                self._send(status, result); return
             if 'post_leases_claim_1' in post_route_ids:
                 self._handle_post_lease_claim(payload)
                 return
