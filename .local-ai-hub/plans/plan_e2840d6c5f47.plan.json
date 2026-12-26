@@ -65,7 +65,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030, 031–048, 049–075, 076–112, 113–140, audit rounds 3–6, plans and handoffs. Carry forward only current items. Preserve authentic history and receipts; report every remaining NOT_VERIFIED or fail-closed state with its evidence and resolution condition.\n\nCurrent user steering is authoritative over historical publication/release text in the broader plan: work only in the existing master checkout, preserve dirty and staged work, and do not create branches/worktrees/stashes, commit, push, release, install, restart services, pull models, or read/change real user data. Core owns backend, shared contracts, instructions, docs and tests; do not edit desktop-owned paths. Run targeted tests serially and use source/test/runtime evidence labels. Keep model role separate from model identity; preserve fine-tuned embeddings/preprocessing/reranker. Integrate adaptive hardware-aware model selection and actual runner capabilities without unqualified model promotion, silent context/modality reduction, or fabricated resource telemetry. Record concrete scenario, cause, changed paths, targeted verification, actual wiring and remaining boundary in Core00-integrace.md. No live adoption, user data, running installation or qualified model comparison without permitted direct evidence.",
       "kind": "code",
-      "next_action": "Native All projects Next plans fixture click passed 1/1; fenced request and changed registry rejection verified. Installed interactive second-project navigation remains unverified. Continue remaining backend/desktop/MCP acceptance without repeating covered checks.",
+      "next_action": "Version 6 snapshot upgrade to version 7 with guards passed 1/1. Projection rebuild and task scope suites passed 51, skipped 1 (directory symlinks unavailable). Guarded warm path and integrity suites previously passed 55/55. Installed performance remains unmeasured.",
       "results": [
         {
           "evidence_id": "d0e6b367e510f9469cd7cb79d54646c4e8f9f5613e667b9257e6ee6bd7865c89",
@@ -102,7 +102,7 @@
       "depends_on": [],
       "description": "New user-approved scope (2026-11-24): remove obsolete runtime compatibility and repository ballast; upgrades convert supported prior state through explicit versioned migrations; unify MCP/provider/skill/instruction surfaces and docs. Execute from docs/superpowers/plans/2026-11-24-local-ai-hub-canonical-cleanup.md; initial source findings in docs/audits/2026-11-24-local-ai-hub-canonical-cleanup.md. Preserve current user work and reconcile active scoped plans before overlapping edits.",
       "kind": "code",
-      "next_action": "Literal import resolution and conservative shadow handling now covered by 18/18 focused reachability tests. ModuleType/getattr dispatch remains incomplete. Source and test hashes in audit. Continue only with traceable module dispatch evidence or explicit unknown result.",
+      "next_action": "Static reachability now follows unescaped literal importlib module dispatch only for unique local top-level functions. Focused test_reachability_analysis.py 20/20 passed. Unknown, escaped and ambiguous dispatch remains incomplete. Continue remaining end-to-end contracts; installed runtime unverified.",
       "order": 8,
       "results": [
         {
