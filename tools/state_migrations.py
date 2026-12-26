@@ -2779,15 +2779,32 @@ def _is_link(path: Path) -> bool:
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & _REPARSE_POINT)
 
 
-def _reject_links(root: Path) -> None:
+def _reject_links(root: Path, *, inspect_external_models: bool = False) -> bool:
     if _is_link(root):
         raise ValueError(f"state migration path is a symlink or junction: {root}")
+    opaque_models = False
+    model_link = root / "models"
+    model_parent = (model_link.resolve(strict=True).parent
+                    if inspect_external_models and _is_link(model_link) else None)
     for base, dirs, files in os.walk(root, followlinks=False):
         parent = Path(base)
         for name in (*dirs, *files):
             item = parent / name
             if _is_link(item):
+                # Read-only inspection may ignore the external model store. Never
+                # traverse it or allow it into a migration or backup.
+                is_model_store = parent == root and name == "models"
+                is_model_experiment = (parent == root / "experiments" / "embedding-retrieval"
+                                       and model_parent is not None)
+                if inspect_external_models and name in dirs and (is_model_store or is_model_experiment):
+                    target = item.resolve(strict=True)
+                    if (target.is_dir() and not target.is_relative_to(root.resolve())
+                            and (is_model_store or target.is_relative_to(model_parent))):
+                        dirs.remove(name)
+                        opaque_models = True
+                        continue
                 raise ValueError(f"state migration refuses symlink or junction: {item}")
+    return opaque_models
 
 
 def _reject_link_components(path: Path) -> None:
@@ -3451,10 +3468,10 @@ def inspect_state_migration_path(
     _reject_interrupted_state_activation(root)
     if not root.exists():
         return {"status": "initialize", "version": target_version, "backups": []}
-    _reject_links(root)
+    current = read_state_version(root)
+    opaque_models = _reject_links(root, inspect_external_models=current == target_version)
     if not root.is_dir():
         raise RuntimeError(f"state path is not a directory; state unchanged: {root}")
-    current = read_state_version(root)
     if current is None:
         if (root / "state_version.json").exists():
             raise RuntimeError("state version marker is corrupt; state is unchanged. See docs/INSTALLER_RECOVERY.md.")
@@ -3505,6 +3522,8 @@ def inspect_state_migration_path(
                 "run the supported offline update migration or follow docs/INSTALLER_RECOVERY.md"
             )
         return {"status": "current", "version": current, "backups": []}
+    if opaque_models:
+        raise ValueError("state migration refuses external models junction; state unchanged")
     missing = [version for version in range(replay_from, target_version) if version not in by_source]
     if missing:
         version = missing[0]
