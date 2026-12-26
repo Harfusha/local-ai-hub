@@ -196,6 +196,13 @@ def test_restricted_execution_verifies_bound_tasks_by_page(tmp_path, monkeypatch
     assert first['referenced_dependencies']['verified_tasks'] == 1
     assert first['task_page']['total'] == 80
     calls.clear()
+    wide = plan_execution.plan_execution_preview(workspace, 'large', store, verifier, tracker,
+                                                  restricted=True, task_limit=80)
+    assert len(calls) == 65
+    assert wide['status'] == 'snapshot' and wide['complete'] is False
+    assert len(wide['tasks']) == 64
+    assert wide['task_page'] == {'offset': 0, 'limit': 64, 'total': 80, 'next_offset': 64, 'has_more': True}
+    calls.clear()
     last = plan_execution.plan_execution_preview(workspace, 'large', store, verifier, tracker,
                                                  restricted=True, task_offset=64)
     assert len(calls) == 16 and last['execution_snapshot_id'] == first['execution_snapshot_id']

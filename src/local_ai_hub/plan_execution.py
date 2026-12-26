@@ -14,6 +14,9 @@ MAX_TASK_PAGE_SIZE = 128
 MAX_CROSS_PLAN_TASKS = 4096
 MAX_PENDING_DEPENDENCIES = 4096
 MAX_CROSS_PLAN_SECONDS = 15.0
+# These lower synchronous-read budgets apply only in gaming/preprocessing mode,
+# where plan preview must not monopolize foreground work. Exhaustion stays
+# explicitly incomplete and never grants actionability.
 RESTRICTED_VERIFICATION_PAGE = 64
 RESTRICTED_EXTERNAL_TASKS = 32
 RESTRICTED_EXTERNAL_PLANS = 16
@@ -193,12 +196,8 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
     # actionability; it cannot establish plan-wide completion.
     page_verification = restricted and (has_external or edge_count > MAX_PENDING_DEPENDENCIES
         or len(binding_snapshots[plan_id]) > 64 or (len(tasks) > 32 and bool(binding_snapshots[plan_id])))
-    if page_verification and task_limit > RESTRICTED_VERIFICATION_PAGE:
-        return {"complete": False, "status": "restricted_budget_exceeded", "total_tasks": len(tasks),
-                "tasks": [], "truncated": True, "task_page": {"offset": task_offset, "limit": task_limit,
-                "total": len(tasks), "next_offset": None, "has_more": False},
-                "maximum_verification_page": RESTRICTED_VERIFICATION_PAGE}
-    page_task_ids = set(sorted(tasks)[task_offset:task_offset + task_limit]) if page_verification else set()
+    effective_task_limit = min(task_limit, RESTRICTED_VERIFICATION_PAGE) if page_verification else task_limit
+    page_task_ids = set(sorted(tasks)[task_offset:task_offset + effective_task_limit]) if page_verification else set()
     selected_tasks: set[str] = set()
     # Unbound restricted previews contain no repository verification claims.
     # Avoid a forced repository fingerprint for this structural-only read.
@@ -208,7 +207,7 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
         return {"complete": False, "status": "verification_unavailable",
                 "total_tasks": len(tasks), "scanned_tasks": 0, "graph_tasks": 0,
                 "truncated": bool(tasks), "tasks": [],
-                "task_page": {"offset": task_offset, "limit": task_limit, "total": 0,
+                "task_page": {"offset": task_offset, "limit": effective_task_limit, "total": 0,
                               "next_offset": None, "has_more": False},
                 "obligation_coverage": {"tasks_with_coverage": 0, "counts": {},
                                         "dimensions": {}, "partial": True}}
@@ -463,7 +462,7 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
         for (ref_plan, task_id), row in sorted(graph_rows.items())
     ]
     page_rows = [row for row in hierarchy_rows if row["plan_id"] == plan_id] if page_verification else hierarchy_rows
-    task_page = page_rows[task_offset:task_offset + task_limit]
+    task_page = page_rows[task_offset:task_offset + effective_task_limit]
     next_offset = task_offset + len(task_page)
     binding_fingerprints = {
         ref_plan: sorted(
@@ -497,7 +496,7 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
         "repository_revision": revision, "plan_revision": snapshot["file_revision"],
         "execution_snapshot_id": snapshot_id,
         "partition_groups": partitions, "tasks": task_page,
-        "task_page": {"offset": task_offset, "limit": task_limit, "total": len(page_rows),
+        "task_page": {"offset": task_offset, "limit": effective_task_limit, "total": len(page_rows),
                        "next_offset": next_offset if next_offset < len(page_rows) else None,
                        "has_more": next_offset < len(page_rows)},
         "referenced_dependencies": {"scanned_plans": len((set(snapshots) | unavailable_plans) - {plan_id}),
