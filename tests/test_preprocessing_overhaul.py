@@ -178,15 +178,16 @@ def test_stale_codegraph_config_does_not_add_preprocess_phase(mock_repo: Path, t
     # Deterministic indexing advances directly to lexical indexing.
     with pre._db_lock, closing(pre._connect()) as con:
         con.execute(
-            "INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at) VALUES(?,?,?,?,?,?)",
-            (str(mock_repo), "test", "registered", "deterministic", 0.0, 0.0),
+            "INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at,inventory_request_generation,inventory_completed_generation) VALUES(?,?,?,?,?,?,?,?)",
+            (str(mock_repo), "test", "registered", "deterministic", 0.0, 0.0, 1, 1),
         )
         con.commit()
 
     stepped = pre._step({"root": str(mock_repo), "workspace": "test", "phase": "deterministic"})
     assert stepped is True
 
-    # Next phase should be lexical directly; no retired intermediate phase remains.
+    # With inventory already reconciled, next phase should be lexical directly;
+    # no retired codegraph phase remains.
     with pre._db_lock, closing(pre._connect()) as con:
         row = con.execute("SELECT phase FROM projects WHERE root=?", (str(mock_repo),)).fetchone()
         assert row["phase"] == "lexical"
@@ -616,8 +617,8 @@ def test_unregister_rolls_back_when_required_source_fts_table_is_missing(tmp_pat
         assert result["removed"] == 0
 
         with closing(pre._connect()) as con:
-            row = con.execute("SELECT root FROM projects WHERE root=?", (pre._root(str(root)),)).fetchone()
-        assert row is not None
+            row = con.execute("SELECT status,paused,last_error FROM projects WHERE root=?", (pre._root(str(root)),)).fetchone()
+        assert tuple(row) == ("error", 1, "project_cleanup_pending")
     finally:
         pre.close()
 

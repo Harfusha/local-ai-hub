@@ -40,7 +40,7 @@ def test_obsolete_qualification_does_not_block_but_live_work_still_does(status, 
     with closing(sqlite3.connect(":memory:")) as con:
         row = con.execute(
             f"SELECT {FILE_CARD_ENRICHMENT_BLOCKED} FROM "
-            "(SELECT ? AS status, ? AS lease_until, ? AS retry_after, ? AS last_error) e",
+            "(SELECT ? AS status, ? AS lease_until, ? AS retry_after, ? AS last_error, 1 AS attempts) e",
             (50, 50, status, 100, 100, error),
         ).fetchone()
     assert bool(row[0]) is blocked

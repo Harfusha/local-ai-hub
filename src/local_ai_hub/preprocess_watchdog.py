@@ -73,7 +73,7 @@ class _DebouncedEventHandler(FileSystemEventHandler):
         self.root = os.path.abspath(root)
         self.callback = callback
         self.debounce_window_s = debounce_window_s
-        self.ignored_dirs = set(ignored_dirs) or _DEFAULT_IGNORED_DIRS
+        self.ignored_dirs = {part.casefold() for part in (set(ignored_dirs) or _DEFAULT_IGNORED_DIRS)}
 
         self._lock = threading.Lock()
         self._pending_timers: dict[str, threading.Timer] = {}
@@ -82,8 +82,13 @@ class _DebouncedEventHandler(FileSystemEventHandler):
         self.callbacks_dispatched = 0
 
     def _is_ignored(self, path: str) -> bool:
-        parts = Path(path).parts
-        return any(part in self.ignored_dirs for part in parts)
+        # Ignore directories inside the workspace. The workspace itself can
+        # legitimately be named .local-ai-hub or live beneath an ignored name.
+        try:
+            parts = Path(os.path.abspath(path)).relative_to(self.root).parts
+        except ValueError:
+            return True
+        return any(part.casefold() in self.ignored_dirs for part in parts)
 
     def _handle_event(self, event_path: str, change_type: str) -> None:
         if self._is_ignored(event_path):
@@ -132,6 +137,13 @@ class _DebouncedEventHandler(FileSystemEventHandler):
     def on_deleted(self, event: Any) -> None:
         if not getattr(event, "is_directory", False):
             self._handle_event(event.src_path, "deleted")
+
+    def on_moved(self, event: Any) -> None:
+        if not getattr(event, "is_directory", False):
+            # A rename changes both indexed paths. Filter each side separately
+            # so moves into or out of ignored directories also reconcile.
+            self._handle_event(event.src_path, "deleted")
+            self._handle_event(event.dest_path, "created")
 
     def cancel_all(self) -> None:
         with self._lock:
@@ -193,13 +205,19 @@ class PreprocessWatchdogDaemon:
                 for r in roots:
                     abs_root = os.path.abspath(r)
                     if os.path.isdir(abs_root) and abs_root not in self._iocp_watchers:
-                        def make_cb(rt: str):
-                            return lambda evt: self.callback(rt, os.path.relpath(evt.path, rt), evt.action)
+                        handler = _DebouncedEventHandler(abs_root, self.callback, self.debounce_window_s)
+                        self._handlers[abs_root] = handler
+
+                        def make_cb(rt: str, path_filter: _DebouncedEventHandler):
+                            def callback(evt):
+                                if not path_filter._is_ignored(evt.path):
+                                    self.callback(rt, os.path.relpath(evt.path, rt), evt.action)
+                            return callback
                         watcher = IOCPFileWatcher(
                             directory=abs_root,
                             recursive=True,
                             debounce_ms=self.debounce_window_s * 1000.0,
-                            callback=make_cb(abs_root),
+                            callback=make_cb(abs_root, handler),
                         )
                         watcher.start()
                         self._iocp_watchers[abs_root] = watcher

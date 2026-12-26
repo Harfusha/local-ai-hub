@@ -270,6 +270,7 @@ class PreprocessCardStoreMixin:
         con: sqlite3.Connection, claim: _FileCardClaim, *, success: bool,
         error: str | None = None, preempted: bool = False, outcome_unknown: bool = False,
         terminal_failure: bool = False, retry_after_seconds: float | None = None,
+        terminal_after_attempts: int | None = None,
     ) -> bool:
         from . import preprocess as services_module
         now = services_module.time.time()
@@ -292,22 +293,27 @@ class PreprocessCardStoreMixin:
         )
 
         return con.execute(
-            """UPDATE file_card_enrichment SET status=?,
+            """UPDATE file_card_enrichment SET status=CASE
+               WHEN ?='failed' AND ? IS NOT NULL AND attempts>=? THEN 'terminal_failure' ELSE ? END,
                attempts=CASE WHEN ? THEN MAX(0,attempts-1) ELSE attempts END,
-               retry_after=CASE WHEN ?='failed' AND attempts>=3 THEN ? + 900 ELSE ? END,
+               retry_after=CASE WHEN ?='failed' AND ? IS NOT NULL AND attempts>=? THEN 0
+                                WHEN ?='failed' AND attempts>=3 THEN ? + 900 ELSE ? END,
                lease_until=0,claim_id=NULL,last_error=?,updated_at=?
                WHERE content_hash=? AND model=? AND pipeline_version=? AND claim_id=? AND status='running'""",
-            (status, int(preempted), status, now, retry_after, safe_error, now, *claim),
+            (status, terminal_after_attempts, terminal_after_attempts, status,
+             int(preempted), status, terminal_after_attempts, terminal_after_attempts,
+             status, now, retry_after, safe_error, now, *claim),
         ).rowcount == 1
 
     def _finish_file_card_enrichment(
         self, claim: _FileCardClaim, *, success: bool, error: str | None = None,
         preempted: bool = False, outcome_unknown: bool = False, terminal_failure: bool = False,
-        retry_after_seconds: float | None = None,
+        retry_after_seconds: float | None = None, terminal_after_attempts: int | None = None,
     ) -> bool:
         return bool(self._write_retry(lambda con: self._finish_file_card_claim(
             con, claim, success=success, error=error, preempted=preempted, outcome_unknown=outcome_unknown,
             terminal_failure=terminal_failure, retry_after_seconds=retry_after_seconds,
+            terminal_after_attempts=terminal_after_attempts,
         )))
 
     @staticmethod

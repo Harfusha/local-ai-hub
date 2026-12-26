@@ -247,7 +247,7 @@ def test_native_gpu_preprocessing_prompt_cache_is_bounded_and_inherited_by_recov
     global_preset = preset.split("[*]", 1)[1].split("[", 1)[0]
     assert "cache-ram = 512" in global_preset
     assert "cache-type-k = q4_0" in global_preset and "cache-type-v = q4_0" in global_preset
-    assert "ctx-size = 65536" in preset and "ctx-size = 32768" in preset
+    assert "ctx-size = 8192" in preset and "ctx-size = 4096" in preset
     assert preset.count("cache-ram =") == 1
     for value in (0, 1024):
         override = LlamaCppManagedRuntime({**cfg, **route, "background_gpu": {"prompt_cache_mib": value}})
@@ -294,5 +294,61 @@ def test_intentional_cpu_preprocessing_status_does_not_claim_missing_igpu(tmp_pa
         }
         assert status["cpu_fallback"]["enabled"] is True
         assert status["cpu_fallback"]["server_online"] is False
+    finally:
+        worker._executor.shutdown(wait=True)
+
+
+def test_missing_registered_preprocessing_graph_never_starts_cpu_provider(tmp_path, monkeypatch):
+    from local_ai_hub import background_gpu as module
+    from local_ai_hub.llama_cpp_runtime import MANAGED_MODEL_ASSETS
+
+    model = "registered-prep-test"
+    monkeypatch.setitem(MANAGED_MODEL_ASSETS, model, ("test", "revision", "absent.gguf", 1, "0" * 64))
+    monkeypatch.setattr(module, "OllamaRuntime", lambda *_a, **_kw: SimpleNamespace())
+    cfg = {"server": {"state_dir": str(tmp_path)}, "preprocessing": {"model": model},
+           "ollama": {"enabled": True}, "background_gpu": {"enabled": False, "cpu_fallback_enabled": True}}
+    worker = module.IdleGPUWorker(cfg, SimpleNamespace(foreground_idle_seconds=lambda: 0.0))
+    try:
+        assert worker._cpu_route_unavailable
+        assert not worker._acquire_cpu_session()
+        assert worker._cpu_admission_reason == "registered_preprocessing_cpu_route_unavailable"
+        assert worker._cpu_admission_retryable is False
+        assert worker.status()["cpu_fallback"]["route_available"] is False
+        directory = tmp_path / "models" / "llama.cpp"
+        directory.mkdir(parents=True)
+        (directory / "absent.gguf").write_bytes(b"x")
+        # Simulate the next bounded recheck after provisioning.
+        worker._cpu_route_recheck_at = 0.0
+        worker._refresh_registered_cpu_route()
+        assert not worker._cpu_route_unavailable
+        assert worker._cpu_config["_preprocessing_cpu"]["model_dir"] == str(directory)
+        assert worker._cpu_config["ollama"]["enabled"] is False
+    finally:
+        worker._executor.shutdown(wait=True)
+
+
+def test_registered_gpu_lane_recovers_after_local_artifact_provision(tmp_path, monkeypatch):
+    from local_ai_hub import background_gpu as module
+    from local_ai_hub.llama_cpp_runtime import MANAGED_MODEL_ASSETS
+
+    model = "registered-prep-gpu-test"
+    monkeypatch.setitem(MANAGED_MODEL_ASSETS, model, ("test", "revision", "candidate.gguf", 1, "0" * 64))
+    directory = tmp_path / "models" / "llama.cpp"
+    monkeypatch.setattr(module, "OllamaRuntime", lambda *_a, **_kw: SimpleNamespace())
+    monkeypatch.setattr(module, "_native_gpu_preprocessing_config", lambda *_: (
+        {"_preprocessing_cuda": {"name": "fixture"}, "llama_cpp": {"mode": "on"}}
+        if (directory / "candidate.gguf").exists() else None))
+    cfg = {"server": {"state_dir": str(tmp_path)}, "preprocessing": {"model": model},
+           "ollama": {"enabled": True}, "background_gpu": {"enabled": True, "cpu_fallback_enabled": True}}
+    worker = module.IdleGPUWorker(cfg, SimpleNamespace())
+    try:
+        assert not worker.enabled and worker._cpu_route_unavailable
+        directory.mkdir(parents=True)
+        (directory / "candidate.gguf").write_bytes(b"x")
+        worker._refresh_registered_cpu_route()
+        assert worker.enabled and not worker._cpu_route_unavailable
+        assert worker.parallel == 1
+        assert worker._bg_config["_preprocessing_cuda"]["name"] == "fixture"
+        assert worker._bg_config["ollama"]["enabled"] is False
     finally:
         worker._executor.shutdown(wait=True)

@@ -495,8 +495,10 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
 
     @classmethod
     def calculate_overall_progress(cls, phase_str: str, phase_pct: float, is_complete: bool = False) -> float:
-        if is_complete or phase_str == "complete":
+        if is_complete:
             return 100.0
+        if phase_str == "complete":
+            return 99.9
         base = 0.0
         for ph in cls.PHASES:
             if ph == phase_str:
@@ -544,6 +546,8 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         self._cpu_wakeup = threading.Event()
         self._gpu_wakeup = threading.Event()
         self._paused = threading.Event()
+        self._global_status_lock = threading.Lock()
+        self._status_cache: dict[str, Any] = {}
         self.pause_marker = self.state_dir / "preprocess.paused"
         self.battery_pause_marker = self.state_dir / "preprocess.battery.paused"
         if self.pause_marker.exists() or self.battery_pause_marker.exists():
@@ -569,6 +573,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         self._touch_debounce_seconds = max(1.0, _safe_float(self.cfg.get("touch_debounce_seconds"), 15.0))
         self._watcher_active = False
         self._watched_roots: frozenset[str] = frozenset()
+        self._missed_watch_events: dict[str, int] = {}
         # Filesystem events are coalesced in memory. A normal edit should not force a
         # full repository inventory nor one SQLite write per editor event.
         self._dirty_lock = threading.RLock()
@@ -600,8 +605,8 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         # Prune the per-root code index only when source inventory or path policy
         # changes; reuse a revision-fenced allowlist across bounded parse batches.
         self._code_index_pruned_generations: set[tuple[Any, ...]] = set()
-        self._deterministic_pruned_generations: set[tuple[str, int]] = set()
-        self._missing_refs_checked_generations: set[tuple[str, int]] = set()
+        self._deterministic_pruned_generations: set[tuple[str, int, int]] = set()
+        self._missing_refs_checked_generations: set[tuple[str, int, int]] = set()
         self._code_index_allowed_cache_lock = threading.Lock()
         self._code_index_demand_cache: dict[Any, list[str]] = {}
         self._code_index_scan_cursors: dict[
@@ -615,6 +620,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         # project while still allowing independent projects to progress concurrently.
         self._step_locks_guard = threading.Lock()
         self._step_locks: dict[str, threading.Lock] = {}
+        self._registration_locks: dict[str, threading.Lock] = {}
         # Metadata only for owners currently executing an admitted step. The
         # existing owner lock guard also protects this small in-memory map.
         self._active_step_status: dict[str, tuple[str, str, float, float]] = {}
@@ -662,11 +668,16 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         if isinstance(self.rag,RAGWorkspaceRouter):
             self.rag.bind_registry(self)
         self._write_actor.start()
-        if bool(getattr(self.rag, "index_reset", False)):
+        rag_fingerprint = getattr(self.rag, "index_fingerprint", None)
+        rag_fingerprint = rag_fingerprint if isinstance(rag_fingerprint, str) else None
+        rag_reset = getattr(self.rag, "index_reset", False) is True
+        if rag_reset or rag_fingerprint is not None:
             if isinstance(self.rag,RAGWorkspaceRouter):
-                self._invalidate_rag_sync_state(legacy_only=True)
+                self._invalidate_rag_sync_state(legacy_only=True, fingerprint=rag_fingerprint,
+                                                reset_required=self.rag.index_reset)
             else:
-                self._invalidate_rag_sync_state()
+                self._invalidate_rag_sync_state(fingerprint=rag_fingerprint,
+                                                reset_required=rag_reset)
         self._repair_registry()
         set_active_roots_provider = getattr(self.code_index, "set_active_roots_provider", None)
         if callable(set_active_roots_provider):
@@ -768,8 +779,8 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
 
 
 
-    def status(self, root: str | None = None) -> dict[str, Any]:
-        return derive_preprocess_status(self, root=root)
+    def status(self, root: str | None = None, *, include_vector_coverage: bool = False) -> dict[str, Any]:
+        return derive_preprocess_status(self, root=root, include_vector_coverage=include_vector_coverage)
 
     _PROJECT_COLUMNS = frozenset({
         "workspace", "status", "phase", "generation", "force_refresh",

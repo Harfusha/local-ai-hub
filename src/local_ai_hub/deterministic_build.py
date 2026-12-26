@@ -544,7 +544,8 @@ class DeterministicBuildMixin:
             return {f: 0.0 for f in files}
         return {f: round(deg / max_deg, 4) for f, deg in in_degrees.items()}
 
-    def semantic_needed(self, root: str, path: str) -> bool:
+    @staticmethod
+    def semantic_needed(root: str, path: str) -> bool:
         """Return whether semantic RAG is worth indexing this path.
 
         Declarative files that are already losslessly represented by deterministic

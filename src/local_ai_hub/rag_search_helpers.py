@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+import string
+from itertools import product
 import time
 from typing import Any
 
@@ -20,6 +22,27 @@ def _literal_scope_path_params(scope_path: str) -> tuple[str, str]:
     # Same literal escape convention as the code-index LIKE predicates.
     pattern = scope.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "/%"
     return scope, pattern
+
+
+def _scope_path_index_bounds(scope: str) -> list[tuple[str, str]]:
+    """Disjoint binary index bounds covering SQLite LIKE's ASCII case variants.
+
+    The original exact/LIKE predicate still decides membership. These bounds
+    only restrict the rows visited by the path index.
+    """
+    upper = str.maketrans(string.ascii_lowercase, string.ascii_uppercase)
+    lower = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+    # Split the first four ASCII letters to avoid scanning unrelated paths
+    # between uppercase and lowercase prefixes. Keep the query bounded.
+    positions = [i for i, char in enumerate(scope) if char in string.ascii_letters][:4]
+    end = positions[-1] + 1 if positions else 0
+    prefix = scope[:end]
+    choices = [(char.upper(), char.lower()) if i in positions else (char,)
+               for i, char in enumerate(prefix)]
+    suffix = scope[end:]
+    return [("".join(parts) + suffix.translate(upper),
+             "".join(parts) + suffix.translate(lower) + "0")
+            for parts in product(*choices)]
 
 
 def fts_query_terms(query: str) -> list[str]:

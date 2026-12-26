@@ -70,6 +70,13 @@ def test_audit_visits_every_page_before_finishing(tmp_path):
         indexed_paths=lambda *, paths, **kwargs: visited.extend(paths) or set(paths),
         indexed_lexical_paths=lambda **kwargs: set(),
     )
+    original = pre.rag.indexed_paths
+    def failed_read(**kwargs):
+        raise RuntimeError("RAG unavailable")
+    pre.rag.indexed_paths = failed_read
+    with pytest.raises(RuntimeError, match="RAG unavailable"):
+        pre._audit_rag_sync_batch("root", "workspace", limit=2)
+    pre.rag.indexed_paths = original
     assert pre._audit_rag_sync_batch("root", "workspace", limit=2)
     assert not pre._audit_rag_sync_batch("root", "workspace", limit=2)
     assert visited == ["a.py", "b.py", "c.py"]

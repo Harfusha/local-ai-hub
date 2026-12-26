@@ -363,9 +363,8 @@ def test_literal_scope_is_shared_by_vector_fts_and_token_overlap(tmp_path, monke
             [("workspace-a", path, 0, f"hash-{i}", "scope marker", "[1.0,0.0]", _Embeddings.space_id)
              for i, path in enumerate(paths)],
         )
-        con.executemany(
-            "INSERT INTO chunk_fts(workspace,path,chunk_no,text) VALUES(?,?,?,?)",
-            [("workspace-a", path, 0, "scope marker") for path in paths],
+        store._insert_chunk_fts_rows(
+            con, [("workspace-a", path, 0, "scope marker") for path in paths]
         )
         con.commit()
     _register_chunk_paths(store, paths)

@@ -63,7 +63,7 @@ def test_actual_preprocessing_scheduler_skips_only_disabled_rag_dispatch(feature
         def _background_work_allowed(self):
             return True
 
-        def _preprocessing_root_was_removed(self, root):
+        def _defer_missing_project_root(self, root):
             return False
 
         def _yield(self):

@@ -1151,3 +1151,25 @@ def test_changed_embedding_space_reembeds_reused_chunks_without_mixing_spaces(tm
         )
         assert tuple(embedding) == (float(len(shared_text)), float(ord("b")))
         assert rows["shared.py"][1] != source_embedding
+
+
+def test_reindex_retries_once_with_observed_space_instead_of_recursing(tmp_path):
+    services = _Services(space_id="old-space")
+    store = _store(tmp_path, services)
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "shared.py").write_text("def shared():\n    return 1\n", encoding="utf-8")
+    assert store.index(str(source), workspace="source")["success"]
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "shared.py").write_text("def shared():\n    return 1\n", encoding="utf-8")
+    (target / "new.py").write_text("def new():\n    return 2\n", encoding="utf-8")
+    services.space_id = "new-space"
+    store._request_workspace_reindex("target", "old-space")
+    result = store.index_paths_step(str(target), workspace="target", paths=["shared.py", "new.py"])
+    assert result["success"] is True
+    assert len(services.calls) == 3  # Source, first pass, then re-embedding under the observed space.
+    with closing(store._connect()) as con:
+        spaces = {r[0] for r in con.execute("SELECT embedding_space FROM chunks WHERE workspace='target'")}
+        assert spaces == {"new-space"}
+        assert store._stored_workspace_embedding_space(con, "target") == "new-space"

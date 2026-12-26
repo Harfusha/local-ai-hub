@@ -383,6 +383,17 @@ def test_rag_idle_skips_full_inventory_scan_when_digest_matches(tmp_path):
     prune_calls = []
 
     class MockRag:
+        coverage_observed = True
+        generation = 1
+
+        def workspace_stats(self, workspaces, *, include_vector_coverage=True):
+            if self.coverage_observed:
+                return {workspaces[0]: {
+                    "coverage_observed": True, "files": 1, "chunks": 1,
+                    "chunked_files": 1, "index_generation": self.generation,
+                }}
+            return {workspaces[0]: {"coverage_observed": False, "index_generation": 0}}
+
         def indexed_paths(self, workspace, paths):
             return set(paths)
 
@@ -422,6 +433,20 @@ def test_rag_idle_skips_full_inventory_scan_when_digest_matches(tmp_path):
     assert pre._step_rag({"root": str(root), "workspace": "ws", "force_refresh": 1})
     assert len(prune_calls) == 3
 
+    # Unknown generation cannot be cached as measured zero to skip an idle audit.
+    pre.rag.generation = None
+    assert pre._step_rag({"root": str(root), "workspace": "ws"})
+    assert len(prune_calls) == 4
+    assert pre._step_rag({"root": str(root), "workspace": "ws"})
+    assert len(prune_calls) == 5
+
+    # Unknown RAG coverage cannot be cached as measured zero to skip an idle audit.
+    pre.rag.coverage_observed = False
+    assert pre._step_rag({"root": str(root), "workspace": "ws"})
+    assert len(prune_calls) == 6
+    assert pre._step_rag({"root": str(root), "workspace": "ws"})
+    assert len(prune_calls) == 7
+
 
 
 def test_rag_idle_detects_lost_chunk_inventory_inside_audit_cadence(tmp_path):
@@ -441,8 +466,10 @@ def test_rag_idle_detects_lost_chunk_inventory_inside_audit_cadence(tmp_path):
             self.prune_calls = 0
 
         def workspace_stats(self, workspaces, *, include_vector_coverage=True):
-            return {workspaces[0]: {"files": 1 if self.chunks else 0, "chunks": self.chunks,
-                                    "chunked_files": 1 if self.chunks else 0}}
+            return {workspaces[0]: {"coverage_observed": True,
+                                    "files": 1 if self.chunks else 0, "chunks": self.chunks,
+                                        "chunked_files": 1 if self.chunks else 0,
+                                        "index_generation": 1 if self.chunks else 2}}
 
         def indexed_paths(self, *, workspace, paths):
             return set(paths) if self.chunks else set()

@@ -76,6 +76,7 @@ def _prepare(monkeypatch, task, budget=240):
         config={}, _bg_config={}, model="test", runtime=SimpleNamespace(),
         policy=SimpleNamespace(profile=lambda *a, **kw: SimpleNamespace(prompt_budget_tokens=budget),
                                apply_payload=apply),
+        supports_preprocessing_model=lambda model: model == "test",
         _foreground_requested=lambda: False,
     )
     result = background_gpu.IdleGPUWorker._generate_one_admitted(worker, task, preprocessing=True)
@@ -146,10 +147,13 @@ def test_completed_card_reports_actual_input_reduction(monkeypatch, source, exce
         runtime=SimpleNamespace(request_interruptible=request),
         policy=SimpleNamespace(profile=lambda *a, **kw: profile,
                                apply_payload=lambda model, payload, **kw: (payload, profile)),
+        supports_preprocessing_model=lambda model: model == "test",
         _foreground_requested=lambda: False,
     )
     result = background_gpu.IdleGPUWorker._generate_one_admitted(worker, task, preprocessing=True)
     assert result["success"] and len(sent) == 1
+    assert result["load_duration_ns"] is None
+    assert result["prompt_eval_count"] is None and result["eval_count"] is None
     assert result["prompt_budget"] == {
         "estimated_tokens": estimate_tokens(sent[0]), "original_estimated_tokens": estimate_tokens(task["prompt"]),
         "truncated": True, "source_excerpt": excerpt,

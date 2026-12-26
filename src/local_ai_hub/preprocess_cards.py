@@ -1696,7 +1696,10 @@ class PreprocessCardsMixin:
                     mode = load_operational_mode(state_dir)
                 except Exception:
                     mode = None
-                rejection = operational_mode_gate_error(mode, "preprocess")
+                # The same revision-bound readiness check used before queueing
+                # must also admit the exclusive preprocessing handoff.
+                rejection = (None if preprocessing_mode_ready(state_dir, mode)
+                             else operational_mode_gate_error(mode, "preprocess"))
                 if rejection is not None:
                     return {
                         **rejection,
@@ -2734,7 +2737,9 @@ class PreprocessCardsMixin:
                 expanded = _expand_compact_file_card(generated.get("data"), source_lines)
                 if not self._valid_enriched_file_card(expanded):
                     self._finish_file_card_enrichment(
-                        claim, success=False, error="compact card failed source line or schema validation",
+                        claim, success=False,
+                        error=("compact card expansion failed" if expanded is None
+                               else "expanded compact card failed schema validation"),
                         terminal_failure=generated.get("_warm_basalt_attempt") is True,
                     )
                     continue
@@ -2753,6 +2758,7 @@ class PreprocessCardsMixin:
                 self._finish_file_card_enrichment(
                     claim, success=False, error="model card claim is missing source-grounded evidence",
                     terminal_failure=generated.get("_warm_basalt_attempt") is True,
+                    terminal_after_attempts=3,
                 )
                 continue
             if not self._store_file_card(root, item, card_key, grounded_data,

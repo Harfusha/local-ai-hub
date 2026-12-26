@@ -42,9 +42,10 @@ def test_exclusive_resume_requeues_completed_in_one_transaction(tmp_path):
     with closing(sqlite3.connect(registry.path)) as con, con:
         con.execute("""CREATE TABLE projects (
             root TEXT, paused INTEGER, status TEXT, phase TEXT, retry_after REAL,
-            next_check_at REAL, updated_at REAL
+            next_check_at REAL, updated_at REAL, inventory_request_generation INTEGER DEFAULT 0,
+            force_refresh INTEGER DEFAULT 0
         )""")
-        con.executemany("INSERT INTO projects VALUES (?, 1, ?, ?, 9, 9, 9)",
+        con.executemany("INSERT INTO projects(root,paused,status,phase,retry_after,next_check_at,updated_at) VALUES (?, 1, ?, ?, 9, 9, 9)",
                         [("done", "complete", "complete"), ("active", "paused", "rag")])
     assert registry.start_exclusive()["success"]
     assert (registry.writes, registry.reads, registry.wakes, registry.rebalances) == (1, 1, 1, 1)
@@ -52,7 +53,7 @@ def test_exclusive_resume_requeues_completed_in_one_transaction(tmp_path):
     assert not registry.pause_marker.exists()
     with closing(sqlite3.connect(registry.path)) as con:
         rows = con.execute("SELECT root, paused, status, phase FROM projects ORDER BY root").fetchall()
-    assert rows == [("active", 0, "queued", "rag"), ("done", 0, "waiting", "inventory")]
+    assert rows == [("active", 0, "queued", "inventory"), ("done", 0, "queued", "inventory")]
 
 def test_battery_resume_does_not_override_manual_pause(tmp_path):
     registry = Registry(tmp_path / "queue.sqlite")
@@ -69,8 +70,8 @@ def test_battery_resume_does_not_override_manual_pause(tmp_path):
 def test_regular_resume_does_not_reindex_completed_projects(tmp_path):
     registry = Registry(tmp_path / "queue.sqlite")
     with closing(sqlite3.connect(registry.path)) as con, con:
-        con.execute("CREATE TABLE projects (root TEXT, paused INTEGER, status TEXT, phase TEXT, retry_after REAL, next_check_at REAL, updated_at REAL)")
-        con.execute("INSERT INTO projects VALUES ('done', 0, 'complete', 'complete', 0, 0, 0)")
+        con.execute("CREATE TABLE projects (root TEXT, paused INTEGER, status TEXT, phase TEXT, retry_after REAL, next_check_at REAL, updated_at REAL, inventory_request_generation INTEGER DEFAULT 0, force_refresh INTEGER DEFAULT 0)")
+        con.execute("INSERT INTO projects(root,paused,status,phase,retry_after,next_check_at,updated_at) VALUES ('done', 0, 'complete', 'complete', 0, 0, 0)")
     registry.resume()
     with closing(sqlite3.connect(registry.path)) as con:
         assert con.execute("SELECT status, phase FROM projects").fetchone() == ("complete", "complete")

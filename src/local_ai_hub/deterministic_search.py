@@ -47,6 +47,192 @@ def _source_newlines(text: str) -> str:
     return "\r" if "\r" in text else "\n"
 
 
+def _unresolved_dynamic_import_lines(tree: ast.AST) -> list[int]:
+    """Find runtime-derived module names that make static reachability incomplete."""
+    top_level_literals: dict[str, list[Any]] = {}
+    literal_targets: set[int] = set()
+    for statement in tree.body if isinstance(tree, ast.Module) else []:
+        if isinstance(statement, ast.Assign):
+            targets = statement.targets
+            value = statement.value
+        elif isinstance(statement, ast.AnnAssign):
+            targets = [statement.target]
+            value = statement.value
+        else:
+            continue
+        literal = value.value if isinstance(value, ast.Constant) else None
+        if not isinstance(value, ast.Constant) or type(literal) not in {str, int}:
+            literal = None
+        for target in targets:
+            if isinstance(target, ast.Name):
+                top_level_literals.setdefault(target.id, []).append(literal)
+                literal_targets.add(id(target))
+
+    # A local parameter, conditional assignment or other binding may shadow
+    # the module literal. Conservatively keep those names unresolved.
+    rebound_names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)) and id(node) not in literal_targets:
+            rebound_names.add(node.id)
+        elif isinstance(node, ast.arg):
+            rebound_names.add(node.arg)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            rebound_names.add(node.name)
+        elif isinstance(node, ast.alias):
+            rebound_names.add(node.asname or node.name.split(".")[0])
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            rebound_names.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            rebound_names.add(node.rest)
+
+    def resolve_literal(node: ast.expr | None, expected_type: type) -> Any | None:
+        if isinstance(node, ast.Constant) and type(node.value) is expected_type:
+            return node.value
+        if isinstance(node, ast.Name):
+            if node.id in rebound_names:
+                return None
+            candidates = top_level_literals.get(node.id, [])
+            if len(candidates) == 1 and type(candidates[0]) is expected_type:
+                return candidates[0]
+        return None
+
+    importlib_names: set[str] = set()
+    imported_import_module_names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for item in node.names:
+                if item.name == "importlib":
+                    importlib_names.add(item.asname or "importlib")
+        elif isinstance(node, ast.ImportFrom) and node.module == "importlib":
+            for item in node.names:
+                if item.name == "import_module":
+                    imported_import_module_names.add(item.asname or item.name)
+
+    unresolved: list[int] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        function = node.func
+        builtin_import = isinstance(function, ast.Name) and function.id == "__import__"
+        dynamic_import_module = (
+            isinstance(function, ast.Name)
+            and function.id in imported_import_module_names
+        ) or (
+            isinstance(function, ast.Attribute)
+            and function.attr == "import_module"
+            and isinstance(function.value, ast.Name)
+            and function.value.id in importlib_names
+        )
+        if not (builtin_import or dynamic_import_module):
+            continue
+        module_name = node.args[0] if node.args else None
+        resolved_module_name = resolve_literal(module_name, str)
+        if resolved_module_name is None:
+            unresolved.append(node.lineno)
+            continue
+        if dynamic_import_module and resolved_module_name.startswith("."):
+            package = (
+                node.args[1]
+                if len(node.args) > 1
+                else next((kw.value for kw in node.keywords if kw.arg == "package"), None)
+            )
+            if resolve_literal(package, str) is None:
+                unresolved.append(node.lineno)
+        elif builtin_import:
+            level = node.args[4] if len(node.args) > 4 else next(
+                (kw.value for kw in node.keywords if kw.arg == "level"), None
+            )
+            if level is not None and resolve_literal(level, int) is None:
+                unresolved.append(node.lineno)
+    return sorted(set(unresolved))
+
+
+def _unresolved_module_dispatch_lines(tree: ast.AST) -> list[int]:
+    """Find calls through ModuleType objects that name-only reachability cannot follow."""
+    module_type_names: set[str] = set()
+    types_module_names: set[str] = set()
+    importlib_names: set[str] = set()
+    import_module_names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for item in node.names:
+                if item.name == "types":
+                    types_module_names.add(item.asname or "types")
+                elif item.name == "importlib":
+                    importlib_names.add(item.asname or "importlib")
+        elif isinstance(node, ast.ImportFrom) and node.module == "types":
+            for item in node.names:
+                if item.name == "ModuleType":
+                    module_type_names.add(item.asname or item.name)
+        elif isinstance(node, ast.ImportFrom) and node.module == "importlib":
+            for item in node.names:
+                if item.name == "import_module":
+                    import_module_names.add(item.asname or item.name)
+
+    def is_module_factory_call(call: ast.Call) -> bool:
+        constructor = call.func
+        return (
+            isinstance(constructor, ast.Name) and constructor.id in module_type_names
+        ) or (
+            isinstance(constructor, ast.Attribute)
+            and constructor.attr == "ModuleType"
+            and isinstance(constructor.value, ast.Name)
+            and constructor.value.id in types_module_names
+        ) or (
+            isinstance(constructor, ast.Name)
+            and constructor.id in import_module_names | {"__import__"}
+        ) or (
+            isinstance(constructor, ast.Attribute)
+            and constructor.attr == "import_module"
+            and isinstance(constructor.value, ast.Name)
+            and constructor.value.id in importlib_names
+        )
+
+    module_instances: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+            continue
+        value = node.value
+        if not isinstance(value, ast.Call) or not is_module_factory_call(value):
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        module_instances.update(
+            target.id for target in targets if isinstance(target, ast.Name)
+        )
+
+    unresolved: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for child in ast.walk(node):
+                if isinstance(child, ast.Return) and isinstance(child.value, ast.Call):
+                    if is_module_factory_call(child.value):
+                        unresolved.add(child.lineno)
+                elif (
+                    isinstance(child, ast.Return)
+                    and isinstance(child.value, ast.Name)
+                    and child.value.id in module_instances
+                ):
+                    unresolved.add(child.lineno)
+        if not isinstance(node, ast.Call):
+            continue
+        function = node.func
+        if (
+            isinstance(function, ast.Name)
+            and function.id == "getattr"
+            and node.args
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id in module_instances
+        ):
+            unresolved.add(node.lineno)
+        elif (
+            isinstance(function, ast.Attribute)
+            and isinstance(function.value, ast.Name)
+            and function.value.id in module_instances
+        ):
+            unresolved.add(node.lineno)
+    return sorted(unresolved)
+
+
 class DeterministicSearchMixin:
     def migration_drift(self, root: str, db_path: str | None = None) -> dict[str, Any]:
         return detect_migration_drift(
@@ -366,6 +552,8 @@ class DeterministicSearchMixin:
         module_calls: dict[str, set[str]] = {}
         top_level_functions: dict[tuple[str, str], list[str]] = {}
         parse_errors: list[str] = []
+        unresolved_dynamic_imports: list[dict[str, Any]] = []
+        unresolved_module_dispatches: list[dict[str, Any]] = []
 
         for p in all_py_files:
             rel = str(p.relative_to(root_path)).replace("\\", "/")
@@ -374,6 +562,15 @@ class DeterministicSearchMixin:
             except Exception:
                 parse_errors.append(rel)
                 continue
+
+            unresolved_dynamic_imports.extend(
+                {"file": rel, "line": line}
+                for line in _unresolved_dynamic_import_lines(tree)
+            )
+            unresolved_module_dispatches.extend(
+                {"file": rel, "line": line}
+                for line in _unresolved_module_dispatch_lines(tree)
+            )
 
             file_calls: set[str] = set()
             for node in ast.walk(tree):
@@ -414,11 +611,20 @@ class DeterministicSearchMixin:
             warnings.append("Some Python files could not be parsed; reachability results may be incomplete.")
         if entrypoint_errors:
             warnings.append("Some declared console-script entrypoints could not be resolved; reachability results may be incomplete.")
-        truncated = len(unreachable) > limit or len(ambiguous_symbols) > limit
+        if unresolved_dynamic_imports:
+            warnings.append("Some Python modules are imported using runtime-derived names; dead-code reachability may be incomplete.")
+        if unresolved_module_dispatches:
+            warnings.append("Some calls dispatch through dynamic ModuleType objects; dead-code reachability may be incomplete.")
+        truncated = (
+            len(unreachable) > limit
+            or len(ambiguous_symbols) > limit
+            or len(unresolved_dynamic_imports) > limit
+            or len(unresolved_module_dispatches) > limit
+        )
 
         return {
             "success": True,
-            "complete": not ambiguous_names and not parse_errors and not entrypoint_errors,
+            "complete": not ambiguous_names and not parse_errors and not entrypoint_errors and not unresolved_dynamic_imports and not unresolved_module_dispatches,
             "root": str(root_path),
             "entrypoints": ep_candidates,
             "total_symbols": len(defs),
@@ -430,6 +636,10 @@ class DeterministicSearchMixin:
             "dead_code_count": len(unreachable),
             "truncated": truncated,
             "warnings": warnings,
+            "unresolved_dynamic_imports_count": len(unresolved_dynamic_imports),
+            "unresolved_dynamic_imports": unresolved_dynamic_imports[:limit],
+            "unresolved_module_dispatches_count": len(unresolved_module_dispatches),
+            "unresolved_module_dispatches": unresolved_module_dispatches[:limit],
         }
 
     def ast_mutation_test(

@@ -1,4 +1,5 @@
 import sqlite3
+import time
 from contextlib import closing
 from types import SimpleNamespace
 
@@ -24,7 +25,7 @@ def test_status_cache_lifetime_starts_after_snapshot_is_built(monkeypatch, tmp_p
         clock[0] += 5.0
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(preprocess_status, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(preprocess_status, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
     monkeypatch.setattr(preprocess_status, "fetch_file_and_external_counts", slow_counts)
     preprocessor = SimpleNamespace(_connect=connect)
     first = preprocess_status.derive_preprocess_status(preprocessor)

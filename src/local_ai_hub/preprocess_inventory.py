@@ -21,7 +21,7 @@ class PreprocessInventoryMixin:
         placeholders = ",".join("?" for _ in paths)
         with self._db_lock, services_module.closing(self._connect()) as con:
             old_rows = con.execute(
-                f"SELECT path,content_hash,size,mtime_ns,card_key,rag_hash FROM file_refs WHERE root=? AND path IN ({placeholders})",
+                f"SELECT path,content_hash,size,mtime_ns,card_key,rag_hash,needs_hash FROM file_refs WHERE root=? AND path IN ({placeholders})",
                 (root, *paths),
             ).fetchall()
         old = {str(r["path"]): r for r in old_rows}
@@ -93,7 +93,8 @@ class PreprocessInventoryMixin:
         for rel in present:
             existing = old.get(rel)
             old_hash = str(existing["content_hash"] or "") if existing else ""
-            if existing is None or rel not in hash_ok or content_hashes[rel] != old_hash:
+            if (existing is None or bool(existing["needs_hash"])
+                    or rel not in hash_ok or content_hashes[rel] != old_hash):
                 content_changed.add(rel)
 
         manifest_changed = any(services_module.Path(path).name in manifest_names for path in content_changed)
@@ -149,6 +150,13 @@ class PreprocessInventoryMixin:
             })
         inventory_hash = services_module.stable_hash({"previous": row.get("inventory_hash"), "dirty": sorted(content_changed)})
         if not content_changed:
+            with self._db_lock, services_module.closing(self._connect()) as con:
+                project_card = con.execute("SELECT 1 FROM project_cards WHERE root=?", (root,)).fetchone()
+            if project_card is None:
+                # Metadata-only events must not conceal a missing derived card
+                # after a partial restore.
+                self._set_project(root, phase="project", status="queued", force_refresh=0)
+                return True
             interval = max(30, int(self.cfg.get("auto_recheck_seconds", 1800)))
             self._set_project(
                 root, phase="complete", status="complete", force_refresh=0,
@@ -220,6 +228,8 @@ class PreprocessInventoryMixin:
         from .preprocess_status import _metadata_only_worktree_alias
 
         root = str(row["root"])
+        if self._defer_missing_project_root(root):
+            return False
         with self._db_lock, services_module.closing(self._connect()) as con:
             request_state = con.execute(
                 "SELECT inventory_request_generation,inventory_completed_generation "
@@ -242,11 +252,8 @@ class PreprocessInventoryMixin:
         _api, project_context = self._project_config_context(root)
         settings = project_context.settings if project_context is not None else services_module.resolve_project_config(root).settings
         config_digest = str(getattr(project_context, "config_digest", ""))
-        if self._preprocessing_root_was_removed(root):
-            self.unregister(root, purge_data=True)
-            return True
         dirty_paths = self._consume_dirty_paths(root)
-        if (dirty_paths and row.get("last_complete_at") and not bool(row.get("force_refresh"))
+        if (not request_pending and dirty_paths and row.get("last_complete_at") and not bool(row.get("force_refresh"))
                 and not self._pending_stub_cards(root)):
             if self._step_incremental_inventory(row, dirty_paths):
                 return True
@@ -254,9 +261,8 @@ class PreprocessInventoryMixin:
         # pass. Content hashes are filled by the next checkpointed phase.
         inventory = self.repo_tools.file_inventory(root, include_hashes=False)
         if not inventory.get("success"):
-            if self._preprocessing_root_was_removed(root):
-                self.unregister(root, purge_data=True)
-                return True
+            if self._defer_missing_project_root(root):
+                return False
             raise RuntimeError(str(inventory.get("error", "inventory failed")))
         if self._yield():
             return False
@@ -338,6 +344,12 @@ class PreprocessInventoryMixin:
                 )
             pending_stubs = self._pending_stub_cards(root)
             if uncarded == 0 and unragged == 0 and pending_stubs == 0:
+                # A completed registry row can outlive its derived project card
+                # after a partial restore or index repair. Rebuild that card
+                # before declaring the unchanged inventory complete.
+                if project_card is None:
+                    self._set_project(root, phase="project", status="queued", force_refresh=0)
+                    return True
                 from .preprocess_cards import BUSINESS_SOURCE_SCAN_VERSION, PROJECT_PROMPT_VERSION
                 synthesis_pending = False
                 source_scan_changed = False
@@ -364,6 +376,20 @@ class PreprocessInventoryMixin:
                 if rag_allowed and self._rag_reindex_paths(root, str(row["workspace"]), limit=1):
                     self._set_project(root, phase="rag", force_refresh=0)
                     return True
+                if rag_allowed:
+                    # The RAG store may have been restored independently of
+                    # file_refs. Continue the bounded audit in the RAG phase
+                    # before declaring an unchanged inventory complete.
+                    audit_more = self._audit_rag_sync_batch(root, str(row["workspace"]))
+                    with self._db_lock, services_module.closing(self._connect()) as con:
+                        missing_rag = con.execute(
+                            "SELECT 1 FROM file_refs WHERE root=? AND needs_hash=0 "
+                            "AND content_hash<>'' AND COALESCE(rag_hash,'')<>content_hash LIMIT 1",
+                            (root,),
+                        ).fetchone()
+                    if audit_more or missing_rag is not None:
+                        self._set_project(root, phase="rag", status="queued", force_refresh=0)
+                        return True
                 recheck = float(self.cfg.get("auto_recheck_seconds", 1800))
                 if synthesis_pending:
                     recheck = min(recheck, 30.0)

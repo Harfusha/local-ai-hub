@@ -329,3 +329,21 @@ def test_operator_admission_hold_does_not_change_paused_projects_or_exhausted_ca
         assert scheduler._background_work_allowed()
         assert con.execute("SELECT * FROM projects ORDER BY root").fetchall() == before_projects
         assert con.execute("SELECT * FROM file_card_enrichment ORDER BY content_hash").fetchall() == before_cards
+
+
+def test_pending_inventory_can_use_cpu_lane_from_rag(scheduler):
+    instance, connect = scheduler
+    add(connect, "pending", "queued", 9999, 9999, phase="rag")
+    assert instance._next_cpu_project(rebalance=False, cpu_index_only=True) is None
+    with closing(connect()) as con:
+        con.execute("UPDATE projects SET inventory_request_generation=1 WHERE root='pending'")
+        con.commit()
+    row = instance._next_cpu_project(rebalance=False, cpu_index_only=True)
+    assert row["root"] == "pending"
+    instance._background_work_allowed = lambda: True
+    updates = []
+    instance._set_project = lambda root, **values: updates.append((root, values))
+    assert instance._step(dict(row)) is True
+    assert updates == [("pending", {"phase": "inventory", "status": "queued", "force_refresh": 1, "next_check_at": 0})]
+    with closing(connect()) as con:
+        assert con.execute("SELECT inventory_completed_generation FROM projects WHERE root='pending'").fetchone()[0] == 0

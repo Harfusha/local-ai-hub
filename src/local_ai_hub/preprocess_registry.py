@@ -74,13 +74,26 @@ class PreprocessRegistryMixin:
             )
         return state in {"missing", "not_directory"}
 
-    def _mark_project_waiting_for_unavailable_volume(self, root: str, now: float) -> None:
+    def _defer_missing_project_root(self, root: str) -> bool:
+        """A missing checkout is not proof that its derived data should be deleted."""
+        if not self._preprocessing_root_was_removed(root):
+            return False
+        from . import preprocess as services_module
+
+        retry_at = services_module.time.time() + 300
+        self._set_project(root, status="waiting", retry_after=retry_at, next_check_at=retry_at,
+                          last_error="project_root_missing")
+        return True
+
+    def _mark_project_waiting_for_unavailable_root(
+        self, root: str, now: float, *, reason: str = "project root volume unavailable"
+    ) -> None:
         """Update the stored root key without resolving it on this host."""
         self._write_retry(
             lambda con: con.execute(
-                "UPDATE projects SET status=?,paused=?,last_error=?,"
-                "retry_after=?,next_check_at=?,updated_at=? WHERE root=?",
-                ("waiting", False, "project root volume unavailable", now + 300, now + 300, now, root),
+                "UPDATE projects SET status=?,last_error=?,"
+                "retry_after=?,next_check_at=?,updated_at=? WHERE root=? AND paused=0",
+                ("waiting", reason, now + 300, now + 300, now, root),
             ),
             actor_priority=0,
         )
@@ -111,6 +124,17 @@ class PreprocessRegistryMixin:
         except (ValueError, AttributeError):
             pass
         return False
+
+    def _is_generated_install_subroot(self, resolved: str) -> bool:
+        """Do not auto-register this installation's generated output as a project."""
+        try:
+            relative = Path(resolved).resolve().relative_to(self.install_root.resolve())
+        except (OSError, RuntimeError, ValueError):
+            return False
+        parts = tuple(part.casefold() for part in relative.parts)
+        outputs = (("artifacts", "build"), ("desktop", "target"), ("bin", "desktop"),
+                   (".venv",), ("state",))
+        return any(parts[:len(prefix)] == prefix for prefix in outputs)
 
     def _is_ephemeral_root(self, resolved: str) -> bool:
         """Reject obvious OS/temp/runtime directories from project registration."""
@@ -180,9 +204,14 @@ class PreprocessRegistryMixin:
         now = services_module.time.time()
         with self._touch_lock:
             last = self._last_touch.get(resolved, 0.0)
+            if last < 0:
+                return False  # Another touch has not yet been confirmed.
             if now - last < self._touch_debounce_seconds:
                 return True
-            self._last_touch[resolved] = now
+            self._last_touch[resolved] = -now
+            if len(self._last_touch) > 1024:
+                self._last_touch.pop(next(iter(self._last_touch)), None)
+        confirmed = False
         try:
             cur = self._write_retry(
                 lambda con: con.execute(
@@ -192,10 +221,18 @@ class PreprocessRegistryMixin:
                 actor_timeout=services_module._PROJECT_TOUCH_WRITE_TIMEOUT_SECONDS,
                 best_effort=True,
             )
-            return bool(getattr(cur, "rowcount", 0))
+            confirmed = bool(getattr(cur, "rowcount", 0))
+            return confirmed
         except (services_module.sqlite3.Error, TimeoutError) as exc:
             services_module.logger.debug("preprocessor project touch failed error_type=%s", type(exc).__name__)
             return False
+        finally:
+            with self._touch_lock:
+                if self._last_touch.get(resolved) == -now:
+                    if confirmed:
+                        self._last_touch[resolved] = now
+                    else:
+                        self._last_touch.pop(resolved, None)
 
     def note_code_index_evictions(self, paths: list[tuple[str, str]]) -> int:
         """Mark completed roots whose derived symbols were removed by the shared LRU."""
@@ -456,6 +493,8 @@ class PreprocessRegistryMixin:
         root: str,
         rel_path: str,
         content: str | None = None,
+        *,
+        defer_derived: bool = False,
     ) -> dict[str, Any]:
         """Sub-50ms instant fast-path for editor save events.
 
@@ -528,12 +567,20 @@ class PreprocessRegistryMixin:
                    ON CONFLICT(root, path) DO UPDATE SET
                      size=excluded.size,
                      mtime_ns=excluded.mtime_ns,
+                     rag_hash=CASE WHEN ? AND file_refs.content_hash<>excluded.content_hash THEN NULL ELSE file_refs.rag_hash END,
+                     card_key=CASE WHEN ? AND file_refs.content_hash<>excluded.content_hash THEN NULL ELSE file_refs.card_key END,
+                     needs_hash=CASE WHEN ? AND (file_refs.needs_hash=1 OR file_refs.content_hash<>excluded.content_hash)
+                                     THEN 1 ELSE 0 END,
                      content_hash=excluded.content_hash,
-                     needs_hash=0,
                      generation=excluded.generation,
                      updated_at=excluded.updated_at""",
-                (resolved, clean_rel, stat_size, stat_mtime, new_hash, gen, now),
+                (resolved, clean_rel, stat_size, stat_mtime, new_hash, gen, now,
+                 defer_derived, defer_derived, defer_derived),
             )
+            if defer_derived:
+                # New rows also need the downstream phases.
+                con.execute("UPDATE file_refs SET needs_hash=1 WHERE root=? AND path=? AND rag_hash IS NULL",
+                            (resolved, clean_rel))
             con.execute(
                 """INSERT OR REPLACE INTO source_index(root, path, content_hash, text, updated_at, text_origin)
                    VALUES(?, ?, ?, ?, ?, 'source')""",
@@ -571,6 +618,34 @@ class PreprocessRegistryMixin:
             "elapsed_ms": elapsed_ms,
         }
 
+    def _defer_watch_reconciliation(self, root: str) -> None:
+        """Invalidate coverage when admission changes during event dispatch."""
+        with self._dirty_lock:
+            missed = self._missed_watch_events
+            missed[root] = missed.get(root, 0) + 1
+
+    def notify_directory_changed(self, root: str, paths: list[str]) -> bool:
+        """Invalidate the whole inventory for relevant directory moves or removals."""
+        from . import preprocess as services_module
+        if not self._background_work_allowed():
+            self._defer_watch_reconciliation(root)
+            return False
+        base = services_module.Path(root).resolve(strict=False)
+        relevant = False
+        for raw in paths:
+            if not raw:
+                continue
+            try:
+                relative = services_module.Path(raw).resolve(strict=False).relative_to(base)
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if relative.parts and not any(part.lower() in self.repo_tools.ignore_dirs for part in relative.parts):
+                relevant = True
+                break
+        if not relevant:
+            return False
+        return self.request_project_inventory(str(base))
+
     def notify_path_changed(
         self, changed_path: str, *, fast_path: bool = False, root_hint: str | None = None,
         watcher_event: str = "",
@@ -578,6 +653,8 @@ class PreprocessRegistryMixin:
         """Coalesce watcher events and queue only the owning registered project."""
         from . import preprocess as services_module
         if not self._background_work_allowed():
+            if root_hint is not None:
+                self._defer_watch_reconciliation(root_hint)
             return False
         try:
             changed = services_module.Path(changed_path).resolve(strict=False)
@@ -592,6 +669,8 @@ class PreprocessRegistryMixin:
                         "SELECT root FROM projects WHERE root=? AND paused=0", (root_hint,)
                     ).fetchall()
         except Exception:
+            if root_hint is not None:
+                self._defer_watch_reconciliation(root_hint)
             return False
 
         matched_roots: list[str] = []
@@ -614,6 +693,7 @@ class PreprocessRegistryMixin:
                 paths = self._dirty_paths.setdefault(root, set())
                 first = not paths
                 paths.add(rel)
+                self._watch_revisions[root] = self._watch_revisions.get(root, 0) + 1
                 if watcher_event in {"created", "modified", "deleted", "moved"}:
                     events = getattr(self, "_recent_watch_events", None)
                     if events is not None:
@@ -623,8 +703,10 @@ class PreprocessRegistryMixin:
                         while len(events) > 2048:
                             events.pop(next(iter(events)))
             if hasattr(self, "ingest_cache") and self.ingest_cache is not None:
-                self.ingest_cache.invalidate(rel, root=root)
-                self._watch_revisions[root] = self._watch_revisions.get(root, 0) + 1
+                try:
+                    self.ingest_cache.invalidate(rel, root=root)
+                except Exception:
+                    self._defer_watch_reconciliation(root)
             with self._hash_git_maps_lock:
                 # A watcher event changes one file's Git blob identity. Keep the
                 # rest of this generation's map warm; the next hash pass will
@@ -638,10 +720,9 @@ class PreprocessRegistryMixin:
         if fast_path:
             for r, rel in matched_pairs:
                 try:
-                    self.fast_update_file(r, rel)
+                    self.fast_update_file(r, rel, defer_derived=True)
                 except Exception as fast_exc:
                     services_module.logger.debug("Fast path update error for %s: %s", rel, fast_exc)
-            return bool(matched_pairs)
 
         for root in matched_roots:
             try:
@@ -708,6 +789,10 @@ class PreprocessRegistryMixin:
             else:
                 self._pending_inventory_requests.pop(resolved, None)
         if requested:
+            # Lost events and full scans invalidate foreground fingerprints even
+            # when no individual changed path is known.
+            with self._dirty_lock:
+                self._watch_revisions[resolved] = self._watch_revisions.get(resolved, 0) + 1
             self._invalidate_status_cache()
             self._wake_all()
         return requested
@@ -736,10 +821,19 @@ class PreprocessRegistryMixin:
             return None
         try:
             with services_module.closing(self._read_connection()) as con:
-                row = con.execute("SELECT status,phase,generation,inventory_hash,structural_hash FROM projects WHERE root=? AND paused=0", (resolved,)).fetchone()
+                row = con.execute("SELECT status,phase,generation,inventory_hash,structural_hash,"
+                                  "inventory_request_generation,inventory_completed_generation "
+                                  "FROM projects WHERE root=? AND paused=0", (resolved,)).fetchone()
             if not row or not row["inventory_hash"]:
                 return None
+            if (int(row["inventory_request_generation"] or 0) > int(row["inventory_completed_generation"] or 0)
+                    or (row["inventory_request_generation"] and row["status"] != "complete")):
+                # An overflow or directory event may hide arbitrary changes.
+                # Do not advertise a cache fingerprint until reconciliation ends.
+                return None
             with self._dirty_lock:
+                if self._pending_inventory_requests.get(resolved, 0):
+                    return None
                 watch_revision = int(self._watch_revisions.get(resolved, 0))
                 dirty_paths = sorted(self._dirty_paths.get(resolved, set()))[:256]
                 dirty_count = len(self._dirty_paths.get(resolved, set()))
@@ -831,9 +925,18 @@ class PreprocessRegistryMixin:
         if not siblings:
             return
         now = services_module.time.time()
+        owned: list[tuple[str, Any]] = []
+        for sibling in sorted(set(siblings)):
+            if sibling == root:
+                continue
+            lock = self._project_registration_lock(sibling)
+            if lock.acquire(blocking=False):
+                owned.append((sibling, lock))
+        if not owned:
+            return
 
         def register_siblings(con: sqlite3.Connection) -> None:
-            for sibling in siblings:
+            for sibling, _lock in owned:
                 if self._is_internal_root(sibling) or self._is_ephemeral_root(sibling):
                     continue
                 workspace = self.rag.workspace_id(sibling)
@@ -846,7 +949,7 @@ class PreprocessRegistryMixin:
                     )
                 else:
                     con.execute(
-                        "UPDATE projects SET workspace=?,registration_source='worktree-discovery' WHERE root=?",
+                        "UPDATE projects SET workspace=? WHERE root=?",
                         (workspace, sibling),
                     )
 
@@ -856,6 +959,9 @@ class PreprocessRegistryMixin:
             # Discovery is an acceleration feature. A Git/SQLite failure must not
             # turn foreground project registration into a failure.
             pass
+        finally:
+            for _sibling, lock in reversed(owned):
+                lock.release()
 
     def _seed_from_parent(self, root: str, parent_root: str) -> dict[str, int]:
         """Inherit precomputed caches from parent repository into a worktree."""
@@ -1061,12 +1167,28 @@ class PreprocessRegistryMixin:
             self._wake_all()
 
     def register(self, root: str, *, force: bool = False, source: str = "agent", is_worktree: bool = False, parent_root: str | None = None) -> dict[str, Any]:
+        if not self.enabled:
+            return {"success": False, "enabled": False, "error": "preprocessing disabled", "terminal": True, "retryable": False}
+        resolved = self._root(root)
+        lock = self._project_registration_lock(resolved)
+        if not lock.acquire(blocking=False):
+            return {"success": False, "error_code": "project_registration_active", "error": "project registration is changing",
+                    "operation_not_started": True, "retryable": True}
+        try:
+            return self._register_owned(resolved, force=force, source=source, is_worktree=is_worktree, parent_root=parent_root)
+        finally:
+            lock.release()
+
+    def _register_owned(self, root: str, *, force: bool, source: str, is_worktree: bool, parent_root: str | None) -> dict[str, Any]:
         from . import preprocess as services_module
         if not self.enabled:
             return {"success": False, "enabled": False, "error": "preprocessing disabled", "terminal": True, "retryable": False}
         resolved = self._root(root)
         if not services_module.Path(resolved).is_dir():
             return {"success": False, "error": f"root directory does not exist: {resolved}", "terminal": True, "retryable": False}
+        if source == "tool-agent" and self._is_generated_install_subroot(resolved):
+            return {"success": True, "ignored": True, "reason": "generated Hub output is not an automatic project",
+                    "project": services_module.Path(resolved).name}
         if self._is_internal_root(resolved):
             return {"success": True, "ignored": True, "reason": "internal Local AI install/state directory", "project": services_module.Path(resolved).name}
         if self._is_ephemeral_root(resolved):
@@ -1099,10 +1221,13 @@ class PreprocessRegistryMixin:
                 con.execute("DELETE FROM external_index_state WHERE root=?", (resolved,))
             else:
                 con.execute(
-                    "UPDATE projects SET paused=0, status=CASE WHEN status IN ('paused','error','waiting') THEN 'queued' ELSE status END, last_requested_at=?, next_check_at=CASE WHEN status IN ('paused','error') THEN 0 ELSE next_check_at END, registration_source=? WHERE root=?",
-                    (now, str(source or "agent")[:32], resolved),
+                    "UPDATE projects SET last_requested_at=? WHERE root=?",
+                    (now, resolved),
                 )
-            self._rebalance_processing_slots(con, preferred_root=resolved)
+            # Repeated agent registration is common. Avoid scanning every
+            # registered root when this request made no scheduling transition.
+            if row is None or force:
+                self._rebalance_processing_slots(con, preferred_root=resolved)
         self._write_retry(_register_tx, actor_priority=0)
         try:
             if is_worktree or parent_root:
@@ -1195,9 +1320,17 @@ class PreprocessRegistryMixin:
             self._paused.set()
             try:
                 marker = self.battery_pause_marker if source == "battery" else self.pause_marker
-                marker.write_text(f"paused {services_module.time.time()}\n", encoding="utf-8")
+                # Battery admission is global. Keep individual project pauses
+                # intact so power recovery cannot resume an operator-paused root.
+                marker.write_text(f"{'battery-v2' if source == 'battery' else 'paused'} {services_module.time.time()}\n", encoding="utf-8")
                 if source == "manual": self.battery_pause_marker.unlink(missing_ok=True)
-            except OSError: pass
+            except OSError:
+                # The in-memory gate stays closed, but persistence was not confirmed.
+                self._wake_all()
+                return {"success": False, "error": "preprocessing pause marker could not be saved"}
+            if source == "battery":
+                self._wake_all()
+                return self.status()
             def _pause_all(con: sqlite3.Connection) -> None:
                 con.execute("UPDATE projects SET paused=1, status=CASE WHEN status='running' THEN 'paused' ELSE status END, updated_at=?", (services_module.time.time(),))
             self._write_retry(_pause_all, actor_priority=0)
@@ -1225,23 +1358,30 @@ class PreprocessRegistryMixin:
         from . import preprocess as services_module
         if source == "battery":
             try:
+                marker = self.battery_pause_marker.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                return self.status()
+            except OSError:
+                return {"success": False, "error": "battery pause marker could not be read"}
+            try:
                 self.battery_pause_marker.unlink(missing_ok=True)
             except OSError:
                 return {"success": False, "error": "battery pause marker could not be removed"}
             if self.pause_marker.exists():
                 self._paused.set()
                 return self.status()
-        self._paused.clear()
-        try:
-            self.pause_marker.unlink(missing_ok=True)
-            self.battery_pause_marker.unlink(missing_ok=True)
-        except OSError:
-            pass
-
+            if marker.startswith("battery-v2 "):
+                # This marker never changed per-project pause flags.
+                self._paused.clear()
+                self._wake_all()
+                return self.status()
         def resume_all(con: sqlite3.Connection) -> None:
             now = services_module.time.time()
             con.execute(
-                "UPDATE projects SET paused=0, status=CASE WHEN status='paused' THEN 'queued' ELSE status END, "
+                "UPDATE projects SET inventory_request_generation=inventory_request_generation+paused, "
+                "force_refresh=CASE WHEN paused=1 THEN 1 ELSE force_refresh END, "
+                "phase=CASE WHEN paused=1 THEN 'inventory' ELSE phase END, "
+                "paused=0, status=CASE WHEN paused=1 OR status='paused' THEN 'queued' ELSE status END, "
                 "retry_after=0, next_check_at=?, updated_at=?", (now, now),
             )
             if source == "manual":
@@ -1254,6 +1394,14 @@ class PreprocessRegistryMixin:
             self._rebalance_processing_slots(con)
 
         self._write_retry(resume_all, actor_priority=0)
+        # Preserve the durable pause until the database update succeeds.
+        try:
+            self.pause_marker.unlink(missing_ok=True)
+            self.battery_pause_marker.unlink(missing_ok=True)
+        except OSError:
+            self._paused.set()
+            return {"success": False, "error": "preprocessing pause marker could not be removed"}
+        self._paused.clear()
         self._wake_all()
         return self.status()
 
@@ -1266,7 +1414,17 @@ class PreprocessRegistryMixin:
         resolved = self._root(root)
         def _resume_tx(con: sqlite3.Connection) -> None:
             now = services_module.time.time()
-            con.execute("UPDATE projects SET paused=0,status='queued',phase=CASE WHEN phase='complete' THEN 'inventory' ELSE phase END,retry_after=0,next_check_at=?,last_requested_at=? WHERE root=?", (now, now, resolved))
+            # Resume must not relabel an already-running step as queued.
+            con.execute("""UPDATE projects SET
+                inventory_request_generation=inventory_request_generation+paused,
+                force_refresh=CASE WHEN paused=1 THEN 1 ELSE force_refresh END,
+                paused=0,
+                status=CASE WHEN status='running' AND paused=0 THEN status ELSE 'queued' END,
+                phase=CASE WHEN paused=1 OR phase='complete' THEN 'inventory' ELSE phase END,
+                retry_after=CASE WHEN status='running' AND paused=0 THEN retry_after ELSE 0 END,
+                next_check_at=CASE WHEN status='running' AND paused=0 THEN next_check_at ELSE ? END,
+                last_requested_at=CASE WHEN status='running' AND paused=0 THEN last_requested_at ELSE ? END
+                WHERE root=?""", (now, now, resolved))
             if source == "manual":
                 self._retry_exhausted_card_failures(con, now, resolved)
             self._rebalance_processing_slots(con, preferred_root=resolved)
@@ -1347,7 +1505,7 @@ class PreprocessRegistryMixin:
         from . import preprocess as services_module
         with self._db_lock, services_module.closing(self._connect()) as con:
             con.execute(
-                "UPDATE projects SET status='error',paused=1,retry_after=0,"
+                "UPDATE projects SET status='error',paused=1,retry_after=0,last_error='project_cleanup_pending',"
                 "next_check_at=0,updated_at=? WHERE root=?",
                 (services_module.time.time(), root),
             )
@@ -1358,8 +1516,31 @@ class PreprocessRegistryMixin:
         if type(purge_data) is not bool:
             return {"success": False, "error_code": "invalid_request", "error": "purge_data must be a boolean",
                     "operation_not_started": True, "terminal": True, "retryable": False}
-        from . import preprocess as services_module
         resolved = self._root(root)
+        lock = self._project_step_lock(resolved)
+        if not lock.acquire(blocking=False):
+            return {"success": False, "error_code": "project_step_active", "error": "project step active",
+                    "operation_not_started": True, "retryable": True}
+        try:
+            return self._unregister_locked(resolved, purge_data)
+        finally:
+            lock.release()
+
+    def _unregister_locked(self, resolved: str, purge_data: bool, *, require_missing: bool = False) -> dict[str, Any]:
+        """Remove a project only while no step can publish its derived data."""
+        lock = self._project_registration_lock(resolved)
+        if not lock.acquire(blocking=False):
+            return {"success": False, "error_code": "project_registration_active", "error": "project registration is changing",
+                    "operation_not_started": True, "retryable": True}
+        try:
+            if require_missing and self._project_root_state(resolved) != "missing":
+                return {"success": True, "removed": 0, "skipped": True}
+            return self._unregister_owned(resolved, purge_data)
+        finally:
+            lock.release()
+
+    def _unregister_owned(self, resolved: str, purge_data: bool) -> dict[str, Any]:
+        from . import preprocess as services_module
         if purge_data:
             with self._db_lock, services_module.closing(self._connect()) as con:
                 row = con.execute(
@@ -1423,46 +1604,49 @@ class PreprocessRegistryMixin:
         from . import preprocess as services_module
         pruned: list[str] = []
         with self._db_lock, services_module.closing(self._connect()) as con:
-            rows = con.execute("SELECT root,workspace FROM projects").fetchall()
+            rows = con.execute("SELECT root,workspace,paused,status,last_error FROM projects").fetchall()
         failed: list[str] = []
+        deferred: list[str] = []
         for row in rows:
             root = str(row["root"])
-            workspace = str(row["workspace"])
+            # A paused project may be temporarily offline by operator intent.
+            if row["paused"] and not (row["status"] == "error" and row["last_error"] == "project_cleanup_pending"):
+                continue
             state = self._project_root_state(root)
-            if state in {"directory", "not_directory"}:
+            if state == "directory":
+                continue
+            if state == "not_directory":
+                self._mark_project_waiting_for_unavailable_root(
+                    root, services_module.time.time(), reason="project root is not a directory"
+                )
                 continue
             if state == "volume_unavailable":
                 now = services_module.time.time()
-                self._mark_project_waiting_for_unavailable_volume(root, now)
+                self._mark_project_waiting_for_unavailable_root(root, now)
                 continue
             if state == "inaccessible":
                 failed.append(root)
                 continue
 
-            cascade_ok = self._purge_project_secondary_indexes(root, workspace)
-            if not cascade_ok:
-                self._mark_project_cleanup_pending(root)
-                failed.append(root)
+            lock = self._project_step_lock(root)
+            if not lock.acquire(blocking=False):
+                deferred.append(root)
                 continue
-
             try:
-                with self._db_lock, services_module.closing(self._connect()) as con:
-                    con.execute("DELETE FROM projects WHERE root=?", (root,))
-                    con.execute("DELETE FROM file_refs WHERE root=?", (root,))
-                    con.execute("DELETE FROM source_index WHERE root=?", (root,))
-                    self._delete_fts_rows(con, "root=?", (root,))
-                    con.execute("DELETE FROM module_cards WHERE root=?", (root,))
-                    con.execute("DELETE FROM project_cards WHERE root=?", (root,))
-                    con.execute("DELETE FROM project_business_logic_pages WHERE root=?", (root,))
-                    con.execute("DELETE FROM project_business_logic_terms WHERE root=?", (root,))
-                    con.execute("DELETE FROM hot_query_state WHERE root=?", (root,))
-                    con.commit()
-                self._forget_project_runtime(root)
-                pruned.append(root)
-            except Exception as exc:
-                self._mark_project_cleanup_pending(root)
-                failed.append(root)
-                services_module.logger.warning("deleted-project registry purge incomplete (%s)", type(exc).__name__)
+                # The checkout may have returned while the step was finishing.
+                if self._project_root_state(root) != "missing":
+                    continue
+                result = self._unregister_locked(root, True, require_missing=True)
+                if result.get("skipped"):
+                    continue
+                if result["success"]:
+                    pruned.append(root)
+                elif result.get("error_code") == "project_registration_active":
+                    deferred.append(root)
+                else:
+                    failed.append(root)
+            finally:
+                lock.release()
 
         # Clean up any orphaned secondary rows whose project is no longer in the registry
         try:
@@ -1485,11 +1669,13 @@ class PreprocessRegistryMixin:
 
         self._wake_all()
         return {
-            "success": not failed,
+            "success": not failed and not deferred,
             "pruned_count": len(pruned),
             "pruned_projects": pruned,
             "failed_count": len(failed),
             "failed_projects": failed,
+            "deferred_count": len(deferred),
+            "deferred_projects": deferred,
             "message": (
                 f"Successfully cleaned up {len(pruned)} missing worktree(s)/project(s)"
                 if pruned

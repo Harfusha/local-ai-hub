@@ -25,7 +25,7 @@ from .rag_constants import (
     RAG_CHUNKER_VERSION,
     _CENTROID_PROBES,
 )
-from .rag_search_helpers import _literal_scope_path_params, _search_limit_reached, _semantic_embedding_query, fts_query_terms
+from .rag_search_helpers import _literal_scope_path_params, _scope_path_index_bounds, _search_limit_reached, _semantic_embedding_query, fts_query_terms
 from .search_modes import stop_search, stopped_search_result
 from .sqlite_support import sqlite_batches
 
@@ -652,14 +652,53 @@ class RAGSearchMixin:
                 path_filter = self._search_path_exclusion(con, excluded_paths, "c.path")
                 if scope_path:
                     scope_params = _literal_scope_path_params(scope_path)
-                    fts_rows = con.execute(
-                        f"""SELECT c.path, c.chunk_no, c.text, c.content_hash, bm25(chunk_fts)
-                           FROM chunk_fts
-                           JOIN chunks c ON c.workspace=chunk_fts.workspace AND c.path=chunk_fts.path AND c.chunk_no=chunk_fts.chunk_no
-                           WHERE chunk_fts.workspace=? AND (chunk_fts.path=? OR chunk_fts.path LIKE ? ESCAPE '!'){space_filter}{path_filter} AND chunk_fts MATCH ?
-                           ORDER BY chunk_fts.rank LIMIT ?""",
-                        (workspace, *scope_params, *space_params, fts_expr, limit),
-                    ).fetchall()
+                    # Workspace and path are unindexed FTS columns. The
+                    # maintained rowid map lets a scoped search visit only
+                    # rows belonging to this workspace before testing MATCH.
+                    mapped = con.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunk_fts_path_rows'"
+                    ).fetchone()
+                    if mapped:
+                        try:
+                            version = con.execute(
+                                "SELECT value FROM rag_meta WHERE key='chunk_fts_path_rows_version'"
+                            ).fetchone()
+                        except sqlite3.Error:
+                            version = None
+                    else:
+                        version = None
+                    if version and version[0] == "1":
+                        bounds = _scope_path_index_bounds(scope_params[0])
+                        values = ",".join("(?,?)" for _ in bounds)
+                        bound_params = tuple(value for pair in bounds for value in pair)
+                        fts_rows = con.execute(
+                            f"""WITH scope_bounds(lo,hi) AS (VALUES {values}),
+                               scoped AS MATERIALIZED (
+                                 SELECT m.fts_rowid,m.workspace,m.path
+                                 FROM scope_bounds b
+                                 CROSS JOIN chunk_fts_path_rows m ON m.path>=b.lo AND m.path<b.hi
+                                 WHERE m.workspace=? AND (m.path=? OR m.path LIKE ? ESCAPE '!')
+                               ), limits AS (SELECT min(fts_rowid) lo,max(fts_rowid) hi FROM scoped)
+                               SELECT c.path, c.chunk_no, c.text, c.content_hash, bm25(chunk_fts)
+                               FROM limits l
+                               CROSS JOIN chunk_fts ON chunk_fts.rowid>=l.lo AND chunk_fts.rowid<=l.hi
+                               CROSS JOIN scoped m ON m.fts_rowid=chunk_fts.rowid
+                               JOIN chunks c ON c.workspace=m.workspace AND c.path=m.path
+                                 AND c.chunk_no=chunk_fts.chunk_no
+                               WHERE chunk_fts.workspace=m.workspace AND chunk_fts.path=m.path
+                                 {space_filter}{path_filter} AND chunk_fts MATCH ?
+                               ORDER BY chunk_fts.rank LIMIT ?""",
+                            (*bound_params, workspace, *scope_params, *space_params, fts_expr, limit),
+                        ).fetchall()
+                    else:
+                        fts_rows = con.execute(
+                            f"""SELECT c.path, c.chunk_no, c.text, c.content_hash, bm25(chunk_fts)
+                               FROM chunk_fts
+                               JOIN chunks c ON c.workspace=chunk_fts.workspace AND c.path=chunk_fts.path AND c.chunk_no=chunk_fts.chunk_no
+                               WHERE chunk_fts.workspace=? AND (chunk_fts.path=? OR chunk_fts.path LIKE ? ESCAPE '!'){space_filter}{path_filter} AND chunk_fts MATCH ?
+                               ORDER BY chunk_fts.rank LIMIT ?""",
+                            (workspace, *scope_params, *space_params, fts_expr, limit),
+                        ).fetchall()
                 else:
                     fts_rows = con.execute(
                         f"""SELECT c.path, c.chunk_no, c.text, c.content_hash, bm25(chunk_fts)

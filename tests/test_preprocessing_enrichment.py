@@ -411,19 +411,19 @@ def test_metadata_only_worktree_waits_without_indexing_or_unregistering(tmp_path
         monkeypatch.setattr(prep.repo_tools, "file_inventory", capture)
         monkeypatch.setattr(prep, "_background_work_allowed", lambda: True)
         monkeypatch.setattr(prep, "_yield", lambda: False)
-        assert prep._run_project_step(dict(prep._project_row(str(alias)))) is False
+        selected = prep._next_cpu_project()
+        assert selected is not None and selected["root"] == str(empty)
         deferred = prep._project_row(str(alias))
-        assert deferred is not None and deferred["phase"] == "inventory" and deferred["retry_after"] > time.time()
+        assert deferred is not None and deferred["phase"] == "inventory" and deferred["status"] == "waiting"
         assert calls == []
         assert prep._run_project_step(dict(deferred)) is None
-        assert prep.status(str(alias))["projects"][0]["status"] == "stale"
         assert prep._step_inventory(dict(prep._project_row(str(empty))))
         assert calls == [str(empty)]
+        prep._set_project(str(empty), status="complete", phase="complete")
         (alias / "main.py").write_text("value = 1\n", encoding="utf-8")
-        with closing(prep._connect()) as con:
-            con.execute("UPDATE projects SET retry_after=0 WHERE root=?", (str(alias),))
-            con.commit()
-        assert prep._run_project_step(dict(prep._project_row(str(alias))))
+        selected = prep._next_cpu_project()
+        assert selected is not None and selected["root"] == str(alias)
+        assert prep._run_project_step(dict(selected))
         assert calls == [str(empty), str(alias)]
         assert prep._project_row(str(alias)) is not None
     finally:
@@ -482,6 +482,8 @@ def test_business_scan_reconciliation_advances_past_unauthorized_batch(tmp_path,
     prep = ProjectPreprocessor(cfg, _Noop(), SimpleNamespace(index_reset=False, workspace_id=lambda _: "workspace"),
                                _Noop(), _Noop(), RepositoryTools(cfg))
     roots = [str(tmp_path / f"project-{index:02}") for index in range(33)]
+    for root in roots:
+        Path(root).mkdir()
     try:
         with closing(prep._connect()) as con:
             con.executemany("INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at,next_check_at) "
@@ -717,6 +719,10 @@ def test_exclusive_enriches_stub_without_removing_it_on_model_failure(tmp_path, 
             con.execute("UPDATE file_card_enrichment SET status='pending',attempts=0,retry_after=0 WHERE content_hash=?", (digest,))
             con.commit()
         result[0]["model"] = "configured-model"
+        result[0]["data"]["evidence"] = [{
+            "field": "purpose", "value": "documented component",
+            "quote": "A useful explanation of a project component.",
+        }]
         assert prep._step_file_card({"root": str(root), "phase": "file_card_enrichment"}) is True
         with closing(prep._connect()) as con:
             attached = con.execute("SELECT card_key FROM file_refs WHERE root=?", (str(root),)).fetchone()[0]
@@ -777,7 +783,7 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
         publish_preprocessing_ready(tmp_path / "state", snapshot)
 
         def successful(model):
-            return {"success": True, "model": model, "data": _enriched_card()}
+            return {"success": True, "model": model, "data": _enriched_card(source.decode().strip())}
 
         def fallback(*args, **kwargs):
             fallback_calls.append(args)
@@ -820,7 +826,7 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
                     assert args[0] == "preprocess-alt"
                     return successful("preprocess-alt")
                 if args[0] == "configured-model":
-                    card = _enriched_card()
+                    card = _enriched_card(source.decode().strip())
                     card["purpose"] = "x" * (CARD_SCHEMA["properties"]["purpose"]["maxLength"] + 1)
                     return {"success": True, "model": "configured-model", "data": card}
                 assert args[0] == "schema-model"
@@ -2445,8 +2451,8 @@ def test_project_business_logic_is_not_persisted_if_source_changes_during_synthe
         prep.close()
 
 
-def _enriched_card():
-    return {
+def _enriched_card(quote=None):
+    card = {
         "purpose": "Verified source summary",
         "symbols": ["Thing"],
         "dependencies": [],
@@ -2455,6 +2461,9 @@ def _enriched_card():
         "tests": [],
         "keywords": ["thing"],
     }
+    if quote:
+        card["evidence"] = [{"field": "purpose", "value": card["purpose"], "quote": quote}]
+    return card
 
 
 def test_pre_upgrade_stub_is_exposed_as_unknown_without_mutating_cache(tmp_path):
@@ -2540,6 +2549,10 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
             "transitions": [{"from": "payment_check", "to": "charge", "condition": "retry is allowed"}],
         },
         "evidence": [{
+            "field": "purpose",
+            "value": "Payment retry identity",
+            "quote": "return gateway.charge(order_id, idempotency_key=idempotency_key)",
+        }, {
             "field": "side_effects",
             "value": "Payment retries reuse the same idempotency key.",
             "quote": "idempotency_key=idempotency_key",
@@ -2776,7 +2789,7 @@ def test_completed_enrichment_recovers_unusable_cached_card(tmp_path, monkeypatc
     def generate(tasks, **_kwargs):
         calls.extend(tasks)
         assert not prep._claim_file_card_enrichment(digest, model)
-        return [{"success": True, "model": model, "data": _enriched_card()}]
+        return [{"success": True, "model": model, "data": _enriched_card(source.decode().splitlines()[0])}]
 
     gpu = SimpleNamespace(ready=lambda: True, generate_many=generate)
     prep = ProjectPreprocessor(cfg, _Noop(), SimpleNamespace(index_reset=False), _Noop(), _Noop(),
@@ -2856,7 +2869,7 @@ def test_idle_maintenance_recovers_attached_corrupt_cards(tmp_path, monkeypatch)
 
     def generate(tasks, **_kwargs):
         calls.extend(tasks)
-        return [{"success": True, "model": model, "data": _enriched_card()} for _ in tasks]
+        return [{"success": True, "model": model, "data": _enriched_card("NAME =")} for _ in tasks]
 
     gpu = SimpleNamespace(ready=lambda: True, generate_many=generate)
     rag = SimpleNamespace(index_reset=False, workspace_id=lambda _root: "workspace")
@@ -2943,7 +2956,7 @@ def test_file_card_enrichment_refreshes_module_and_project_cards(tmp_path, monke
 
     def generate(tasks, **_kwargs):
         calls.extend(tasks)
-        return [{"success": True, "model": model, "data": _enriched_card()} for _ in tasks]
+        return [{"success": True, "model": model, "data": _enriched_card(source.decode().splitlines()[0])} for _ in tasks]
 
     gpu = SimpleNamespace(ready=lambda: True, generate_many=generate)
     services = SimpleNamespace(repo_profile=lambda _root: {}, repo_map=lambda *_args: {})
@@ -3091,7 +3104,7 @@ def test_removed_module_disappears_from_project_and_capsule(tmp_path, monkeypatc
     root = tmp_path / "project"
     key = str(root)
     cfg = {"server": {"state_dir": str(tmp_path / "state")},
-           "preprocessing": {"enabled": False, "reject_temp_projects": False}}
+           "preprocessing": {"enabled": False, "reject_temp_projects": False, "model": "configured-model"}}
     services = SimpleNamespace(repo_profile=lambda _root: {}, repo_map=lambda *_args: {})
     rag = SimpleNamespace(index_reset=False, workspace_id=lambda _root: "workspace")
     prep = ProjectPreprocessor(cfg, services, rag, _Noop(), _Noop(), RepositoryTools(cfg))
@@ -3237,7 +3250,7 @@ def test_old_deterministic_cache_hit_does_not_skip_enrichment(tmp_path):
     calls = []
     gpu = SimpleNamespace(ready=lambda: True,
                           generate_many=lambda tasks, **_kw: calls.extend(tasks) or [
-                              {"success": True, "model": "configured-model", "data": _enriched_card()}])
+                              {"success": True, "model": "configured-model", "data": _enriched_card("# old cached source")}])
     prep = ProjectPreprocessor(cfg, _Noop(), SimpleNamespace(index_reset=False), _Noop(), _Noop(),
                                RepositoryTools(cfg), background_gpu=gpu)
     try:
@@ -3267,7 +3280,7 @@ def test_same_source_across_projects_is_enriched_once_per_pipeline(tmp_path):
     calls = []
     gpu = SimpleNamespace(ready=lambda: True,
                           generate_many=lambda tasks, **_kw: calls.extend(tasks) or [
-                              {"success": True, "model": "configured-model", "data": _enriched_card()}])
+                              {"success": True, "model": "configured-model", "data": _enriched_card("shared source")}])
     prep = ProjectPreprocessor(cfg, _Noop(), SimpleNamespace(index_reset=False), _Noop(), _Noop(),
                                RepositoryTools(cfg), background_gpu=gpu)
     source = b"shared source\n"
@@ -3345,15 +3358,16 @@ def test_default_file_card_synthesis_enabled_and_background_gpu_profile_defaults
         with defaults_path.open("rb") as handle:
             defaults = tomllib.load(handle)
         assert defaults["preprocessing"]["disable_llm_card_synthesis"] is False
-        assert defaults["background_gpu"]["enabled"] is False
-    assert PROFILE_OVERRIDES["cpu"]["background_gpu"].get("enabled", True) is True
+        assert defaults["background_gpu"]["enabled"] is True
+    assert PROFILE_OVERRIDES["cpu"]["background_gpu"]["enabled"] is False
+    assert PROFILE_OVERRIDES["cpu"]["background_gpu"]["cpu_fallback_enabled"] is True
     assert PROFILE_OVERRIDES["integrated"]["background_gpu"].get("enabled", True) is False
 
     config_path = tmp_path / "config.toml"
     config_path.write_text("[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8")
     effective = load_config(config_path, probe_hardware=False)
     assert effective["preprocessing"]["disable_llm_card_synthesis"] is False
-    assert effective["background_gpu"]["enabled"] is False
+    assert effective["background_gpu"]["enabled"] is True
     config_path.write_text("[local_ai_hub]\nconfig_schema_version = 1\n[preprocessing]\ndisable_llm_card_synthesis = true\n[background_gpu]\nenabled = false\n", encoding="utf-8")
     override = load_config(config_path, probe_hardware=False)
     assert override["preprocessing"]["disable_llm_card_synthesis"] is True
@@ -3445,7 +3459,9 @@ def test_foreground_arrival_yields_remaining_cards_and_resumes_without_repeating
     def generate(model, prompt, *_args, **_kwargs):
         calls.append(prompt.splitlines()[0])
         busy[0] = True
-        return {"success": True, "model": model, "data": _enriched_card()}
+        path = prompt.splitlines()[0].removeprefix("FILE: ")
+        quote = (root / path).read_text(encoding="utf-8").splitlines()[0]
+        return {"success": True, "model": model, "data": _enriched_card(quote)}
 
     prep._run_background_generate = generate
     try:
@@ -3570,7 +3586,7 @@ def test_cpu_capacity_denial_prevents_model_load(tmp_path):
     assert loaded == ["start"]
     assert "load" not in loaded
     assert len(reservations) == 1
-    assert "memory_pressure" in worker._last_error
+    assert "memory_pressure" in worker._cpu_last_error
     assert events[-1] == "stop"
     assert released == []
 
@@ -3583,7 +3599,7 @@ def test_cpu_background_missing_local_model_metadata_never_loads_model(tmp_path)
     assert worker._acquire_cpu_session() is False
     assert loaded == ["start"]
     assert reservations == released == []
-    assert "not present in the local Ollama inventory" in worker._last_error
+    assert "not present in the local Ollama inventory" in worker._cpu_last_error
     assert events[-1] == "stop"
 
 
@@ -3624,7 +3640,7 @@ def test_timeout_keeps_provisional_and_records_bounded_retry_state(tmp_path, ext
         with closing(prep._connect()) as con:
             con.execute("UPDATE file_card_enrichment SET retry_after=0 WHERE content_hash=?", (digest,))
             con.commit()
-        responses[:] = [{"success": True, "model": "configured-model", "data": _enriched_card()}]
+        responses[:] = [{"success": True, "model": "configured-model", "data": _enriched_card("class Existing:")}]
         assert prep._step_file_card({"root": str(root), "phase": "file_card_enrichment"}) is True
         with closing(prep._connect()) as con:
             state = con.execute(
@@ -3772,7 +3788,7 @@ def test_preemption_preserves_provisional_and_next_run_resumes(tmp_path, respons
         assert state["last_error"] is None
         assert before + delay <= state["retry_after"] <= time.time() + delay
 
-        responses[:] = [{"success": True, "model": "configured-model", "data": _enriched_card()}]
+        responses[:] = [{"success": True, "model": "configured-model", "data": _enriched_card("class Existing:")}]
         if delay:
             assert prep._step_file_card({"root": str(root), "phase": "file_card_enrichment"}) is True
             assert len(calls) == 1
@@ -3805,7 +3821,9 @@ def test_scheduler_deferral_preserves_completed_prefix_of_card_batch(tmp_path):
             calls.append(prompt.splitlines()[0].removeprefix("FILE: "))
             if len(calls) == 2:
                 raise _RetryablePreprocessingError("scheduler busy", retry_after_seconds=30)
-            return {"success": True, "model": model, "data": _enriched_card()}
+            path = prompt.splitlines()[0].removeprefix("FILE: ")
+            quote = (root / path).read_text(encoding="utf-8").splitlines()[0]
+            return {"success": True, "model": model, "data": _enriched_card(quote)}
 
         prep._run_background_generate = generate
         before = time.time()
@@ -3836,7 +3854,7 @@ def test_completed_project_with_legacy_card_is_scheduled_before_periodic_recheck
     gpu = SimpleNamespace(
         ready=lambda: True,
         generate_many=lambda tasks, **_kw: calls.extend(tasks) or [
-            {"success": True, "model": "configured-model", "data": _enriched_card()}
+            {"success": True, "model": "configured-model", "data": _enriched_card("class Existing:")}
         ],
     )
     prep, root, _digest, _card_key = _provisional_enrichment_fixture(tmp_path, gpu)
@@ -3944,6 +3962,7 @@ def test_completed_provisional_root_gets_spare_enrichment_slot(tmp_path, case):
     gpu = SimpleNamespace(ready=lambda: True, generate_many=lambda tasks, **_kw: pytest.fail("selector must not dispatch inference"))
     prep, root, digest, card_key = _provisional_enrichment_fixture(tmp_path, gpu)
     occupied = str(tmp_path / "occupied")
+    Path(occupied).mkdir()
     lock = None
     try:
         prep.max_preprocessing_projects = 1 if case == "full" else 2
@@ -4013,6 +4032,7 @@ def test_spare_enrichment_slots_promote_at_most_one_unowned_root_per_selection(t
     gpu = SimpleNamespace(ready=lambda: True, generate_many=lambda tasks, **_kw: pytest.fail("selector must not dispatch inference"))
     prep, root, _digest, _key = _provisional_enrichment_fixture(tmp_path, gpu)
     other = str(tmp_path / "other")
+    Path(other).mkdir()
     lock = threading.Lock()
     try:
         prep.max_preprocessing_projects = 3
@@ -4046,6 +4066,8 @@ def test_completed_enrichment_promotion_rechecks_capacity_and_card_at_write(tmp_
     prep, root, digest, _key = _provisional_enrichment_fixture(tmp_path, gpu)
     occupied = str(tmp_path / "occupied")
     new_root = str(tmp_path / "new-root")
+    Path(occupied).mkdir()
+    Path(new_root).mkdir()
     try:
         prep.max_preprocessing_projects = 2
         now = time.time()
@@ -4234,6 +4256,34 @@ def test_background_timeout_distinguishes_dispatched_work(state, unknown):
     if unknown:
         assert result["terminal"] and result["retryable"] is False
 
+def test_complete_index_with_unknown_card_projects_attention(tmp_path, monkeypatch):
+    prep, root, digest, _ = _provisional_enrichment_fixture(tmp_path, None)
+    try:
+        # Stop only this fixture's workers before setting the exact snapshot.
+        prep.close()
+        monkeypatch.setattr(prep, "_wake_all", lambda: None)
+        prep.rag.workspace_id = lambda _root: "workspace"
+        assert prep.register(str(root))["success"]
+        model = prep._configured_preprocessing_model()
+        claim = prep._claim_file_card_enrichment(digest, model)
+        assert claim is not None
+        assert prep._finish_file_card_enrichment(claim, success=False, outcome_unknown=True)
+        with closing(prep._connect()) as con:
+            con.execute("UPDATE file_refs SET needs_hash=0 WHERE root=?", (str(root),))
+            con.execute("UPDATE projects SET status='complete',phase='complete',paused=0 WHERE root=?", (str(root),))
+            con.commit()
+        prep._invalidate_status_cache()
+        project = prep.status(str(root))["projects"][0]
+        assert project["index_status"] == "complete"
+        assert project["status"] == "error"
+        assert project["file_card_enrichment_state"] == "outcome_unknown"
+        assert project["overall_progress_pct"] is None
+        assert project["index_progress_pct"] == 100
+        assert project["recovery_action"] == "inspect_unknown_outcome"
+    finally:
+        prep.close()
+
+
 def test_unknown_card_result_prevents_reclaim(tmp_path):
     gpu = SimpleNamespace(ready=lambda: True, generate_many=lambda tasks, **_kw: [])
     prep, root, digest, _card_key = _provisional_enrichment_fixture(tmp_path, gpu)
@@ -4267,6 +4317,9 @@ def test_unknown_card_result_prevents_reclaim(tmp_path):
         project = prep.status(str(root))["projects"][0]
         assert project["pending_file_card_enrichment"] == 0
         assert project["unknown_file_card_enrichment"] == 1
+        assert project["file_card_enrichment_state"] == "outcome_unknown"
+        if project["index_status"] == "complete":
+            assert project["status"] == "error" and project["overall_progress_pct"] is None
         assert "outcomes unknown" in project["active_detail"]
         assert "up to date" not in project["waiting_reason"]
 
@@ -4331,8 +4384,14 @@ def test_failed_card_status_distinguishes_terminal_from_retryable(tmp_path, term
         assert project["terminal_file_card_enrichment"] == int(terminal)
         if terminal:
             assert "failed without automatic retry" in project["active_detail"]
+            assert project["file_card_enrichment_state"] == "failed"
+            if project["index_status"] == "complete":
+                assert project["status"] == "error"
         else:
             assert project["pending_file_card_enrichment"] == 1
+            assert project["file_card_enrichment_state"] == "pending"
+            if project["index_status"] == "complete":
+                assert project["status"] == "waiting"
     finally:
         prep.close()
 
@@ -4590,3 +4649,28 @@ def test_business_catalog_stream_matches_canonical_digest_and_bounds(tmp_path):
         assert _business_catalog_page(con, root, 0, time.monotonic() + 5)[0] != revision
         with pytest.raises(TimeoutError):
             _business_catalog_page(con, root, 0, time.monotonic() - 1)
+
+
+def test_pending_inventory_redirects_under_cpu_admission(tmp_path, monkeypatch):
+    cfg = {"server": {"state_dir": str(tmp_path / "state")}, "preprocessing": {}}
+    prep = ProjectPreprocessor(cfg, _Noop(), SimpleNamespace(index_reset=False, workspace_id=lambda path: "workspace"), _Noop(), _Noop(), RepositoryTools(cfg))
+    root = tmp_path / "project"
+    root.mkdir()
+    try:
+        monkeypatch.setattr(prep, "_background_work_allowed", lambda: True)
+        monkeypatch.setattr(prep, "_cpu_index_allow_foreground", lambda: False)
+        monkeypatch.setattr(prep, "scheduler", SimpleNamespace(
+            acquire_background_cpu=lambda *_a, **_kw: {"state": "accepted", "lease_id": "test"},
+            release_background_cpu=lambda *_a: None,
+        ))
+        now = time.time()
+        with closing(prep._connect()) as con, con:
+            con.execute("INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at,inventory_request_generation) VALUES(?,?,?,?,?,?,?)",
+                        (str(root), "workspace", "queued", "rag", now, now, 1))
+        row = dict(prep._project_row(str(root)))
+        assert prep._run_project_step(row, cpu_index_only=True) is True
+        updated = prep._project_row(str(root))
+        assert updated["phase"] == "inventory" and updated["status"] == "queued"
+        assert updated["inventory_completed_generation"] == 0
+    finally:
+        prep.close()

@@ -27,6 +27,46 @@ class _RAGDocumentProvenanceChanged(RuntimeError):
 
 
 class RAGWorkspaceMixin:
+    def workspace_names(self, query: str = "") -> list[str]:
+        """List workspace identities without reading document or vector payloads."""
+        query = query.strip().casefold()
+        if len(query) > 256 or any(ord(char) < 32 for char in query):
+            raise ValueError("workspace query is invalid")
+        with closing(self._connect()) as con:
+            names = [str(row[0]) for row in con.execute(
+                "SELECT DISTINCT workspace FROM chunks ORDER BY workspace"
+            )]
+        return [name for name in names if query in name.casefold()]
+
+    def workspace_listing(self, names: list[str]) -> list[dict[str, Any]]:
+        """Count only the requested workspace page."""
+        with closing(self._connect()) as con:
+            con.execute("BEGIN")
+            return self._workspace_listing(con, names)
+
+    @staticmethod
+    def _workspace_listing(con, names: list[str]) -> list[dict[str, Any]]:
+        result = []
+        has_counts = any(row[1] == "chunk_count" for row in con.execute("PRAGMA table_info(files)"))
+        for start in range(0, len(names), 400):
+            batch = names[start:start + 400]
+            placeholders = ",".join("?" for _ in batch)
+            # File metadata stores the committed chunk count. Older rows use -1.
+            counts = {row[0]: (row[1], row[2], row[3]) for row in con.execute(
+                f"""SELECT workspace, SUM(chunk_count), SUM(chunk_count > 0),
+                    SUM(chunk_count < 0) FROM files WHERE workspace IN ({placeholders})
+                    GROUP BY workspace""", batch,
+            )} if has_counts else {}
+            for name in batch:
+                count, files, unknown = counts.get(name, (0, 0, 1))
+                if unknown:
+                    count, files = con.execute(
+                        "SELECT COUNT(*), COUNT(DISTINCT path) FROM chunks WHERE workspace=?",
+                        (name,),
+                    ).fetchone()
+                result.append({"workspace": name, "chunks": count, "files": files})
+        return result
+
     def list_workspaces(
         self, limit: int, offset: int, query: str = "",
     ) -> tuple[list[dict[str, Any]], int]:
@@ -35,39 +75,15 @@ class RAGWorkspaceMixin:
             raise ValueError("workspace query is invalid")
         with closing(self._connect()) as con:
             con.execute("BEGIN")
-            if query:
-                # Workspace names are bounded metadata (one row per index), so
-                # casefold them in Python for Unicode safe matching before paging.
-                names = [str(row[0]) for row in con.execute(
-                    "SELECT DISTINCT workspace FROM chunks ORDER BY workspace"
-                ).fetchall()]
-                matching = [name for name in names if query in name.casefold()]
-                total = len(matching)
-                selected = matching[offset : offset + limit]
-                if selected:
-                    placeholders = ",".join("?" for _ in selected)
-                    rows = con.execute(
-                        f"""SELECT workspace, COUNT(*), COUNT(DISTINCT path) FROM chunks
-                            WHERE workspace IN ({placeholders})
-                            GROUP BY workspace ORDER BY workspace""",
-                        selected,
-                    ).fetchall()
-                else:
-                    rows = []
-            else:
-                total = con.execute("SELECT COUNT(DISTINCT workspace) FROM chunks").fetchone()[0]
-                rows = con.execute(
-                    """SELECT workspace, COUNT(*), COUNT(DISTINCT path) FROM chunks
-                       WHERE workspace IN (
-                           SELECT DISTINCT workspace FROM chunks ORDER BY workspace LIMIT ? OFFSET ?
-                       ) GROUP BY workspace ORDER BY workspace""",
-                    (limit, offset),
-                ).fetchall()
-        return ([{"workspace": r[0], "chunks": r[1], "files": r[2]} for r in rows], total)
+            names = [str(row[0]) for row in con.execute(
+                "SELECT DISTINCT workspace FROM chunks ORDER BY workspace"
+            )]
+            matching = [name for name in names if query in name.casefold()]
+            return self._workspace_listing(con, matching[offset:offset + limit]), len(matching)
 
     def workspace_stats(
         self, workspaces: list[str], *, include_vector_coverage: bool = True,
-    ) -> dict[str, dict[str, int]]:
+    ) -> dict[str, dict[str, Any]]:
         """Return persisted file, chunk, and metadata coverage for workspaces."""
         selected = list(dict.fromkeys(str(workspace) for workspace in workspaces if str(workspace)))
         counts: dict[str, dict[str, int]] = {}
@@ -120,12 +136,28 @@ class RAGWorkspaceMixin:
             metadata = {str(row[0]): row[1] for row in metadata_rows}
             for workspace in batch:
                 stats = counts.setdefault(workspace, {})
-                generation = metadata.get(self._workspace_index_generation_key(workspace))
-                try:
-                    stats["index_generation"] = max(0, int(generation)) if generation is not None else 0
-                except (TypeError, ValueError):
+                generation_key = self._workspace_index_generation_key(workspace)
+                uncertainty_key = self._workspace_read_uncertainty_key(workspace)
+                coverage_observed = (
+                    "files" in stats or "chunks" in stats
+                    or generation_key in metadata or uncertainty_key in metadata
+                )
+                stats["coverage_observed"] = coverage_observed
+                if include_vector_coverage:
+                    if coverage_observed:
+                        stats.setdefault("vector_chunks", 0)
+                        stats.setdefault("empty_chunks", 0)
+                generation = metadata.get(generation_key)
+                if generation is None:
+                    # Missing metadata is the legacy generation-zero baseline.
                     stats["index_generation"] = 0
-                uncertain_value = metadata.get(self._workspace_read_uncertainty_key(workspace))
+                else:
+                    try:
+                        parsed_generation = int(generation)
+                        stats["index_generation"] = parsed_generation if parsed_generation >= 0 else None
+                    except (TypeError, ValueError):
+                        stats["index_generation"] = None
+                uncertain_value = metadata.get(uncertainty_key)
                 if not uncertain_value:
                     continue
                 try:

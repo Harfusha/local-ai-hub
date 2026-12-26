@@ -57,6 +57,10 @@ class RAGWorkspaceRouter:
     def index_reset(self) -> bool:
         return self.legacy_store.index_reset
 
+    @property
+    def index_fingerprint(self) -> str:
+        return self.legacy_store.index_fingerprint
+
     def bind_registry(self, registry: Any) -> None:
         if self._registry is not None and self._registry is not registry:
             raise WorkspaceRouteError("RAG registry already bound")
@@ -79,6 +83,9 @@ class RAGWorkspaceRouter:
                 record=dict(row)
         except sqlite3.Error as exc:
             raise WorkspaceRouteError("RAG route registry unreadable") from exc
+        return self._validated_route(workspace, record)
+
+    def _validated_route(self, workspace: str, record: dict[str, Any]) -> WorkspaceRoute:
         root=record.get("root");profile=record.get("active_profile");epoch=record.get("route_epoch",0)
         if (not isinstance(root,str) or not root or record.get("registered_workspace")!=workspace
                 or self.workspace_id(root)!=workspace or profile not in {"legacy","structural_e5"}
@@ -91,6 +98,34 @@ class RAGWorkspaceRouter:
                 or not isinstance(record.get("target_space"),str) or not record["target_space"]):
             raise WorkspaceRouteError("RAG active structural receipt invalid")
         return WorkspaceRoute(profile,epoch,record)
+
+    def _route_snapshot(self, workspaces: list[str]) -> dict[str, WorkspaceRoute | None]:
+        """Read route identities together. Invalid rows remain unavailable."""
+        if self._registry is None:
+            raise WorkspaceRouteError("RAG registry unavailable")
+        selected = list(dict.fromkeys(workspaces))
+        routes: dict[str, WorkspaceRoute | None] = {workspace: WorkspaceRoute() for workspace in selected}
+        try:
+            with closing(self._registry._connect(read_only=True)) as con:
+                con.execute("BEGIN")
+                if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='structural_rag_routes'").fetchone() is None:
+                    return routes
+                for offset in range(0, len(selected), 400):
+                    batch = selected[offset:offset + 400]
+                    placeholders = ",".join("?" for _ in batch)
+                    rows = con.execute(f"""SELECT r.*,p.workspace AS registered_workspace
+                        FROM structural_rag_routes r LEFT JOIN projects p ON p.root=r.root
+                        WHERE r.workspace IN ({placeholders})""", batch).fetchall()
+                    for row in rows:
+                        record = dict(row)
+                        workspace = record["workspace"]
+                        try:
+                            routes[workspace] = self._validated_route(workspace, record)
+                        except WorkspaceRouteError:
+                            routes[workspace] = None
+        except sqlite3.Error as exc:
+            raise WorkspaceRouteError("RAG route registry unreadable") from exc
+        return routes
 
     def _store(self, workspace: str, route: WorkspaceRoute, *, verify_root: bool=True) -> RAGStore:
         if route.profile=="legacy":
@@ -314,24 +349,38 @@ class RAGWorkspaceRouter:
 
     def workspace_stats(self, workspaces: list[str], *, include_vector_coverage: bool=True) -> dict[str,Any]:
         result={};groups={};routes={}
-        for workspace in workspaces:
-            route=None
+        selected_workspaces=list(dict.fromkeys(workspaces))
+        unavailable={"route_status":"unavailable","coverage_unknown":True,"fully_indexed":False}
+        try:
+            initial=self._route_snapshot(selected_workspaces)
+        except WorkspaceRouteError:
+            return {workspace:dict(unavailable) for workspace in selected_workspaces}
+        for workspace in selected_workspaces:
+            route=initial[workspace]
             try:
-                route=self._route(workspace)
+                if route is None:
+                    raise WorkspaceRouteError("RAG route unavailable")
                 store=self._store(workspace,route)
                 routes[workspace]=route
                 groups.setdefault(store,[]).append(workspace)
             except WorkspaceRouteError:
                 result[workspace]={"route_status":"unavailable","coverage_unknown":True,"fully_indexed":False,
                                    **({"active_profile":route.profile,"route_epoch":route.epoch} if route else {})}
+        statistics={}
         for store,selected in groups.items():
-            stats=store.workspace_stats(selected,include_vector_coverage=include_vector_coverage)
+            statistics.update(store.workspace_stats(selected,include_vector_coverage=include_vector_coverage))
+        try:
+            final=self._route_snapshot(list(routes))
+        except WorkspaceRouteError:
+            final={}
+        for selected in groups.values():
             for workspace in selected:
                 route=routes[workspace]
                 try:
-                    if self._route(workspace).token!=route.token:
+                    current=final.get(workspace)
+                    if current is None or current.token!=route.token:
                         raise WorkspaceRouteError("RAG route changed")
-                    values=stats.get(workspace,{})
+                    values=statistics.get(workspace,{})
                     if route.record is not None:
                         values={**values,"active_profile":route.profile,"route_epoch":route.epoch}
                     if values:
@@ -354,10 +403,12 @@ class RAGWorkspaceRouter:
             raise WorkspaceRouteError("RAG registry unavailable") from exc
         if not active:
             return self.legacy_store.list_workspaces(limit,offset,query)
-        _,total=self.legacy_store.list_workspaces(0,0,query)
-        legacy_rows,_=self.legacy_store.list_workspaces(total,0,query) if total else ([],0)
-        by_workspace={row["workspace"]:row for row in legacy_rows}
-        for workspace,stats in self.workspace_stats(active,include_vector_coverage=False).items():
+        names = sorted(set(self.legacy_store.workspace_names(query)) | set(active))
+        page = names[offset:offset + limit]
+        by_workspace={row["workspace"]:row for row in self.legacy_store.workspace_listing(
+            [workspace for workspace in page if workspace not in active]
+        )}
+        selected_active = [workspace for workspace in page if workspace in active]
+        for workspace,stats in self.workspace_stats(selected_active,include_vector_coverage=False).items():
             by_workspace[workspace]={"workspace":workspace,"chunks":stats.get("chunks"),"files":stats.get("chunked_files"),**stats}
-        selected=sorted(by_workspace)
-        return [by_workspace[workspace] for workspace in selected[offset:offset+limit]],len(selected)
+        return [by_workspace[workspace] for workspace in page if workspace in by_workspace],len(names)

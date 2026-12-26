@@ -99,11 +99,13 @@ def add_completed_project(prep, root, workspace="repo-workspace"):
                 root TEXT PRIMARY KEY, workspace TEXT, status TEXT, phase TEXT,
                 paused INTEGER, retry_after REAL, next_check_at REAL,
                 updated_at REAL, generation INTEGER, force_refresh INTEGER,
-                last_requested_at REAL
+                last_requested_at REAL, inventory_request_generation INTEGER DEFAULT 0,
+                inventory_completed_generation INTEGER DEFAULT 0
             )"""
         )
         con.execute(
-            "INSERT INTO projects VALUES(?, ?, 'complete', 'complete', 0, 0, 0, 0, 7, 0, 0)",
+            "INSERT INTO projects(root,workspace,status,phase,paused,retry_after,next_check_at,updated_at,"
+            "generation,force_refresh,last_requested_at) VALUES(?, ?, 'complete', 'complete', 0, 0, 0, 0, 7, 0, 0)",
             (root, workspace),
         )
         con.execute(

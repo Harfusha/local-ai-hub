@@ -170,13 +170,20 @@ def test_production_watcher_lost_event_requests_root_inventory(tmp_path: Path, m
     class FileSystemEventHandler:
         pass
 
+    event_generations = []
+
+    def generation():
+        return prep._project_row(str(root))["inventory_request_generation"]
+
     class Observer:
         def start(self):
             pass
 
         def schedule(self, handler, _root, recursive):
             assert recursive
+            before = generation()
             handler.on_events_lost(SimpleNamespace(src_path=str(root)))
+            event_generations.append((before, generation()))
             prep._stop.set()
             return object()
 
@@ -209,7 +216,11 @@ def test_production_watcher_lost_event_requests_root_inventory(tmp_path: Path, m
             "SELECT inventory_request_generation,inventory_completed_generation,retry_after "
             "FROM projects WHERE root=?", (str(root.resolve()),),
         ).fetchone()
-    assert tuple(row) == (1, 0, 0)
+    # Attaching the watch can independently request an initial inventory.
+    assert len(event_generations) == 1
+    before, after = event_generations[0]
+    assert after == before + 1
+    assert row[0] >= after and tuple(row)[1:] == (0, 0)
 
 
 def test_lost_watch_event_does_not_unpause_project(tmp_path: Path) -> None:

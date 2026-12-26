@@ -196,6 +196,15 @@ class PreprocessStorageMixin:
                 self._step_locks[root] = lock
             return lock
 
+    def _project_registration_lock(self, root: str) -> threading.Lock:
+        """Serialize registration and removal without blocking ordinary steps."""
+        from . import preprocess as services_module
+        with self._step_locks_guard:
+            lock = self._registration_locks.get(root)
+            if lock is None:
+                lock = self._registration_locks[root] = services_module.threading.Lock()
+            return lock
+
     def _run_project_step(
         self, row: dict[str, Any], *, exclusive_only: bool = False, cpu_index_only: bool = False,
         warm_cards_only: bool = False,
@@ -245,7 +254,11 @@ class PreprocessStorageMixin:
                 # the GPU loop. Apply the same no-cold policy at this boundary.
                 fresh["_warm_cards_only"] = True
             if cpu_index_only:
-                if fresh.get("phase") not in self.CPU_INDEX_PHASES:
+                # _step redirects a pending inventory request before executing
+                # its current phase. That redirect needs no GPU admission.
+                inventory_pending = (int(fresh.get("inventory_request_generation") or 0)
+                                     > int(fresh.get("inventory_completed_generation") or 0))
+                if fresh.get("phase") not in self.CPU_INDEX_PHASES and not inventory_pending:
                     return None
                 cpu_owner = f"preprocess-index:{services_module.threading.get_ident()}"
                 admission = self.scheduler.acquire_background_cpu(
@@ -525,11 +538,30 @@ class PreprocessStorageMixin:
             con.execute("UPDATE projects SET phase='serena_optional' WHERE phase='serena'")
             con.commit()
 
-    def _invalidate_rag_sync_state(self, *, legacy_only: bool=False) -> None:
+    def _invalidate_rag_sync_state(self, *, legacy_only: bool=False,
+                                   fingerprint: str | None=None, reset_required: bool=True) -> None:
         from . import preprocess as services_module
         try:
             now = services_module.time.time()
             with self._db_lock, services_module.closing(self._connect()) as con:
+                # The legacy store retains its original database fingerprint.
+                # Remember the effective target in this registry, in the same
+                # transaction as invalidation, so restarts cannot repeat it.
+                con.execute("BEGIN IMMEDIATE")
+                if fingerprint:
+                    con.execute("""CREATE TABLE IF NOT EXISTS rag_sync_generation (
+                        scope TEXT PRIMARY KEY, fingerprint TEXT NOT NULL)""")
+                    scope = "legacy" if legacy_only else "all"
+                    previous = con.execute(
+                        "SELECT fingerprint FROM rag_sync_generation WHERE scope=?", (scope,)
+                    ).fetchone()
+                    if previous is not None and previous[0] == fingerprint:
+                        con.commit()
+                        return
+                    if previous is None and not reset_required:
+                        con.execute("INSERT INTO rag_sync_generation VALUES (?,?)", (scope, fingerprint))
+                        con.commit()
+                        return
                 # A legacy embedding fingerprint reset must not erase the
                 # independent active E5 synchronization/receipts.
                 restriction=""
@@ -545,8 +577,16 @@ class PreprocessStorageMixin:
                     (now,),
                 )
                 self._rebalance_processing_slots(con)
+                if fingerprint:
+                    con.execute(
+                        "INSERT OR REPLACE INTO rag_sync_generation(scope,fingerprint) VALUES (?,?)",
+                        (scope, fingerprint),
+                    )
                 con.commit()
         except Exception:
+            if fingerprint:
+                # Do not start workers against an unacknowledged generation.
+                raise
             # Both DBs are derived acceleration layers. If sync-marker repair fails,
             # normal inventory/recheck remains the foreground correctness fallback.
             pass

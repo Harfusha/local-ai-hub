@@ -458,7 +458,7 @@ class RAGMaintenanceMixin:
             else:
                 embedding_space_resolved = bool(stored_space or self._embedding_space_is_resolved())
             old_provenance: dict[str, tuple[str | None, str | None, str | None]] = {}
-            if reindex_target:
+            if reindex_target and not _space_override:
                 embedding_space = reindex_target
                 embedding_space_resolved = True
             with closing(self._connect()) as con:
@@ -652,7 +652,7 @@ class RAGMaintenanceMixin:
                 else:
                     embedding_space = _space_override or self._embedding_space_id()
                 embedding_space_resolved = bool(stored_space or self._embedding_space_is_resolved())
-                if reindex_target:
+                if reindex_target and not _space_override:
                     embedding_space = reindex_target
                     embedding_space_resolved = True
             if not file_data and not deleted_unique:
@@ -991,6 +991,14 @@ class RAGMaintenanceMixin:
                             batch_embedding_space = current_space
                             if current_space != embedding_space:
                                 if reused_chunks:
+                                    if _identity_retry:
+                                        return {
+                                            "success": False, "workspace": workspace,
+                                            "error_code": "embedding_identity_changed",
+                                            "error": "Embedding space changed again during the identity retry; index was preserved.",
+                                            "retryable": False, "terminal": True,
+                                            "processed_paths": [], "index_preserved": True,
+                                        }
                                     return self.index_paths_step(
                                         str(root_path), workspace=workspace, paths=paths,
                                         should_yield=should_yield, content_overrides=content_overrides,

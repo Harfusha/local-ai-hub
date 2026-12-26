@@ -2,6 +2,7 @@ import unittest
 
 from local_ai_hub.diagnostic_compression import compress_diagnostic_text
 from local_ai_hub.deterministic import DeterministicEngine
+from local_ai_hub.budget import estimate_tokens
 
 
 class DiagnosticCompressionTests(unittest.TestCase):
@@ -34,6 +35,15 @@ class DiagnosticCompressionTests(unittest.TestCase):
         text = "boot\nERROR stopped"
 
         self.assertEqual(DeterministicEngine.compress_text(object.__new__(DeterministicEngine), text), compress_diagnostic_text(text))
+
+
+    def test_long_unicode_lines_respect_budget_and_keep_errors(self):
+        text = "startup " + "ž" * 10000 + "\nERROR disk failed " + "界" * 10000
+        result = compress_diagnostic_text(text, target_tokens=128)
+        self.assertTrue(result["excerpt_truncated"])
+        self.assertIn("ERROR disk failed", result["text"])
+        self.assertIn("diagnostic excerpt truncated", result["text"])
+        self.assertLessEqual(estimate_tokens(result["text"]), 128)
 
 
 if __name__ == "__main__":

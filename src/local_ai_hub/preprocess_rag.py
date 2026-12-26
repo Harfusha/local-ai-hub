@@ -45,12 +45,16 @@ class PreprocessRAGMixin:
                     (root, cursor, limit),
                 ).fetchall()
             more = len(rows) == limit
-            if more:
-                cursors[root] = str(rows[-1]["path"])
-            else:
-                cursors.pop(root, None)
+        def finish_page() -> bool:
+            # Failed reads or writes must retry this page, not skip it.
+            with self._db_lock:
+                if more and rows:
+                    cursors[root] = str(rows[-1]["path"])
+                else:
+                    cursors.pop(root, None)
+            return more
         if not rows:
-            return False
+            return finish_page()
 
         semantic_paths = [str(item["path"]) for item in rows]
         if self.deterministic is not None and bool(self.cfg.get("skip_rag_for_deterministic_declarative", True)):
@@ -58,7 +62,7 @@ class PreprocessRAGMixin:
                 path for path in semantic_paths if self.deterministic.semantic_needed(root, path)
             ]
         if not semantic_paths:
-            return more
+            return finish_page()
         indexed_paths = self.rag.indexed_paths(workspace=workspace, paths=semantic_paths)
         if not isinstance(indexed_paths, set):
             raise RuntimeError("RAG indexed-path check returned an invalid result")
@@ -67,14 +71,26 @@ class PreprocessRAGMixin:
         )
         if not isinstance(lexical_paths, set):
             raise RuntimeError("RAG lexical indexed-path check returned an invalid result")
+        chunk_reader = getattr(self.rag, "indexed_chunk_paths", None)
+        missing_chunks: set[str] = set()
+        published_paths = (indexed_paths | lexical_paths).intersection(semantic_paths)
+        if callable(chunk_reader) and published_paths:
+            chunk_paths = chunk_reader(workspace=workspace, paths=sorted(published_paths))
+            if not isinstance(chunk_paths, set):
+                raise RuntimeError("RAG indexed-chunk check returned an invalid result")
+            missing_chunks = {
+                path for path in published_paths - chunk_paths
+                if self._completed_rag_path_has_content(root, path)
+            }
         missing = [
             str(item["path"]) for item in rows
             if str(item["path"]) in semantic_paths
-            and str(item["path"]) not in indexed_paths
-            and str(item["path"]) not in lexical_paths
+            and (str(item["path"]) in missing_chunks or (
+                str(item["path"]) not in indexed_paths and str(item["path"]) not in lexical_paths
+            ))
         ]
         if not missing:
-            return more
+            return finish_page()
         now = services_module.time.time()
         with self._db_lock, services_module.closing(self._connect()) as con:
             con.executemany(
@@ -84,7 +100,7 @@ class PreprocessRAGMixin:
                  for item in rows if str(item["path"]) in missing],
             )
             con.commit()
-        return more
+        return finish_page()
 
     def _uncertain_path_excluded_from_inventory(self, root: str, relative: str, absent: bool) -> bool:
         """Prove one path's exclusion; the capped inventory alone cannot prove absence."""
@@ -278,24 +294,30 @@ class PreprocessRAGMixin:
                 curr_count = int(count_row[0]) if count_row is not None else 0
                 rag_snapshot: tuple[int, int, int, int] | None = None
                 stats_provider = getattr(active_rag, "workspace_stats", None)
+                rag_coverage_unknown = False
                 if callable(stats_provider):
+                    rag_coverage_unknown = True
                     try:
                         workspace_counts = stats_provider([workspace])
                         counts = workspace_counts.get(workspace, {}) if isinstance(workspace_counts, dict) else None
-                        if isinstance(counts, dict):
-                            rag_snapshot = (
-                                int(counts.get("files", 0)),
-                                int(counts.get("chunks", 0)),
-                                int(counts.get("chunked_files", 0)),
-                                int(counts.get("index_generation", 0)),
+                        if isinstance(counts, dict) and counts.get("coverage_observed") is True:
+                            values = (
+                                counts.get("files"), counts.get("chunks"),
+                                counts.get("chunked_files"), counts.get("index_generation"),
                             )
+                            if all(type(value) is int and value >= 0 for value in values):
+                                files, chunks, chunked_files, generation = values
+                                rag_snapshot = (files, chunks, chunked_files, generation)
+                                rag_coverage_unknown = False
                     except (OSError, ValueError, TypeError, services_module.sqlite3.Error):
                         rag_snapshot = None
+                        rag_coverage_unknown = True
                 inventory_digest = (curr_rev, curr_count, rag_snapshot)
                 cadence = float(self.cfg.get("rag_idle_audit_cadence_seconds", 300.0))
                 now = services_module.time.time()
                 cached_digest, last_audit = getattr(self, "_rag_inventory_digests", {}).get(root, (None, 0.0))
-                if not force and cached_digest == inventory_digest and (now - last_audit) < cadence:
+                if (not force and not rag_coverage_unknown and cached_digest == inventory_digest
+                        and (now - last_audit) < cadence):
                     all_paths = None
                 else:
                     all_paths = [str(r[0]) for r in con.execute("SELECT path FROM file_refs WHERE root=? ORDER BY path", (root,)).fetchall()]
@@ -364,9 +386,12 @@ class PreprocessRAGMixin:
             if deleted:
                 with self._stats_lock:
                     self._stats["rag_deleted_files"] = self._stats.get("rag_deleted_files", 0) + deleted
-            if not hasattr(self, "_rag_inventory_digests"):
-                self._rag_inventory_digests = {}
-            self._rag_inventory_digests[root] = (inventory_digest, services_module.time.time())
+            if rag_coverage_unknown:
+                getattr(self, "_rag_inventory_digests", {}).pop(root, None)
+            else:
+                if not hasattr(self, "_rag_inventory_digests"):
+                    self._rag_inventory_digests = {}
+                self._rag_inventory_digests[root] = (inventory_digest, services_module.time.time())
             staged=self._step_structural_rag_stage(root,workspace,limit=limit)
             if staged is not None:
                 return staged
@@ -575,7 +600,15 @@ class PreprocessRAGMixin:
         with self._stats_lock:
             self._stats["rag_embedded_chunks"] = self._stats.get("rag_embedded_chunks", 0) + embedded_chunks
             self._stats["rag_reused_chunks"] = self._stats.get("rag_reused_chunks", 0) + reused_chunks
-        processed = set(str(x) for x in result.get("processed_paths", []))
+        requested_paths = set(paths)
+        processed_paths = result.get("processed_paths", [])
+        if (not isinstance(processed_paths, list)
+                or any(type(path) is not str or path not in requested_paths for path in processed_paths)):
+            raise services_module._NonRetryablePreprocessingError(
+                "RAG returned invalid publication receipts; inspect before resuming.",
+                error_code="rag_outcome_unknown",
+            )
+        processed = set(processed_paths)
         if isinstance(getattr(active_rag,"_managed_structural_identity",None),dict) and processed:
             actual=result.get("processed_source_sha256")
             recorded={}
@@ -619,6 +652,17 @@ class PreprocessRAGMixin:
                 uncertain.add(rel)
             elif rel in uncertain:
                 relexical.append(rel)
+        remaining = result.get("remaining_changed_paths", [])
+        if (not isinstance(remaining, list)
+                or any(type(path) is not str or path not in requested_paths for path in remaining)
+                or processed.intersection(remaining)
+                or requested_paths - processed - uncertain - set(missing) - set(remaining)):
+            # A successful envelope without a receipt for a requested path
+            # cannot advance the phase or safely replay possibly published work.
+            raise services_module._NonRetryablePreprocessingError(
+                "RAG did not account for every requested path; inspect before resuming.",
+                error_code="rag_outcome_unknown",
+            )
         if uncertain:
             with self._db_lock, services_module.closing(self._connect()) as con:
                 con.executemany(

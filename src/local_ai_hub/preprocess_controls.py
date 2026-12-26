@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from .features import feature_allowed
@@ -10,6 +12,27 @@ from .preprocess_card_store import (
     ENRICHABLE_DETERMINISTIC_MODELS, ENRICHABLE_MODEL_PLACEHOLDERS, FILE_CARD_ENRICHMENT_BLOCKED,
 )
 from .project_config import ProjectPathPolicy
+
+
+@lru_cache(maxsize=4096)
+def _slot_checkout_available(root: str, observation_window: int) -> bool:
+    """Short-lived scheduling hint; never an authorization or step guard."""
+    from .preprocess_status import _metadata_only_worktree_alias, project_directory_available
+
+    return (project_directory_available(root) is not False
+            and _metadata_only_worktree_alias(root) is not True)
+
+
+def _slot_checkout_hint(root: str) -> bool:
+    # Rebalancing may run many times per second while holding a SQLite writer.
+    # Recheck on the next second; the selected step validates the root separately.
+    available = _slot_checkout_available(root, int(time.monotonic()))
+    if available:
+        return True
+    # A formerly metadata-only checkout can acquire source files within the
+    # same observation window. A cached negative must not suppress that work.
+    from .preprocess_status import _metadata_only_worktree_alias, project_directory_available
+    return project_directory_available(root) is not False and _metadata_only_worktree_alias(root) is not True
 
 
 @dataclass(frozen=True)
@@ -300,12 +323,9 @@ class PreprocessControlsMixin:
             (self.PHASES[-1], fairness_cutoff, fairness_cutoff, fairness_cutoff, fairness_cutoff, fairness_cutoff,
              fairness_cutoff, fairness_cutoff, fairness_cutoff, preferred_root or ""),
         ).fetchall()
-        from .preprocess_status import _metadata_only_worktree_alias, project_directory_available
-
         unavailable_roots = {
             str(row["root"]) for row in candidates
-            if project_directory_available(str(row["root"])) is False
-            or _metadata_only_worktree_alias(str(row["root"])) is True
+            if not _slot_checkout_hint(str(row["root"]))
         }
         guard = getattr(self, "_step_locks_guard", None)
         with guard if guard is not None else services_module.nullcontext():
@@ -458,10 +478,7 @@ class PreprocessControlsMixin:
         return files
 
     def _first_unowned_project(self, rows: list[sqlite3.Row]) -> sqlite3.Row | None:
-        from .preprocess_status import _metadata_only_worktree_alias, project_directory_available
-
-        rows = [row for row in rows if project_directory_available(str(row["root"])) is not False
-                and _metadata_only_worktree_alias(str(row["root"])) is not True]
+        rows = [row for row in rows if _slot_checkout_hint(str(row["root"]))]
         guard = getattr(self, "_step_locks_guard", None)
         if guard is None:
             return rows[0] if rows else None

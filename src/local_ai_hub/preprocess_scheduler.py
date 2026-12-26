@@ -16,8 +16,11 @@ if TYPE_CHECKING:
 
 class PreprocessSchedulerMixin:
     def _watcher_covers(self, root: str) -> bool:
-        return bool(getattr(self, "_watcher_active", False)
-                    and root in getattr(self, "_watched_roots", frozenset()))
+        if not (getattr(self, "_watcher_active", False)
+                and root in getattr(self, "_watched_roots", frozenset())):
+            return False
+        with self._dirty_lock:
+            return not getattr(self, "_missed_watch_events", {}).get(root, 0)
 
     @staticmethod
     def _is_selection_io_error(exc: Exception) -> bool:
@@ -154,7 +157,8 @@ class PreprocessSchedulerMixin:
                    WHERE paused=0 AND retry_after<=?
                      AND status IN ('queued','running','error')
                      AND phase IN ('inventory', 'hash', 'code_index', 'deterministic', 'lexical', 'rag', 'files', 'serena_optional', 'file_card_enrichment', 'modules', 'project', 'hot_queries', 'diagnostics')
-                     AND (?=0 OR phase IN (""" + ",".join("?" for _ in cpu_phases) + ")) "
+                     AND (?=0 OR phase IN (""" + ",".join("?" for _ in cpu_phases) + """
+                          ) OR inventory_request_generation>inventory_completed_generation) """
                 + "ORDER BY " + order_sql + " LIMIT ?",
                 (now, int(cpu_index_only), *cpu_phases, *order_params, self._selection_candidate_limit()),
             ).fetchall()
@@ -349,7 +353,7 @@ class PreprocessSchedulerMixin:
             )
             if not isinstance(lexical_paths, set):
                 raise RuntimeError("RAG lexical indexed-path check returned an invalid result")
-            indexed_file_paths = indexed_paths.intersection(semantic_paths)
+            indexed_file_paths = (indexed_paths | lexical_paths).intersection(semantic_paths)
             indexed_chunk_paths = self.rag.indexed_chunk_paths(
                 workspace=workspace, paths=sorted(indexed_file_paths),
             ) if indexed_file_paths else set()
@@ -952,18 +956,25 @@ class PreprocessSchedulerMixin:
                 self._root = root
 
             def on_any_event(self, event: Any) -> None:
-                if not self._preprocessor._background_work_allowed():
-                    return
                 # Watchdog also reports access/close events on some backends. They
                 # are not repository mutations and treating them as edits makes
                 # sync tools such as Mutagen continuously requeue preprocessing.
                 event_kind = str(getattr(event, "event_type", ""))
                 if event_kind not in {"created", "deleted", "modified", "moved"}:
                     return
-                if getattr(event, "is_directory", True):
+                if not self._preprocessor._background_work_allowed():
+                    # Admission can change between observer refreshes. Preserve
+                    # mutations ignored during that interval for reconciliation.
+                    self._preprocessor._defer_watch_reconciliation(self._root)
                     return
                 src = str(getattr(event, "src_path", ""))
                 dst = str(getattr(event, "dest_path", ""))
+                if getattr(event, "is_directory", True):
+                    # Directory moves/deletions need a root scan: OS watchers
+                    # need not emit an event for every descendant.
+                    if event_kind in {"created", "deleted", "moved"}:
+                        self._preprocessor.notify_directory_changed(self._root, [src, dst])
+                    return
                 if src:
                     self._preprocessor.notify_path_changed(src, root_hint=self._root, watcher_event=event_kind)
                 if dst and dst != src:
@@ -973,6 +984,9 @@ class PreprocessSchedulerMixin:
                 # Watchdog 7.1.1 emits this after Windows directory-change buffer
                 # overflow. Event paths may name a subtree; reconcile whole root.
                 if not self._preprocessor.request_project_inventory(self._root):
+                    # A failed durable request must immediately invalidate
+                    # watcher coverage and be retried by the observer loop.
+                    self._preprocessor._defer_watch_reconciliation(self._root)
                     with self._preprocessor._stats_lock:
                         self._preprocessor._stats["watcher_errors"] += 1
 
@@ -1023,6 +1037,20 @@ class PreprocessSchedulerMixin:
                         if root not in watches:
                             handler = _Handler(self, root)
                             watches[root] = observer.schedule(handler, root, recursive=True)
+                            # Changes made while the watch was detached have no
+                            # events. Reconcile after attaching and before exposing
+                            # coverage, so cached fingerprints cannot hide them.
+                            if not self.request_project_inventory(root):
+                                self._defer_watch_reconciliation(root)
+                    with self._dirty_lock:
+                        missed = dict(self._missed_watch_events)
+                    for root, count in missed.items():
+                        # A detached watch will reconcile when it is attached.
+                        if root in watches and not self.request_project_inventory(root):
+                            continue
+                        with self._dirty_lock:
+                            if self._missed_watch_events.get(root) == count:
+                                self._missed_watch_events.pop(root, None)
                     self._watcher_active = True
                 except Exception:
                     self._watcher_active = False
@@ -1088,9 +1116,13 @@ class PreprocessSchedulerMixin:
         if request_generation > completed_generation and phase != "inventory":
             self._set_project(root, phase="inventory", status="queued", force_refresh=1, next_check_at=0)
             return True
-        if self._preprocessing_root_was_removed(root):
-            self.unregister(root, purge_data=True)
-            return True
+        if self._defer_missing_project_root(root):
+            return False
+        # A slot hint can be stale if a checkout became metadata-only.
+        from .preprocess_status import _metadata_only_worktree_alias
+        if _metadata_only_worktree_alias(root) is True:
+            self._set_project(root, status="waiting", retry_after=services_module.time.time() + 1)
+            return False
         if self._yield():
             if str(row.get("status")) == "running":
                 self._set_project(str(row["root"]), status="queued")

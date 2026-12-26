@@ -18,6 +18,17 @@ class _CardInspector(PreprocessCardStoreMixin, PreprocessControlsMixin):
     pass
 
 
+def _failure_category(error: object) -> str:
+    # Never publish stored error text, which may contain source or backend data.
+    known = {
+        "compact card failed source line or schema validation": "compact_source_or_schema",
+        "compact card expansion failed": "compact_expansion_failed",
+        "expanded compact card failed schema validation": "card_schema_failed",
+        "compact_source_no_citable_complete_line": "no_citable_complete_line",
+    }
+    return known.get(error, "other_or_unknown") if isinstance(error, str) else "other_or_unknown"
+
+
 def audit(database: Path, config_path: Path) -> dict:
     inspector = _CardInspector()
     inspector.config = load_config(config_path, probe_hardware=False, include_capability_evidence=False)
@@ -30,16 +41,19 @@ def audit(database: Path, config_path: Path) -> dict:
         models.add(warm_model)
     counts: Counter = Counter()
     validated: Counter = Counter()
+    failures: Counter = Counter()
     uri = database.resolve(strict=True).as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as connection:
         connection.row_factory = sqlite3.Row
         for row in connection.execute("""
-            SELECT content_hash,model,pipeline_version,status FROM file_card_enrichment
+            SELECT content_hash,model,pipeline_version,status,last_error FROM file_card_enrichment
         """):
             if row["model"] != model or row["pipeline_version"] != pipeline:
                 counts["other_pipeline:" + str(row["status"])] += 1
                 continue
             counts["current:" + str(row["status"])] += 1
+            if row["status"] in {"failed", "terminal_failure", "outcome_unknown"}:
+                failures[str(row["status"]) + ":" + _failure_category(row["last_error"])] += 1
             if row["status"] != "complete":
                 continue
             card = connection.execute(
@@ -52,6 +66,7 @@ def audit(database: Path, config_path: Path) -> dict:
                 validated[str(card["model"])] += 1
     return {"observed_at": datetime.now(timezone.utc).isoformat(), "model": model,
             "pipeline": pipeline, "claims": dict(counts), "validated_cached_cards": dict(validated),
+            "current_failure_categories": dict(failures),
             "scope": "cached identities only; no inference or outcome reconciliation"}
 
 

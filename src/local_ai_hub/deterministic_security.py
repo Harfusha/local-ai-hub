@@ -497,14 +497,14 @@ class DeterministicSecurityMixin:
         git_exe = shutil.which("git") or "git"
         try:
             res = run_hidden(
-                [git_exe, "-C", resolved, "status", "--porcelain=v1", "-b"],
-                capture_output=True, text=True, timeout=3.0, check=False,
-                encoding="utf-8", errors="replace",
+                [git_exe, "-C", resolved, "status", "--porcelain=v1", "-z", "-b"],
+                capture_output=True, text=False, timeout=3.0, check=False,
                 max_output_bytes=1_000_000,
                 **hidden_run_kwargs(),
             )
             if res.returncode != 0:
-                error = str(res.stderr or "").strip()
+                error = (res.stderr.decode("utf-8", errors="replace") if isinstance(res.stderr, bytes)
+                         else str(res.stderr or "")).strip()
                 if "not a git repository" not in error.lower():
                     return {
                         "success": False, "is_git": None, "root": resolved,
@@ -534,32 +534,14 @@ class DeterministicSecurityMixin:
                     "terminal": True, "retryable": False,
                 }
             
-            lines = res.stdout.splitlines()
-            branch = "unknown"
-            modified: list[str] = []
-            staged: list[str] = []
-            untracked: list[str] = []
-            conflicts: list[str] = []
-            
-            if lines and lines[0].startswith("## "):
-                branch = lines[0][3:].split("...")[0].strip()
-                lines = lines[1:]
-                
-            for ln in lines:
-                if len(ln) < 3:
-                    continue
-                x, y, path = ln[0], ln[1], ln[3:].strip()
-                if (x, y) in {
-                    ("D", "D"), ("A", "U"), ("U", "D"),
-                    ("U", "A"), ("D", "U"), ("A", "A"), ("U", "U"),
-                }:
-                    conflicts.append(path)
-                if x in ("M", "A", "D", "R"):
-                    staged.append(path)
-                if y in ("M", "D"):
-                    modified.append(path)
-                if x == "?" and y == "?":
-                    untracked.append(path)
+            from .git_status_paths import parse_porcelain_status
+            parsed = parse_porcelain_status(res.stdout)
+            if parsed is None:
+                return {"success": False, "is_git": True, "status_complete": False,
+                        "error_code": "git_status_malformed", "terminal": True, "retryable": False}
+            branch, modified, staged, untracked, conflicts = (
+                parsed[key] for key in ("branch", "modified", "staged", "untracked", "conflicts")
+            )
                     
             return {
                 "success": True,
@@ -575,6 +557,7 @@ class DeterministicSecurityMixin:
                 "untracked": untracked,
                 "conflict_count": len(conflicts),
                 "conflicts": conflicts,
+                "renames": parsed["renames"],
             }
         except Exception as exc:
             return {"success": False, "error": str(exc), "is_git": False}

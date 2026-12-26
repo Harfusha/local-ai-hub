@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -37,6 +38,24 @@ class Handler(http_api_get.HttpGetMixin):
         self.responses.append((status, body))
 
 
+def test_workspace_counts_use_file_metadata_and_fall_back_for_unknown(tmp_path):
+    path = tmp_path / "rag.sqlite3"
+    with closing(sqlite3.connect(path)) as con, con:
+        con.execute("CREATE TABLE chunks (workspace TEXT, path TEXT)")
+        con.execute("CREATE TABLE files (workspace TEXT, path TEXT, chunk_count INTEGER)")
+        con.executemany("INSERT INTO chunks VALUES (?, ?)", [
+            ("known", "a"), ("known", "a"), ("known", "b"),
+            ("old", "a"), ("old", "a"),
+        ])
+        con.executemany("INSERT INTO files VALUES (?, ?, ?)", [
+            ("known", "a", 2), ("known", "b", 1), ("known", "empty", 0), ("old", "a", -1),
+        ])
+    rows, total = WorkspaceStore(path).list_workspaces(10, 0)
+    assert total == 2
+    assert rows == [{"workspace": "known", "chunks": 3, "files": 2},
+                    {"workspace": "old", "chunks": 2, "files": 1}]
+
+
 @pytest.fixture
 def workspace_handler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Handler:
     db_path = tmp_path / "rag.sqlite3"
@@ -56,8 +75,8 @@ def workspace_handler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Handle
     preprocess_db = tmp_path / "preprocess.sqlite3"
     con = sqlite3.connect(preprocess_db)
     try:
-        con.execute("CREATE TABLE projects (workspace TEXT, root TEXT)")
-        con.execute("INSERT INTO projects VALUES (?, ?)", (registered_workspace, str(registered_root)))
+        con.execute("CREATE TABLE projects (workspace TEXT, root TEXT, status TEXT, phase TEXT, updated_at REAL)")
+        con.execute("INSERT INTO projects VALUES (?, ?, 'waiting', 'rag', 123.0)", (registered_workspace, str(registered_root)))
         con.commit()
     finally:
         con.close()
@@ -102,6 +121,7 @@ def test_page_response_is_bounded_and_last_page_keeps_total(workspace_handler: H
                     "registration_status": "registered",
                     "project": "registered-project",
                     "root_available": False,
+                    "preprocessing": {"status": "waiting", "phase": "rag", "updated_at": 123.0},
                 },
             ],
             "total": 4,
@@ -127,7 +147,21 @@ def test_page_joins_registered_root_and_keeps_stable_workspace_ids(workspace_han
     assert "root" not in unregistered
     assert all("workspace" not in item for item in response["workspaces"])
     assert unregistered["workspace_id"] in {"a", "b", "c"}
-    assert unregistered["workspace_id"] in {"a", "b", "c"}
+
+
+def test_ambiguous_workspace_does_not_expose_a_project_or_status(workspace_handler: Handler, tmp_path: Path) -> None:
+    con = http_api_get.services_module.APP.preprocessor._connect()
+    try:
+        con.execute("INSERT INTO projects VALUES (?, ?, 'running', 'hash', 456.0)",
+                    (workspace_handler.registered_workspace, str(tmp_path / "other-project")))
+        con.commit()
+    finally:
+        con.close()
+    workspace_handler._handle_get_rag_workspaces({"limit": ["100"], "offset": ["0"]})
+    _, page = workspace_handler.responses[0]
+    row = next(item for item in page["workspaces"] if item["workspace_id"] == workspace_handler.registered_workspace)
+    assert row["registration_status"] == "unknown"
+    assert "root" not in row and "preprocessing" not in row
 
 
 def test_query_filters_all_rag_indexes_before_paging_with_exact_total(workspace_handler: Handler) -> None:
@@ -140,6 +174,18 @@ def test_query_filters_all_rag_indexes_before_paging_with_exact_total(workspace_
     assert page["query"] == "registered-project"
     assert page["total"] == 1
     assert page["offset"] == 0
+    assert page["workspaces"][0]["workspace_id"] == workspace_handler.registered_workspace
+
+
+def test_query_accepts_exact_registered_project_path(workspace_handler: Handler) -> None:
+    query = str(workspace_handler.root)
+    workspace_handler._handle_get_rag_workspaces({
+        "limit": ["1"], "offset": ["0"], "query": [query],
+    })
+    status, page = workspace_handler.responses[0]
+    assert status == 200
+    assert page["query"] == query
+    assert page["total"] == 1
     assert page["workspaces"][0]["workspace_id"] == workspace_handler.registered_workspace
 
 
@@ -213,3 +259,39 @@ def test_invalid_page_params_return_400(workspace_handler: Handler, query: dict)
     assert status == 400
     assert response["success"] is False
     assert response["error_code"] == "invalid_page"
+
+
+def test_recorded_preprocessing_over_real_loopback_http(workspace_handler: Handler, tmp_path: Path, monkeypatch) -> None:
+    import json
+    import threading
+    from urllib.request import urlopen
+    from local_ai_hub.http_routes_api import Handler as HTTPHandler
+    from local_ai_hub.http_server import LocalAIHTTPServer
+    from tools.desktop import HubControl
+
+    http_api_get.services_module.APP.config = {"server": {"state_dir": str(tmp_path / "state")}, "security": {}}
+    server = LocalAIHTTPServer(("127.0.0.1", 0), HTTPHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with urlopen(f"http://127.0.0.1:{server.server_address[1]}/api/rag/workspaces?limit=100&offset=0", timeout=5) as response:
+            page = json.load(response)
+        registered = next(row for row in page["workspaces"] if row["registration_status"] == "registered")
+        assert registered["preprocessing"] == {"status": "waiting", "phase": "rag", "updated_at": 123.0}
+        assert all("preprocessing" not in row for row in page["workspaces"] if row["registration_status"] == "unregistered")
+        config = tmp_path / "client.toml"
+        config.write_text(
+            "[local_ai_hub]\nconfig_schema_version=1\n[server]\n"
+            f"port={server.server_address[1]}\nstate_dir={json.dumps(str(tmp_path / 'state'))}\n",
+            encoding="utf-8",
+        )
+        # The fixture has no readiness service; the actual read still uses HTTP.
+        monkeypatch.setattr(HubControl, "_reachable", staticmethod(lambda _client: True))
+        bridge_page = HubControl(str(config)).read("Search workspaces", limit=100, offset=0)
+        bridge_row = next(row for row in bridge_page["workspaces"] if row["registration_status"] == "registered")
+        assert bridge_row["preprocessing"] == registered["preprocessing"]
+        assert "workspace" not in bridge_row
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

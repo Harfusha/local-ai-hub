@@ -182,6 +182,8 @@ def scheduler(tmp_path, monkeypatch):
     instance._sqlite_write_retries = 1
     instance.max_preprocessing_projects = 4
     instance._watcher_active = True
+    instance._dirty_lock = threading.Lock()
+    instance._missed_watch_events = {}
     now = [1_000_000.0]
     monkeypatch.setattr("local_ai_hub.preprocess.time.time", lambda: now[0])
     instance._test_now = now

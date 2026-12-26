@@ -25,6 +25,41 @@ def test_global_diagnostic_reports_queued_work_as_queued() -> None:
     assert result == "Background preprocessing is queued for worker execution."
 
 
+def test_preprocessing_route_status_only_exposes_known_reason(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    pre, _, _ = _status_preprocessor(tmp_path, project_count=1)
+    pre.background_gpu = SimpleNamespace(preprocessing_route_error=lambda: "private backend detail")
+    assert pre.status()["preprocessing_route_error"] is None
+    pre._status_cache.clear()
+    pre.background_gpu.preprocessing_route_error = lambda: "registered_preprocessing_cpu_route_unavailable"
+    assert pre.status()["preprocessing_route_error"] == "registered_preprocessing_cpu_route_unavailable"
+
+
+def test_waiting_model_route_reports_recovery_guidance(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+    from local_ai_hub import preprocess_status
+
+    pre, roots, _ = _status_preprocessor(tmp_path, project_count=2)
+    with closing(pre._connect()) as con:
+        con.execute("UPDATE projects SET status='running', phase='files' WHERE root=?", (roots[1],))
+        con.commit()
+    original = preprocess_status.fetch_file_and_external_counts
+
+    def counts(**kwargs):
+        result = list(original(**kwargs))
+        result[2] = {roots[1]: 1}
+        return tuple(result)
+
+    monkeypatch.setattr(preprocess_status, "fetch_file_and_external_counts", counts)
+    pre.background_gpu = SimpleNamespace(enabled=False, cpu_fallback_enabled=True, ready=lambda: False,
+        preprocessing_route_error=lambda: "registered_preprocessing_cpu_route_unavailable")
+    status = pre.status(root=roots[1])
+    assert status["preprocessing_route_error"] == "registered_preprocessing_cpu_route_unavailable"
+    assert status["projects"][0]["preprocessing_route_error"] == status["preprocessing_route_error"]
+    assert "Check configured model files and isolated port" in status["global_diagnostic"]
+
+
 class _CountingIndex:
     def __init__(self, path: Path, roots: list[str]) -> None:
         self.path = path
@@ -54,13 +89,13 @@ class _RagWorkspaceIndex:
     def __init__(self) -> None:
         self.stats_calls = 0
 
-    def workspace_stats(self, workspaces: list[str], *, include_vector_coverage: bool = True) -> dict[str, dict[str, int]]:
+    def workspace_stats(self, workspaces: list[str], *, include_vector_coverage: bool = True) -> dict[str, dict[str, object]]:
         self.stats_calls += 1
-        assert workspaces == [f"workspace-{index:03}" for index in range(70)]
-        return {
+        counts = {
             "workspace-000": {"chunks": 2, "files": 2, "chunked_files": 1},
             "workspace-001": {"chunks": 5, "files": 4, "chunked_files": 3},
         }
+        return {workspace: counts[workspace] for workspace in workspaces if workspace in counts}
 
 
 def _status_preprocessor(tmp_path: Path, project_count: int = 70) -> tuple[ProjectPreprocessor, list[str], list[str]]:
@@ -116,7 +151,8 @@ def _status_preprocessor(tmp_path: Path, project_count: int = 70) -> tuple[Proje
                 "INSERT INTO file_refs VALUES(?, ?, ?, ?, ?, ?)",
                 [
                     (root, "one.py", "card-1" if index == 0 else None, 0, "hash-1", "hash-1" if index == 0 else ""),
-                    (root, "two.py", None, 1, "", ""),
+                    (root, "two.py", "card-2" if index == 0 else None,
+                     0 if index == 0 else 1, "hash-2" if index == 0 else "", "hash-2" if index == 0 else ""),
                 ],
             )
             if index:
@@ -223,15 +259,12 @@ def test_status_batches_registered_project_counts_and_reuses_index_connections(t
     assert len(projects) == 70
     assert projects[roots[0]]["status"] == "complete"
     assert projects[roots[0]]["phase_progress_pct"] == 100.0
-    assert projects[roots[0]]["file_cards"] == 1
-    assert projects[roots[0]]["hashed_files"] == 1
-    assert projects[roots[0]]["rag_files"] == 1
-    assert projects[roots[0]]["rag_indexed_files"] == 2
-    assert projects[roots[0]]["rag_chunked_files"] == 1
-    assert projects[roots[0]]["rag_chunks"] == 2
-    assert projects[roots[1]]["rag_indexed_files"] == 4
-    assert projects[roots[1]]["rag_chunked_files"] == 3
-    assert projects[roots[1]]["rag_chunks"] == 5
+    assert projects[roots[0]]["file_cards"] == 2
+    assert projects[roots[0]]["hashed_files"] == 2
+    assert projects[roots[0]]["rag_files"] == 2
+    assert result["rag_coverage_deferred"] is True
+    assert projects[roots[0]]["rag_indexed_files"] is None
+    assert projects[roots[1]]["rag_coverage_state"] == "unknown"
     assert projects[roots[0]]["external_indexes"]["serena"]["status"] == "unavailable"
     assert projects[roots[1]]["status"] == "running"
     assert projects[roots[1]]["files"] == 2
@@ -251,11 +284,15 @@ def test_status_batches_registered_project_counts_and_reuses_index_connections(t
             assert "group by root" in reads[0].lower()
     assert pre.code_index.connect_calls == 1
     assert pre.deterministic.connect_calls == 1
-    assert pre.rag.stats_calls == 1
+    assert pre.rag.stats_calls == 0
     for index in (pre.code_index, pre.deterministic):
         file_queries = [statement for statement in index.queries if "from files" in statement.lower()]
         assert len(file_queries) == 1
         assert "group by root" in file_queries[0].lower()
+    first = pre.status(root=roots[0])["projects"][0]
+    second = pre.status(root=roots[1])["projects"][0]
+    assert (first["rag_indexed_files"], first["rag_chunked_files"], first["rag_chunks"]) == (2, 1, 2)
+    assert (second["rag_indexed_files"], second["rag_chunked_files"], second["rag_chunks"]) == (4, 3, 5)
 
 
 def test_status_redacts_nested_external_index_error_from_detail_and_payload(tmp_path: Path) -> None:
@@ -318,9 +355,47 @@ def test_paused_rag_error_explains_why_preprocessing_stopped(tmp_path: Path) -> 
     assert project["waiting_reason"] == "Project encountered an error"
     assert project["active_detail"] == "Project encountered an error"
     assert project["error_class"] == "OSError"
+    assert project["recovery_action"] == "inspect_unknown_outcome"
     assert 29.0 <= project["error_age_seconds"] <= 31.0
     assert "last_error" not in project and "last_error_short" not in project
     assert reason not in json.dumps(project)
+
+
+def test_cleanup_pending_status_does_not_recommend_resume(tmp_path: Path) -> None:
+    pre, roots, _ = _status_preprocessor(tmp_path, project_count=2)
+    pre._db_lock = threading.RLock()
+    pre._mark_project_cleanup_pending(roots[1])
+    project = pre.status(root=roots[1])["projects"][0]
+    assert project["error_code"] == "project_cleanup_pending"
+    assert project["recovery_action"] == "inspect_cleanup_pending"
+
+
+@pytest.mark.parametrize(("status", "paused", "code", "unknown", "terminal", "expected"), [
+    ("error", False, None, 0, 0, "wait_for_retry"),
+    ("error", True, "rag_outcome_unknown", 0, 0, "inspect_unknown_outcome"),
+    ("error", True, "project_cleanup_pending", 0, 0, "inspect_cleanup_pending"),
+    ("complete", False, None, 1, 0, "inspect_unknown_outcome"),
+    ("complete", False, None, 0, 1, "preprocess_resume"),
+    ("missing", False, None, 0, 0, "restore_project_access"),
+    ("complete", False, None, 0, 0, None),
+])
+def test_project_recovery_actions_preserve_unknown_outcomes(status, paused, code, unknown, terminal, expected):
+    from local_ai_hub.preprocess_status import _project_recovery_action
+
+    assert _project_recovery_action(status, paused, code, unknown, terminal) == expected
+
+
+@pytest.mark.parametrize("status,paused", [("paused", 1), ("error", 1), ("queued", 0), ("running", 0)])
+def test_complete_phase_does_not_override_uncommitted_status(tmp_path, status, paused):
+    pre, roots, _ = _status_preprocessor(tmp_path, project_count=2)
+    with closing(pre._connect()) as con:
+        con.execute("UPDATE projects SET status=?,phase='complete',paused=? WHERE root=?", (status, paused, roots[1]))
+        con.commit()
+    project = pre.status(root=roots[1])["projects"][0]
+    assert project["status"] == status
+    assert project["paused"] is bool(paused)
+    assert project["overall_progress_pct"] < 100
+    assert "100% ready" not in project["active_detail"]
 
 
 def test_waiting_rag_project_reports_retry_reason(tmp_path: Path) -> None:
@@ -452,6 +527,8 @@ def test_rag_workspace_stats_limits_counts_to_requested_workspaces(tmp_path: Pat
             [
                 (RAGStore._workspace_index_generation_key("wanted"), "7"),
                 (RAGStore._workspace_read_uncertainty_key("wanted"), '["a.py","b.py","a.py"]'),
+                (RAGStore._workspace_index_generation_key("known-empty"), "0"),
+                (RAGStore._workspace_index_generation_key("corrupt-generation"), "unknown"),
             ],
         )
         con.commit()
@@ -466,7 +543,7 @@ def test_rag_workspace_stats_limits_counts_to_requested_workspaces(tmp_path: Pat
 
     rag._connect = connect
 
-    assert rag.workspace_stats(["wanted", "missing"]) == {
+    assert rag.workspace_stats(["wanted", "missing", "known-empty", "corrupt-generation"]) == {
         "wanted": {
             "chunks": 3,
             "files": 3,
@@ -476,8 +553,14 @@ def test_rag_workspace_stats_limits_counts_to_requested_workspaces(tmp_path: Pat
             "fully_indexed": False,
             "index_generation": 7,
             "read_uncertain_files": 2,
+            "coverage_observed": True,
         },
-        "missing": {"index_generation": 0},
+        "missing": {"coverage_observed": False, "index_generation": 0},
+        "known-empty": {"coverage_observed": True, "vector_chunks": 0, "empty_chunks": 0, "index_generation": 0},
+        "corrupt-generation": {
+            "coverage_observed": True, "vector_chunks": 0, "empty_chunks": 0,
+            "index_generation": None,
+        },
     }
     metadata_selects = [
         sql for sql in queries
@@ -490,7 +573,7 @@ def test_rag_workspace_stats_limits_counts_to_requested_workspaces(tmp_path: Pat
     observed = rag.workspace_stats(["wanted"], include_vector_coverage=False)
     assert observed == {"wanted": {
         "chunks": 3, "files": 3, "chunked_files": 2,
-        "index_generation": 7, "read_uncertain_files": 2,
+        "index_generation": 7, "read_uncertain_files": 2, "coverage_observed": True,
     }}
     assert all("embedding" not in sql.lower() for sql in queries)
 
@@ -570,6 +653,20 @@ def test_content_ready_requires_completed_hashed_inventory(tmp_path: Path) -> No
     assert projects[roots[0]]["content_ready"] is True
     assert projects[roots[1]]["content_state"] == "pending"
     assert snapshot["content_ready_projects"] == 1
+
+
+def test_restored_complete_row_with_missing_inventory_is_not_ready(tmp_path: Path) -> None:
+    pre, roots, _ = _status_preprocessor(tmp_path, project_count=1)
+    with closing(pre._connect()) as con:
+        con.execute("UPDATE file_refs SET needs_hash=1,content_hash='',card_key=NULL WHERE path='two.py'")
+        con.commit()
+    project = pre.status(root=roots[0])["projects"][0]
+    assert project["status"] == "stale"
+    assert project["phase"] == "inventory"
+    assert project["content_ready"] is False
+    assert project["overall_progress_pct"] < 100
+    assert project["recovery_action"] == "preprocess_refresh"
+    assert project["error_code"] == "inventory_incomplete"
 
 
 def test_uninspectable_worktree_does_not_report_ready(tmp_path: Path, monkeypatch) -> None:

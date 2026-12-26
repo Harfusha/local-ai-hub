@@ -246,15 +246,16 @@ class PreprocessPhaseMixin:
             return True
         limit = max(1, int(self.cfg.get("deterministic_files_per_step", 256)))
         generation_key = (root, int(row.get("generation", 0) or 0))
-        if generation_key not in self._missing_refs_checked_generations:
+        inventory_key = (*generation_key, int(row.get("inventory_completed_generation", 0) or 0))
+        if inventory_key not in self._missing_refs_checked_generations:
             self._prune_missing_file_refs(root)
-            self._missing_refs_checked_generations.add(generation_key)
+            self._missing_refs_checked_generations.add(inventory_key)
             self._missing_refs_checked_generations = self._bound_generation_set(self._missing_refs_checked_generations)
         with self._db_lock, services_module.closing(self._connect()) as con:
             refs = [(str(r["path"]), str(r["content_hash"])) for r in con.execute(
                 "SELECT path,content_hash FROM file_refs WHERE root=? AND needs_hash=0 AND content_hash<>'' ORDER BY path", (root,)
             ).fetchall()]
-        generation_key = (root, int(row.get("generation", 0) or 0))
+        generation_key = inventory_key
         pruned_generations = getattr(self, "_deterministic_pruned_generations", set())
         if generation_key not in pruned_generations:
             self.deterministic.prune(root, [p for p, _ in refs])
@@ -302,6 +303,7 @@ class PreprocessPhaseMixin:
         update_batch = getattr(self.deterministic, "update_files_batch", None)
         if callable(update_batch):
             progressed = 0
+            failed_count = 0
             try:
                 batches = [pending]
                 while batches:
@@ -315,6 +317,7 @@ class PreprocessPhaseMixin:
                         batches.extend((batch[midpoint:], batch[:midpoint]))
                     else:
                         progressed += int(result.get("updated", 0)) + int(result.get("cached", 0))
+                        failed_count += int(result.get("failed", 0))
             except Exception as batch_exc:
                 services_module.logger.warning(
                     "Deterministic batch update failed root=%s pending=%d progressed=%d (%s)",
@@ -357,6 +360,23 @@ class PreprocessPhaseMixin:
         with self._stats_lock:
             self._stats["deterministic_files"] += progressed
         self._record_progress(root, progressed)
+        if callable(update_batch) and failed_count:
+            # A directory can move after inventory but before this batch reads
+            # it. Retrying the same missing paths cannot make progress.
+            missing = False
+            for path, _ in pending:
+                try:
+                    (services_module.Path(root) / path).stat()
+                except (FileNotFoundError, NotADirectoryError):
+                    missing = True
+                except OSError:
+                    pass
+            if missing and self.request_project_inventory(root):
+                return True
+            retry_at = services_module.time.time() + 60.0
+            self._set_project(root, phase="deterministic", status="waiting",
+                              last_error="deterministic_batch_incomplete",
+                              retry_after=retry_at, next_check_at=retry_at)
         return True
 
     def _step_external_index(self, row: dict[str, Any], backend: str, next_phase: str) -> bool:

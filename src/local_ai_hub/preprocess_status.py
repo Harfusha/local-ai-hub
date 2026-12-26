@@ -25,6 +25,92 @@ def _safe_error_class(value: Any) -> str | None:
     return value
 
 
+def _project_recovery_action(status: str, paused: bool, error_code: str | None,
+                             unknown_cards: int, terminal_cards: int,
+                             retry_after: float = 0) -> str | None:
+    """Describe recovery without exposing raw errors or replaying unknown work."""
+    if status in {"missing", "unavailable"} or error_code in {
+        "project_root_missing", "preprocess_root_volume_unavailable", "preprocess_root_inaccessible",
+    }:
+        return "restore_project_access"
+    if error_code == "project_cleanup_pending":
+        return "inspect_cleanup_pending"
+    if unknown_cards or (error_code and "outcome_unknown" in error_code):
+        return "inspect_unknown_outcome"
+    if error_code == "inventory_incomplete":
+        return "preprocess_refresh"
+    if status == "stale":
+        return "restore_project_access"
+    if status == "waiting" and not paused and retry_after > 0:
+        return "wait_for_retry"
+    if status == "error":
+        # Legacy or incomplete records cannot establish whether a step ran.
+        # Do not recommend replay of a paused operation without its cause.
+        if paused and not error_code:
+            return "inspect_unknown_outcome"
+        return "preprocess_resume" if paused else "wait_for_retry"
+    if terminal_cards:
+        return "preprocess_resume"
+    return None
+
+
+def _file_card_enrichment_state(pending: int, unknown: int, terminal: int) -> str:
+    """Keep unresolved enrichment distinct from a completed file index."""
+    if unknown:
+        return "outcome_unknown"
+    if terminal:
+        return "failed"
+    return "pending" if pending else "complete"
+
+
+def _projected_preprocess_status(status: str, enrichment: str) -> str:
+    """Report lifecycle readiness separately from the persisted index phase."""
+    if status != "complete":
+        return status
+    if enrichment in {"outcome_unknown", "failed"}:
+        return "error"
+    return "waiting" if enrichment == "pending" else status
+
+
+_CARD_FAILURE_REASONS = {
+    "context_budget_exceeded_pre_dispatch": "context_budget_exceeded_pre_dispatch",
+    "model card output was truncated": "output_truncated",
+    "model card output was incomplete": "output_incomplete",
+    "compact card failed source line or schema validation": "source_validation_failed",
+    "compact card expansion failed": "compact_expansion_failed",
+    "expanded compact card failed schema validation": "card_schema_failed",
+    "model card claim is missing source-grounded evidence": "source_validation_failed",
+    "source hash changed before card commit": "source_changed",
+    "source changed during enrichment": "source_changed",
+}
+
+
+def fetch_card_failure_reasons(con: sqlite3.Connection, roots: list[str], model: str,
+                               pipeline: str, max_bytes: int) -> dict[str, dict[str, int]]:
+    """Project only known failure categories; never return stored error text."""
+    result: dict[str, dict[str, int]] = {}
+    cases = " ".join("WHEN ? THEN ?" for _ in _CARD_FAILURE_REASONS)
+    reason_params = tuple(value for pair in _CARD_FAILURE_REASONS.items() for value in pair)
+    for batch in root_batches(roots):
+        placeholders = ",".join("?" for _ in batch)
+        rows = con.execute(
+            f"""SELECT f.root,CASE WHEN e.status='outcome_unknown' THEN 'outcome_unknown'
+                  ELSE CASE e.last_error {cases} ELSE 'unclassified_failure' END END AS reason,
+                  COUNT(*) AS n FROM file_refs f
+                JOIN content_cards c ON c.card_key=f.card_key
+                JOIN file_card_enrichment e ON e.content_hash=f.content_hash
+                  AND e.model=? AND e.pipeline_version=?
+                WHERE f.root IN ({placeholders}) AND c.model IN ({ENRICHABLE_MODEL_PLACEHOLDERS})
+                  AND f.size<=? AND e.status IN ('failed','outcome_unknown','terminal_failure')
+                GROUP BY f.root,reason""",
+            (*reason_params, model, pipeline, *batch, *ENRICHABLE_DETERMINISTIC_MODELS, max_bytes),
+        )
+        for root, reason, count in rows:
+            counts = result.setdefault(str(root), {})
+            counts[reason] = counts.get(reason, 0) + int(count)
+    return result
+
+
 def _error_age_seconds(value: Any, now: float) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -170,7 +256,7 @@ def root_batches(values: list[str], batch_size: int = 400) -> Iterator[list[str]
 
 
 def fetch_rag_workspace_stats(
-    rag: Any, rows: list[Any]
+    rag: Any, rows: list[Any], *, include_vector_coverage: bool = False,
 ) -> dict[str, dict[str, int]] | None:
     """Read RAG workspace statistics if available."""
     rag_workspace_stats: dict[str, dict[str, int]] | None = None
@@ -180,7 +266,7 @@ def fetch_rag_workspace_stats(
             workspaces = list(dict.fromkeys(
                 str(row["workspace"]) for row in rows if row["workspace"]
             ))
-            raw_rag_stats = rag_stats_reader(workspaces, include_vector_coverage=False)
+            raw_rag_stats = rag_stats_reader(workspaces, include_vector_coverage=include_vector_coverage)
             if isinstance(raw_rag_stats, dict):
                 rag_workspace_stats = raw_rag_stats
         except Exception as exc:
@@ -455,10 +541,12 @@ def calculate_speed_and_eta(
     else:
         valid, progress_age_seconds = sample()
 
-    if status_str == "complete" or phase_str == "complete":
+    if status_str == "complete":
         return "ready", "0s", progress_age_seconds
     if status_str != "running":
         return "idle", "—", progress_age_seconds
+    if phase_str == "complete":
+        return "finalizing", "next checkpoint", progress_age_seconds
 
     rate = 0.0
     if len(valid) >= 2:
@@ -593,7 +681,7 @@ def format_status_details(
     active_detail = ""
     if status_str == "error":
         active_detail = waiting_reason
-    elif status_str == "complete" or phase_str == "complete" or overall_progress >= 100.0:
+    elif status_str == "complete":
         active_detail = (
             f"Index complete · {pending_stub_cards} awaiting enrichment"
             if pending_stub_cards
@@ -704,10 +792,26 @@ def format_global_diagnostic(
 def derive_preprocess_status(
     preprocessor: Any,
     root: str | None = None,
+    *, include_vector_coverage: bool = False,
+) -> dict[str, Any]:
+    """Coalesce expensive global snapshots while keeping scoped reads independent."""
+    if include_vector_coverage and not root:
+        raise ValueError("vector coverage requires a selected project root")
+    lock = getattr(preprocessor, "_global_status_lock", None)
+    if root is None and lock is not None:
+        with lock:
+            return _derive_preprocess_status(preprocessor, root=root)
+    return _derive_preprocess_status(preprocessor, root=root, include_vector_coverage=include_vector_coverage)
+
+
+def _derive_preprocess_status(
+    preprocessor: Any,
+    root: str | None = None,
+    *, include_vector_coverage: bool = False,
 ) -> dict[str, Any]:
     """Calculate and return live preprocessing status snapshot for all or a specific project."""
     now_mono = time.monotonic()
-    key = str(root or "__all__")
+    key = (str(root), "vector_coverage") if include_vector_coverage else str(root or "__all__")
     mode_paused = not (
         preprocessor._background_work_allowed()
         if hasattr(preprocessor, "_background_work_allowed")
@@ -731,7 +835,16 @@ def derive_preprocess_status(
         else:
             rows = con.execute("SELECT * FROM projects ORDER BY updated_at DESC").fetchall()
 
-        rag_workspace_stats = fetch_rag_workspace_stats(getattr(preprocessor, "rag", None), rows)
+        # The global inventory is polled by the desktop. Counting chunks in
+        # every RAG workspace can scan a multi-gigabyte store on each refresh.
+        # File synchronization progress below comes from the registry; exact
+        # RAG coverage is obtained for a selected project only.
+        rag_coverage_deferred = root is None
+        rag_workspace_stats = (
+            None if rag_coverage_deferred
+            else fetch_rag_workspace_stats(getattr(preprocessor, "rag", None), rows,
+                                           include_vector_coverage=include_vector_coverage)
+        )
 
         roots = [str(row["root"]) for row in rows]
         status_sampled_at = time.time()
@@ -792,6 +905,11 @@ def derive_preprocess_status(
             enrichment_pipeline=enrichment_pipeline,
             file_card_max_bytes=file_card_max_bytes,
         )
+        failure_roots = [root for root in roots if failed_enrichment_counts.get(root)
+                         or unknown_enrichment_counts.get(root) or terminal_enrichment_counts.get(root)]
+        card_failure_reasons = fetch_card_failure_reasons(
+            con, failure_roots, enrichment_model, enrichment_pipeline, file_card_max_bytes
+        ) if failure_roots else {}
 
         source_counts, module_counts, project_card_counts = fetch_derived_index_counts(con, roots)
 
@@ -843,6 +961,12 @@ def derive_preprocess_status(
             effective_file_cards = max(0, file_cards - pending_stub_cards - unknown_cards - terminal_cards)
             hashed_files = min(total_files, int(counts[2] or 0))
             rag_files = min(total_files, int(counts[3] or 0))
+            inventory_incomplete = status_str == "complete" and total_files > 0 and (
+                hashed_files < total_files or file_cards < total_files
+            )
+            if inventory_incomplete:
+                # A restored status row cannot certify missing derived inventory.
+                status_str, phase_str, phase_index = "stale", "inventory", 1
 
             source_count = source_counts.get(str(row["root"]), 0)
             ci_count = min(total_files, max(0, code_index_counts.get(str(row["root"]), 0)))
@@ -858,29 +982,40 @@ def derive_preprocess_status(
                 if rag_workspace_stats is not None
                 else None
             )
+            rag_profile = rag_workspace.get("active_profile") if isinstance(rag_workspace, dict) else None
+            rag_epoch = rag_workspace.get("route_epoch") if isinstance(rag_workspace, dict) else None
+            rag_profile = rag_profile if rag_profile in ("legacy", "structural_e5") else None
+            rag_epoch = rag_epoch if type(rag_epoch) is int and rag_epoch >= 0 else None
+            coverage_observed = isinstance(rag_workspace, dict) and rag_workspace.get("coverage_observed") is True
+            explicit_counts = isinstance(rag_workspace, dict) and any(
+                field in rag_workspace
+                for field in ("files", "chunked_files", "chunks", "read_uncertain_files")
+            )
             # A selected store may explicitly be unavailable even while the
             # project has historical completed file_refs. Do not turn missing
             # measurements into an apparently empty current RAG index.
             rag_scope_known = isinstance(rag_workspace, dict) and not (
                 rag_workspace.get("coverage_unknown") is True or rag_workspace.get("route_status") == "unavailable"
-            )
+            ) and (coverage_observed or explicit_counts)
             def rag_count(field: str) -> int | None:
-                value = rag_workspace.get(field, 0) if rag_scope_known else None
+                if not rag_scope_known:
+                    return None
+                if field not in rag_workspace:
+                    return 0 if coverage_observed else None
+                value = rag_workspace.get(field)
                 return value if type(value) is int and value >= 0 else None
             rag_indexed_files = rag_count("files")
             rag_chunked_files = rag_count("chunked_files")
             rag_chunks = rag_count("chunks")
             rag_read_uncertain_files = rag_count("read_uncertain_files")
+            rag_vector_chunks = rag_count("vector_chunks") if include_vector_coverage else None
+            rag_empty_vector_chunks = rag_count("empty_chunks") if include_vector_coverage else None
             rag_coverage_state = (
                 "unavailable" if isinstance(rag_workspace, dict) and rag_workspace.get("route_status") == "unavailable"
                 else "available" if rag_scope_known and all(count is not None for count in (
                     rag_indexed_files, rag_chunked_files, rag_chunks, rag_read_uncertain_files))
                 else "unknown"
             )
-            rag_profile = rag_workspace.get("active_profile") if isinstance(rag_workspace, dict) else None
-            rag_epoch = rag_workspace.get("route_epoch") if isinstance(rag_workspace, dict) else None
-            rag_profile = rag_profile if rag_profile in ("legacy", "structural_e5") else None
-            rag_epoch = rag_epoch if type(rag_epoch) is int and rag_epoch >= 0 else None
             rag_request = rag_requests.get(str(row["root"]))
             if rag_request is not None and rag_request.get("recorded_status") != "unknown":
                 if rag_profile is None and rag_epoch is None:
@@ -888,6 +1023,7 @@ def derive_preprocess_status(
                     if rag_profile == "structural_e5":
                         # No selected-store identity accompanied the measurements.
                         rag_indexed_files = rag_chunked_files = rag_chunks = rag_read_uncertain_files = None
+                        rag_vector_chunks = rag_empty_vector_chunks = None
                         if rag_coverage_state != "unavailable":
                             rag_coverage_state = "unknown"
                 elif (rag_profile, rag_epoch) != (rag_request.get("active_profile"), rag_request.get("route_epoch")):
@@ -895,10 +1031,11 @@ def derive_preprocess_status(
                     rag_request = {"recorded_status": "unknown"}
                     rag_profile = rag_epoch = None
                     rag_indexed_files = rag_chunked_files = rag_chunks = rag_read_uncertain_files = None
+                    rag_vector_chunks = rag_empty_vector_chunks = None
                     rag_coverage_state = "unknown"
 
             # Phase progress percentage
-            if status_str == "complete" or phase_str == "complete":
+            if status_str == "complete":
                 status_str = "complete"
                 phase_str = "complete"
                 phase_index = total_phases
@@ -998,7 +1135,7 @@ def derive_preprocess_status(
 
             if hasattr(preprocessor, "calculate_overall_progress"):
                 overall_progress = preprocessor.calculate_overall_progress(
-                    phase_str, phase_pct, status_str == "complete" or phase_str == "complete"
+                    phase_str, phase_pct, status_str == "complete"
                 )
 
             observed_progress = _observed_file_progress(
@@ -1057,6 +1194,10 @@ def derive_preprocess_status(
                 phase_progress_counts=observed_progress,
             )
 
+            if inventory_incomplete:
+                waiting_reason = active_detail = "Index inventory is incomplete; refresh preprocessing"
+                speed_str, eta_str = "idle", "—"
+
             if unknown_cards:
                 notice = f"{unknown_cards} card enrichment outcomes unknown"
                 if status_str == "complete":
@@ -1070,6 +1211,14 @@ def derive_preprocess_status(
                 notice = f"{terminal_cards} card enrichments failed without automatic retry"
                 waiting_reason = f"{waiting_reason}; {notice}"
                 active_detail += f" · {notice}"
+
+            enrichment_state = _file_card_enrichment_state(pending_stub_cards, unknown_cards, terminal_cards)
+            projected_status = _projected_preprocess_status(status_str, enrichment_state)
+            if status_str == "complete" and (unknown_cards or terminal_cards):
+                # The index may be complete while enrichment remains unresolved.
+                # Never present the combined lifecycle as 100% ready.
+                active_detail = active_detail.replace("100% ready · Real-time file sync", "Index complete")
+                waiting_reason = waiting_reason.replace("100% complete and up to date", "Index complete")
 
             project_stats = json.loads(row["stats_json"] or "{}")
             if isinstance(project_stats, dict):
@@ -1089,7 +1238,12 @@ def derive_preprocess_status(
 
             has_error = bool(row["last_error"]) and status_str in {"error", "waiting"}
             error_class = _safe_error_class(stored_error_class) if has_error else None
-            error_code = _safe_error_class(stored_error_code) if has_error else None
+            error_code = ((row["last_error"] if row["last_error"] in {
+                               "project_cleanup_pending", "code_index_budget_limited", "project_root_missing"
+                           }
+                           else _safe_error_class(stored_error_code)) if has_error else None)
+            if inventory_incomplete:
+                error_code = "inventory_incomplete"
             error_age_seconds = _error_age_seconds(stored_error_at, time.time()) if has_error else None
 
             root_available = project_directory_available(row["root"])
@@ -1122,6 +1276,11 @@ def derive_preprocess_status(
                 is_paused_row = is_waiting_row = False
                 speed_str, eta_str = "idle", "—"
 
+            # Root availability and metadata-only worktree checks can replace
+            # the persisted status. Recompute the public lifecycle projection
+            # after those overrides so stale/missing roots cannot stay "complete".
+            projected_status = _projected_preprocess_status(status_str, enrichment_state)
+
             if metadata_only:
                 content_state = "metadata_only_alias"
             elif root_available is not True or metadata_only is None:
@@ -1145,9 +1304,12 @@ def derive_preprocess_status(
                 "root_available": root_available,
                 "content_state": content_state, "content_ready": content_state == "indexed",
                 "git_common_dir": git_common_dir, "is_worktree": is_worktree,
-                "status": status_str, "phase": phase_str,
-                "paused": is_paused_row, "waiting": is_waiting_row,
+                "status": projected_status, "index_status": status_str, "phase": phase_str,
+                "paused": is_paused_row, "waiting": is_waiting_row or projected_status == "waiting",
                 "error_class": error_class, "error_code": error_code, "error_age_seconds": error_age_seconds,
+                "recovery_action": _project_recovery_action(
+                    status_str, is_paused_row, error_code, unknown_cards, terminal_cards,
+                    retry_after_val if has_error else 0),
                 "retry_after": retry_after_val, "waiting_reason": waiting_reason,
                 "retry_in_seconds": _delay_seconds(row["retry_after"], status_sampled_at),
                 "updated_at": _wall_timestamp(row["updated_at"]),
@@ -1156,8 +1318,11 @@ def derive_preprocess_status(
                 "step_activity": step,
                 "active_detail": active_detail,
                 "phase_index": phase_index, "total_phases": total_phases,
-                "phase_progress_pct": phase_pct, "overall_progress_pct": overall_progress,
-                "phase_progress_measured": phase_str == "complete" or (measured is not None and total_files > 0),
+                "phase_progress_pct": phase_pct if projected_status == status_str else None,
+                "overall_progress_pct": overall_progress if projected_status == status_str else None,
+                **({"index_progress_pct": overall_progress} if projected_status != status_str else {}),
+                "phase_progress_measured": projected_status == status_str and (
+                    status_str == "complete" or (measured is not None and total_files > 0)),
                 "phase_progress_counts": measured,
                 "speed_str": speed_str, "eta_str": eta_str, "last_complete_at": row["last_complete_at"],
                 "progress_age_seconds": round(progress_age_seconds, 1) if progress_age_seconds is not None else None,
@@ -1166,6 +1331,10 @@ def derive_preprocess_status(
                 "rag_chunked_files": rag_chunked_files, "rag_chunks": rag_chunks,
                 "rag_read_uncertain_files": rag_read_uncertain_files,
                 "rag_coverage_state": rag_coverage_state,
+                "rag_vector_chunks": rag_vector_chunks, "rag_empty_vector_chunks": rag_empty_vector_chunks,
+                "rag_vector_coverage_scope": "workspace" if include_vector_coverage else None,
+                "rag_vector_coverage_state": ("not_requested" if not include_vector_coverage else
+                    "measured" if rag_vector_chunks is not None and rag_empty_vector_chunks is not None else "unknown"),
                 "rag_active_profile": rag_profile, "rag_route_epoch": rag_epoch,
                 "rag_route_request": rag_request,
                 "lexical_files": source_count,
@@ -1176,6 +1345,8 @@ def derive_preprocess_status(
                 "failed_file_card_enrichment": failed_enrichment_counts.get(str(row["root"]), 0),
                 "unknown_file_card_enrichment": unknown_cards,
                 "terminal_file_card_enrichment": terminal_cards,
+                "file_card_enrichment_state": enrichment_state,
+                "file_card_failure_reasons": card_failure_reasons.get(str(row["root"]), {}),
                 "code_index_files": ci_count,
                 "code_index_coverage": {
                     "complete": False, "scope": "demand_indexed_files",
@@ -1196,6 +1367,19 @@ def derive_preprocess_status(
         projects=projects,
         bg_allowed=bg_allowed,
     )
+    route_error_reader = getattr(getattr(preprocessor, "background_gpu", None), "preprocessing_route_error", None)
+    route_error = route_error_reader() if callable(route_error_reader) else None
+    if route_error != "registered_preprocessing_cpu_route_unavailable":
+        route_error = None
+    if route_error:
+        for project in projects:
+            if project.get("waiting_reason") == "Waiting for preprocessing model or resources" and not project.get("paused"):
+                project["preprocessing_route_error"] = route_error
+    if (route_error and enabled and not (is_paused or mode_paused) and bg_allowed
+            and any(p.get("waiting_reason") == "Waiting for preprocessing model or resources" for p in projects)
+            and (global_diagnostic == "Background preprocessing is waiting for worker or model resources."
+                 or global_diagnostic == "Waiting for preprocessing model or resources")):
+        global_diagnostic = "Registered preprocessing CPU route unavailable. Check configured model files and isolated port."
     status_counts: dict[str, int] = {}
     for project in projects:
         status = project["status"]
@@ -1217,6 +1401,7 @@ def derive_preprocess_status(
         "success": True, "enabled": enabled, "paused": is_paused or mode_paused,
         **({"storage_maintenance": maintenance} if maintenance is not None else {}),
         "phases": list(phases), "projects": projects, "status_counts": status_counts,
+        "rag_coverage_deferred": rag_coverage_deferred,
         "snapshot_at": status_sampled_at,
         "max_preprocessing_projects": project_limit,
         "activity_snapshot": {
@@ -1238,6 +1423,7 @@ def derive_preprocess_status(
             "recheck_scheduled_projects": sum(not p["paused"] and (p["next_check_in_seconds"] or 0) > 0 for p in projects),
         },
         "scheduler_background_allowed": scheduler_background_allowed,
+        "preprocessing_route_error": route_error,
         "cpu_background_allowed": bool(enabled and not is_paused and bg_allowed),
         "global_diagnostic": global_diagnostic,
         "content_ready_projects": sum(bool(project["content_ready"]) for project in projects),

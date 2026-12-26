@@ -10,10 +10,10 @@ from local_ai_hub.preprocess_card_store import path_file_card_key
 def test_preprocessing_mode_persists_blocks_requests_and_can_be_exited(tmp_path):
     selected = set_operational_mode(tmp_path, "preprocessing")
     assert load_operational_mode(tmp_path) == selected
-    for heavy in (False, True):
-        result = operational_mode_gate_error(selected, "search", requires_heavy_work=heavy)
-        assert result["operational_mode"] == "preprocessing"
-        assert result["retryable"] is True
+    assert operational_mode_gate_error(selected, "search", requires_heavy_work=False) is None
+    result = operational_mode_gate_error(selected, "search", requires_heavy_work=True)
+    assert result["operational_mode"] == "preprocessing"
+    assert result["retryable"] is True
     active = set_operational_mode(tmp_path, "active")
     assert operational_mode_gate_error(active, "search") is None
 
@@ -111,7 +111,8 @@ def test_scheduler_skips_project_already_owned_by_another_worker(tmp_path):
         con.execute("""CREATE TABLE projects (
             root TEXT PRIMARY KEY, status TEXT, phase TEXT, paused INTEGER DEFAULT 0,
             force_refresh INTEGER DEFAULT 0, last_requested_at REAL DEFAULT 0,
-            updated_at REAL DEFAULT 0, retry_after REAL DEFAULT 0, next_check_at REAL DEFAULT 0
+            updated_at REAL DEFAULT 0, retry_after REAL DEFAULT 0, next_check_at REAL DEFAULT 0,
+            inventory_request_generation INTEGER DEFAULT 0, inventory_completed_generation INTEGER DEFAULT 0
         )""")
         con.executemany("INSERT INTO projects(root,status,phase,updated_at) VALUES(?,?,?,?)",
                         [("first", "running", "hash", 1), ("second", "running", "hash", 2)])
@@ -441,7 +442,8 @@ def test_cpu_fallback_is_ready_in_confirmed_preprocessing_mode(tmp_path):
     worker._retry_after = 0
     worker._lease = False
     worker.idle_seconds = 60
-    assert not worker.ready()
+    # CPU fallback can run in active mode when foreground work is idle.
+    assert worker.ready()
     selected = set_operational_mode(tmp_path, "preprocessing")
     assert not worker.ready()
     publish_preprocessing_ready(tmp_path, selected)
@@ -970,7 +972,9 @@ def test_exclusive_entry_rechecks_complete_projects_without_discarding_cache(tmp
     with closing(connect()) as con:
         con.execute("""CREATE TABLE projects (root TEXT PRIMARY KEY, status TEXT, phase TEXT,
             paused INTEGER DEFAULT 0, updated_at REAL DEFAULT 0, force_refresh INTEGER DEFAULT 0,
-            last_requested_at REAL DEFAULT 0, retry_after REAL DEFAULT 0, next_check_at REAL DEFAULT 0)""")
+            last_requested_at REAL DEFAULT 0, retry_after REAL DEFAULT 0, next_check_at REAL DEFAULT 0,
+            inventory_request_generation INTEGER NOT NULL DEFAULT 0,
+            inventory_completed_generation INTEGER NOT NULL DEFAULT 0)""")
         con.executemany("INSERT INTO projects(root,status,phase) VALUES(?,?,?)",
                         [("done", "complete", "complete"), ("working", "running", "hash")])
         con.commit()

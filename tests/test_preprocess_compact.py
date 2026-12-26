@@ -139,11 +139,13 @@ def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_
         assert "DETERMINISTIC BASELINE" not in request["prompt"]
         with closing(prep._connect()) as con:
             row = con.execute("SELECT c.model,c.card_json FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=?", (resolved,)).fetchone()
-            status = con.execute("SELECT status FROM file_card_enrichment").fetchone()[0]
+            status, last_error = con.execute("SELECT status,last_error FROM file_card_enrichment").fetchone()
         if warm == "unknown":
             assert status == "outcome_unknown"
         elif (warm == "ready" and not valid) or warm == "context_unproven":
             assert status == "terminal_failure"
+            if warm == "ready":
+                assert last_error == "compact card expansion failed"
         elif valid:
             assert status == "complete"
         data = json.loads(row[1])

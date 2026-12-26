@@ -27,6 +27,31 @@ def _literal_like(value: str) -> str:
 
 
 class CodeIndexSymbolMixin:
+    def _indexed_file_snapshot(self, root: str, path: str) -> tuple[Path, Any] | dict[str, Any]:
+        base = Path(root).resolve()
+        target = (base / path).resolve()
+        if not target.is_relative_to(base):
+            return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
+                    "error_code": "path_outside_root"}
+        with self._lock, closing(self._connect()) as con:
+            metadata = con.execute("SELECT mtime_ns,size_bytes,content_hash FROM files WHERE root=? AND path=?",
+                                   (root, path)).fetchone()
+        try:
+            current = target.stat() if target.is_file() else None
+        except OSError:
+            current = None
+        if metadata is None or current is None or (metadata[0], metadata[1]) != (current.st_mtime_ns, current.st_size):
+            return {"success": False, "status_code": 409, "stale": metadata is not None, "terminal": True, "retryable": False,
+                    "error_code": "indexed_source_unavailable_or_stale", "reindex_scheduled": False}
+        try:
+            digest, _ = self.repo_tools._read_snapshot(target, force=True, max_bytes=self.repo_tools.max_file_bytes)
+        except (OSError, FileTooLargeError):
+            digest = None
+        if not digest or digest != metadata[2]:
+            return {"success": False, "status_code": 409, "stale": True, "terminal": True, "retryable": False,
+                    "error_code": "indexed_source_unavailable_or_stale", "reindex_scheduled": False}
+        return target, current
+
     def indexed_skeleton(self, root: str, path: str) -> dict[str, Any]:
         """Render an authorized, stat-current symbol outline without reading source."""
         if not Path(root).is_absolute() or not path:
@@ -127,6 +152,21 @@ class CodeIndexSymbolMixin:
         if not pat:
             return {"success": False, "error": "name_path_pattern required"}
 
+        scoped_snapshot = None
+        if relative_path:
+            raw_path = relative_path.replace("\\", "/")
+            scoped = PurePosixPath(raw_path)
+            if scoped.is_absolute() or ".." in scoped.parts or ":" in raw_path:
+                return {"success": False, "terminal": True, "retryable": False,
+                        "error": "relative_path must stay within the project"}
+            target = (Path(resolved_root) / raw_path).resolve()
+            if not target.is_relative_to(Path(resolved_root).resolve()):
+                return {"success": False, "status_code": 400, "terminal": True, "retryable": False, "error_code": "path_outside_root"}
+            if not target.is_dir():
+                scoped_snapshot = self._indexed_file_snapshot(resolved_root, scoped.as_posix())
+                if isinstance(scoped_snapshot, dict):
+                    return {**scoped_snapshot, "symbols": []}
+
         eviction_coverage = self._eviction_coverage(resolved_root)
         cache_generation = self._cache_generation()
         cache_key = stable_hash({
@@ -143,7 +183,7 @@ class CodeIndexSymbolMixin:
             "exact_matching": exact_matching,
             "generation": cache_generation,
         })
-        cached = None if include_body or eviction_coverage is not None else self._symbol_l1.get(cache_key)
+        cached = None if relative_path or include_body or eviction_coverage is not None else self._symbol_l1.get(cache_key)
         if isinstance(cached, dict):
             return copy.deepcopy(cached)
 
@@ -193,6 +233,9 @@ class CodeIndexSymbolMixin:
 
         with self._lock, closing(self._connect()) as con:
             rows = con.execute(sql, args).fetchall()
+        if scoped_snapshot and not self._file_stat_is_current(*scoped_snapshot):
+            return {"success": False, "status_code": 409, "stale": True, "terminal": True, "retryable": False,
+                    "error_code": "indexed_source_unavailable_or_stale", "symbols": []}
         has_more = len(rows) > limit
         rows = rows[:limit]
 
@@ -273,7 +316,7 @@ class CodeIndexSymbolMixin:
         }
         if eviction_coverage is not None:
             result["coverage"] = eviction_coverage
-        elif not include_body:
+        elif not include_body and not relative_path:
             self._symbol_l1.set(cache_key, copy.deepcopy(result))
         return result
 
@@ -385,16 +428,26 @@ class CodeIndexSymbolMixin:
     def find_referencing_symbols(self, root: str, symbol_name: str, path: str | None = None) -> dict[str, Any]:
         resolved_root = canonical_root(root)
         eviction_coverage = self._eviction_coverage(resolved_root)
+        scoped_path = path.replace("\\", "/").strip("/") if path else None
+        if scoped_path:
+            snapshot = self._indexed_file_snapshot(resolved_root, scoped_path)
+            if isinstance(snapshot, dict):
+                return {**snapshot, "references": []}
+            target, current = snapshot
         where = f"root=? AND {_root_archive_path_sql('path')} AND (lower(name)=lower(?) OR name LIKE ? ESCAPE '!')"
         args: list[Any] = [resolved_root, symbol_name, f"%{_literal_like(symbol_name)}%"]
         if path:
             where += " AND path=?"
-            args.append(path.replace("\\", "/").strip("/"))
+            args.append(scoped_path)
         with self._lock, closing(self._connect()) as con:
             rows = con.execute(
                 f"SELECT path,name,line,kind FROM compact_graph_ref_names WHERE {where} ORDER BY path,line,ordinal LIMIT 100",
                 tuple(args),
             ).fetchall()
+        if scoped_path and not self._file_stat_is_current(target, current):
+            return {"success": False, "status_code": 409, "stale": True, "terminal": True, "retryable": False,
+                    "error_code": "indexed_source_unavailable_or_stale", "references": [],
+                    "reindex_scheduled": False}
 
         references = [
             {"path": str(r["path"]), "symbol": str(r["name"]), "line": int(r["line"]), "kind": str(r["kind"])}
@@ -415,12 +468,20 @@ class CodeIndexSymbolMixin:
         resolved_root = canonical_root(root)
         eviction_coverage = self._eviction_coverage(resolved_root)
         norm_path = path.replace("\\", "/").strip("/")
+        snapshot = self._indexed_file_snapshot(resolved_root, norm_path)
+        if isinstance(snapshot, dict):
+            return {**snapshot, "path": norm_path, "symbols": []}
+        target, current = snapshot
 
         with self._lock, closing(self._connect()) as con:
             rows = con.execute(
                 f"SELECT name, kind, line, end_line, container, name_path, signature, access FROM symbols WHERE root=? AND path=? AND {_root_archive_path_sql('path')} ORDER BY line",
                 (resolved_root, norm_path),
             ).fetchall()
+
+        if not self._file_stat_is_current(target, current):
+            return {"success": False, "status_code": 409, "stale": True, "terminal": True, "retryable": False,
+                    "error_code": "indexed_source_unavailable_or_stale", "path": norm_path, "symbols": []}
 
         overview: list[dict[str, Any]] = []
         for r in rows:
@@ -483,8 +544,19 @@ class CodeIndexSymbolMixin:
                 })
         elif lang == "json":
             try:
-                txt = target.read_text(encoding="utf-8", errors="replace")
-                json.loads(txt)
+                # Preserve JSON string characters such as U+2028, which
+                # splitlines() would turn into a literal newline.
+                bound = self.repo_tools.max_file_bytes
+                if target.stat().st_size > bound:
+                    raise FileTooLargeError("file exceeds max indexable size")
+                with target.open("rb") as source:
+                    raw = source.read(bound + 1)
+                if len(raw) > bound:
+                    raise FileTooLargeError("file exceeds max indexable size")
+                json.loads(raw.decode("utf-8", errors="replace"))
+            except FileTooLargeError:
+                return {"success": True, "path": path, "clean": None, "diagnostics": [],
+                        "diagnostics_count": 0, "skipped": True, "reason": "file exceeds max indexable size"}
             except (json.JSONDecodeError, OSError) as e:
                 errors.append({
                     "line": getattr(e, "lineno", 1),
@@ -493,6 +565,9 @@ class CodeIndexSymbolMixin:
                     "message": str(getattr(e, "msg", e)),
                     "source": "json-parser",
                 })
+        else:
+            return {"success": True, "path": path, "clean": None, "diagnostics": [],
+                    "diagnostics_count": 0, "skipped": True, "reason": "no diagnostic parser for language"}
 
         return {
             "success": True,

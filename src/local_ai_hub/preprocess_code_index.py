@@ -49,9 +49,12 @@ class PreprocessCodeIndexMixin:
         # per file. Yield the scheduler between small durable batches.
         limit = min(8, max(1, int(self.cfg.get("code_index_files_per_step", 8))))
         generation_key = (root, int(row.get("generation", 0) or 0))
-        if generation_key not in self._missing_refs_checked_generations:
+        # A minor inventory can remove files without advancing the major
+        # generation. Recheck missing references for each completed scan.
+        missing_key = (*generation_key, int(row.get("inventory_completed_generation", 0) or 0))
+        if missing_key not in self._missing_refs_checked_generations:
             self._prune_missing_file_refs(root)
-            self._missing_refs_checked_generations.add(generation_key)
+            self._missing_refs_checked_generations.add(missing_key)
             self._missing_refs_checked_generations = self._bound_generation_set(self._missing_refs_checked_generations)
         settings = self._project_settings(root)
         path_policy = services_module.ProjectPathPolicy(root, settings)
