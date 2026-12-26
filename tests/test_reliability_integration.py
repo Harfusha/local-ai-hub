@@ -146,6 +146,8 @@ def test_missing_basalt_pack_rejection_preserves_not_started_admission():
 @pytest.mark.parametrize(("detail", "stage", "reason"), [
     (None, "model_preparation", "unclassified_failure"),
     (("native_readiness", "owned_ram_cap_exceeded"), "native_readiness", "owned_ram_cap_exceeded"),
+    (("native_plan", "native_plan_ram_cap_exceeded"), "native_plan", "native_plan_ram_cap_exceeded"),
+    (("native_plan", "native_plan_ram_reserve_low"), "native_plan", "native_plan_ram_reserve_low"),
     (("native_readiness", "synthetic private path"), "model_preparation", "unclassified_failure"),
 ])
 def test_model_prepare_failure_fails_queue_and_retains_unknown_gpu_reservation(tmp_path: Path, detail, stage, reason):
@@ -168,6 +170,7 @@ def test_model_prepare_failure_fails_queue_and_retains_unknown_gpu_reservation(t
         assert result["error_code"] == "model_preparation_failed"
         assert result["preparation_failure"] == {
             "model": "broken", "stage": stage, "reason": reason, "generation_dispatched": False,
+            **({"exception_type": "RuntimeError"} if reason == "unclassified_failure" else {}),
         }
         assert result["outcome_unknown"] is True
         assert result["retryable"] is False
