@@ -11,6 +11,7 @@ def test_strip_ansi_extended_sequences():
     assert token_economy.strip_ansi("\x1b[?25hVisible\x1b[?25l") == "Visible"
     assert token_economy.strip_ansi("\x1b]0;Title\x07Clean Text") == "Clean Text"
     assert token_economy.strip_ansi("\x1b]8;;https://example.com\x1b\\Click Here\x1b]8;;\x1b\\") == "Click Here"
+    assert token_economy.strip_ansi("\x1b(BNormal") == "Normal"
 
 
 def test_repo_map_bounds_grep_output_and_marks_limited_fallback(tmp_path, monkeypatch):
@@ -31,7 +32,6 @@ def test_repo_map_bounds_grep_output_and_marks_limited_fallback(tmp_path, monkey
     assert not any("PartialGrepOutput" in line for line in lines)
     assert any("source scan capped at" in line for line in lines)
     assert calls[0][1]["max_output_bytes"] == token_economy._REPO_MAP_GREP_OUTPUT_BYTES
-    assert token_economy.strip_ansi("\x1b(BNormal") == "Normal"
 
 
 @pytest.mark.parametrize("limit, expected", [
