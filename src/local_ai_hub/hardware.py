@@ -1000,12 +1000,12 @@ def native_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
     if full:
         filename = "Qwen3.8-27B-UD-Q4_K_M.gguf" if max_q4 else "Qwen3.8-27B-UD-IQ3_S.gguf"
         routes[smart] = route(filename, "hub-qwen38-27b", 65536)
-    # MiniCPM handles ordinary/advisory requests. Qwen owns the hardest
-    # reasoning and OpenCode only on the reference-compatible profiles.
+    # One foreground identity serves task strategies by default. Keep the
+    # alternate route available for explicit model selection on supported hosts.
     variants = detected.get("fp4_model_routes", {})
     vision = variants.get(_QWEN_9, _QWEN_9) if isinstance(variants, dict) else _QWEN_9
-    text = _text_roles(mini, mini, smart, draft=mini, vision=vision,
-                       opencode=smart if full else "")
+    text = _text_roles(mini, mini, mini, draft=mini, vision=vision,
+                       opencode=mini if full else "")
     estimate = {mini: int((11 if full else 8 if compact else 10) * 1024**3),
                 vision: int(6.5 * 1024**3)}
     if smart != mini:
@@ -1024,7 +1024,7 @@ def native_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
             "ollama": {"num_parallel": 1}, "model_execution": model_execution,
             "token_saving": {"caveman_by_model": {"minicpm*": True, "hub-minicpm*": True,
                 **({smart: True, routes[smart]["served_model"]: True} if full else {})}},
-            "ollama_subagents": _advisory_profiles(mini, mini, smart)}
+            "ollama_subagents": _advisory_profiles(mini, mini, mini)}
 
 
 def native_only_text_profile(detected: dict[str, Any]) -> dict[str, Any]:

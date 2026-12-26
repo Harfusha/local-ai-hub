@@ -996,6 +996,9 @@ def test_missing_project_root_is_unregistered_from_any_preprocessing_phase(tmp_p
     tools = RepositoryTools(cfg)
     pre = ProjectPreprocessor(cfg, _Noop(), _Rag(), _Noop(), _Noop(), tools)
     try:
+        repo.mkdir()
+        pre.register(str(repo))
+        repo.rmdir()
         assert pre._step({"root": str(repo), "workspace": "test", "phase": "rag"}) is True
         assert pre._project_row(str(repo)) is None
     finally:

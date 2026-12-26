@@ -138,8 +138,13 @@ def test_long_context_uses_measured_resident_capacity_and_respects_model_limit()
     assert cold.num_ctx == cold.max_ctx == 65536
     resident = policy.profile("minicpm5", role="fast", requested_ctx=131072, vram_free_mb=5000, resident_context_tokens=131072)
     assert resident.num_ctx == resident.max_ctx == 131072
-    old_model = policy.profile("qwen2.5-coder:7b", role="fast", requested_ctx=131072, vram_free_mb=13000)
+    routed = ModelExecutionPolicy({**policy.config, "llama_cpp": {"mode": "auto", "models": {
+        "qwen2.5-coder:7b": {"context_length": 32768},
+    }}})
+    old_model = routed.profile("qwen2.5-coder:7b", role="fast", requested_ctx=131072, vram_free_mb=13000)
     assert old_model.num_ctx == old_model.max_ctx == 32768
+    assert policy.profile("qwen2.5-coder:7b", role="fast", requested_ctx=131072,
+                          vram_free_mb=13000).max_ctx == cold.max_ctx
 
 
 @pytest.mark.parametrize("context", [131072, 262144])
@@ -276,7 +281,7 @@ def test_reference_cuda_profile_enables_exact_qwen_generation_identity(profile, 
     from local_ai_hub.config import deep_merge
     cfg = native_text_profile({"platform": "win32", "arch": "AMD64", "profile": profile,
                                "gpus": [{"vendor": "nvidia", "vram_mb": vram}], "ram": {"total_gb": 32}})
-    model = cfg["models"]["reasoning"]
+    model = next(name for name in cfg["llama_cpp"]["models"] if name.startswith("qwen3.8"))
     alias = cfg["llama_cpp"]["models"][model]["served_model"]
     cfg = deep_merge({"token_saving": {"caveman_by_model": {"qwen*": False, "hub-qwen*": False}}}, cfg)
     assert model.startswith("qwen3.8") and alias == "hub-qwen38-27b"

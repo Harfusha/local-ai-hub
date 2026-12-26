@@ -393,6 +393,7 @@ def test_optional_serena_checkpoint_routes_to_modules(scheduler, tmp_path):
     instance, _connect = scheduler
     root = tmp_path / "serena_optional"
     root.mkdir()
+    add(_connect, str(root), "serena_optional", updated_at=0, last_requested_at=0, status="queued")
     transitions = []
     instance._background_work_allowed = lambda: True
     instance._yield = lambda: False
@@ -402,7 +403,9 @@ def test_optional_serena_checkpoint_routes_to_modules(scheduler, tmp_path):
 
     assert instance._step({"root": str(root), "phase": "serena_optional", "status": "queued"}) is True
     assert transitions == [("serena", "modules")]
-    assert project_transitions == [(str(root), {"status": "running"})]
+    assert project_transitions == []
+    with closing(_connect()) as con:
+        assert con.execute("SELECT status FROM projects WHERE root=?", (str(root),)).fetchone()[0] == "running"
 
 
 @pytest.mark.parametrize("phase", ["unknown", "serena", None, ""])

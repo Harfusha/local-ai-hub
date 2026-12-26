@@ -337,15 +337,6 @@ class ModelExecutionPolicy:
         low = _clean_str(model).lower()
         return any(family in low for family in ("qwen3", "qwen4", "deepseek-r1", "deepseek-v3", "gpt-oss", "minicpm5", "gemma4", "gemma-4"))
 
-    @staticmethod
-    def _model_context_limit(model: str) -> int | None:
-        low = _clean_str(model).lower()
-        if "qwen2.5-coder" in low:
-            return 32768
-        if "qwen3-vl" in low:
-            return 8192
-        return None
-
     def _configured_runtime_context_limit(self, model: str) -> int | None:
         """Return a configured native runtime context cap for a routed model."""
         basalt_cfg = self.config.get("basalt", {})
@@ -415,12 +406,8 @@ class ModelExecutionPolicy:
             min(default_ctx, 16384),
             minimum=4096,
         )
-        model_ctx_limit = self._model_context_limit(model)
         runtime_ctx_limit = self._configured_runtime_context_limit(model)
-        if runtime_ctx_limit is not None and (
-            model_ctx_limit is None or runtime_ctx_limit < model_ctx_limit
-        ):
-            model_ctx_limit = runtime_ctx_limit
+        model_ctx_limit = runtime_ctx_limit
         if model_ctx_limit is not None:
             default_ctx = min(default_ctx, model_ctx_limit)
             large_ctx = min(large_ctx, model_ctx_limit)

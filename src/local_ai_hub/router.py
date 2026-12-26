@@ -179,11 +179,11 @@ class ModelRouter:
             return route_dict
         configured = {
             role: str(self.models.get(role))
-            for role in ("background_code", "fast_code", "heavy_code", "reasoning", "general")
+            for role in ("primary", "background_code", "draft_code", "fast_code", "heavy_code", "reasoning", "general", "opencode")
             if self.models.get(role)
         }
         if requested not in configured.values():
-            raise ValueError("model override must match a configured model tier")
+            raise ValueError("model override must match a configured text model")
 
         result = dict(route_dict)
         result["original_model"] = route_dict.get("model")

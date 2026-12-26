@@ -178,13 +178,13 @@ def test_reasoning_profiles_allow_explicit_heavy_model_override(profile, vram):
     models = native_text_profile({"platform": "win32", "arch": "AMD64", "profile": profile,
                                   "gpus": [{"vendor": "nvidia", "vram_mb": vram}],
                                   "ram": {"total_gb": 32}})["models"]
-    router = ModelRouter({"models": models})
+    router = ModelRouter({"models": {**models, "draft_code": "explicit-model"}})
     route = router.classify("Analyze root cause", task_type="reasoning", complexity="heavy")
 
-    assert models["reasoning"] != models["heavy_code"]
+    assert models["reasoning"] == models["heavy_code"] == models["fast_code"]
     assert route["model"] == models["reasoning"]
-    overridden = router.apply_model_override(route, models["heavy_code"])
-    assert overridden["model"] == models["heavy_code"]
+    overridden = router.apply_model_override(route, "explicit-model")
+    assert overridden["model"] == "explicit-model"
     assert overridden["original_model"] == route["model"]
     assert overridden["model_override"] is True
 

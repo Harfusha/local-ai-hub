@@ -87,6 +87,7 @@ class ModelPolicySamplingFloorTests(unittest.TestCase):
     def test_qwen_coder_context_never_exceeds_its_32k_limit(self):
         policy = ModelExecutionPolicy({
             "models": {"reasoning": "qwen2.5-coder:7b"},
+            "llama_cpp": {"mode": "auto", "models": {"qwen2.5-coder:7b": {"context_length": 32768}}},
             "model_execution": {
                 "smart": {
                     "context_tokens": 49152,

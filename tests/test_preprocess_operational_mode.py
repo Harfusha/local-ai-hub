@@ -2,6 +2,7 @@ import json
 import sys
 import threading
 import types
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -22,7 +23,7 @@ def _preprocessor(state_dir: Path) -> ProjectPreprocessor:
     try:
         con.execute(
             "CREATE TABLE IF NOT EXISTS projects ("
-            "root TEXT PRIMARY KEY, paused INTEGER DEFAULT 0, "
+            "root TEXT PRIMARY KEY, paused INTEGER DEFAULT 0, phase TEXT, status TEXT, updated_at REAL, "
             "inventory_request_generation INTEGER NOT NULL DEFAULT 0, "
             "inventory_completed_generation INTEGER NOT NULL DEFAULT 0)"
         )
@@ -34,6 +35,7 @@ def _preprocessor(state_dir: Path) -> ProjectPreprocessor:
     pre.db_path = db_path
     pre._db_lock = threading.RLock()
     pre._sqlite_busy_seconds = 5.0
+    pre._sqlite_write_retries = 1
     pre.cpu_runs_during_foreground = True
     pre.cfg = {"poll_seconds": 0.2}
     pre.cpu_priority = "idle"
@@ -133,6 +135,10 @@ def test_gaming_finishes_current_step_then_active_resumes_one_checkpoint(tmp_pat
     pre._step_inventory = finish_current_step
 
     row = {"root": str(root), "phase": "inventory"}
+    import sqlite3
+    with closing(sqlite3.connect(pre.db_path)) as con:
+        con.execute("INSERT INTO projects(root,phase,status) VALUES (?, 'inventory', 'queued')", (str(root),))
+        con.commit()
     _set_mode(pre.state_dir, "active")
     assert pre._step(row) is True
     assert steps == ["inventory"]

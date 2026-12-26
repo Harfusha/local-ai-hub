@@ -776,6 +776,10 @@ def test_disabled_code_index_cleanup_failure_does_not_advance_phase(tmp_path: Pa
     )
     pre._init_db()
     set_calls = []
+    with closing(pre._connect()) as con:
+        con.execute("INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at) VALUES(?,?,?,?,?,?)",
+                    (str(root), "test", "queued", "code_index", 0, 0))
+        con.commit()
     monkeypatch.setattr(pre, "_background_work_allowed", lambda: True)
     monkeypatch.setattr(pre, "_yield", lambda: False)
     monkeypatch.setattr(pre, "_project_phase_allowed", lambda *_args: False)

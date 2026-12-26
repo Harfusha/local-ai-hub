@@ -46,7 +46,9 @@ def test_pause_between_selection_and_phase_claim_prevents_new_work(tmp_path, mon
     root = tmp_path / "repo"
     root.mkdir()
     config = {"server": {"state_dir": str(tmp_path / "state")}, "preprocessing": {"enabled": False}}
-    prep = ProjectPreprocessor(config, services=MagicMock(), rag=MagicMock(), scheduler=MagicMock(),
+    rag = MagicMock()
+    rag.workspace_id.return_value = "workspace"
+    prep = ProjectPreprocessor(config, services=MagicMock(), rag=rag, scheduler=MagicMock(),
                                runtime=MagicMock(), repo_tools=RepositoryTools(config))
     prep.enabled = True
     prep.register(str(root))

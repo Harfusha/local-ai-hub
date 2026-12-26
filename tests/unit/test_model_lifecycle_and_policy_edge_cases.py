@@ -337,7 +337,7 @@ def test_multidigit_model_size_uses_large_model_vram_admission() -> None:
     assert "keep_alive" not in large_payload
 
 
-def test_model_mapping_selects_default_tier_without_overriding_explicit_strategy() -> None:
+def test_model_mapping_does_not_override_task_strategy() -> None:
     policy = ModelExecutionPolicy(
         {
             "models": {"fast_code": "fast-model", "general": "fast-model"},
@@ -348,5 +348,6 @@ def test_model_mapping_selects_default_tier_without_overriding_explicit_strategy
         }
     )
 
-    assert policy.profile("fast-model").num_ctx == 8192
+    assert policy.profile("fast-model").num_ctx == 16384
+    assert policy.profile("fast-model", task_strategy="fast").num_ctx == 8192
     assert policy.profile("fast-model", task_strategy="generic").num_ctx == 16384

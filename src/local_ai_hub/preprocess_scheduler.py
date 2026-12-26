@@ -1049,6 +1049,16 @@ class PreprocessSchedulerMixin:
             except Exception as cleanup_exc:
                 services_module.logger.debug("Filesystem watcher stop failed (%s)", type(cleanup_exc).__name__)
 
+    def _claim_project_step(self, root: str, phase: str) -> bool:
+        from . import preprocess as services_module
+        claimed = self._write_retry(lambda con: con.execute(
+            "UPDATE projects SET status='running',updated_at=? WHERE root=? AND paused=0 AND phase=?",
+            (services_module.time.time(), root, phase),
+        ).rowcount, actor_priority=0)
+        if claimed:
+            self._invalidate_status_cache()
+        return bool(claimed)
+
     def _step(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module
         # An in-flight step finishes as its existing durable checkpoint boundary.
@@ -1087,13 +1097,8 @@ class PreprocessSchedulerMixin:
             return False
         # Claim the phase atomically with respect to pause and phase changes.
         # A pause after this point may let this one step reach its checkpoint.
-        claimed = self._write_retry(lambda con: con.execute(
-            "UPDATE projects SET status='running',updated_at=? WHERE root=? AND paused=0 AND phase=?",
-            (services_module.time.time(), root, phase),
-        ).rowcount, actor_priority=0)
-        if not claimed:
+        if not self._claim_project_step(root, phase):
             return False
-        self._invalidate_status_cache()
         optional_phase = {
             "code_index": ("call_graph", "deterministic"),
             "rag": ("rag", "files"),

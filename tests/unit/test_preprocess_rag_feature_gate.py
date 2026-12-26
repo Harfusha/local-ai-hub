@@ -45,7 +45,7 @@ def test_actual_preprocessing_scheduler_skips_only_disabled_rag_dispatch(feature
             return self
 
         def fetchone(self):
-            return None
+            return {"paused": 0, "inventory_request_generation": 0, "inventory_completed_generation": 0}
 
         def close(self):
             pass
@@ -71,6 +71,10 @@ def test_actual_preprocessing_scheduler_skips_only_disabled_rag_dispatch(feature
 
         def _set_project(self, root, **kwargs):
             observed.append(kwargs)
+
+        def _claim_project_step(self, root, phase):
+            observed.append({"status": "running"})
+            return True
 
         def _project_config_context(self, root):
             observed.append("project_context")
