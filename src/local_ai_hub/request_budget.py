@@ -30,6 +30,7 @@ PROFILE_LIMITS = {
 }
 DEFAULT_INPUT_PER_CALL_LIMIT = 65536
 DEFAULT_INPUT_TOTAL_LIMIT = 262144
+MANUAL_BENCHMARK_OUTPUT_TOKENS = 32
 LIMIT_FIELDS = frozenset({
     "timeout_seconds", "max_model_calls", "max_input_tokens_per_call",
     "max_input_tokens", "max_output_tokens", "max_retries",
@@ -415,12 +416,10 @@ class ExecutionBudget:
         if action == "benchmark":
             # The manual benchmark sends one short, non-fallback request per
             # distinct configured model, matching the benchmark runner.
-            models = config.get("models", {})
-            models = models if isinstance(models, Mapping) else {}
-            selected = {value for key in ("fast_code", "heavy_code", "reasoning", "general")
-                        if isinstance(value := models.get(key), str) and value}
+            from .router import benchmark_models
+            selected = benchmark_models(config)
             calls = min(hard["max_model_calls"], max(1, len(selected)))
-            output = min(hard["max_output_tokens"], 8 * calls)
+            output = min(hard["max_output_tokens"], MANUAL_BENCHMARK_OUTPUT_TOKENS * calls)
             seconds = hard["timeout_seconds"]
         if action == "review_diff":
             # A diff review can require several segment calls and a synthesis.

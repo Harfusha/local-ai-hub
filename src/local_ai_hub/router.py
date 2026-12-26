@@ -4,6 +4,13 @@ import math
 from typing import Any
 
 
+def benchmark_models(config: dict[str, Any]) -> list[str]:
+    """Resolve the same distinct foreground identities for budgeting and dispatch."""
+    router = ModelRouter(config)
+    roles = ("primary",) if router.model_for_role("primary") else ("fast_code", "heavy_code", "reasoning", "general")
+    return list(dict.fromkeys(model for role in roles if (model := router.model_for_role(role))))
+
+
 def _safe_int(val: Any, default: int = 0) -> int:
     if val is None or isinstance(val, bool):
         return default

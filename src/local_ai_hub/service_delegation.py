@@ -1386,16 +1386,11 @@ class ServiceDelegationMixin:
                 return {"available": False}
 
         from .benchmark import _retired_benchmark_response
-        from .router import ModelRouter
+        from .router import benchmark_models
+        from .request_budget import MANUAL_BENCHMARK_OUTPUT_TOKENS
 
         # Measure actual foreground routes, not shadowed legacy role values.
-        router = ModelRouter(self.config)
-        models = []
-        roles = ("primary",) if router.model_for_role("primary") else ("fast_code", "heavy_code", "reasoning", "general")
-        for role in roles:
-            model = router.model_for_role(role)
-            if model and model not in models:
-                models.append(model)
+        models = benchmark_models(self.config)
         if not models:
             return {"success": False, "error_code": "benchmark_no_configured_models",
                     "error": "No benchmark models are configured.", "operation_not_started": True,
@@ -1406,7 +1401,7 @@ class ServiceDelegationMixin:
             started=time.perf_counter()
             try:
                 raw = _retired_benchmark_response(model) or self._generate(
-                    model, "Reply exactly: OK", "", 32, 0.0, source="benchmark",
+                    model, "Reply exactly: OK", "", MANUAL_BENCHMARK_OUTPUT_TOKENS, 0.0, source="benchmark",
                     priority=2, allow_model_fallback=False, use_cache=False)
             except Exception:
                 # The provider may already have received the request. Preserve prior
