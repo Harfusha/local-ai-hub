@@ -50,6 +50,29 @@ def test_security_audit_uses_its_own_source_scope_for_php(tmp_path, prefer_git):
 
 
 @pytest.mark.parametrize('prefer_git', [False, True])
+def test_security_audit_scoped_php_root_counts_all_supported_files(tmp_path, prefer_git):
+    import subprocess
+
+    if prefer_git:
+        subprocess.run(['git', 'init', '-q'], cwd=tmp_path, check=True, timeout=10)
+    root = tmp_path / 'src' / 'Services' / 'Security'
+    root.mkdir(parents=True)
+    for index in range(272):
+        (root / f'fixture_{index:03}.php').write_text('<?php\n$value = 1;\n', encoding='utf-8')
+
+    tools = RepositoryTools({'search': {'max_files': 300, 'prefer_git_files': prefer_git}, 'rag': {}})
+    engine = SimpleNamespace(_root=lambda value: value, repo_tools=tools)
+    result = DeterministicEngine.security_audit(engine, str(root))
+
+    assert result['scan_complete'] is True, result
+    assert result['scanned_files'] == 272, result
+    assert result['eligible_files'] == 272, result
+    assert result['skipped_files'] == 0, result
+    assert result['unsupported_files'] == 0, result
+    assert result['is_clean'] is True, result
+
+
+@pytest.mark.parametrize('prefer_git', [False, True])
 def test_security_scan_does_not_claim_complete_when_inventory_is_capped(tmp_path, prefer_git):
     import subprocess
     if prefer_git:
