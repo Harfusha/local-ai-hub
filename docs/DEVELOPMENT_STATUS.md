@@ -6,6 +6,8 @@ The isolated HTTP/MCP/desktop bridge fixture passed 1/1 against two temporary pr
 
 `task_audits` remains in verification. Mutation `req_24eeb7f6d431` and readback `req_57d467731fbc` confirmed plan revision `310c7017f29b60948569274dfeefa374d149bb25add466b0cfd54280d692e52b`. Installed parity, live completeness and release acceptance remain open. No deployment or restart performed.
 
+Post-test file SHA-256 values are `edc408c9430c5b8cdf1e59e62b4b62340d134a62aea73c79403ef7ac18f2d9d2` for `desktop/src/global_scope.rs`, `0da2859bf89850e900abd7a4ac39faa7c27e363aedc89e6528374672c6a5762a` for `desktop/src/global_operations.rs`, and `0d377be31a904adfd31cda510df7ea9d4357695a1f627eeb46697cddc475728a` for `tests/test_registered_catalog_wire.py`. These identify scoped files only.
+
 ## Registered catalog wire acceptance — 26 December
 
 The isolated acceptance fixture now exercises actual MCP tool dispatch, HTTP and the desktop bridge against two temporary projects. It checks all 26 plans across the within-project continuation and compares both clients' pages, plus the work-order inventory and private-field exclusion. The expanded test passed 1/1. This covers the bridge and MCP wire, not interactive desktop or installed service behavior.
@@ -443,3 +445,13 @@ Sériově 165 passed. První běh odhalil neúplné modelové fixtures a starý 
 ### Desktop Work orders
 
 Nativní otevřené okno zobrazilo nedostupný přehled Work orders. Živý Hub na portu 11435 vrátil HTTP 200, prázdnou stránku a částečný rozsah. Příčina rozdílu mezi UI a API zůstává neověřená. První dotaz omylem mířil na llama-server a jeho 404 neplatí pro Hub. Zdroj desktopu obsahuje necommitované změny. Instalaci ani ovládání cizího okna jsem nespustil. Po schváleném sestavení shodné dvojice ověřit transport a zobrazení částečného výsledku.
+
+### Priorita embeddingové brány
+
+Zdroj indexace používá priority 0 a 2. GPU brána dosud odkládala bez čekání pouze priority 0 a 1, takže priorita 2 mohla obsadit pracovníka až na 120 sekund. Nyní používá konfigurovanou hranici popředí samotné brány. Pozadí při obsazené bráně vrátí bezpečný retry před dispatch, popředí čeká v dosavadním limitu. Šest cílených testů prošlo včetně různých hranic a limitu čekání. Živý runtime tuto změnu nemá ověřenou.
+
+### Filtry globálního provozu přes MCP
+
+HTTP podporovalo stav, řazení, směr a časový filtr, MCP je zahazovalo. `registered_operation_inventory.py` nyní převádí typované filtry na stejnou validaci jako HTTP. `operation_contracts.py`, `mcp_tools_coord.py` a `client.py` propojují volitelný `inventory_filters`. Nepovolená pole a typy jsou odmítnuty před dotazem. Bez změny oprávnění nebo výchozího řazení.
+
+Sériově 67 testů katalogu a capability parity prošlo po opravě starých očekávání pevných hardwarových tierů. Dalších 20 testů ověřilo MCP/HTTP propojení a validaci. Kontrola provider snapshotů 67/0 stale. Živý klient ani instalace nebyly spuštěny.
