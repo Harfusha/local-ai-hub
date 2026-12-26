@@ -50,18 +50,19 @@ class TelemetryQueryMixin:
         """Return bounded numeric telemetry for one request, without event payloads."""
         empty = {
             "available": False,
-            "inference_events": 0,
-            "cache_hits": 0,
+            "telemetry_state": "unavailable",
+            "inference_events": None,
+            "cache_hits": None,
             "cache_hit_rate": None,
-            "cache_observed_events": 0,
-            "input_tokens": 0,
-            "cache_read_tokens": 0,
-            "output_tokens": 0,
-            "avoided_cloud_tokens": 0,
-            "gross_avoided_cloud_tokens": 0,
-            "net_cloud_token_delta": 0,
-            "coalesced_calls": 0,
-            "inference_attempts": 0,
+            "cache_observed_events": None,
+            "input_tokens": None,
+            "cache_read_tokens": None,
+            "output_tokens": None,
+            "avoided_cloud_tokens": None,
+            "gross_avoided_cloud_tokens": None,
+            "net_cloud_token_delta": None,
+            "coalesced_calls": None,
+            "inference_attempts": None,
             "inference_attempts_status": "unknown",
             "last_attempt_at": None,
             "last_attempt_status": "unknown",
@@ -69,10 +70,12 @@ class TelemetryQueryMixin:
             "last_attempt_success": None,
         }
         request_id = str(request_id or "").strip()
-        if not self.enabled or not request_id or len(request_id) > 128:
-            return empty
+        if not self.enabled:
+            return {**empty, "telemetry_state": "disabled"}
+        if not request_id or len(request_id) > 128:
+            return {**empty, "telemetry_state": "invalid_request_id"}
         if not self.flush(0.5):
-            return empty
+            return {**empty, "telemetry_state": "flush_incomplete"}
         try:
             with closing(self._connect()) as con:
                 con.execute("BEGIN")
@@ -101,14 +104,16 @@ class TelemetryQueryMixin:
                     (request_id,),
                 ).fetchone()
         except (sqlite3.OperationalError, sqlite3.DatabaseError):
-            return empty
+            return {**empty, "telemetry_state": "storage_unavailable"}
         inference_events = int(row[1] or 0)
         cache_hits = int(row[2] or 0)
         cache_observed = int(row[12] or 0)
         attempts = int(row[10] or 0)
+        attempt_count_status = inference_attempt_count_status(inference_events, int(row[11] or 0), attempts)
         attempt_status = inference_attempt_status(last_attempt[1], last_attempt[2]) if last_attempt else "unknown"
         return {
             "available": inference_events > 0 or attempts > 0,
+            "telemetry_state": "available" if inference_events > 0 or attempts > 0 else "no_observations",
             "inference_events": inference_events,
             "cache_hits": cache_hits,
             "cache_observed_events": cache_observed,
@@ -120,10 +125,8 @@ class TelemetryQueryMixin:
             "gross_avoided_cloud_tokens": int(row[7] or 0),
             "net_cloud_token_delta": int(row[8] or 0),
             "coalesced_calls": int(row[9] or 0),
-            "inference_attempts": attempts,
-            "inference_attempts_status": inference_attempt_count_status(
-                inference_events, int(row[11] or 0), attempts,
-            ),
+            "inference_attempts": None if attempt_count_status == "unknown" else attempts,
+            "inference_attempts_status": attempt_count_status,
             "last_attempt_at": float(last_attempt[0]) if last_attempt else None,
             "last_attempt_status": attempt_status,
             "last_attempt_error_type": (

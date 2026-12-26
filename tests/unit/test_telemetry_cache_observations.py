@@ -120,3 +120,29 @@ def test_recent_http_does_not_invent_unreported_success(tmp_path):
         assert rows["completed"]["success"] is True
     finally:
         store.close()
+
+
+def test_request_metrics_distinguish_disabled_unknown_and_confirmed_reuse(tmp_path, monkeypatch):
+    disabled = TelemetryStore(tmp_path / "disabled", enabled=False)
+    try:
+        metrics = disabled.request_metrics("request")
+        assert metrics["telemetry_state"] == "disabled"
+        assert metrics["inference_attempts"] is None
+        assert metrics["input_tokens"] is None
+    finally:
+        disabled.close()
+
+    store = TelemetryStore(tmp_path / "enabled", enabled=True)
+    try:
+        assert store.request_metrics("missing")["telemetry_state"] == "no_observations"
+        store.record(event_type="inference", action="unknown", request_id="unknown")
+        store.record(event_type="inference", action="cached", request_id="cached", cache_hit=True)
+        store.record_stage(stage="inference_attempt", request_id="attempt", success=True)
+        assert store.request_metrics("unknown")["inference_attempts"] is None
+        assert store.request_metrics("cached")["inference_attempts"] == 0
+        assert store.request_metrics("cached")["inference_attempts_status"] == "observed_zero"
+        assert store.request_metrics("attempt")["inference_attempts"] == 1
+        monkeypatch.setattr(store, "flush", lambda *_: False)
+        assert store.request_metrics("unknown")["telemetry_state"] == "flush_incomplete"
+    finally:
+        store.close()
