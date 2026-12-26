@@ -417,3 +417,16 @@ with vram_budget (req_d6da5afc6d7b, zero physical calls). The RTX 5070 Ti
 had about 9 GiB free and a separate diffusion process was active. No
 reservation was released and no model was substituted. This is an admission
 result, not proof of generation. Installed desktop acceptance remains open.
+
+### Basalt pack recheck and live route
+
+The configured STQ3 pack now exists (28,511,192,485 bytes). The local
+execution proof matches the current pack, executable and six renderer files
+using stat-bound receipts; no multi-gigabyte rehash was performed. This
+supersedes the earlier missing-path observation. It does not prove loading.
+
+A single bounded live reason request on the configured Basalt route returned
+req_335603e137e6, native_plan_ram_reserve_low. Generation was not dispatched
+and physical model calls were zero. At inspection Windows reported about
+11.2 GiB free physical RAM and the GPU about 13.6 GiB free. No reserve or
+resource cap was changed. No retry or model substitution was performed.
