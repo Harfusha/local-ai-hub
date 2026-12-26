@@ -71,6 +71,10 @@ Large bound plans verify at most 64 attempts per page. Structural continuation i
 
 Unbound previews and over-budget rejections skip repository fingerprinting. Focused plan execution tests passed 24/24. Large bound and cross-plan incremental verification remains open. Plan edit `req_b456cf2fcda5` and readback confirmed revision `f735ae51628c73806e7e24cc811f76c9b44898574819b61ae051f71989ba5498`.
 
+Follow-up on HEAD `0f2ef42b6ed88087`: restricted page scope no longer forces `complete=false` when the selected page contains every task and the bounded cross-plan dependency closure is fully verified. `truncated` and actionability now reflect unchecked work or exhausted dependency budgets; partial pages retain their incomplete result. `tests/test_restricted_plan_board_read.py` plus `tests/unit/test_plan_execution.py` passed serially 33/33. This is a read-only source/fixture change, not persisted completion or live plan data.
+
+Large cross-page proof reuse remains intentionally absent: completion reads current project configuration and receipt state each time, and receipts can expire or become stale after task mutation. The page snapshot identity does not bind receipt/artifact state, so reusing a prior page's proof would need a new authoritative freshness token. Existing 64-attempt page budget remains in place until such a token can be safely derived.
+
 ## Native catalog and guidance verification — 26 December
 
 The failed catalog refresh and localized preprocessing guidance tests passed 1/1 each. Five existing `retrieval_review` warnings remain. Installed interactive UI is unverified. Plan edit `req_46f06863aea2` and readback confirmed revision `7de4b31122f3b53845ed07443d93188e8d3434011b5ab2d8a621da9cdfb54a84`.

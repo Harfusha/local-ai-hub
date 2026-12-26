@@ -4953,3 +4953,127 @@ Focused tests passed 27/27 in 7.49 seconds across `test_registered_plan_catalog.
 The first combined lifecycle pass exposed five stale test expectations. Review of the current service contract and matching control code showed that `resume` reopens paused work and carries its inventory generation fence into the scheduler; it does not reindex an already completed unpaused project. Explicit per-project reindex uses `refresh`. Three older tests were corrected to call that operation for source-change/delete/recreate checks; the pause/resume test now drives `_step` so it verifies the generation fence rather than bypassing it; the desktop resume contract test now preserves complete projects and returns paused partial work to inventory. Runtime source was unchanged.
 
 After those corrections, the nine-module lifecycle selection passed 27/27 in 48.08 seconds. The only remaining assertion in the combined run expected a paused `rag` phase to resume in place; it was corrected to expect the required inventory reconciliation. `tests/test_desktop_resume_inventory.py` then passed 1/1 in 3.95 seconds. The composed final evidence is 27/27 plus 1/1; the combined command was not rerun. These tests use isolated temporary stores and one loopback Hub fixture; installed pause/resume, reindex and unregister UI paths remain unverified.
+
+## Current master backend installation and desktop replacement blocker (LAH-511)
+
+The tracked `master` candidate is `0f2ef42b6ed8808759fe65e99be0eaf96c86188f`. An offline wheel built from its exact `git archive` is `local_ai_hub-8.2.1-py3-none-any.whl`, 3,906,628 bytes, SHA-256 `6b4e286c238faadbca1d292ed64570abd553c4064d935a1aa87f1472f237a24b`. Before installation the current package and dist-info were copied to `C:/AI/benchmarks/local-hub-master-0f2ef42b6ed8808759fe65e99be0eaf96c86188f/rollback-site-packages-before-0f2ef42` (1,386 files, 36,540,647 bytes). The service manager stopped and restarted the Hub around a `--no-deps --no-index --force-reinstall`; `pip check` passed. `tools/service.py status` reports Hub ready on PID 68948, Ollama online and no restart error. The user Run values for `Local AI Hub` and `LocalAIHubSupervisor` remain present.
+
+One read of installed `/api/live/status` returned the newly added `registered_content_summary` field from this candidate, proving the new backend projection is live. It reports 64 registered roots, 32 checkout candidates, 26 metadata-only registrations, 6 missing roots, 0 projects with all configured phases complete, and 37,409 observed inventory files across 19 roots. A later refresh showed 6 queued, 3 running slots, 23 waiting, and 6 paused; totals can change while indexing runs. Fine-tuned embeddings remain loaded through `sentence-transformers` on CUDA, with 2,539 runtime computations. Reranker remains enabled but unloaded.
+
+The configured Qwen3.5 4B preprocessing route still prefers CUDA at `127.0.0.1:12441`; the managed CUDA worker is offline and unqualified. CPU fallback remains disabled. No Qwen3.5 preprocessing inference was run; `cpu_index` phase activity is deterministic inventory work, not Qwen inference. GPU placement and a completed real Qwen workload remain unverified.
+
+The native desktop candidate built offline with one Cargo job from this same `HEAD`: 20,324,864 bytes, SHA-256 `1ede993f983cf29ce6468f6da79b3eef4bb5fad0d554d4785a2795d0fcd53127`; Cargo reported three existing warnings. The installed 8.2.1 executable (20,359,168 bytes, SHA-256 `d270e0540f633aeff3147a48eccb7bbde01f89ba37bbf26734f3451d9e678b5c`) was copied to the same benchmark directory for rollback. The supported `tools/install_desktop.py` replacement failed with Windows `WinError 5` because the running executable was locked. A Windows Security dialog for unknown publisher `groups130.exe` was visible; no permission was granted. The new desktop candidate is therefore **built, not installed**. The Projects view and installed desktop acceptance remain pending a clean close of the current desktop and successful replacement.
+
+## Restricted-mode preprocessing and watcher resynchronization (LAH-505)
+
+The focused operational-mode, GPU-backoff and dispatch selection initially had
+three failures in 24 cases. Two were fixture drift: the operational-mode SQLite
+fixture lacked the now-required `stats_json` field, and watcher mocks did not
+model inventory reconciliation or the missed-event map. While repairing those
+fixtures, the active-after-gaming scenario also exposed a real duplicate: a
+reattached watcher requested a full inventory and then immediately repeated the
+same request while replaying the missed-event marker. The scheduler now counts
+successful attach-time reconciliation as covering the captured missed marker,
+while retaining a retry when that reconciliation fails.
+
+After the scoped scheduler and fixture change,
+`python -B -m pytest -q -n 0 --tb=short tests/test_preprocess_operational_mode.py
+tests/test_preprocess_gpu_backoff.py tests/test_preprocess_dispatch_mode.py`
+passed **24/24** in 20.02 seconds. The watcher transition fixture confirms one
+attach-time inventory request after gaming mode, clears the missed marker, and
+continues to unschedule on the next gaming transition. `git diff --check`
+passed, and `local_ai_hub.__file__` resolved to this checkout's
+`src/local_ai_hub/__init__.py`. This is isolated Python/SQLite and
+mocked-watchdog evidence; no live
+watchdog observer, installed service, GPU workload or end-user operational-mode
+transition was exercised.
+
+## Live operations inventory and test-matrix limits (LAH-506)
+
+Live `local_ai_coord.operations_inventory` rejected `root` and required `kind`;
+the corrected read-only calls used the current 64-root registration scope.
+`work_orders` request `req_ddb185987f1c` and `swarms` request
+`req_0797c408b270` each returned zero known items, but `complete=false`,
+`total_complete=false`, and `scope.partial=true`: 6 registered roots were
+unavailable. These are not complete zero-activity claims. The async-jobs page
+`req_3af30459ed10` returned 5 expired jobs out of `known_total=110`; filtered
+`state=running` request `req_7d63a4b9b97b` returned zero known rows under the
+same partial scope. A revision-fenced continuation at offset 5,
+`req_2b7f7c058474`, returned the next five jobs and `next_offset=10`. It
+validated live page continuation while preserving the shared scope revision;
+the remaining pages and six unavailable roots were not traversed or repaired.
+
+Live `local_ai_repo.test_matrix` request `req_edbfb8c2c143` returned only 40
+files and explicitly reported `scan_complete=false`, unknown inventory
+omissions, and enumeration/result/case limits. Source inspection confirms the
+action accepts at most 40 explicit `changed_paths` per request; the unfiltered
+action has no offset parameter. This response is not a complete repository
+test inventory. No tests were launched from its suggested run-all command.
+The live status also exposed strict argument validation (`max_results` is not
+accepted by repo search); no repository mutation resulted from these probes.
+
+## Preprocessing observability through the desktop bridge (LAH-507)
+
+The focused `tests/test_desktop_preprocess_status_wire.py` integration test
+passed **1/1** in 11.35 seconds on the current checkout. It writes temporary
+project and file-reference rows to the real SQLite schema, reads status through
+the live loopback HTTP service, then consumes it through `HubClient` and
+`HubControl`. The projected status retained a measured `hash` count of 1/2,
+speed and ETA; a waiting project switched ETA to unknown. The same test kept a
+private failure detail redacted and surfaced actionable recovery codes for an
+unknown enrichment outcome and failed unregister cleanup.
+
+Current-source review links `preprocess_status` calculation to the
+`app_status` field projection and to desktop `phase_files`: the view accepts
+counts only for a measured phase with matching basis, `files` unit and
+`registered_files` scope. Unknown/unrecognized phases do not get fabricated
+counts. The existing Rust frame test asserts that measured progress, status and
+accessible actions share the project row, but no Rust build/test was started in
+this pass. This proves an isolated service-to-desktop-data bridge, not the
+installed Hub service, rendered desktop behavior, all phases, production ETA
+accuracy or real-work completion. The historical 21/21 source cohort was not
+repeated.
+
+The focused `tests/unit/test_preprocess_phase_progress.py` selection passed
+**3/3** in 1.37 seconds. Its cases cover current-phase-only progress with a
+fresh heartbeat, phase-cycle handling without unsupported ETA, and refusal to
+derive ETA when the denominator is unknown. This is current-source unit
+evidence; it does not measure a real repository's ETA or replace installed
+watcher/service acceptance.
+
+## Ollama execution-identity contracts on the current checkout (LAH-512)
+
+`python -B -m pytest -q -n 0 --tb=short
+tests/test_ollama_execution_identity.py` passed **38/38** in 5.70 seconds.
+Fixtures cover startup digest reuse and replacement, provider-name collision,
+stable same-digest aliases, alias rebind during identity collection, context
+matching, malformed resident metadata and observed versus requested placement.
+The local HTTP fixture exercises identity reads (`/api/tags`, `/api/show`,
+`/api/version`, `/api/ps`) but does not execute a completed `/api/chat` model
+request. No installed model was loaded. The one live readiness request in this
+pass failed at MCP transport to `127.0.0.1:11436` without a terminal result;
+current Ollama status and inference remain unknown, and the request was not
+replayed.
+
+## Literal RAG scope and indexed FTS5 mapping (LAH-513)
+
+`python -B -m pytest -q -n 0 --tb=short tests/test_rag_scoped_fts_map.py`
+passed **8/8** in 1.25 seconds on the current checkout. The cases compare
+literal SQLite scope matches for wildcard-like `%`, `_` and `!` characters,
+case variants and descendant paths; compare the indexed FTS5 path-map result
+with the legacy query; and demonstrate fewer SQLite progress steps when many
+unrelated rows occupy the same workspace. A foreign workspace row inside the
+scoped rowid interval is excluded. This is an in-memory/temp SQLite contract
+test. It does not establish live RAG search quality, complete vector recall,
+installed database migration state or semantic reranking.
+
+## RAG source-read bounds and retry recovery (LAH-514)
+
+`python -B -m pytest -q -n 0 --tb=short tests/test_rag_read_bounds.py`
+passed **10/10** in 6.32 seconds on the current checkout. Temporary SQLite
+fixtures cover source-file growth during indexing, configured content/file
+limits, removal of an over-size stale snapshot, separation of search results
+by workspace, and preservation/retry of uncertain reads during full and
+incremental indexing or preemption. The test embedding service is a deterministic
+fixture; this is not live RAG dispatch, a model-quality result, or a measurement
+of production database storage capacity.
