@@ -300,6 +300,26 @@ def test_plan_update_returns_committed_revision_without_full_plan(tmp_path, monk
     assert len(calls) == 2  # one dispatch per invocation
 
 
+def test_plan_update_rejects_insufficient_ack_budget_before_write(tmp_path, monkeypatch):
+    calls = []
+
+    class Client:
+        def coord(self, **kwargs):
+            calls.append(kwargs)
+            return {"success": True}
+
+    monkeypatch.setattr(mcp_server, "CLIENT", Client())
+    _content, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+        "action": "plan_update", "root": str(tmp_path), "plan_id": "plan_large",
+        "expected_revision": "b" * 64, "description": "new", "owner": "agent",
+        "max_response_tokens": 128, "response_profile": "minimal",
+    }))
+    assert result["success"] is False
+    assert result.get("operation_not_started") is True
+    assert result.get("mutation_applied") is False
+    assert calls == []
+
+
 def test_plan_board_view_projection_retains_required_fields() -> None:
     raw = {
         "success": True,

@@ -352,6 +352,21 @@ def local_ai_coord(
             return services_module.contract_error(error, status_code=400)
         metadata = services_module.operation_contract("local_ai_coord")["actions"][action]
         arguments = {name: value for name, value in supplied.items() if name in metadata["allowed"]}
+        if action == "plan_update":
+            requested_budget, _, _, budget_enabled = services_module._response_budget("coord", options)
+            if budget_enabled and 0 < requested_budget:
+                acknowledgement = {
+                    "success": True, "mutation_applied": False, "no_op": False,
+                    "plan_id": plan_id, "file_revision": "f" * 64,
+                }
+                wire = services_module._mcp_wire_view(acknowledgement, structured=True)
+                wire["content"] = [{"type": "text", "text": services_module.json_dumps(acknowledgement)}]
+                if services_module.json_tokens(wire) > requested_budget:
+                    return {
+                        "success": False, "error": "Plan update acknowledgement exceeds the response budget.",
+                        "terminal": True, "retryable": False, "operation_not_started": True,
+                        "mutation_applied": False,
+                    }
         if action == "plan_task_edit":
             requested_budget, _, _, budget_enabled = services_module._response_budget("coord", options)
             if budget_enabled and 0 < requested_budget:
