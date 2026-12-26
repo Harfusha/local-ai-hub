@@ -17,11 +17,13 @@ def test_catalog_coord_contracts_use_rootless_bounded_get():
         path = urlsplit(get.call_args.args[0])
         assert path.path == "/api/operations/inventory"
         assert parse_qs(path.query) == {"kind": ["work_orders"], "offset": ["50"], "limit": ["50"]}
-        assert get.call_count == 2
+        assert client.coord("operations_inventory", kind="work_orders", offset=50, state_revision="a" * 64)["success"]
+        assert parse_qs(urlsplit(get.call_args.args[0]).query)["scope_revision"] == ["a" * 64]
+        assert get.call_count == 3
         assert not get.call_args.kwargs["requires_heavy_work"]
         assert not client.coord("plan_catalog", offset=32)["success"]
         assert not client.coord("operations_inventory", kind="work_orders", root="/foreign")["success"]
-        assert get.call_count == 2
+        assert get.call_count == 3
 
 
 def test_catalog_contract_rejects_foreign_scope_and_bad_pagination():
@@ -35,6 +37,15 @@ def test_catalog_contract_rejects_foreign_scope_and_bad_pagination():
         assert validate_operation_arguments("local_ai_coord", action, args)
     assert not validate_operation_arguments("local_ai_coord", "plan_catalog", {})
     assert not validate_operation_arguments("local_ai_coord", "operations_inventory", {"kind": "swarms"})
+
+
+def test_plan_catalog_size_is_validated_and_forwarded():
+    client = HubClient.__new__(HubClient)
+    for limit in (0, 33, True, "2"):
+        assert validate_operation_arguments("local_ai_coord", "plan_catalog", {"limit": limit})
+    with patch.object(client, "get", return_value={"success": True}) as get:
+        assert client.coord("plan_catalog", limit=2)["success"]
+        assert parse_qs(urlsplit(get.call_args.args[0]).query) == {"root_offset": ["0"], "page_size": ["2"]}
 
 
 def test_desktop_registered_operations_dispatch_rejects_root_injection():

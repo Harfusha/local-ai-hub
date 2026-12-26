@@ -23,6 +23,25 @@ def test_passive_read_does_not_authorize_fallback_on_retryable_failure(monkeypat
         client.close()
 
 
+@pytest.mark.parametrize("not_sent", [True, False])
+@pytest.mark.parametrize("auto_start", [True, False])
+def test_offline_nonmonitor_read_only_allows_fallback_after_proven_no_dispatch(monkeypatch, not_sent, auto_start):
+    client = HubClient(auto_start=auto_start)
+    transport = Mock(side_effect=_TransportFailure(ConnectionRefusedError(), request_not_sent=not_sent))
+    monkeypatch.setattr(client, "_open", transport)
+    start = Mock(return_value=False)
+    monkeypatch.setattr(client, "ensure_server", start)
+    try:
+        response = client.get("/api/repo/status", timeout=1)
+        permitted = (response.get("terminal") is True and response.get("retryable") is False
+                     and response.get("request_not_sent") is True and not response.get("outcome_unknown"))
+        assert permitted is not_sent
+        assert transport.call_count == (2 if not_sent and not auto_start else 1)
+        assert start.call_count == int(auto_start)
+    finally:
+        client.close()
+
+
 def test_terminal_unsent_post_allows_separately_authorized_read(tmp_path, monkeypatch):
     client = HubClient(auto_start=False)
     transport = Mock(side_effect=_TransportFailure(ConnectionRefusedError(), request_not_sent=True))

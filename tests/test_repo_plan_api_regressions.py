@@ -13,6 +13,45 @@ from local_ai_hub.repo_plan.workspace import RepoPlanWorkspace
 from local_ai_hub.services import LocalAIServices
 
 
+def test_plan_list_does_not_count_file_removed_after_read(tmp_path, monkeypatch):
+    workspace = RepoPlanWorkspace(tmp_path)
+    workspace.plans_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("a", "b", "c"):
+        (workspace.plans_dir / f"plan_{name}.plan.json").write_text("{}", encoding="utf-8")
+
+    def read_plan(rel_path):
+        if rel_path.endswith("plan_a.plan.json"):
+            (tmp_path / rel_path).unlink()
+        name = rel_path.rsplit("/", 1)[-1].split(".")[0]
+        return {"id": name, "title": name, "tasks": {}}, "revision"
+
+    monkeypatch.setattr(workspace.storage, "read_plan_file", read_plan)
+    assert [plan["id"] for plan in workspace.list_plans(offset=1, limit=1)] == ["plan_c"]
+
+
+def test_plan_list_reports_stat_failure_without_aborting(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    workspace = RepoPlanWorkspace(tmp_path)
+    workspace.plans_dir.mkdir(parents=True, exist_ok=True)
+    bad = workspace.plans_dir / "plan_a.plan.json"
+    good = workspace.plans_dir / "plan_b.plan.json"
+    bad.write_text("{}", encoding="utf-8")
+    good.write_text("{}", encoding="utf-8")
+    original_stat = Path.stat
+
+    def stat(path, *args, **kwargs):
+        if path == bad:
+            raise PermissionError("stat denied")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(workspace.storage, "read_plan_file", lambda rel: ({"id": rel}, "revision"))
+    monkeypatch.setattr(Path, "stat", stat)
+    rows = workspace.list_plans(limit=2)
+    assert rows[0]["invalid"] is True and "stat denied" in rows[0]["error"]
+    assert rows[1]["id"].endswith("plan_b.plan.json")
+
+
 @pytest.fixture
 def public_planner(tmp_path):
     root = tmp_path / "repo"

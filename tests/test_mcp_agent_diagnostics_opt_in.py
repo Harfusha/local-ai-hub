@@ -12,8 +12,8 @@ def test_agent_diagnostics_follow_dashboard_toggle(enabled):
 
     async def exercise():
         async with create_connected_server_and_client_session(mcp_server.mcp) as session:
-            result = await session.call_tool("local_ai_task", {"action": "benchmark"})
-            assert result.structuredContent["success"] is True
+            result = await session.call_tool("local_ai_task", {"action": "route", "task": "inspect source"})
+            assert result.structuredContent["success"] is True, result.structuredContent.get("error")
 
     with (
         patch.object(mcp_server, "detailed_diagnostics_enabled", return_value=enabled),

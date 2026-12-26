@@ -11,6 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.error import HTTPError, URLError
 from io import BytesIO
 
+import pytest
+
 from local_ai_hub import client as client_module
 from local_ai_hub.client import HubClient
 
@@ -534,6 +536,11 @@ def test_unknown_http_outcome_preserves_only_verified_nonterminal_state():
         assert result["outcome_unknown"] is True
         assert result["retryable"] is False
         assert error.fp.closed
+
+
+def test_model_metadata_post_is_replay_safe_without_loading():
+    assert HubClient._post_replay_safe("/api/show", {"model": "fixture"}) is True
+    assert HubClient._post_replay_safe("/api/chat", {"model": "fixture"}) is False
 
 
 def test_client_does_not_replay_ambiguous_default_post(tmp_path, monkeypatch):
@@ -1582,6 +1589,23 @@ def test_async_retry_without_receipt_is_unknown(tmp_path, monkeypatch):
     assert result["retryable"] is False
 
 
+def test_async_default_submit_without_receipt_is_unknown(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    calls = []
+
+    def open_request(*args, **kwargs):
+        calls.append(args[1])
+        return b'{"success":true}'
+
+    monkeypatch.setattr(client, "_open", open_request)
+    result = client.post("/api/async-jobs", {"job_action": "reason", "root": str(tmp_path)})
+    assert calls == ["/api/async-jobs"]
+    assert result["error_code"] == "async_job_receipt_missing"
+    assert result["outcome_unknown"] is True and result["retryable"] is False
+    assert not HubClient._post_replay_safe("/api/async-jobs", {})
+    assert HubClient._post_replay_safe("/api/async-jobs", {"request_id": "stable"})
+
+
 def test_async_submit_proven_prewrite_failure_preserves_next_rejection(tmp_path, monkeypatch):
     client = _client(tmp_path)
     calls = []
@@ -1644,3 +1668,24 @@ def test_desktop_monitor_returns_warming_snapshot_without_polling(tmp_path, monk
     result = client.get("/api/live/status?light=1", timeout=1, desktop_monitor=True)
     assert result["snapshot_warming"] is True
     assert len(calls) == 1
+
+@pytest.mark.parametrize("mode,attempts", [("lexical", 2), ("rag", 1), ("hybrid", 1)])
+def test_repository_search_retry_respects_model_work(tmp_path, monkeypatch, mode, attempts):
+    client = _client(tmp_path)
+    calls = []
+
+    def pooled_open(_method, _path, _body, headers, _timeout):
+        calls.append(headers["X-LocalAI-Request-ID"])
+        if len(calls) == 1:
+            raise URLError("connection lost after send")
+        return b'{"success":true}'
+
+    monkeypatch.setattr(client, "_pooled_open", pooled_open)
+    result = client.post("/api/search", {"root": "fixture", "query": "ModelRouter", "search_mode": mode}, timeout=1)
+    assert len(calls) == attempts
+    assert len(set(calls)) == 1
+    if mode == "lexical":
+        assert result["success"] is True
+    else:
+        assert result["outcome_unknown"] is True
+        assert result["retryable"] is False

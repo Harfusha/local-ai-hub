@@ -8,6 +8,14 @@ import pytest
 from local_ai_hub import http_server
 
 
+def test_git_status_is_available_as_bounded_read_in_restricted_modes():
+    from local_ai_hub.mcp_server import _classify_mcp_operation
+    assert http_server._http_mode_policy("GET", "/api/git/status") == "gaming_read"
+    assert _classify_mcp_operation("local_ai_repo", {"action": "git_status"}) == ("git_status", False)
+    assert http_server._http_mode_policy("POST", "/api/git/status", {"action": "mutate"}) == "blocked"
+    assert _classify_mcp_operation("local_ai_repo", {"action": "git_diff"})[1] is True
+
+
 def _post_handler(path: str, payload: dict[str, object]):
     handler = http_server.Handler.__new__(http_server.Handler)
     handler.path = path
@@ -102,3 +110,37 @@ def test_windows_rejected_identity_post_preserves_response_without_parsing_body(
 
     assert events == [(400, "retired_tenant_header"), "flush", http_server.socket.SHUT_WR]
     assert handler.rfile.tell() == 2
+
+@pytest.mark.parametrize("arguments,allowed", [
+    ({"query": "ModelRouter", "search_mode": "lexical"}, True),
+    ({"query": "ModelRouter", "search_mode": "hybrid"}, False),
+    ({"query": "ModelRouter", "search_mode": "rag"}, False),
+    ({"query": "ModelRouter", "search_mode": "lexical", "summarize_results": True}, False),
+    ({"query": "", "search_mode": "lexical"}, False),
+])
+def test_gaming_repository_search_transport_policy_parity(arguments, allowed):
+    from local_ai_hub.mcp_server import _classify_mcp_operation
+    _, heavy = _classify_mcp_operation("local_ai_repo", {"action": "search", **arguments})
+    assert heavy is not allowed
+    assert (http_server._http_mode_policy("POST", "/api/search", arguments) == "gaming_read") is allowed
+
+
+def test_gaming_allows_bounded_repository_indexes():
+    from local_ai_hub.mcp_server import _classify_mcp_operation
+    for action, path in (("map", "/api/repo/map"), ("code_index", "/api/repo/code-index")):
+        assert _classify_mcp_operation("local_ai_repo", {"action": action}) == (action, False)
+        assert http_server._http_mode_policy("POST", path, {}) == "gaming_read"
+
+@pytest.mark.parametrize("mode", ["gaming", "preprocessing"])
+def test_restricted_modes_allow_only_cheap_repository_reads(monkeypatch, mode):
+    from local_ai_hub.operational_mode import OperationalModeSnapshot, operational_mode_gate_error
+    snapshot = OperationalModeSnapshot(mode, 1, None)
+    monkeypatch.setattr(http_server, "load_operational_mode", lambda _state_dir: snapshot)
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={"server": {"state_dir": "state"}}))
+    assert operational_mode_gate_error(snapshot, "search", requires_heavy_work=False) is None
+    assert operational_mode_gate_error(snapshot, "reason") is not None
+    assert http_server._http_mode_gate_error("POST", "/api/search",
+        {"query": "ModelRouter", "search_mode": "lexical"}) is None
+    assert http_server._http_mode_gate_error("POST", "/api/search",
+        {"query": "ModelRouter", "search_mode": "rag"}) is not None
+    assert http_server._http_mode_gate_error("POST", "/api/context/pack", {}) is not None

@@ -433,18 +433,21 @@ class HTTPPostRoutesMixin:
                 return
             repository_root = root_payload["root"]
         configured = app.config.get("models", {}) if isinstance(app.config, dict) else {}
-        role_keys = {"opencode", "general", "fast_code", "heavy_code", "reasoning", "background_code"}
+        from .model_retirement import is_retired_model_on_host
+        role_keys = {"primary", "opencode", "general", "fast_code", "heavy_code", "reasoning", "background_code"}
         configured_models = {
             value.strip() for key, value in configured.items()
-            if key in role_keys and isinstance(value, str) and value.strip()
+            if key in role_keys and isinstance(value, str) and value.strip() and not is_retired_model_on_host(value)
         } if isinstance(configured, dict) else set()
         auto_model_route = isinstance(payload, dict) and normalize_opencode_model_id(payload.get("model")) == "auto"
-        auto_model = next((
-            configured[role].strip() for role in (
-                "opencode", "general", "heavy_code", "reasoning", "fast_code",
-            )
-            if isinstance(configured.get(role), str) and configured[role].strip()
-        ), None) if isinstance(configured, dict) else None
+        selected_model = normalize_opencode_model_id(payload.get("model")) if isinstance(payload, dict) else None
+        if isinstance(selected_model, str) and is_retired_model_on_host(selected_model):
+            self._send(409, {"success": False, "error_code": "model_retired_on_host", "terminal": True,
+                             "retryable": False, "operation_not_started": True}); return
+        from .router import ModelRouter
+        auto_model = ModelRouter(app.config).model_for_role("opencode")
+        if auto_model not in configured_models:
+            auto_model = None
         if auto_model_route and auto_model is None:
             self._send(503, {"success": False, "error": "OpenCode auto model route is not configured", "terminal": True, "retryable": False})
             return
@@ -465,15 +468,12 @@ class HTTPPostRoutesMixin:
         try:
             installed_models = set(str(value) for value in app.runtime.installed_models())
             if auto_model_route and request["model"] not in installed_models:
-                # Auto may use another configured local role when its preferred
-                # baseline is absent. Explicit model requests never fall back.
-                available_baseline = next((
-                    configured[role].strip() for role in (
-                        "opencode", "general", "heavy_code", "reasoning", "fast_code",
-                    )
-                    if isinstance(configured.get(role), str)
-                    and configured[role].strip() in installed_models
-                ), None)
+                # Role names do not establish model compatibility. Use the same
+                # explicit fallback policy as other service requests.
+                fallback_reader = getattr(app.services, "_fallback_models", None)
+                candidates = fallback_reader(request["model"]) if callable(fallback_reader) else []
+                available_baseline = next((candidate for candidate in candidates
+                                           if candidate in installed_models), None)
                 if available_baseline is not None:
                     request["model"] = available_baseline
             if request["model"] not in installed_models:
@@ -877,9 +877,13 @@ class HTTPPostRoutesMixin:
             if 'post_benchmark_run_1' in post_route_ids:
                 if not getattr(services_module.APP, "benchmark_runner", None):
                     self._send(503, {"success": False, "error": "benchmark runner unavailable"}); return
-                model = str(payload.get("model", ""))
-                prompt = str(payload.get("prompt", ""))
-                num_tokens = int(payload.get("num_tokens", 40))
+                model = payload.get("model", "")
+                prompt = payload.get("prompt", "")
+                num_tokens = payload.get("num_tokens", 40)
+                if (not isinstance(model, str) or not isinstance(prompt, str)
+                        or type(num_tokens) is not int or num_tokens < 1):
+                    self._send(400, {"success": False, "error": "model and prompt must be strings and num_tokens a positive integer",
+                                     "operation_not_started": True, "terminal": True, "retryable": False}); return
                 res = services_module.APP.benchmark_runner.run(
                     model=model,
                     prompt=prompt or "def test(): pass\n",
@@ -887,7 +891,7 @@ class HTTPPostRoutesMixin:
                     context_tokens=payload.get("context_tokens"),
                     execution_budget=payload.get("execution_budget"),
                 )
-                self._send(200, res); return
+                self._send(_proxy_result_status(res), res); return
             if 'post_gpu_reservation_1' in post_route_ids:
                 scheduler = getattr(services_module.APP, "scheduler", None)
                 if scheduler is None:
@@ -1561,7 +1565,7 @@ class HTTPPostRoutesMixin:
                 cleanup_deferred = False
                 try:
                     result = services_module.APP.services.transcribe(payload, cancel_event=cancel_event)
-                    self._send(200, result); return
+                    self._send(404 if result.get("reason") == "audio_not_found" else 200, result); return
                 except ProcessCleanupUnverifiedError as exc:
                     cleanup_deferred = True
                     result = {
@@ -1703,19 +1707,28 @@ class HTTPPostRoutesMixin:
                 self._send(200, services_module.APP.services.simulate_merge(bound_root, str(payload.get("source_branch", "")), target_branch=str(payload.get("target_branch", "HEAD")))); return
             if path == "/api/coord/wait_for_event":
                 timeout_val = payload.get("timeout", 60.0)
+                from .coord_wait import valid_coord_wait
+                if not valid_coord_wait(timeout_val):
+                    self._send(400, {"success": False, "error": "wait timeout must be between 0 and 600 seconds",
+                                     "terminal": True, "retryable": False, "operation_not_started": True}); return
                 self._send(200, services_module.APP.services.wait_for_event(
                     str(payload.get("topic", "default")),
                     timeout=timeout_val,
                     filter_payload=payload.get("filter_payload"),
                 )); return
             if path == "/api/coord/semaphore_acquire":
+                timeout_val = payload.get("timeout", 0.0)
+                from .coord_wait import valid_coord_wait
+                if not valid_coord_wait(timeout_val):
+                    self._send(400, {"success": False, "error": "wait timeout must be between 0 and 600 seconds",
+                                     "terminal": True, "retryable": False, "operation_not_started": True}); return
                 self._send(200, services_module.APP.services.semaphore_acquire(
                     name=str(payload.get("name", "")),
                     owner=str(payload.get("owner", "agent")),
                     capacity=int(payload.get("capacity", 1)),
                     ttl_seconds=None if payload.get("ttl_seconds") is None else float(payload["ttl_seconds"]),
                     purpose=str(payload.get("purpose", "")),
-                    timeout=float(payload.get("timeout", 0.0)),
+                    timeout=timeout_val,
                 )); return
             if path == "/api/coord/semaphore_release":
                 self._send(200, services_module.APP.services.semaphore_release(

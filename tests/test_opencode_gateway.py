@@ -130,12 +130,14 @@ def test_openai_sse_can_emit_final_usage_chunk():
     assert output[-1] == b"data: [DONE]\n\n"
 
 
-@pytest.mark.parametrize(("requested_model", "expected_model"), [
-    ("auto", "smart-model"),
-    ("base-model", "base-model"),
+@pytest.mark.parametrize(("requested_model", "expected_model", "primary"), [
+    ("auto", "smart-model", None),
+    ("base-model", "base-model", None),
+    ("auto", "smart-model", "primary-model"),
+    ("base-model", "base-model", "primary-model"),
 ])
 def test_opencode_model_routing_respects_explicit_choice_and_repository_scope(
-    tmp_path, monkeypatch, requested_model, expected_model,
+    tmp_path, monkeypatch, requested_model, expected_model, primary,
 ):
     from types import SimpleNamespace
 
@@ -145,6 +147,8 @@ def test_opencode_model_routing_respects_explicit_choice_and_repository_scope(
 
     root = str(tmp_path.resolve())
     config = {"models": {"general": "base-model", "opencode": "gemma4:12b-128k"}}
+    if primary:
+        config["models"]["primary"] = primary
     service = LocalAIServices.__new__(LocalAIServices)
     service.config = config
     service.model_policy = SimpleNamespace(apply_payload=lambda _model, payload, **_kwargs: (payload, None))
@@ -161,7 +165,7 @@ def test_opencode_model_routing_respects_explicit_choice_and_repository_scope(
 
     service._request_laya_model_route = route_laya
     service.runtime = SimpleNamespace(
-        installed_models=lambda: ["base-model", "gemma4:12b-128k", "smart-model"],
+        installed_models=lambda: ["base-model", "gemma4:12b-128k", "smart-model", "primary-model"],
         request=lambda _endpoint, payload, **_kwargs: {
             "model": payload["model"], "done": True,
             "message": {"role": "assistant", "content": "routed"},
@@ -194,6 +198,7 @@ def test_opencode_model_routing_respects_explicit_choice_and_repository_scope(
 
     assert handler.response[0] == 200
     assert service.scheduled_models == [expected_model]
+    # An explicitly configured OpenCode role takes precedence over primary.
     assert routed_baselines == (["gemma4:12b-128k"] if requested_model == "auto" else [])
 def test_opencode_gateway_rejects_uninstalled_local_model_without_dispatch(monkeypatch, tmp_path):
     from types import SimpleNamespace
@@ -230,6 +235,36 @@ def test_opencode_gateway_rejects_uninstalled_local_model_without_dispatch(monke
         400,
         {"success": False, "error": "model is not installed locally", "terminal": True, "retryable": False},
     )
+    assert dispatched == []
+
+
+def test_opencode_auto_does_not_substitute_an_unrelated_role(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from local_ai_hub.http_routes_post import HTTPPostRoutesMixin
+    from local_ai_hub.http_server_proxy import services_module
+
+    dispatched = []
+    app = SimpleNamespace(
+        config={"models": {"opencode": "primary", "general": "other"}},
+        runtime=SimpleNamespace(installed_models=lambda: ["other"]),
+        services=SimpleNamespace(proxy_request=lambda *a, **k: dispatched.append(a),
+                                 _fallback_models=lambda model: []),
+    )
+    monkeypatch.setattr(services_module, "APP", app)
+
+    class Handler(HTTPPostRoutesMixin):
+        response = None
+
+        def _bind_repository_root_payload(self, payload):
+            return True
+
+        def _send(self, status, body, **kwargs):
+            self.response = status, body
+
+    handler = Handler()
+    handler._handle_post_opencode_gateway({"root": str(tmp_path), "model": "auto",
+        "messages": [{"role": "user", "content": "Explain this module."}]})
+    assert handler.response[0] == 400
     assert dispatched == []
 
 
@@ -489,12 +524,12 @@ def test_openai_gateway_rejects_unapproved_or_ambiguous_requests(payload):
         to_ollama_chat(payload, {"gemma4:12b-128k"})
 
 
-def test_default_opencode_route_uses_the_selected_gemma_model():
+def test_default_opencode_route_is_resolved_by_hardware_or_operator():
     defaults = tomllib.loads(
         (Path(__file__).resolve().parents[1] / "src/local_ai_hub/defaults.toml").read_text(encoding="utf-8")
     )
 
-    assert defaults["models"]["opencode"] == "gemma4:12b-128k"
+    assert defaults["models"]["opencode"] == ""
 def test_auto_model_route_requires_absolute_root_and_configured_model(tmp_path):
     with pytest.raises(ValueError, match="absolute repository root"):
         to_ollama_chat({

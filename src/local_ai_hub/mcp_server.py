@@ -209,6 +209,7 @@ def _build_mcp_client(config_path: str | None) -> _MCPHubClientAdapter:
 
 
 def _classify_mcp_operation(tool_name: str, arguments: dict[str, Any]) -> tuple[str, bool]:
+    from .search_modes import is_lexical_repository_search
     if tool_name == "local_ai_status":
         action = arguments.get("detail", "brief")
     else:
@@ -217,11 +218,24 @@ def _classify_mcp_operation(tool_name: str, arguments: dict[str, Any]) -> tuple[
         action = ""
     if tool_name == "local_ai_task" and action in {"status", "wait", "result", "cancel"}:
         return f"async_job_{action}", False
+    if tool_name == "local_ai_coord" and action == "plan_board_view":
+        from .operational_mode import scoped_plan_board_read
+        return action, not scoped_plan_board_read(arguments)
+    if tool_name == "local_ai_coord" and action == "plan_validate":
+        from .operational_mode import scoped_plan_execution_read
+        return action, not scoped_plan_execution_read(arguments)
+    if tool_name == "local_ai_repo" and action == "preprocess_status":
+        # Vector coverage explicitly scans stored embeddings. Ordinary status
+        # and the paged project inventory do not.
+        return action, arguments.get("mode") not in (None, "adaptive", "all_projects")
     lightweight_read = (
         tool_name == "local_ai_artifact"
         or (tool_name == "local_ai_coord" and action in {"plan_catalog", "operations_inventory"})
         or (tool_name == "local_ai_status" and action == "brief")
-        or (tool_name == "local_ai_repo" and action in {"map", "code_index", "search"})
+        or (tool_name == "local_ai_repo" and (
+            action in {"map", "code_index", "git_status"} or
+            (action == "search" and is_lexical_repository_search(arguments))
+        ))
     )
     return action, not lightweight_read
 
@@ -671,7 +685,9 @@ _SECURITY_PROTECTED_KEYS = (
     "scan_complete", "limit_reached", "findings_count", "scanned_files", "eligible_files",
     "eligible_files_total", "skipped_files", "unsupported_files", "unsupported_file_types",
     "ignored_files", "ignored_directories", "out_of_scope_files", "excluded_link_paths", "scan_error_count",
-    "scanned_bytes", "coverage_scope", "stop_reason",
+    "ignored_audit_files", "failed_files", "unscanned_eligible_files", "inventory_complete",
+    "scanned_bytes", "coverage_scope", "stop_reason", "scan_errors", "inventory_incomplete_reasons",
+    "inventory_examples_truncated",
     "findings_returned", "findings_truncated",
 )
 

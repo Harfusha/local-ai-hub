@@ -5,6 +5,7 @@ from .repository_scope import (
 )
 
 from .delivery import TRANSIENT_REQUEST_ROUTES
+from .coord_wait import valid_coord_wait
 from .json_utils import dumps as json_dumps
 
 import copy
@@ -52,6 +53,12 @@ def _valid_timeout_seconds(value: Any) -> bool:
 def _invalid_timeout_response() -> dict[str, Any]:
     return {"success": False, "error": "timeout must be a finite nonnegative number",
             "terminal": True, "retryable": False, "preflight": True}
+
+
+def _expired_timeout_response() -> dict[str, Any]:
+    return {"success": False, "error": "request deadline exceeded", "request_not_sent": True,
+            "operation_not_started": True, "outcome_unknown": False,
+            "terminal": True, "retryable": False}
 
 
 CURRENT_REQUEST_CANCEL_EVENT: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
@@ -1032,7 +1039,9 @@ class HubClient:
                 "retryable": False,
                 "preflight": True,
             }
-        timeout = min(self.max_request_timeout, max(0.2, float(timeout)))
+        timeout = min(self.max_request_timeout, float(timeout))
+        if timeout <= 0:
+            return _expired_timeout_response()
         clean_payload = payload or {}
         identity_error = self._request_scope(path, clean_payload)
         if identity_error is not None:
@@ -1048,7 +1057,7 @@ class HubClient:
             return self._cancelled_response(request_id, request_not_sent=True)
         request_attempt = 0
         async_submit = (urlsplit(path).path.lower() == "/api/async-jobs"
-                        and str(clean_payload.get("action", "")).strip().lower() in {"submit", "retry"})
+                        and str(clean_payload.get("action", "submit")).strip().lower() in {"submit", "retry"})
 
         def submission_result(result: dict[str, Any], *, prior_send_possible: bool) -> dict[str, Any]:
             if not async_submit:
@@ -1244,7 +1253,9 @@ class HubClient:
                 self.auto_start and not startup_preflight_complete and not desktop_monitor
             ) else 0.0
             timeout = 15.0 + startup_budget
-        timeout = min(self.max_request_timeout, max(0.2, float(timeout)))
+        timeout = min(self.max_request_timeout, float(timeout))
+        if timeout <= 0:
+            return _expired_timeout_response()
         should_autostart = self.auto_start and not startup_preflight_complete and not desktop_monitor
         request_id = f"req_{uuid.uuid4().hex[:12]}"
         if cancel_event is not None and cancel_event.is_set():
@@ -1403,6 +1414,11 @@ class HubClient:
                     unavailable["retried"] = True
                 if all_attempts_unsent:
                     unavailable.update({"request_not_sent": True, "outcome_unknown": False})
+                    # A non-monitor caller exhausted its bounded recovery
+                    # without dispatching work. A separately authorized native
+                    # read may now proceed. Monitoring retains retry semantics.
+                    if not desktop_monitor:
+                        unavailable.update(terminal=True, retryable=False)
                 return unavailable
             except Exception:
                 return self._uncertain_response(request_id)
@@ -1435,8 +1451,13 @@ class HubClient:
     def _post_replay_safe(path: str, payload: dict[str, Any] | None) -> bool:
         """Fail closed: only known read-only or explicitly idempotent POSTs replay."""
         path = path.lower().split("?", 1)[0]
+        if path == "/api/search":
+            # Semantic retrieval can start model work. A lost response must
+            # not launch the same expensive search a second time.
+            from .search_modes import is_lexical_repository_search
+            return is_lexical_repository_search(payload or {})
         if path == "/api/async-jobs":
-            action = str((payload or {}).get("action", "")).strip().lower()
+            action = str((payload or {}).get("action", "submit")).strip().lower()
             if action in {"inventory", "status", "wait", "result", "cancel"}:
                 return True
             request_id = (payload or {}).get("request_id")
@@ -1445,7 +1466,7 @@ class HubClient:
             cursor = (payload or {}).get("continuation_token")
             return isinstance(cursor, str) and bool(cursor)
         if path in {
-            "/api/search",
+            "/api/show",  # Installed metadata only; does not load or generate.
             "/api/telemetry/timeline",
             "/api/memory/get",
             "/api/memory/search",
@@ -1456,7 +1477,6 @@ class HubClient:
             "/api/repo/dependency_slice",
             "/api/repo/migration_drift",
             "/api/repo/package_audit",
-            "/api/repo/generate_tests_for_diff",
             "/api/repo/cross_repo_contract",
             "/api/repo/hotspots",
             "/api/git/status",
@@ -1848,14 +1868,18 @@ class HubClient:
             if "filter" in kwargs:
                 return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
                         "error": "wait_for_event field 'filter' is retired; use filter_payload"}
-            timeout_val = float(kwargs.get("timeout", 60.0))
+            timeout_val = kwargs.get("timeout", 60.0)
+            if not valid_coord_wait(timeout_val):
+                return {**_invalid_timeout_response(), "error": "wait timeout must be between 0 and 600 seconds"}
             return self.post("/api/coord/wait_for_event", {
                 "topic": kwargs.get("topic", "default"),
                 "timeout": timeout_val,
                 "filter_payload": kwargs.get("filter_payload"),
-            }, timeout=max(timeout_val + 5.0, 180.0))
+            }, timeout=max(timeout_val + 5.0, 30.0))
         if act == "semaphore_acquire":
-            timeout_val = float(kwargs.get("timeout", 0.0))
+            timeout_val = kwargs.get("timeout", 0.0)
+            if not valid_coord_wait(timeout_val):
+                return {**_invalid_timeout_response(), "error": "wait timeout must be between 0 and 600 seconds"}
             return self.post("/api/coord/semaphore_acquire", {
                 "name": kwargs.get("name", ""),
                 "owner": kwargs.get("owner", "agent"),
@@ -1863,7 +1887,7 @@ class HubClient:
                 "ttl_seconds": None if kwargs.get("ttl_seconds") is None else float(kwargs["ttl_seconds"]),
                 "purpose": kwargs.get("purpose", ""),
                 "timeout": timeout_val,
-            }, timeout=max(timeout_val + 5.0, 180.0))
+            }, timeout=max(timeout_val + 5.0, 30.0))
         if act == "semaphore_release":
             return self.post("/api/coord/semaphore_release", {
                 "name": kwargs.get("name", ""),
@@ -1886,6 +1910,8 @@ class HubClient:
                         "retryable": False, "error": error}
             if act == "plan_catalog":
                 query = {"root_offset": kwargs.get("offset", 0)}
+                if kwargs.get("limit") is not None:
+                    query["page_size"] = kwargs["limit"]
                 if kwargs.get("state_revision"):
                     query["registry_revision"] = kwargs["state_revision"]
                 if kwargs.get("plan_offset"):
@@ -1895,6 +1921,11 @@ class HubClient:
             else:
                 query = {"kind": kwargs["kind"], "offset": kwargs.get("offset", 0),
                          "limit": kwargs.get("limit", 50)}
+                if kwargs.get("state_revision"):
+                    query["scope_revision"] = kwargs["state_revision"]
+                for field in ("scope_offset", "scope_end", "registry_revision"):
+                    if kwargs.get(field) is not None:
+                        query[field] = kwargs[field]
                 from .registered_operation_inventory import inventory_filter_query
                 filters = inventory_filter_query(kwargs["kind"], kwargs.get("inventory_filters"))
                 query.update({key: value[0] for key, value in filters.items() if key != "kind"})
@@ -1905,6 +1936,16 @@ class HubClient:
             if error:
                 return {"success": False, "status_code": 400, "terminal": True,
                         "retryable": False, "error": error}
+            if act == "plan_board_view":
+                from .operational_mode import scoped_plan_board_read
+                if scoped_plan_board_read(kwargs):
+                    return self.request(f"/api/coord/{act}", kwargs, timeout=30.0, replay_safe=True,
+                                        operational_action=act, requires_heavy_work=False)
+            if act == "plan_validate":
+                from .operational_mode import scoped_plan_execution_read
+                if scoped_plan_execution_read(kwargs):
+                    return self.request(f"/api/coord/{act}", kwargs, timeout=30.0, replay_safe=True,
+                                        operational_action=act, requires_heavy_work=False)
             return self.post(f"/api/coord/{act}", kwargs)
         return {"success": False, "error": f"unknown coord action '{action}'"}
 
@@ -2215,10 +2256,13 @@ class HubClient:
         *,
         transport_timeout: float | None = None,
     ) -> dict[str, Any]:
-        requested_wait = max(0.0, float(timeout_seconds))
+        if (not _valid_timeout_seconds(timeout_seconds)
+                or (transport_timeout is not None and not _valid_timeout_seconds(transport_timeout))):
+            return _invalid_timeout_response()
+        requested_wait = float(timeout_seconds)
         client_timeout_limit = max(0.2, float(getattr(self, "max_request_timeout", 360.0)))
         requested_transport = transport_timeout if transport_timeout is not None else requested_wait + 30.0
-        request_timeout = min(client_timeout_limit, max(0.2, float(requested_transport)))
+        request_timeout = min(client_timeout_limit, float(requested_transport))
         margin = max(0.2, min(30.0, request_timeout * 0.1))
         wait_seconds = min(requested_wait, max(0.0, request_timeout - margin))
         return self.post(
@@ -2288,6 +2332,9 @@ class HubClient:
         if not _valid_timeout_seconds(timeout):
             raise ValueError("timeout must be a finite nonnegative number")
         requested_timeout = max(0.0, float(timeout))
+        if requested_timeout == 0:
+            yield "error", _expired_timeout_response()
+            return
         max_request_timeout = float(getattr(self, "max_request_timeout", 1800.0))
         stream_timeout = min(max_request_timeout, requested_timeout)
         transport_timeout = min(
@@ -2319,6 +2366,7 @@ class HubClient:
         try:
             if cancel_event is not None and cancel_event.is_set():
                 return
+            transport_deadline = time.monotonic() + transport_timeout
             response = urlopen(req, timeout=transport_timeout)
             with response as resp:
                 def interrupt_response() -> None:
@@ -2335,7 +2383,7 @@ class HubClient:
                         try: connection.close()
                         except OSError: pass
                 def close_on_interrupt() -> None:
-                    deadline = time.monotonic() + transport_timeout
+                    deadline = transport_deadline
                     while not monitor_stopped.is_set():
                         if cancel_event is not None and cancel_event.is_set():
                             interrupt_response()

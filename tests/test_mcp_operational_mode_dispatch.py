@@ -42,7 +42,7 @@ def test_gaming_policy_keeps_repo_search_lightweight_and_blocks_inference(monkey
     monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *args, **kwargs: calls.append(args))
 
     action, requires_heavy_work = mcp_server._classify_mcp_operation(
-        "local_ai_repo", {"action": "search"}
+        "local_ai_repo", {"action": "search", "query": "ModelRouter", "search_mode": "lexical"}
     )
     read_rejection = mcp_server._operational_mode_rejection(
         action, requires_heavy_work=requires_heavy_work

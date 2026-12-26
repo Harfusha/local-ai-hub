@@ -57,6 +57,12 @@ def test_retry_cancellation_preserves_earlier_send_evidence(tmp_path, monkeypatc
     else:
         result = client.post("/api/search", {"root": str(tmp_path), "query": "fixture"})
 
+    if method == "POST" and not first_unsent:
+        # Semantic search can start inference. An uncertain send must not replay.
+        assert len(attempts) == 1
+        assert result["outcome_unknown"] is True
+        assert result.get("request_not_sent") is not True
+        return
     assert len(attempts) == 2
     assert result["cancelled"] is True
     assert result["outcome_unknown"] is not first_unsent
@@ -126,6 +132,21 @@ def test_mutating_post_never_retries_when_write_may_have_started(tmp_path, monke
     assert result["outcome_unknown"] is True
     assert result["terminal"] is True
     assert result["retryable"] is False
+
+
+def test_generated_tests_are_not_replayed_after_lost_response(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    attempts = []
+
+    def pooled_open(*args, **kwargs):
+        attempts.append(1)
+        raise client_module._TransportFailure(OSError("connection reset"), request_not_sent=False)
+
+    monkeypatch.setattr(client, "_pooled_open", pooled_open)
+    monkeypatch.setattr(client, "ensure_server", lambda **kwargs: True)
+    result = client.generate_tests_for_diff(root="fixture", diff="synthetic diff")
+    assert len(attempts) == 1
+    assert result["outcome_unknown"] and result["retryable"] is False
 
 
 def test_pre_send_failure_without_startup_is_terminal_non_retryable(tmp_path, monkeypatch):

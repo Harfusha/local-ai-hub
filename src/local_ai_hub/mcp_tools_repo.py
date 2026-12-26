@@ -4,6 +4,37 @@ from typing import Any, Literal, TypeAlias
 
 from local_ai_hub.operation_contracts import REPO_PHASES, execution_budget_argument_error, operation_actions
 
+
+def _preprocess_projects_page(status: Any, offset: int, limit: int, revision: str | None) -> dict[str, Any]:
+    """Page the registered inventory without silently dropping projects."""
+    import hashlib
+    import json
+
+    if not isinstance(status, dict) or status.get("success") is not True:
+        return status if isinstance(status, dict) else {"success": False, "error": "Invalid preprocessing status"}
+    projects = status.get("projects")
+    if not isinstance(projects, list) or any(
+        not isinstance(row, dict) or not isinstance(row.get("root"), str) or not row["root"] for row in projects
+    ):
+        return {"success": False, "error": "Invalid preprocessing inventory", "terminal": True, "retryable": False}
+    if len({row["root"] for row in projects}) != len(projects):
+        return {"success": False, "error": "Duplicate preprocessing roots", "terminal": True, "retryable": False}
+    if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:
+        return {"success": False, "error": "Invalid inventory page", "terminal": True, "retryable": False}
+    if offset and revision is None:
+        return {"success": False, "error_code": "inventory_revision_required", "terminal": True, "retryable": False}
+    projects = sorted(projects, key=lambda row: row["root"])
+    identity = hashlib.sha256(json.dumps([row["root"] for row in projects], ensure_ascii=False).encode()).hexdigest()
+    if revision is not None and revision != identity:
+        return {"success": False, "error_code": "inventory_changed", "terminal": True, "retryable": False}
+    if offset > len(projects):
+        return {"success": False, "error": "Invalid inventory page", "terminal": True, "retryable": False}
+    end = min(offset + limit, len(projects))
+    return {**status, "scope": "all_projects", "projects": projects[offset:end], "inventory_revision": identity,
+            "revision_scope": "registered_roots",
+            "total_projects": len(projects), "offset": offset,
+            "next_offset": end if end < len(projects) else None}
+
 RepoAction: TypeAlias = Literal.__getitem__(operation_actions("local_ai_repo", None))
 RepoPhase: TypeAlias = Literal.__getitem__(REPO_PHASES)
 
@@ -220,7 +251,7 @@ def _local_ai_repo_impl(
     until = "" if until is None else until
     days = 30 if days is None else days
     explicit_limit = limit is not None
-    default_limit = 4 if action == "knowledge_query" else 100 if action == "reachability_dead_code" else 20 if action == "hotspots" else 24
+    default_limit = 4 if action in {"knowledge_query", "preprocess_status"} else 100 if action == "reachability_dead_code" else 20 if action == "hotspots" else 24
     limit = default_limit if limit is None else limit
     for numeric_name, numeric_value in (
         ("max_tokens", max_tokens),
@@ -249,6 +280,10 @@ def _local_ai_repo_impl(
         )
     if mode is None:
         mode = "summary" if action == "split_changes" else "adaptive"
+    if mode == "all_projects" and action != "preprocess_status":
+        return services_module.contract_error("all_projects mode requires preprocess_status")
+    if mode == "vector_coverage" and action != "preprocess_status":
+        return services_module.contract_error("vector_coverage mode requires preprocess_status")
     required_input_fields = {
         **{name: ("query",) for name in (
             "diagnose", "semantic", "intelligence", "resolve_imports",
@@ -304,10 +339,22 @@ def _local_ai_repo_impl(
         )
         if validation_error is not None:
             return services_module.contract_error(validation_error)
+    if action == "preprocess_status" and mode == "all_projects":
+        if root not in ("", "."):
+            return services_module.contract_error("all_projects does not accept a project root")
+        if execution_budget is not None:
+            return services_module.contract_error("all_projects does not accept an execution budget")
+        return _preprocess_projects_page(
+            services_module.CLIENT.get("/api/preprocess/projects", requires_heavy_work=False),
+            offset, limit, expected_revision,
+        )
     if action in {"preprocess", "preprocess_refresh", "preprocess_business_logic_refresh", "preprocess_cancel", "preprocess_unregister"}:
         candidate = services_module.Path(root).expanduser()
         if not candidate.is_absolute():
             return {"success": False, "error": "Preprocessing requires an explicit absolute stable project root; do not use MCP process cwd"}
+    elif action == "review_diff" and isinstance(diff, str) and diff.strip() and not path and root == ".":
+        # A supplied diff does not require the MCP process working directory.
+        pass
     elif action == "skeletonize":
         if path and not query:
             if not services_module.is_rooted_path(str(root or "").strip()):
@@ -664,7 +711,10 @@ def _local_ai_repo_impl(
         }
         if diff:
             payload["diff"] = diff
-        if path is not None:
+            if root == "." and not path:
+                # A supplied diff needs no workspace authorization or local reads.
+                payload.pop("root")
+        if path:
             payload["path"] = path
         return services_module._compact(_post("/api/review/diff", payload, timeout=services_module._timeout("long")), "review_diff")
     if action == "impact":
@@ -949,7 +999,10 @@ def _local_ai_repo_impl(
             "parent_root": parent_root or "",
         }), "preprocess")
     if action == "preprocess_status":
-        return services_module._compact(_post("/api/preprocess", {"action": "status", "root": root}), "status")
+        payload = {"action": "status", "root": root}
+        if mode == "vector_coverage":
+            payload["include_vector_coverage"] = True
+        return services_module._compact(_post("/api/preprocess", payload), "status")
     if action == "preprocess_refresh":
         return services_module._compact(_post("/api/preprocess", {"action": "refresh", "root": root}), "preprocess")
     if action == "preprocess_business_logic_refresh":

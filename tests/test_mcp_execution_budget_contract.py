@@ -229,6 +229,14 @@ def test_all_cost_task_endpoints_forward_original_budget_once(transport, action,
         assert all("execution_budget" not in child for child in calls[0][1].get("tasks", []))
 
 
+def test_speculative_draft_forwards_explicit_output_limit(transport):
+    from local_ai_hub.mcp_tools_task import local_ai_task
+    _, calls, _ = transport
+    result = local_ai_task(action="speculative_draft", task="bounded", max_tokens=123)
+    assert result["success"] is True
+    assert calls[0][1]["max_tokens"] == 123
+
+
 @pytest.mark.parametrize("action,args,endpoint", [
     ("delegate", {"task": "bounded"}, "/api/delegate/repo"),
     ("solve", {"task": "bounded"}, "/api/solve/repo"),
@@ -247,6 +255,14 @@ def test_repo_cost_endpoints_forward_original_budget(transport, action, args, en
     assert result["success"] is True, result
     assert calls[0][0] == endpoint
     assert calls[0][1]["execution_budget"] == {"max_model_calls": 1}
+
+
+def test_supplied_review_diff_does_not_bind_default_workspace(transport):
+    from local_ai_hub.mcp_tools_repo import local_ai_repo
+    _, calls, _ = transport
+    result = local_ai_repo(action="review_diff", diff="diff --git a/a b/a\n+change\n")
+    assert result["success"] is True
+    assert calls[0][0] == "/api/review/diff" and "root" not in calls[0][1]
 
 
 def test_business_logic_overview_query_uses_wide_default_but_keeps_explicit_limit(transport, monkeypatch):

@@ -46,18 +46,21 @@ class HTTPAdminModesMixin:
                 release_active = getattr(async_jobs, "resource_release_active", None)
                 release_in_progress = bool(release_active()) if callable(release_active) else False
                 if requested_mode == "preprocessing":
-                    # Fence late arrivals before checking the registries. A
-                    # cancelled synchronous GPU user must actually drain before
-                    # background processing can claim its resources.
-                    services_module._ACTIVE_TRANSCRIPTIONS.enter_gaming()
-                    services_module._ACTIVE_CONVERSATIONS.enter_gaming()
+                    # Fence idle registries without cancelling active calls.
+                    # Background work may start only after foreground work drains.
+                    transcription_fenced = services_module._ACTIVE_TRANSCRIPTIONS.fence_if_idle()
+
+                    conversation_fenced = (services_module._ACTIVE_CONVERSATIONS.fence_if_idle()
+                                           if transcription_fenced else False)
+
                     preprocessing_fence = True
                     inference_checker = getattr(async_jobs, "inference_actions_active", None)
                     try:
                         inference_active = bool(inference_checker()) if callable(inference_checker) else True
                     except Exception:
                         inference_active = True
-                    if release_in_progress or inference_active or services_module._ACTIVE_TRANSCRIPTIONS.active_count() or services_module._ACTIVE_CONVERSATIONS.active_count():
+                    if release_in_progress or inference_active or not transcription_fenced or not conversation_fenced or services_module._ACTIVE_TRANSCRIPTIONS.active_count() or services_module._ACTIVE_CONVERSATIONS.active_count():
+
                         if current_mode.mode == "active":
                             services_module._ACTIVE_TRANSCRIPTIONS.enter_active()
                             services_module._ACTIVE_CONVERSATIONS.enter_active()
@@ -176,8 +179,8 @@ class HTTPAdminModesMixin:
             tracked_actions = {
                 "delegate", "reason", "review", "review_diff", "second_opinion", "compress",
                 "route", "batch", "embed", "rerank", "transcribe", "vision", "benchmark",
-                "complete_code", "scaffold", "speculative_draft", "generate_tests", "generate_tests_for_diff", "solve",
-                "eval_suite", "prompt_eval", "eval_drift",
+                "complete_code", "scaffold", "speculative_draft", "generate_tests", "generate_tests_for_diff", "solve", "preprocess_generation",
+                "eval_suite", "eval_drift",
             }
             if callable(drain_waiter):
                 try:

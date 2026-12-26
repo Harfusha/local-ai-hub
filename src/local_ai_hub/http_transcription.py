@@ -43,6 +43,14 @@ class ActiveTranscriptionRegistry:
                 event.set()
             self._condition.notify_all()
 
+    def fence_if_idle(self) -> bool:
+        """Block new calls without cancelling work that is already running."""
+        with self._condition:
+            if self._active:
+                return False
+            self._gaming = True
+            return True
+
     def enter_active(self) -> None:
         with self._condition:
             self._gaming = False

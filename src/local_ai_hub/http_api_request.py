@@ -174,6 +174,9 @@ class HttpRequestMixin:
                     "columns": col_names,
                     "rows": clean_rows,
                     "count": len(clean_rows),
+                    # Read at most one extra row to distinguish an exact page
+                    # from a limited result without running a separate count.
+                    "truncated": len(clean_rows) == 100 and cur.fetchone() is not None,
                 }
             finally:
                 con.close()

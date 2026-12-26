@@ -138,6 +138,56 @@ def running_http_hub(tmp_path):
         app.close()
 
 
+def test_http_lexical_file_route_without_model_preserves_source_lines(running_http_hub, monkeypatch, tmp_path):
+    import asyncio
+    from local_ai_hub import mcp_server
+    from local_ai_hub.features import FeatureSet
+    from local_ai_hub.token_router import LosslessTokenRouter
+
+    base_url, app = running_http_hub
+    router = LosslessTokenRouter({
+        "server": {"state_dir": str(tmp_path / "router-state")}, "models": {},
+        "lossless_router": {"threshold_tokens": 256, "deterministic_skip_score": 1000},
+    }, None)
+    monkeypatch.setattr(app.services, "token_router", router)
+    monkeypatch.setitem(app.config, "features", {"tasks": True, "repo": True, "local_models": False})
+    root = tmp_path / "project"
+    root.mkdir()
+    lines = ["unrelated filler"] * 300 + ["unique needle failure"] + ["other filler"] * 100
+    (root / "source.txt").write_text("\n".join(lines), encoding="utf-8")
+    request = urllib_request.Request(
+        base_url + "/api/route",
+        data=json.dumps({"root": str(root), "path": "source.txt", "query": "unique needle"}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib_request.urlopen(request, timeout=15) as response:
+        result = json.load(response)
+    assert result["success"] and result["routed"] and not result["local_selector_used"]
+    assert result["selector_unavailable"] == "model_not_configured"
+    assert "unique needle failure" in result["context"]
+    assert any(item["start_line"] <= 301 <= item["end_line"] for item in result["evidence"])
+    assert "301: unique needle failure" in result["context"]
+
+    client_config = tmp_path / "mcp-config.toml"
+    client_config.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n[server]\n'
+        f'port = {urlsplit(base_url).port}\nstate_dir = "{(tmp_path / "client-state").as_posix()}"\n'
+        '[features]\ntasks = true\nrepo = true\nlocal_models = false\n',
+        encoding="utf-8",
+    )
+    client = HubClient(config_path=str(client_config), auto_start=False)
+    monkeypatch.setattr(mcp_server, "CLIENT", client)
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet({
+        "features": {"tasks": True, "repo": True, "local_models": False}, "models": {},
+    }))
+    reply = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
+        "action": "route", "root": str(root), "path": "source.txt", "query": "unique needle",
+        "response_profile": "compact",
+    }))
+    assert reply[1]["success"], reply[1].get("error")
+    assert "unique needle failure" in reply[1]["context"]
+
+
 def test_http_configured_capabilities_reach_only_enabled_services(running_http_hub, monkeypatch):
     base_url, app = running_http_hub
     calls = []
@@ -191,7 +241,6 @@ def test_http_review_diff_returns_context_budget_error_before_provider_dispatch(
         lambda *_args, **_kwargs: {"model": "fixture-model", "complexity": "fast"},
     )
     monkeypatch.setattr(app.services, "_resident_optimize", lambda route, *_args, **_kwargs: route)
-    monkeypatch.setattr(app.services.model_policy, "tier_for", lambda _model: "fast")
     monkeypatch.setattr(app.services.model_policy, "profile", profile)
     monkeypatch.setattr(app.services, "delegate", lambda *_args, **_kwargs: provider_calls.append(True))
 
@@ -487,7 +536,7 @@ def test_benchmark_http_route_runs_configured_service_without_model_inference(
 
     assert response.get("success") is True, response
     assert [row[0] for row in generated] == ["model-a", "model-b"]
-    assert all(row[1:5] == ("Reply exactly: OK", "", 8, 0.0) for row in generated)
+    assert all(row[1:5] == ("Reply exactly: OK", "", 32, 0.0) for row in generated)
     assert all(row[5] == {"source": "benchmark", "priority": 2,
                           "allow_model_fallback": False, "use_cache": False}
                for row in generated)
@@ -3155,10 +3204,18 @@ def test_http_proxy_binds_authorized_repository_root_without_forwarding_it(
 ):
     base_url, app = running_http_hub
     calls = []
+    assistant_text = "Synthetic completion from the selected local runtime."
 
     def proxy_request(endpoint, payload, *, source, repository_root=None):
         calls.append((endpoint, payload, source, repository_root))
-        return {"success": True}
+        return {
+            "success": True,
+            "done": True,
+            "model": "fixture-model",
+            "message": {"role": "assistant", "content": assistant_text},
+            "prompt_eval_count": 4,
+            "eval_count": 8,
+        }
 
     monkeypatch.setattr(app.services, "proxy_request", proxy_request)
     request = urllib_request.Request(
@@ -3174,7 +3231,10 @@ def test_http_proxy_binds_authorized_repository_root_without_forwarding_it(
     with _urlopen_with_error_body(request) as response:
         result = json.loads(response.read().decode("utf-8"))
 
-    assert result["success"] is True
+    assert result["done"] is True
+    assert result["message"] == {"role": "assistant", "content": assistant_text}
+    assert result["prompt_eval_count"] == 4
+    assert result["eval_count"] == 8
     assert calls[0][0] == "/api/chat"
     assert "root" not in calls[0][1]
     assert calls[0][2] == "proxy:/api/chat"

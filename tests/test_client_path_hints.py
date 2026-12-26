@@ -34,7 +34,7 @@ def test_post_forwards_path_hints_to_search_only(tmp_path, monkeypatch):
         (
             "/api/search",
             {"query": "needle", "path_hints": list(hints)},
-            {"timeout": 360.0, "replay_safe": True, "request_id": "search-1", "cancel_event": None, "cancel_on_disconnect": False},
+            {"timeout": 360.0, "replay_safe": False, "request_id": "search-1", "cancel_event": None, "cancel_on_disconnect": False},
         ),
         (
             "/api/command",

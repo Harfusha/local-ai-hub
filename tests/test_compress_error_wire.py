@@ -75,7 +75,7 @@ def test_invalid_compress_input_returns_actionable_compact_error_over_mcp(tmp_pa
     config = tmp_path / "config.toml"
     config.write_text(
         '[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nport = 1\nauto_start_ollama = false\nstate_dir = "'
-        + state_dir.as_posix() + '"\n', encoding="utf-8"
+        + state_dir.as_posix() + '"\n\n[models]\nprimary = "test-compressor"\n[ollama]\nenabled = true\n', encoding="utf-8"
     )
     hardware_fingerprint = current_hardware_fingerprint(load_config(config))
     for host in capability["host_results"]:

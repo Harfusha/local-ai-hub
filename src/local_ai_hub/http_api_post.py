@@ -293,7 +293,7 @@ class HttpPostHelpersMixin:
                     "terminal": True,
                     "retryable": False,
                 }); return
-            if not services_module.math.isfinite(timeout_seconds):
+            if not services_module.math.isfinite(timeout_seconds) or timeout_seconds < 0:
                 self._send(400, {
                     "success": False,
                     "error": "timeout_seconds must be a finite number",
@@ -821,7 +821,24 @@ class HttpPostHelpersMixin:
             self._close_trace_context()
 
     def _send_journal_replay(self, status: int, response: Any) -> None:
-        # Preserve the stored response verbatim. Replay is a transport observation.
+        # A hold receipt is a live capability. A historical acknowledgement
+        # cannot establish that its admission hold still belongs to the caller.
+        if (str(getattr(self, "path", "")).partition("?")[0] == "/api/preprocess"
+                and isinstance(response, dict) and response.get("held") is True and "hold_id" in response):
+            pre = getattr(services_module.APP, "preprocessor", None)
+            hold = getattr(pre, "background_admission_hold", None)
+            check = getattr(hold, "owned_status", None)
+            if not callable(check):
+                self._send(503, {"success": False, "error_code": "background_hold_status_unavailable",
+                                 "terminal": True, "retryable": False})
+                return
+            owned = check(response["hold_id"])
+            if owned is None:
+                self._send(409, {"success": False, "error_code": "background_hold_no_longer_owned",
+                                 "terminal": True, "retryable": False})
+                return
+            response = {**response, **owned}
+        # Other responses remain the stored transport acknowledgement.
         self._journal_replay = True
         try:
             self._send(status, response)
@@ -928,6 +945,14 @@ class HttpPostHelpersMixin:
         return False
 
     def _handle_post_artifact_get(self, payload: dict[str, Any]) -> None:
+        def send_result(result: dict[str, Any]) -> None:
+            error = result.get("error")
+            if (result.get("success") is False and isinstance(error, str)
+                    and error.split(";", 1)[0] == "artifact not found or expired"):
+                self._send(404, {**result, "terminal": True, "retryable": False})
+            else:
+                self._send(200, result)
+
         allowed_fields = {"artifact_id", "offset", "max_chars", "section", "binary", "metadata_only", "slices"}
         if not isinstance(payload, dict) or set(payload) - allowed_fields:
             self._send(400, {"success": False, "error": "artifact request contains unsupported fields", "terminal": True, "retryable": False})
@@ -993,18 +1018,18 @@ class HttpPostHelpersMixin:
                 if requested > 50_000:
                     self._send(400, {"success": False, "error": "combined slice max_chars cannot exceed 50000", "terminal": True, "retryable": False})
                     return
-            self._send(200, services_module.APP.artifacts.get_slices(artifact_id, slices=slices))
+            send_result(services_module.APP.artifacts.get_slices(artifact_id, slices=slices))
             return
         if binary:
             if section:
                 self._send(400, {"success": False, "error": "section is not valid for binary retrieval", "terminal": True, "retryable": False})
                 return
             if metadata_only:
-                self._send(200, services_module.APP.artifacts.get_binary_metadata(artifact_id))
+                send_result(services_module.APP.artifacts.get_binary_metadata(artifact_id))
                 return
-            self._send(200, services_module.APP.artifacts.get_binary(artifact_id))
+            send_result(services_module.APP.artifacts.get_binary(artifact_id))
             return
-        self._send(200, services_module.APP.artifacts.get(
+        send_result(services_module.APP.artifacts.get(
             artifact_id,
             offset=offset,
             max_chars=max_chars,

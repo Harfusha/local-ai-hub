@@ -709,6 +709,12 @@ class HTTPAdminMixin:
             return {"success": False, "error": "model parameter required"}
         if services_module.APP is None:
             return {"success": False, "error": "Hub app not initialized"}
+        if action == "pull":
+            from .model_retirement import is_retired_model_on_host
+            if is_retired_model_on_host(model_name):
+                return {"success": False, "error": "Model is retired on this host",
+                        "error_code": "model_retired_on_host", "operation_not_started": True,
+                        "terminal": True, "retryable": False}
         try:
             ollama_url = services_module.APP.config["server"]["ollama_url"].rstrip("/")
             if action == "delete":
@@ -762,15 +768,16 @@ class HTTPAdminMixin:
                     response_holder["response"] = response
                     remaining = deadline - services_module.time.monotonic()
                     if timed_out.is_set() or remaining <= 0:
-                        return {"success": False, "degraded": True, "retryable": True, "error": "model pull time budget exceeded"}
+                        return {"success": False, "outcome_unknown": True, "retryable": False, "error": "model pull time budget exceeded"}
                     sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
                     if sock is not None:
                         sock.settimeout(remaining)
                     body = response.read(max(1, min(int(services_module._MODEL_PULL_MAX_RESPONSE_BYTES), 4 * 1024 * 1024)) + 1)
                     if timed_out.is_set() or services_module.time.monotonic() >= deadline:
-                        return {"success": False, "degraded": True, "retryable": True, "error": "model pull time budget exceeded"}
+                        return {"success": False, "outcome_unknown": True, "retryable": False, "error": "model pull time budget exceeded"}
                     if len(body) > services_module._MODEL_PULL_MAX_RESPONSE_BYTES:
-                        return {"success": False, "error": "model pull response exceeded byte limit"}
+                        return {"success": False, "outcome_unknown": True, "retryable": False,
+                                "error": "model pull response exceeded byte limit"}
                     try:
                         payload = services_module.json_loads(body) if body else {}
                     except (ValueError, TypeError):
@@ -801,7 +808,10 @@ class HTTPAdminMixin:
                 or (deadline is not None and services_module.time.monotonic() >= deadline)
             )
             if pull_timed_out:
-                return {"success": False, "degraded": True, "retryable": True, "error": "model pull time budget exceeded"}
+                return {"success": False, "outcome_unknown": True, "retryable": False, "error": "model pull time budget exceeded"}
+            if action == "pull":
+                return {"success": False, "outcome_unknown": True, "retryable": False,
+                        "error": "model pull response unavailable"}
             return {"success": False, "error": str(exc)}
 
 

@@ -208,15 +208,20 @@ def test_preprocessing_mode_wakes_preprocessor_and_keeps_foreground_admission_cl
     assert blocked_responses[-1][1]["mode"] == "preprocessing"
 
 
-def test_preprocessing_mode_waits_for_active_transcriptions(monkeypatch, tmp_path):
-    token, _event = http_server._ACTIVE_TRANSCRIPTIONS.begin()
+@pytest.mark.parametrize("registry_name", ["_ACTIVE_TRANSCRIPTIONS", "_ACTIVE_CONVERSATIONS"])
+def test_preprocessing_mode_waits_for_active_transcriptions(monkeypatch, tmp_path, registry_name):
+    registry = getattr(http_server, registry_name)
+    token, event = registry.begin()
     try:
         handler, _app, responses = _handler(monkeypatch, tmp_path, method="POST", path="/api/admin/mode", payload={"mode": "preprocessing"})
         http_server.Handler.do_POST(handler)
         assert responses[-1][0] == 423
+        assert not event.is_set()
         assert operational_mode.load_operational_mode(tmp_path).mode == "active"
+        assert not http_server._ACTIVE_TRANSCRIPTIONS._gaming
+        assert not http_server._ACTIVE_CONVERSATIONS._gaming
     finally:
-        http_server._ACTIVE_TRANSCRIPTIONS.finish(token, {"success": True})
+        registry.finish(token, {"success": True})
 
 
 def test_preprocessing_mode_reports_failed_async_cancellation(monkeypatch, tmp_path):

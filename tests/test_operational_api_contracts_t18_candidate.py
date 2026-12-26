@@ -1258,7 +1258,8 @@ def test_model_pull_has_total_deadline_and_closes_slow_response(monkeypatch):
     result = handler._handle_models_action("pull", "test-model")
 
     assert result["success"] is False
-    assert result["retryable"] is True
+    assert result["outcome_unknown"] is True
+    assert result["retryable"] is False
     assert result["error"] == "model pull time budget exceeded"
     assert time.monotonic() - started < 0.5
     assert closed.is_set()
@@ -1276,6 +1277,20 @@ def test_model_pull_requires_an_explicit_completion_status(monkeypatch, body):
     assert result["success"] is False
     assert result["outcome_unknown"] is True
     assert "pulled" not in result
+
+
+def test_model_pull_transport_failure_does_not_authorize_replay(monkeypatch):
+    calls = []
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={"server": {"ollama_url": "http://ollama.test"}}))
+
+    def disconnect(request, timeout):
+        calls.append(request)
+        raise OSError("connection lost after dispatch")
+
+    monkeypatch.setattr(http_server.urllib.request, "urlopen", disconnect)
+    result = object.__new__(http_server.Handler)._handle_models_action("pull", "test-model")
+    assert len(calls) == 1 and result["outcome_unknown"] is True
+    assert result["retryable"] is False
 
 
 def test_model_pull_can_complete_after_two_minutes(monkeypatch):

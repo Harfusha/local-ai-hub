@@ -167,6 +167,8 @@ def local_ai_task(
             return services_module.contract_error("draft options are booleans valid only for speculative_draft")
     if verify_tests is True and (not root.strip() or not candidate.strip()):
         return services_module.contract_error("verify_tests requires an explicit root and candidate file")
+    if action == "speculative_draft" and (type(max_tokens) is not int or max_tokens < 0):
+        return services_module.contract_error("max_tokens must be a positive integer or zero for the default")
 
     retired_inputs = {
         "delegate": {"prompt", "problem"},
@@ -651,6 +653,7 @@ def local_ai_task(
     if action == "speculative_draft":
         return services_module._compact(_post("/api/task/speculative_draft", {
             "task": task, "file": candidate, "context": context, "root": root, **({"model": model} if model else {}),
+            **({"max_tokens": max_tokens} if max_tokens else {}),
             **{key: value for key, value in draft_options.items() if value is not None},
         }, timeout=services_module._timeout("model")), "delegate")
     if action == "vision":
@@ -765,7 +768,7 @@ def local_ai_task(
     if action == "prompt_eval":
         return services_module._compact(_post("/api/task/prompt_eval", {
             "template": prompt, "variables": candidate_data if candidate_data is not None else {},
-        }, timeout=services_module._timeout("model")), "delegate")
+        }, timeout=services_module._timeout("state_control")), "delegate")
     if action == "eval_drift":
         return services_module._compact(_post("/api/task/eval_drift", {
             "suite_name": task or "default",

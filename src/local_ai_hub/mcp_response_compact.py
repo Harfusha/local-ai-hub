@@ -220,6 +220,13 @@ def _compact(
     if task_kind == "status":
         compact_extra_fields = list(dict.fromkeys([*(extra_fields or ()), "job_id"]))
     compact_max_items = 50
+    if options.get("tool") == "local_ai_repo" and options.get("action") == "reachability_dead_code":
+        arguments = options.get("arguments")
+        result_limit = arguments.get("limit") if isinstance(arguments, dict) else None
+        if type(result_limit) is int and 1 <= result_limit <= 200:
+            # The service result is already bounded by this action-specific
+            # limit. Preserve its count/truncation relationship in MCP output.
+            compact_max_items = result_limit
     security_limit = (
         options.get("arguments", {}).get("limit")
         if task_kind == "security" and isinstance(options.get("arguments"), dict)

@@ -506,12 +506,13 @@ def test_instrumented_mcp_action_reaches_inprocess_client_with_classified_metada
     monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda *_a: None)
     monkeypatch.setattr(mcp_server, "semantic_handoff_hint", lambda *_a: None)
 
-    def local_ai_repo(action: str, root: str):
-        return mcp_server.CLIENT.post("/api/search", {"action": action, "root": root})
+    def local_ai_repo(action: str, root: str, query: str = "", search_mode: str = ""):
+        return mcp_server.CLIENT.post("/api/search", {"action": action, "root": root,
+                                                      "query": query, "search_mode": search_mode})
 
     dispatch = mcp_server._instrumented_tool()(local_ai_repo)
     dispatch(action="map", root="C:/repo")
-    dispatch(action="search", root="C:/repo")
+    dispatch(action="search", root="C:/repo", query="ModelRouter", search_mode="lexical")
 
     assert calls == [
         ("/api/search", "map", False),
@@ -606,7 +607,9 @@ def test_mcp_transport_metadata_keeps_deterministic_reads_light() -> None:
     assert _classify_mcp_operation("local_ai_artifact", {"action": "slice"}) == ("slice", False)
     assert _classify_mcp_operation("local_ai_status", {"detail": "brief"}) == ("brief", False)
     assert _classify_mcp_operation("local_ai_status", {}) == ("brief", False)
-    assert _classify_mcp_operation("local_ai_repo", {"action": "search"}) == ("search", False)
+    assert _classify_mcp_operation("local_ai_repo", {"action": "git_status"}) == ("git_status", False)
+    assert _classify_mcp_operation("local_ai_repo", {"action": "search", "query": "ModelRouter", "search_mode": "lexical"}) == ("search", False)
+    assert _classify_mcp_operation("local_ai_repo", {"action": "search"}) == ("search", True)
 
 def test_mcp_client_forwards_config_and_keeps_autostart_lazy(monkeypatch) -> None:
     from local_ai_hub import mcp_server

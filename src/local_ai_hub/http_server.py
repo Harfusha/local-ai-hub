@@ -473,18 +473,25 @@ HTTP_MODE_OPERATOR_GET_PATHS = frozenset({
     "/api/debug-traces", "/api/hardware/gpu", "/api/hardware/system",
     "/api/coord/plan-catalog", "/api/operations/inventory",
     "/api/live/status", "/api/logs/sources", "/api/logs/tail", "/api/metrics", "/api/mode",
-    "/api/models/manage", "/api/models/resident", "/api/ps", "/api/tags", "/api/preprocess/projects", "/api/preprocess/status", "/api/status",
+    "/api/models/manage", "/api/models/resident", "/api/ps", "/api/tags", "/api/status",
     "/api/telemetry/report", "/api/telemetry/timeline", "/api/repair-priorities",
     "/api/telemetry/endpoint-stats",
 })
 HTTP_MODE_GAMING_READ_GET_PATHS = frozenset({
+    "/api/preprocess", "/api/preprocess/projects", "/api/preprocess/status",
     "/api/agent-state/blackboard", "/api/agent-state/daemons", "/api/agent-state/events",
     "/api/agent-state/memory", "/api/agent-state/swarm",
     "/api/agent-state/tasks", "/api/db/query", "/api/rag/workspaces",
-    "/api/repo/files", "/api/repo/topology",
+    "/api/repo/files", "/api/repo/topology", "/api/git/status",
 })
 HTTP_MODE_OPERATOR_POST_PATHS = frozenset({"/api/admin/mode", "/api/show"})
 HTTP_MODE_ACTION_POST_PATHS = frozenset({
+    # These policies depend on bounded request fields and must be checked
+    # after parsing, including in preprocessing mode.
+    "/api/search", "/api/preprocess", "/api/coord/plan_board_view", "/api/coord/plan_validate",
+    "/api/evaluation", "/api/agent-state/events/delta", "/api/agent-state/tasks",
+    "/api/agent-state/memory", "/api/agent-state/incidents",
+    "/api/agent-state/verification", "/api/agent-state/blackboard",
     "/api/async-jobs",
     "/api/work-orders",
     "/api/recovery-journal",
@@ -656,7 +663,7 @@ def _safe_config_file_label(value: Any) -> str:
 HTTP_MODE_GAMING_READ_POST_PATHS = frozenset({
     "/api/artifact/get", "/api/artifact/list", "/api/db/query",
     "/api/evidence/get", "/api/memory/get", "/api/memory/search",
-    "/api/repo/profile",
+    "/api/repo/profile", "/api/repo/map", "/api/repo/code-index",
 })
 HTTP_MODE_SAFE_METHOD_REJECTIONS = frozenset({
     "/api/maintenance/optimize_db", "/api/maintenance/purge_cache",
@@ -690,6 +697,32 @@ def _http_mode_policy(method: str, path: str, payload: Mapping[str, Any] | None 
         return "blocked"
     if path in HTTP_MODE_OPERATOR_POST_PATHS:
         return "operator"
+    if path == "/api/coord/plan_board_view":
+        from .operational_mode import scoped_plan_board_read
+        return "gaming_read" if scoped_plan_board_read(payload) else "blocked"
+    if path == "/api/coord/plan_validate":
+        from .operational_mode import scoped_plan_execution_read
+        return "gaming_read" if scoped_plan_execution_read(payload) else "blocked"
+    if path == "/api/search":
+        from .search_modes import is_lexical_repository_search
+        return "gaming_read" if is_lexical_repository_search(payload or {}) else "blocked"
+    if path == "/api/task/prompt_eval":
+        # Template substitution and token estimation never invoke a model.
+        return "gaming_read"
+    if path == "/api/preprocess":
+        # Ordinary status is cached and does not scan stored vector payloads.
+        # Explicit coverage and every mutation remain outside restricted mode.
+        data = payload or {}
+        return "gaming_read" if (
+            set(data) <= {"action", "root", "include_vector_coverage"}
+            and str(data.get("action", "")).strip().lower() in {"status", "get"}
+            and data.get("include_vector_coverage", False) is False
+            and ("root" not in data or isinstance(data["root"], str) and bool(data["root"].strip()))
+        ) else "blocked"
+    if path in {"/api/compress", "/api/route"}:
+        # Services retain deterministic work in restricted modes and gate
+        # their optional model selectors separately.
+        return "gaming_read"
     if path in {"/api/async-jobs", "/api/work-orders", "/api/recovery-journal"}:
         action = _http_mode_action(path, payload)
     else:
@@ -871,18 +904,18 @@ def _http_mode_gate_error(
             snapshot = load_fn(state_dir)
         if not snapshot.degraded and snapshot.mode == "active":
             return None
-        if method == "POST" and payload is None and path in HTTP_MODE_ACTION_POST_PATHS:
+        if method == "POST" and payload is None and (path in HTTP_MODE_ACTION_POST_PATHS or path == "/api/coord/plan_board_view"):
             # Gaming may defer safe job controls until parsing the bounded body;
             # maintenance and unavailable mode state must fail closed pre-trace.
-            if not snapshot.degraded and snapshot.mode == "gaming":
+            if not snapshot.degraded and snapshot.mode in {"gaming", "preprocessing"}:
                 return None
         if (
             not snapshot.degraded
-            and snapshot.mode == "gaming"
+            and snapshot.mode in {"gaming", "preprocessing"}
             and policy == "existing_job"
         ):
             return None
-        if not snapshot.degraded and snapshot.mode == "gaming" and policy == "gaming_read":
+        if not snapshot.degraded and snapshot.mode in {"gaming", "preprocessing"} and policy == "gaming_read":
             return None
         gate_override = globals().get("operational_mode_gate_error")
         if gate_override is not None and gate_override is not _op_mod.operational_mode_gate_error:

@@ -823,6 +823,139 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
     raw_efficiency = value.get("token_efficiency") if isinstance(value, dict) else None
     token_metadata = raw_efficiency if isinstance(raw_efficiency, dict) else None
 
+    if (name == "local_ai_coord" and action == "operations_inventory"
+            and isinstance(value, dict) and value.get("success") is True
+            and isinstance(value.get("items"), list)):
+        items = value["items"]
+        offset = value.get("offset", arguments.get("offset", 0))
+        if type(offset) is not int or offset < 0 or (not items and value.get("has_more") is True):
+            return services_module._mcp_bounded_error({
+                "success": False, "error": "Invalid operations inventory page",
+                "terminal": True, "retryable": False,
+            }, requested, include_budget=True)
+
+        def inventory_page(count: int) -> Any:
+            more = value.get("has_more") is True or count < len(items)
+            truncated = value.get("truncated") is True or count < len(items)
+            # Match the HTTP inventory's offset bound when a response is
+            # shortened. A smaller wire-only cap strands reachable rows.
+            from .registered_project_snapshot import MAX_REGISTRY_OFFSET
+            next_offset = offset + count if more and count and offset + count <= MAX_REGISTRY_OFFSET else None
+            candidate = {key: item for key, item in value.items()
+                         if key not in {"items", "response_budget", "token_efficiency"}}
+            candidate.update({
+                "items": items[:count], "count": count, "returned_count": count,
+                "offset": offset, "has_more": more, "truncated": truncated,
+                "next_offset": next_offset, "pagination_limited": more and next_offset is None,
+                "complete": offset == 0 and not more and value.get("complete") is True,
+                "response_budget": {
+                    "requested_tokens": requested, "returned_tokens": 0,
+                    "truncated": truncated, "unit": "estimated_tokens",
+                    **({"original_tokens": original_tokens} if detail_enabled else {}),
+                },
+            })
+            for _ in range(16):
+                wire = services_module._mcp_wire_view(candidate, structured=True)
+                returned = services_module.json_tokens(wire)
+                if candidate["response_budget"]["returned_tokens"] == returned:
+                    break
+                candidate["response_budget"]["returned_tokens"] = returned
+            if services_module.json_tokens(wire) <= requested:
+                return [services_module.mcp_types.TextContent(type="text", text=wire["content"][0]["text"])], candidate
+            return None
+
+        low, high = (1 if items else 0), len(items)
+        best = None
+        while low <= high:
+            count = (low + high) // 2
+            fitted = inventory_page(count)
+            if fitted is None:
+                high = count - 1
+            else:
+                best = fitted
+                low = count + 1
+        if best is not None:
+            return best
+        return services_module._mcp_bounded_error({
+            "success": False, "error": "A complete inventory entry exceeds the response budget",
+            "next_action": "request_larger_response_budget", "terminal": True, "retryable": False,
+        }, requested, include_budget=True)
+
+    if (name == "local_ai_repo" and action == "preprocess_status"
+            and isinstance(value, dict) and value.get("success") is True
+            and isinstance(value.get("inventory_revision"), str)
+            and isinstance(value.get("projects"), list)):
+        projects = value["projects"]
+        offset = value.get("offset")
+        if type(offset) is not int or offset < 0:
+            return services_module._mcp_bounded_error({
+                "success": False, "error": "Invalid project inventory page",
+                "terminal": True, "retryable": False,
+            }, requested, include_budget=True)
+
+        def projects_page(count: int) -> Any:
+            candidate = {key: item for key, item in value.items()
+                         if key not in {"projects", "response_budget", "token_efficiency"}}
+            more = count < len(projects) or value.get("next_offset") is not None
+            candidate.update(projects=projects[:count], next_offset=offset + count if more else None)
+            candidate["response_budget"] = {
+                "requested_tokens": requested, "returned_tokens": 0,
+                "truncated": count < len(projects), "unit": "estimated_tokens",
+                **({"original_tokens": original_tokens} if detail_enabled else {}),
+            }
+            for _ in range(16):
+                wire = services_module._mcp_wire_view(candidate, structured=True)
+                returned = services_module.json_tokens(wire)
+                if candidate["response_budget"]["returned_tokens"] == returned:
+                    break
+                candidate["response_budget"]["returned_tokens"] = returned
+            if services_module.json_tokens(wire) <= requested:
+                return [services_module.mcp_types.TextContent(type="text", text=wire["content"][0]["text"])], candidate
+            return None
+
+        low, high = (1 if projects else 0), len(projects)
+        best = None
+        while low <= high:
+            count = (low + high) // 2
+            fitted = projects_page(count)
+            if fitted is None:
+                high = count - 1
+            else:
+                best = fitted
+                low = count + 1
+        if best is not None:
+            return best
+        return services_module._mcp_bounded_error({
+            "success": False, "error": "A complete project entry exceeds the response budget",
+            "next_action": "request_smaller_limit_or_larger_response_budget",
+            "terminal": True, "retryable": False,
+        }, requested, include_budget=True)
+
+    if (name == "local_ai_coord" and action == "plan_catalog"
+            and isinstance(value, dict) and value.get("success") is True):
+        # Catalog cursors span both project and plan pages. Never truncate them
+        # independently of the corresponding rows.
+        candidate = {key: item for key, item in value.items()
+                     if key not in {"response_budget", "token_efficiency"}}
+        candidate["response_budget"] = {
+            "requested_tokens": requested, "returned_tokens": 0,
+            "truncated": False, "unit": "estimated_tokens",
+            **({"original_tokens": original_tokens} if detail_enabled else {}),
+        }
+        for _ in range(16):
+            wire = services_module._mcp_wire_view(candidate, structured=True)
+            returned = services_module.json_tokens(wire)
+            if candidate["response_budget"]["returned_tokens"] == returned:
+                break
+            candidate["response_budget"]["returned_tokens"] = returned
+        if services_module.json_tokens(wire) <= requested:
+            return [services_module.mcp_types.TextContent(type="text", text=wire["content"][0]["text"])], candidate
+        return services_module._mcp_bounded_error({
+            "success": False, "error": "Complete catalog page exceeds the response budget",
+            "next_action": "request_smaller_limit_or_larger_response_budget",
+            "terminal": True, "retryable": False,
+        }, requested, include_budget=True)
+
     if (name == "local_ai_coord" and action == "plan_list" and isinstance(value, dict)
             and value.get("success") is True and isinstance(value.get("plans"), list)):
         plans = value["plans"]

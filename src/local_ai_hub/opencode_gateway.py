@@ -248,10 +248,10 @@ def to_openai_completion(result: Any, *, request_id: str) -> dict[str, Any]:
             created = int(datetime.fromisoformat(created_at.replace("Z", "+00:00")).timestamp())
         except ValueError:
             pass
-    prompt_tokens = result.get("prompt_eval_count", 0)
-    completion_tokens = result.get("eval_count", 0)
+    prompt_tokens = result.get("prompt_eval_count")
+    completion_tokens = result.get("eval_count")
     for count in (prompt_tokens, completion_tokens):
-        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        if count is not None and (isinstance(count, bool) or not isinstance(count, int) or count < 0):
             raise ValueError("invalid Hub usage counts")
     reason = "tool_calls" if tool_calls else "length" if result.get("done_reason") == "length" else "stop"
     assistant = {"role": "assistant", "content": content or None}
@@ -260,8 +260,9 @@ def to_openai_completion(result: Any, *, request_id: str) -> dict[str, Any]:
     return {
         "id": request_id, "object": "chat.completion", "created": created, "model": model,
         "choices": [{"index": 0, "message": assistant, "finish_reason": reason}],
-        "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
-                  "total_tokens": prompt_tokens + completion_tokens},
+        "usage": ({"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
+                   "total_tokens": prompt_tokens + completion_tokens}
+                  if prompt_tokens is not None and completion_tokens is not None else None),
     }
 
 

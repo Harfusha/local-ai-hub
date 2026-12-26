@@ -36,6 +36,27 @@ def test_plan_binding_recovery_state_survives_small_response_budget():
     assert response.get("success") is False or response.get("checkpoint_sync") == "not_pending"
 
 
+def test_reachability_projection_respects_explicit_result_limit(monkeypatch):
+    rows = [{"file": f"src/plugin_{index}.py", "line": index + 1} for index in range(75)]
+    raw = {
+        "success": True,
+        "complete": False,
+        "truncated": False,
+        "unresolved_dynamic_imports_count": len(rows),
+        "unresolved_dynamic_imports": rows,
+    }
+    calls = _capture_client(monkeypatch, raw)
+
+    response = local_ai_mcp.local_ai_repo(
+        action="reachability_dead_code", root="C:/repo", limit=100,
+    )
+
+    assert calls[0][0] == "/api/repo/reachability_dead_code"
+    assert response["unresolved_dynamic_imports_count"] == 75
+    assert len(response["unresolved_dynamic_imports"]) == 75
+    assert response["truncated"] is False
+
+
 def test_plan_binding_recovery_state_survives_mcp_action(monkeypatch):
     from types import SimpleNamespace
 

@@ -171,13 +171,28 @@ class HttpGetMixin:
 
     def _handle_get_registered_operations(self, query: dict[str, list[str]]) -> None:
         from .registered_operation_inventory import (
+            OperationInventoryChanged, OperationInventoryDeadline, OperationInventoryDisabled,
             OperationInventoryUnavailable, read_registered_operation_inventory,
         )
         try:
             result = read_registered_operation_inventory(services_module.APP, query)
+        except OperationInventoryChanged:
+            self._send(409, {"success": False, "error_code": "operation_scope_changed",
+                             "error": "Registered operation scope changed; restart from offset zero.",
+                             "terminal": True, "retryable": False, "restart_offset": 0})
+            return
+        except OperationInventoryDisabled:
+            self._send(403, {"success": False, "error": "Coordination inventory is disabled.",
+                             "error_code": "capability_disabled", "terminal": True, "retryable": False})
+            return
         except ValueError:
             self._send(400, {"success": False, "error": "Invalid registered operation inventory query.",
                              "error_code": "invalid_operation_inventory_query",
+                             "terminal": True, "retryable": False})
+            return
+        except OperationInventoryDeadline:
+            self._send(408, {"success": False, "error": "Operation inventory deadline exceeded.",
+                             "error_code": "request_deadline_exceeded", "timed_out": True,
                              "terminal": True, "retryable": False})
             return
         except OperationInventoryUnavailable:
@@ -253,7 +268,7 @@ class HttpGetMixin:
         })
 
     @staticmethod
-    def _registered_rag_workspace_roots(workspaces: list[dict]) -> tuple[dict[str, str], bool]:
+    def _registered_rag_workspace_roots(workspaces: list[dict]) -> tuple[dict[str, dict | None], bool]:
         workspace_ids = [str(item.get("workspace", "")) for item in workspaces if item.get("workspace")]
         if not workspace_ids:
             return {}, True
@@ -265,10 +280,19 @@ class HttpGetMixin:
             con = preprocessor._connect()
             placeholders = ",".join("?" for _ in workspace_ids)
             rows = con.execute(
-                f"SELECT workspace, root FROM projects WHERE workspace IN ({placeholders})",
+                f"SELECT workspace, root, status, phase, updated_at FROM projects WHERE workspace IN ({placeholders})",
                 workspace_ids,
             ).fetchall()
-            return {str(row["workspace"]): str(row["root"]) for row in rows}, True
+            registrations: dict[str, dict | None] = {}
+            for row in rows:
+                workspace = str(row["workspace"])
+                if workspace in registrations:
+                    # A workspace shared by multiple roots cannot identify one
+                    # project's status or authorize a project navigation target.
+                    registrations[workspace] = None
+                else:
+                    registrations[workspace] = dict(row)
+            return registrations, True
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError, services_module.sqlite3.Error):
             return {}, False
         finally:
@@ -282,14 +306,16 @@ class HttpGetMixin:
             row = dict(item)
             workspace_id = str(row.pop("workspace", ""))
             row["workspace_id"] = workspace_id
-            root = roots.get(workspace_id)
+            registration = roots.get(workspace_id)
+            root = str(registration["root"]) if registration else None
             if root:
                 row["root"] = root
                 row["project"] = services_module.Path(root).name
                 row["root_available"] = project_directory_available(root)
                 row["registration_status"] = "registered"
+                row["preprocessing"] = {key: registration[key] for key in ("status", "phase", "updated_at")}
             else:
-                row["registration_status"] = "unregistered" if registry_known else "unknown"
+                row["registration_status"] = "unregistered" if registry_known and workspace_id not in roots else "unknown"
             identified.append(row)
         return identified
 
@@ -323,6 +349,39 @@ class HttpGetMixin:
         workspaces, total = services_module.APP.rag.list_workspaces(
             limit, offset, query=workspace_query,
         )
+        if total == 0 and workspace_query and services_module.Path(workspace_query).is_absolute():
+            # The RAG store indexes workspace IDs, while users often paste a
+            # registered project path. Resolve that path before searching.
+            preprocessor = getattr(services_module.APP, "preprocessor", None)
+            con = None
+            try:
+                if preprocessor is None:
+                    raise RuntimeError("project registry unavailable")
+                con = preprocessor._connect()
+                normalize = lambda path: services_module.os.path.normcase(
+                    services_module.os.path.normpath(str(path))
+                )
+                target = normalize(workspace_query)
+                matches = {
+                    str(row["workspace"]) for row in con.execute(
+                        "SELECT root, workspace FROM projects WHERE workspace IS NOT NULL"
+                    ) if normalize(row["root"]) == target
+                }
+            except (AttributeError, OSError, RuntimeError, services_module.sqlite3.Error):
+                self._send(503, {"success": False, "error_code": "project_registry_unavailable",
+                                 "retryable": True})
+                return
+            finally:
+                if con is not None:
+                    con.close()
+            if len(matches) == 1:
+                workspace_id = next(iter(matches))
+                _, count = services_module.APP.rag.list_workspaces(0, 0, query=workspace_id)
+                candidates, _ = services_module.APP.rag.list_workspaces(count, 0, query=workspace_id)
+                exact = [row for row in candidates if row["workspace"] == workspace_id]
+                workspaces, total = exact[offset:offset + limit], len(exact)
+            else:
+                workspaces, total = [], 0
         response = {
             "success": True,
             "workspaces": self._identify_rag_workspaces(workspaces),
@@ -383,9 +442,12 @@ class HttpGetMixin:
             self._send(503, mode_error)
             return
         if path == "/api/coord/plan-catalog":
-            from .registered_plan_catalog import build_plan_catalog, plan_catalog_query
+            from .registered_plan_catalog import build_plan_catalog, plan_catalog_page_size, plan_catalog_query
             try:
-                offset, revision, plan_offset, plan_revision = plan_catalog_query(query_params)
+                page_size = plan_catalog_page_size(query_params)
+                offset, revision, plan_offset, plan_revision = plan_catalog_query(
+                    {key: value for key, value in query_params.items() if key != "page_size"}
+                )
             except ValueError:
                 self._send(400, {"success": False, "error_code": "invalid_catalog_pagination",
                                  "error": "Invalid plan catalog pagination.", "terminal": True, "retryable": False})
@@ -393,7 +455,8 @@ class HttpGetMixin:
             app = services_module.APP
             status, catalog = build_plan_catalog(app.config, getattr(app, "preprocessor", None),
                                                  root_offset=offset, registry_revision=revision,
-                                                 plan_offset=plan_offset, plan_revision=plan_revision)
+                                                 plan_offset=plan_offset, plan_revision=plan_revision,
+                                                 page_size=page_size)
             self._send(status, catalog)
             return
         if path == "/api/operations/inventory":

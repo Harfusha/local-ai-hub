@@ -187,6 +187,9 @@ def local_ai_coord(
     payload: dict[str, Any] | None = None,
     state: str = "",
     inventory_filters: dict[str, Any] | None = None,
+    scope_offset: int | None = None,
+    scope_end: int | None = None,
+    registry_revision: str | None = None,
     source_branch: str = "",
     target_branch: str = "HEAD",
     worktree_path: str = "",
@@ -294,14 +297,20 @@ def local_ai_coord(
             supplied = {"action": action}
             if offset is not None:
                 supplied["offset"] = offset
-            if action == "plan_catalog" and state_revision:
+            if action in {"plan_catalog", "operations_inventory"} and state_revision:
                 supplied["state_revision"] = state_revision
             if action == "plan_catalog" and plan_offset:
                 supplied["plan_offset"] = plan_offset
             if action == "plan_catalog" and plan_revision is not None:
                 supplied["plan_revision"] = plan_revision
+            if action == "plan_catalog" and limit is not None:
+                supplied["limit"] = limit
             if action == "operations_inventory":
                 supplied["kind"] = kind
+                for field, value in (("scope_offset", scope_offset), ("scope_end", scope_end),
+                                     ("registry_revision", registry_revision)):
+                    if value is not None:
+                        supplied[field] = value
                 if inventory_filters is not None:
                     supplied["inventory_filters"] = inventory_filters
                 if limit is not None:
@@ -315,7 +324,8 @@ def local_ai_coord(
         if error:
             return services_module.contract_error(error, status_code=400)
         arguments = {key: value for key, value in supplied.items()
-                     if key in {"offset", "state_revision", "plan_offset", "plan_revision", "kind", "limit", "inventory_filters"}}
+                     if key in {"offset", "state_revision", "plan_offset", "plan_revision", "kind", "limit", "inventory_filters",
+                                "scope_offset", "scope_end", "registry_revision"}}
         return services_module.CLIENT.coord(action=action, **arguments)
     if isinstance(action, str) and action.startswith("plan_"):
         # Preserve omission versus explicit null; do not inject other actions' defaults.
