@@ -4501,3 +4501,8 @@ the expected route and call count. Minimal telemetry explicitly remains
 unavailable, even when its summary is enabled. The focused bridge and real
 HTTP tests passed 9/9. A subsequent live bridge check was refused on the Hub
 port; no service was started. Live checks of the other views remain open.
+
+The isolated HTTP fixture now also verifies positive model, agent and cache
+rows through their respective desktop bridge views. The combined focused run
+passed 9/9. Minimal-mode unavailability retains its reason. These checks cover
+the source bridge and HTTP, with no installed desktop rendering claim.
