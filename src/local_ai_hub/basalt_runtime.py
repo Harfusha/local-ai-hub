@@ -4,6 +4,7 @@ from __future__ import annotations
 from .monotonic_deadline import resident_relevance_stage
 
 import json
+import io
 import math
 import os
 import re
@@ -146,6 +147,9 @@ _PREPARATION_REASONS = {
     "Basalt native image capability unverified": "native_image_capability_unverified",
     "Basalt readiness HTTP rejected": "native_readiness_http_rejected",
     "Basalt owned server exited before readiness": "owned_server_exited",
+    "Basalt native expert cache capacity refused": "native_expert_cache_capacity_refused",
+    "Basalt native CUDA allocation failed": "native_cuda_allocation_failed",
+    "Basalt native launcher dependency unavailable": "native_launcher_dependency_unavailable",
     "Basalt owned process could not be stopped": "owned_cleanup_unconfirmed",
 }
 _RESOURCE_REASONS = frozenset({
@@ -184,6 +188,85 @@ def _safe_preparation_error(stage: str, exc: Exception) -> Exception:
     if reason is None:
         reason = "os_error" if isinstance(exc, OSError) else "invalid_configuration" if isinstance(exc, ValueError) else "unclassified_failure"
     return classified(RuntimeError, reason)
+
+
+class _NativeStartupOutput:
+    """Drain an owned server pipe. Keep only a fixed startup reason, no log text."""
+
+    _SCAN_LIMIT = 256 * 1024
+    _TAIL_LIMIT = 1024
+
+    def __init__(self, stream: Any):
+        self._stop_classifying = threading.Event()
+        self._capture_lock = threading.Lock()
+        self._tail = b""
+        self._reason: str | None = None
+        self._reader: threading.Thread | None = None
+        if isinstance(stream, (io.BufferedIOBase, io.RawIOBase)):
+            self._reader = threading.Thread(target=self._drain, args=(stream,),
+                name="basalt-startup-output", daemon=True)
+            self._reader.start()
+
+    @staticmethod
+    def _classify(line: bytes) -> str | None:
+        line = line.lower()
+        if ((b"expert-cache" in line or b"expert cache" in line) and
+                (any(word in line for word in (b"does not fit", b"cannot fit", b"not enough vram", b"won't fit"))
+                 or (b"requested" in line and b"only" in line and b"fit" in line and b"reserve" in line))):
+            return "Basalt native expert cache capacity refused"
+        if any(word in line for word in (b"cuda out of memory", b"cuda_error_out_of_memory",
+                                         b"cudaerrormemoryallocation")):
+            return "Basalt native CUDA allocation failed"
+        if b"no module named" in line or b"modulenotfounderror:" in line or b"dll load failed" in line:
+            return "Basalt native launcher dependency unavailable"
+        return None
+
+    def _drain(self, stream: Any) -> None:
+        remaining = self._SCAN_LIMIT
+        read = getattr(stream, "read1", stream.read)
+        try:
+            while chunk := read(4096):
+                if not self._stop_classifying.is_set():
+                    with self._capture_lock:
+                        if not self._stop_classifying.is_set() and remaining > 0 and self._reason is None:
+                            bounded = chunk[:remaining]
+                            remaining -= len(bounded)
+                            lines = (self._tail + bounded).split(b"\n")
+                            self._tail = lines.pop()[-self._TAIL_LIMIT:]
+                            for line in lines:
+                                if reason := self._classify(line[-self._TAIL_LIMIT:]):
+                                    self._reason = reason
+                                    self._tail = b""
+                                    break
+                            del bounded, lines
+                            if 'line' in locals():
+                                del line
+                # No captured data survives a blocked next read after readiness.
+                del chunk
+            with self._capture_lock:
+                if not self._stop_classifying.is_set() and self._reason is None:
+                    self._reason = self._classify(self._tail)
+                self._tail = b""
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    def finish_startup(self) -> None:
+        # Publish no raw startup or later request output, and clear even a
+        # partial line before the server may receive user requests.
+        with self._capture_lock:
+            self._stop_classifying.set()
+            self._tail = b""
+
+    def failure_detail(self) -> str:
+        if self._reader is not None:
+            self._reader.join(timeout=.25)
+        self.finish_startup()
+        return self._reason or "Basalt owned server exited before readiness"
 
 
 class BasaltRuntime:
@@ -756,21 +839,33 @@ class BasaltRuntime:
             self._temp = tempfile.TemporaryDirectory(prefix='lah-basalt-')
             directory = Path(self._temp.name)
             stage = "native_plan"
+            startup_output = None
             try:
                 plan_options: dict[str, Any] = {}
                 before = None
                 if capacity_grant is not None:
-                    from .basalt_capacity import NativeCapacityGrant
+                    from .basalt_capacity import NativeCapacityGrant, NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES
                     if (not isinstance(capacity_grant, NativeCapacityGrant) or self.config.native_profile != "stable"
                             or self.config.gpu_index != 0 or capacity_grant.context_tokens != self.config.context
                             or capacity_grant.kv != self.config.kv
                             or not 0 < capacity_grant.model_budget_bytes <= self.config.vram_cap_bytes
                             or capacity_grant.reserve_bytes != self.config.vram_reserve_mib * MIB):
                         raise RuntimeError('Basalt shared capacity identity mismatch')
+                    # An explicit expert count is not clamped on actual serve.
+                    # Plan one native elastic segment below the leased maximum,
+                    # then allow that same segment as startup slack at launch.
+                    # Merely rounding the exact plan's used bytes to a MiB reserve
+                    # could otherwise leave one byte too little to honor its count.
                     before = sample_resources(self.config.gpu_index)
+                    # Even when the base reserve dominates the lease cap, leave
+                    # one entire startup segment beyond that physical reserve.
+                    plan_budget = min(capacity_grant.model_budget_bytes,
+                        before.vram_free_bytes - capacity_grant.reserve_bytes) - NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES
+                    if plan_budget <= 0:
+                        raise RuntimeError('Basalt shared capacity changed before launch')
                     reserve = max(self.config.vram_reserve_mib,
-                        (max(0, before.vram_free_bytes - capacity_grant.model_budget_bytes) + MIB - 1) // MIB)
-                    plan_options = {"reserve_mib": reserve, "shared_model_budget": capacity_grant.model_budget_bytes,
+                        (before.vram_free_bytes - plan_budget + MIB - 1) // MIB)
+                    plan_options = {"reserve_mib": reserve, "shared_model_budget": plan_budget,
                                     "elastic": True}
                 plan = self._plan(directory, min(deadline, started + 90), cancelled, **plan_options)
                 self._check(deadline, cancelled)
@@ -791,15 +886,23 @@ class BasaltRuntime:
                             raise RuntimeError('Basalt shared elastic plan invalid')
                     except (KeyError, TypeError, RuntimeError) as exc:
                         raise RuntimeError('Basalt shared elastic plan invalid') from exc
+                    bound = required + NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES
                     if (before is None or (before.gpu_index, before.gpu_uuid, before.vram_total_bytes) !=
                             (current.gpu_index, current.gpu_uuid, current.vram_total_bytes)
-                            or not capacity_grant.bind(required, current)):
+                            or required <= 0 or bound > capacity_grant.model_budget_bytes
+                            or current.vram_free_bytes < bound + capacity_grant.reserve_bytes):
                         raise RuntimeError('Basalt shared capacity changed before launch')
-                    # Replay the verified bound against the latest physical
-                    # free sample. Native context/KV and normal RAM caps stay intact.
-                    entry_options.update(reserve_mib=max(self.config.vram_reserve_mib,
-                        (max(0, current.vram_free_bytes - required) + MIB - 1) // MIB),
-                        elastic=True, expert_cache=count)
+                    # Round against the bound INCLUDING slack, not the packed plan.
+                    # The ceiling keeps actual permitted model bytes <= the lease.
+                    # A full segment minus at most one MiB remains for startup.
+                    launch_reserve = max(self.config.vram_reserve_mib,
+                        (current.vram_free_bytes - bound + MIB - 1) // MIB)
+                    launch_budget = current.vram_free_bytes - launch_reserve * MIB
+                    if (not required < launch_budget <= bound
+                            or not capacity_grant.bind(required, current,
+                                startup_headroom_bytes=NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES)):
+                        raise RuntimeError('Basalt shared capacity changed before launch')
+                    entry_options.update(reserve_mib=launch_reserve, elastic=True, expert_cache=count)
                 self._check(deadline, cancelled)
                 stage = "native_launch"
                 with socket.socket() as sock:
@@ -810,8 +913,16 @@ class BasaltRuntime:
                 config_file.write_text(json.dumps({'version': 2, 'models': [self._entry(plan, **entry_options)], 'server': {
                     'host': '127.0.0.1', 'port': self._port, 'health-loading': 503}}), encoding='utf-8')
                 self._process = self._spawn([str(self.config.executable), 'serve', '--config', str(config_file),
-                                             '--python', str(self.config.python), '--api-key-file', str(key_file)], subprocess.DEVNULL)
-                self._capture_process_identity()
+                                             '--python', str(self.config.python), '--api-key-file', str(key_file)],
+                                             subprocess.PIPE if capacity_grant is not None else subprocess.DEVNULL)
+                if capacity_grant is not None:
+                    startup_output = _NativeStartupOutput(getattr(self._process, 'stdout', None))
+                try:
+                    self._capture_process_identity()
+                except RuntimeError:
+                    if startup_output is not None and self._process.poll() is not None:
+                        raise RuntimeError(startup_output.failure_detail()) from None
+                    raise
                 self._start_resource_guard(guard)
                 stage = "native_readiness"
                 while self._process.poll() is None:
@@ -837,6 +948,8 @@ class BasaltRuntime:
                                     raise RuntimeError('Basalt native image capability unverified')
                                 self._verify_native_prefill()
                                 self._check_resource_guard()
+                                if startup_output is not None:
+                                    startup_output.finish_startup()
                                 self._elastic_capacity_requested = capacity_grant is not None
                                 self._elastic_start_reserve_mib = entry_options.get('reserve_mib', 0)
                                 self._ready = BasaltReadiness(self.config.alias, plan['model'], plan['arch'], self.config.gpu_index,
@@ -851,8 +964,11 @@ class BasaltRuntime:
                     time.sleep(.2)
                 # A guard-triggered exit is not an unexplained launcher crash.
                 self._check_resource_guard()
-                raise RuntimeError('Basalt owned server exited before readiness')
+                raise RuntimeError(startup_output.failure_detail() if startup_output is not None
+                                   else 'Basalt owned server exited before readiness')
             except BaseException as exc:
+                if startup_output is not None:
+                    startup_output.finish_startup()
                 try:
                     self.close()
                 except Exception as cleanup:

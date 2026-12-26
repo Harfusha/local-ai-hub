@@ -2673,16 +2673,19 @@ class AffinityScheduler:
     def _native_capacity_grant(self, job: Job | None):
         if job is None or job.admission.get("native_shared_plan") is not True or job.gpu_capacity_lease is None:
             return None
-        from .basalt_capacity import NativeCapacityGrant
+        from .basalt_capacity import NativeCapacityGrant, NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES
 
         store = self._external_gpu_store
         reserve = job.admission["native_reserved_free_bytes"]
         budget = job.admission["native_model_budget_bytes"]
         lease = job.gpu_capacity_lease
         from .gpu_monitor import gpu_capacity_identity
-        def bind(model_bytes: int, sample: Any) -> bool:
+        def bind(model_bytes: int, sample: Any, *, startup_headroom_bytes: int = 0) -> bool:
             age = time.monotonic() - sample.sampled_at
-            if (type(model_bytes) is not int or not 0 < model_bytes <= budget or not 0 <= age <= 2.0
+            if (type(model_bytes) is not int or not 0 < model_bytes <= budget
+                    or type(startup_headroom_bytes) is not int
+                    or startup_headroom_bytes not in (0, NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES)
+                    or model_bytes + startup_headroom_bytes > budget or not 0 <= age <= 2.0
                     or sample.gpu_index != job.admission["capacity_gpu_index"]
                     or gpu_capacity_identity(sample.gpu_uuid) != job.admission["capacity_gpu_identity"]
                     or sample.vram_total_bytes != job.admission["vram_budget_bytes"]):
@@ -2691,7 +2694,7 @@ class AffinityScheduler:
                 if job.gpu_capacity_lease != lease or getattr(self, "_preparing_gpu_job", None) is not job:
                     return False
                 try:
-                    updated = store.bind_scheduler_native_capacity_lease(lease, model_bytes + reserve,
+                    updated = store.bind_scheduler_native_capacity_lease(lease, model_bytes + startup_headroom_bytes + reserve,
                         total_bytes=sample.vram_total_bytes, available_bytes=sample.vram_free_bytes,
                         free_sample_timestamp=time.time() - age)
                 except (OSError, ValueError):
@@ -2700,6 +2703,8 @@ class AffinityScheduler:
                     return False
                 job.gpu_capacity_lease = updated
                 job.admission["native_planned_vram_bytes"] = model_bytes
+                job.admission["native_startup_headroom_bytes"] = startup_headroom_bytes
+                job.admission["native_bound_vram_bytes"] = model_bytes + startup_headroom_bytes
                 return True
         return NativeCapacityGrant(job.model, job.admission["native_plan_context_tokens"],
             job.admission["native_plan_kv"], budget, reserve, lease["lease_id"], bind)

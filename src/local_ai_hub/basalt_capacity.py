@@ -4,7 +4,16 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Protocol
+
+
+# Native elastic expert-cache default segment (documented 512 MiB).
+# Reserve this startup slack in the same scheduler lease, not as residency.
+NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES = 512 * 1024**2
+
+
+class NativeCapacityBind(Protocol):
+    def __call__(self, planned_bytes: int, sample: Any, *, startup_headroom_bytes: int = 0) -> bool: ...
 
 
 @dataclass(frozen=True)
@@ -15,7 +24,7 @@ class NativeCapacityGrant:
     model_budget_bytes: int
     reserve_bytes: int
     lease_id: str
-    bind: Callable[[int, Any], bool]
+    bind: NativeCapacityBind
 
 
 _CURRENT: ContextVar[NativeCapacityGrant | None] = ContextVar("basalt_capacity_grant", default=None)

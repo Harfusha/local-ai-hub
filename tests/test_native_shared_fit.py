@@ -7,7 +7,7 @@ import pytest
 from local_ai_hub.external_gpu_reservation import ExternalGpuReservationStore
 from local_ai_hub.scheduler import AffinityScheduler,Job
 from local_ai_hub.basalt_runtime import BasaltConfig,BasaltRuntime,GIB,MIB
-from local_ai_hub.basalt_capacity import NativeCapacityGrant,scoped_native_capacity_grant,current_native_capacity_grant
+from local_ai_hub.basalt_capacity import NativeCapacityGrant,scoped_native_capacity_grant,current_native_capacity_grant,NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES
 from local_ai_hub.basalt_resource_guard import ResourceSample
 from local_ai_hub.gpu_monitor import gpu_capacity_identity
 
@@ -65,13 +65,13 @@ def test_native_plan_binds_before_spawn_and_preserves_context(tmp_path):
     guard=SimpleNamespace(baseline=sample)
     plan={'model':'native-pack','arch':'qwen4exp','cards':[{'visible':0,'smi':0}], 'memory':{'verdict':'ram','context':262144,'kv':'nvfp4','cards':[{'device':0,'used':7*GIB,'free':12*GIB,'experts':{'count':3000,'full':10601,'bytes':3*GIB},'kv':{'bytes':2*GIB,'full':2*GIB}}], 'host':{'expert_bytes':12*GIB,'pinned':500*MIB,'ple':0,'pageable':0,'available':20*GIB}}}
     events=[]
-    def binder(required,s):events.append(('bind',required));assert s is sample;return False
+    def binder(required,s,*,startup_headroom_bytes):events.append(('bind',required,startup_headroom_bytes));assert s is sample;return False
     grant=NativeCapacityGrant('native-model',262144,'nvfp4',8*GIB,2560*MIB,'lease',binder)
     def fake_plan(*a,**kw):events.append(('plan',kw));return plan
     with patch.object(rt,'_validate_config'),patch('local_ai_hub.basalt_runtime.sample_resources',return_value=sample),patch.object(rt,'_plan',side_effect=fake_plan),patch.object(rt,'_prepare_resource_guard',return_value=guard),patch.object(rt,'_spawn') as spawn:
         with pytest.raises(RuntimeError):rt.start(timeout=10,capacity_grant=grant)
         spawn.assert_not_called()
-    assert events==[('plan',{'reserve_mib':4096,'shared_model_budget':8*GIB,'elastic':True}),('bind',7*GIB)]
+    assert events==[('plan',{'reserve_mib':4608,'shared_model_budget':8*GIB-NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES,'elastic':True}),('bind',7*GIB,NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES)]
 
 
 def test_device_identity_or_owner_drift_denies_native_bind(tmp_path):
@@ -89,7 +89,7 @@ def test_native_plan_replays_exact_expert_cap_elastic_and_context(tmp_path):
     guard=SimpleNamespace(baseline=sample)
     plan={'model':'native-pack','arch':'qwen4exp','cards':[{'visible':0,'smi':0}], 'memory':{'verdict':'ram','context':262144,'kv':'nvfp4','cards':[{'device':0,'used':7*GIB,'free':12*GIB,'experts':{'count':3000,'full':10601,'bytes':3*GIB},'kv':{'bytes':2*GIB,'full':2*GIB}}], 'host':{'expert_bytes':12*GIB,'pinned':500*MIB,'ple':0,'pageable':0,'available':20*GIB}}}
     events=[]
-    def binder(required,s):events.append(('bind',required));return True
+    def binder(required,s,*,startup_headroom_bytes):events.append(('bind',required,startup_headroom_bytes));return True
     grant=NativeCapacityGrant('native-model',262144,'nvfp4',8*GIB,2560*MIB,'lease',binder)
     process=Mock(pid=1234);process.poll.return_value=None
     def spawn(args,output):
@@ -99,10 +99,10 @@ def test_native_plan_replays_exact_expert_cap_elastic_and_context(tmp_path):
     with patch.object(rt,'_validate_config'),patch('local_ai_hub.basalt_runtime.sample_resources',return_value=sample),patch.object(rt,'_plan',return_value=plan),patch.object(rt,'_prepare_resource_guard',return_value=guard),patch.object(rt,'_spawn',side_effect=spawn),patch.object(rt,'_capture_process_identity'),patch.object(rt,'_start_resource_guard'),patch.object(rt,'_owns_listener',return_value=True),patch.object(rt,'request_json',side_effect=[health,{'data':[model]}]),patch('local_ai_hub.basalt_runtime.terminate_tree',return_value=True):
         ready=rt.start(timeout=10,capacity_grant=grant);assert ready.context==262144 and rt._elastic_capacity_requested is True
         rt.close();assert rt._elastic_capacity_requested is False
-    assert events[0]==('bind',7*GIB)
+    assert events[0]==('bind',7*GIB,NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES)
     entry=events[1][1]
     assert entry['expert-cache']==3000 and entry['vram-elastic'] is True and entry['max-context']==262144 and entry['kv']=='nvfp4'
-    assert entry['vram-reserve-mib']==5120 and entry['resident-budget-gib']==cfg().resident_budget_gib
+    assert entry['vram-reserve-mib']==4608 and entry['resident-budget-gib']==cfg().resident_budget_gib
 
 
 def test_gpu_monitor_identity_same_probe_not_raw(monkeypatch):
@@ -179,3 +179,123 @@ def test_unknown_device_identity_only_existing_owned_exclusive_fallback(tmp_path
     s._owned_internal_gpu_digest=lambda:observations.pop(0) if observations else None
     assert s._claim_job_capacity(j) is owns_fence
     assert j.gpu_capacity_lease is None
+
+def test_native_bind_keeps_planned_and_startup_allowance_separate(tmp_path):
+    s,j,store,aux=setup(tmp_path);assert s._claim_job_capacity(j)
+    grant=s._native_capacity_grant(j);before=store.capacity_snapshot()
+    sample=ResourceSample(0,'GPU-12345678-1234',5*GIB,11*GIB,16*GIB,0,20*GIB,20*GIB,time.monotonic())
+    margin=NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES
+    assert not grant.bind(grant.model_budget_bytes-margin+1,sample,startup_headroom_bytes=margin)
+    assert not grant.bind(7*GIB,sample,startup_headroom_bytes=margin-1)
+    assert store.capacity_snapshot()==before
+    assert grant.bind(7*GIB,sample,startup_headroom_bytes=margin)
+    assert j.gpu_capacity_lease['requested_bytes']==7*GIB+margin+2560*MIB
+    assert j.admission['native_planned_vram_bytes']==7*GIB
+    assert j.admission['native_startup_headroom_bytes']==margin
+    assert j.admission['native_bound_vram_bytes']==7*GIB+margin
+    assert aux in store.capacity_snapshot()['leases']
+
+
+@pytest.mark.parametrize('free_delta',[0,-1,-1048575,-1048576,1048575])
+def test_exact_old_negative_slack_and_new_bounded_launch(tmp_path,free_delta):
+    # Actual old replay observation; corrected plan.used here is a synthetic
+    # lower-count fixture, not a new native GPU measurement.
+    free=14319906816; budget=10988197552; old_used=10784065792
+    old_reserve=(free-old_used+MIB-1)//MIB
+    assert old_reserve==3373 and free-old_reserve*MIB-old_used==-1005824
+    margin=NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES; required=old_used-margin
+    c=replace(cfg(),vram_cap_bytes=budget);rt=BasaltRuntime(c)
+    first=ResourceSample(0,'GPU-12345678-1234',16*GIB-free,free,16*GIB,0,20*GIB,20*GIB,time.monotonic())
+    current=replace(first,vram_free_bytes=free+free_delta,vram_used_bytes=16*GIB-(free+free_delta))
+    guard=SimpleNamespace(baseline=current)
+    plan={'model':'native-pack','arch':'qwen4exp','cards':[{'visible':0,'smi':0}], 'memory':{'verdict':'ram','context':262144,'kv':'nvfp4','cards':[{'device':0,'used':required,'free':free,'experts':{'count':3900,'full':10601,'bytes':3*GIB},'kv':{'bytes':2*GIB,'full':2*GIB}}], 'host':{'expert_bytes':12*GIB,'pinned':500*MIB,'ple':0,'pageable':0,'available':20*GIB}}}
+    events=[]
+    def binder(used,sample,*,startup_headroom_bytes):
+        events.append(('bind',used,startup_headroom_bytes,sample.vram_free_bytes));return True
+    grant=NativeCapacityGrant('native-model',262144,'nvfp4',budget,2560*MIB,'lease',binder)
+    def fake_plan(*a,**kw):events.append(('plan',kw));return plan
+    process=Mock(pid=1234);process.poll.return_value=None
+    def spawn(args,output):
+        events.append(('spawn',json.loads(Path(args[args.index('--config')+1]).read_text())['models'][0],output));return process
+    health={'service':'basalt','model':'native-model','loaded':True,'api_key':True,'max_context':262144}
+    model={'id':'native-model','owned_by':'basalt','status':{'value':'loaded'},'context_length':262144,'basalt':{'gpu_ids':[0],'kv':'nvfp4'}}
+    with patch.object(rt,'_validate_config'),patch('local_ai_hub.basalt_runtime.sample_resources',return_value=first),patch.object(rt,'_plan',side_effect=fake_plan),patch.object(rt,'_prepare_resource_guard',return_value=guard),patch.object(rt,'_spawn',side_effect=spawn),patch.object(rt,'_capture_process_identity'),patch.object(rt,'_start_resource_guard'),patch.object(rt,'_owns_listener',return_value=True),patch.object(rt,'request_json',side_effect=[health,{'data':[model]}]),patch('local_ai_hub.basalt_runtime.terminate_tree',return_value=True):
+        assert rt.start(timeout=10,capacity_grant=grant).context==262144
+        rt.close()
+    assert events[0]==('plan',{'reserve_mib':3690,'shared_model_budget':budget-margin,'elastic':True})
+    assert events[1]==('bind',required,margin,free+free_delta)
+    entry=events[2][1];launch_cap=free+free_delta-entry['vram-reserve-mib']*MIB
+    assert required+margin-(MIB-1)<=launch_cap<=required+margin<=budget
+    assert entry['expert-cache']==3900 and entry['kv']=='nvfp4' and entry['max-context']==262144
+    import subprocess
+    assert events[2][2]==subprocess.PIPE
+
+
+@pytest.mark.parametrize('drift',['one_byte_short','wrong_gpu','over_plan_budget'])
+def test_shared_headroom_drift_fails_before_bind_or_launch(drift):
+    rt=BasaltRuntime(cfg());margin=NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES
+    first=ResourceSample(0,'GPU-12345678-1234',4*GIB,12*GIB,16*GIB,0,20*GIB,20*GIB,time.monotonic());required=7*GIB
+    current=first
+    if drift=='one_byte_short':
+        new_free=required+margin+2560*MIB-1;current=replace(first,vram_free_bytes=new_free,vram_used_bytes=16*GIB-new_free)
+    if drift=='wrong_gpu':current=replace(first,gpu_uuid='GPU-87654321-4321')
+    if drift=='over_plan_budget':required=8*GIB-margin+1
+    guard=SimpleNamespace(baseline=current)
+    plan={'model':'native-pack','arch':'qwen4exp','cards':[{'visible':0,'smi':0}], 'memory':{'verdict':'ram','context':262144,'kv':'nvfp4','cards':[{'device':0,'used':required,'free':12*GIB,'experts':{'count':3000,'full':10601,'bytes':3*GIB},'kv':{'bytes':2*GIB,'full':2*GIB}}], 'host':{'expert_bytes':12*GIB,'pinned':500*MIB,'ple':0,'pageable':0,'available':20*GIB}}}
+    binder=Mock(return_value=True);grant=NativeCapacityGrant('native-model',262144,'nvfp4',8*GIB,2560*MIB,'lease',binder)
+    with patch.object(rt,'_validate_config'),patch('local_ai_hub.basalt_runtime.sample_resources',return_value=first),patch.object(rt,'_plan',return_value=plan),patch.object(rt,'_prepare_resource_guard',return_value=guard),patch.object(rt,'_spawn') as spawn:
+        with pytest.raises(RuntimeError,match='native_shared_capacity_changed_before_launch'):rt.start(timeout=5,capacity_grant=grant)
+        binder.assert_not_called();spawn.assert_not_called()
+
+
+def test_startup_output_only_fixed_category_no_raw_or_after_ready():
+    from local_ai_hub.basalt_runtime import _NativeStartupOutput
+    import io,os
+    secret=b'fixture-private-token-123'
+    diagnostic=_NativeStartupOutput(io.BytesIO(b'prefix '+secret+b'\n'+b'expert-cache requested count does not fit '+secret+b'\n'))
+    assert diagnostic.failure_detail()=='Basalt native expert cache capacity refused'
+    assert diagnostic._tail==b'' and secret.decode() not in str(vars(diagnostic))
+    diagnostic=_NativeStartupOutput(io.BytesIO(b'x'*_NativeStartupOutput._SCAN_LIMIT+b'CUDA out of memory\n'))
+    assert diagnostic.failure_detail()=='Basalt owned server exited before readiness'
+    reader,writer=os.pipe()
+    reader=os.fdopen(reader,'rb',buffering=0);diagnostic=_NativeStartupOutput(reader)
+    os.write(writer,secret);diagnostic.finish_startup();os.write(writer,b'CUDA out of memory '+secret+b'\n');os.close(writer)
+    assert diagnostic.failure_detail()=='Basalt owned server exited before readiness'
+    assert diagnostic._tail==b'' and secret.decode() not in str(vars(diagnostic))
+
+
+@pytest.mark.parametrize('delta',[0,-1,1])
+def test_base_reserve_dominant_native_dry_replay_exact_low_free(delta):
+    # Actual corrected native GPU-plan/replay measured on AdamPC (no serve):
+    # 9494237184 free; dry reserve3072, used6272741632, expert count797;
+    # replay reserve2561, exact count maintained, literal slack536092416.
+    free=9494237184; budget=10988197552; required=6272741632; count=797
+    margin=NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES;c=replace(cfg(),vram_cap_bytes=budget);rt=BasaltRuntime(c)
+    first=ResourceSample(0,'GPU-12345678-1234',16*GIB-free,free,16*GIB,0,20*GIB,20*GIB,time.monotonic())
+    current=replace(first,vram_free_bytes=free+delta,vram_used_bytes=16*GIB-(free+delta));guard=SimpleNamespace(baseline=current)
+    plan={'model':'native-pack','arch':'qwen4exp','cards':[{'visible':0,'smi':0}], 'memory':{'verdict':'ram','context':262144,'kv':'nvfp4','cards':[{'device':0,'used':required,'free':free,'experts':{'count':count,'full':10601,'bytes':3*GIB},'kv':{'bytes':2*GIB,'full':2*GIB}}], 'host':{'expert_bytes':12*GIB,'pinned':500*MIB,'ple':0,'pageable':0,'available':20*GIB}}}
+    events=[]
+    def binder(used,sample,*,startup_headroom_bytes):events.append(('bind',used,startup_headroom_bytes));return True
+    grant=NativeCapacityGrant('native-model',262144,'nvfp4',budget,2560*MIB,'lease',binder)
+    def fake_plan(*a,**kw):events.append(('plan',kw));return plan
+    process=Mock(pid=1234);process.poll.return_value=None
+    def spawn(args,output):events.append(('spawn',json.loads(Path(args[args.index('--config')+1]).read_text())['models'][0]));return process
+    health={'service':'basalt','model':'native-model','loaded':True,'api_key':True,'max_context':262144}
+    model={'id':'native-model','owned_by':'basalt','status':{'value':'loaded'},'context_length':262144,'basalt':{'gpu_ids':[0],'kv':'nvfp4'}}
+    with patch.object(rt,'_validate_config'),patch('local_ai_hub.basalt_runtime.sample_resources',return_value=first),patch.object(rt,'_plan',side_effect=fake_plan),patch.object(rt,'_prepare_resource_guard',return_value=guard),patch.object(rt,'_spawn',side_effect=spawn),patch.object(rt,'_capture_process_identity'),patch.object(rt,'_start_resource_guard'),patch.object(rt,'_owns_listener',return_value=True),patch.object(rt,'request_json',side_effect=[health,{'data':[model]}]),patch('local_ai_hub.basalt_runtime.terminate_tree',return_value=True):
+        assert rt.start(timeout=10,capacity_grant=grant).context==262144;rt.close()
+    assert events[0]==('plan',{'reserve_mib':3072,'shared_model_budget':6273011712,'elastic':True})
+    assert events[1]==('bind',required,margin)
+    entry=events[2][1];cap=free+delta-entry['vram-reserve-mib']*MIB
+    assert entry['expert-cache']==797 and entry['vram-reserve-mib']==2561
+    assert cap-required==536092416+delta and cap<=required+margin<=free+delta-2560*MIB
+
+
+@pytest.mark.parametrize('free_delta',[0,-1])
+def test_native_plan_refuses_no_capacity_beyond_base_and_segment(free_delta):
+    rt=BasaltRuntime(cfg());margin=NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES;free=2560*MIB+margin+free_delta
+    sample=ResourceSample(0,'GPU-12345678-1234',16*GIB-free,free,16*GIB,0,20*GIB,20*GIB,time.monotonic())
+    binder=Mock(return_value=True);grant=NativeCapacityGrant('native-model',262144,'nvfp4',8*GIB,2560*MIB,'lease',binder)
+    with patch.object(rt,'_validate_config'),patch('local_ai_hub.basalt_runtime.sample_resources',return_value=sample),patch.object(rt,'_plan') as plan,patch.object(rt,'_spawn') as spawn:
+        with pytest.raises(RuntimeError,match='native_shared_capacity_changed_before_launch'):rt.start(timeout=5,capacity_grant=grant)
+        plan.assert_not_called();binder.assert_not_called();spawn.assert_not_called()
