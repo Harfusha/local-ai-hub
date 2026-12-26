@@ -1187,3 +1187,60 @@ def test_tcp_disconnect_cancels_running_request():
         thread.join(timeout=5)
         listener.close()
     assert not thread.is_alive()
+
+
+def test_http_session_declared_codex_attribution_is_unverified_and_scoped(tmp_path, monkeypatch, mcp_diagnostics_enabled):
+    from local_ai_hub import mcp_server
+    from local_ai_hub.adoption_metrics import AdoptionMetricsStore
+    from local_ai_hub.client_adapters.registry import ClientRegistry
+
+    store = AdoptionMetricsStore(tmp_path / "activity")
+    monkeypatch.setattr(mcp_server, "ADOPTION_METRICS", store)
+    monkeypatch.setattr(mcp_server, "ENDPOINT_STATS", None)
+    monkeypatch.setattr(mcp_server, "_client_adapter", ClientRegistry.get(client_id="generic_mcp"))
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda *args, **kwargs: None)
+    monkeypatch.setattr(mcp_server.CLIENT, "get", lambda *args, **kwargs: {
+        "hub_online": True, "success": True, "version": "fixture",
+        "ollama_online": False, "scheduler": {}, "capabilities": {},
+    })
+    server = FastMCP("fixture attribution")
+    server.tool()(mcp_server._async_mcp_adapter(mcp_server.local_ai_status))
+    app = create_app(server=server)
+    headers = {"Accept": "application/json, text/event-stream"}
+    secrets = "private-unrecognized-fixture-name"
+    version = "private-fixture-version"
+    with TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000)) as client:
+        sessions = []
+        for name in ("codex-mcp-client", secrets, "codex-mcp-client-extra"):
+            initialized = client.post("/mcp", headers=headers, json={"jsonrpc": "2.0", "id": 1,
+                "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {},
+                "clientInfo": {"name": name, "version": version}}})
+            assert initialized.status_code == 200
+            sessions.append(initialized.headers["mcp-session-id"])
+        def call(session):
+            # A request header cannot spoof the protocol-declared session.
+            return client.post("/mcp", headers={**headers, "Mcp-Session-Id": session,
+                "X-LocalAI-Agent": "codex"}, json={"jsonrpc": "2.0", "id": 7,
+                "method": "tools/call", "params": {"name": "local_ai_status", "arguments": {"detail": "brief"}}})
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+            results = list(executor.map(call, sessions))
+        for response in results:
+            assert response.status_code == 200
+            assert response.json()["result"]["structuredContent"]["success"] is True
+        # Diagnostic listing/initialization alone is not tool adoption.
+        for session in sessions:
+            assert client.delete("/mcp", headers={"Mcp-Session-Id": session}).status_code < 300
+
+    assert mcp_server.local_ai_status(detail="brief")["success"] is True
+    monkeypatch.setattr(mcp_server, "_client_adapter", ClientRegistry.get(agent_header="codex"))
+    assert mcp_server.local_ai_status(detail="brief")["success"] is True
+    report = store.report(days=1, include_activity=True)
+    assert any(row["client"] == "http_declared_codex" for row in report["mcp_activity"])
+    by_client = {row["client"]: row for row in report["mcp_clients"]}
+    assert by_client["http_declared_codex"]["calls"] == 1
+    assert by_client["http_declared_codex"]["client_attribution"] == "protocol_declared_unverified"
+    assert by_client["generic_mcp"]["calls"] == 3
+    assert by_client["codex"]["calls"] == 1
+    assert by_client["codex"]["client_attribution"] == "adapter_identity_unverified"
+    assert report["totals"]["used"] == 5
+    assert secrets not in json.dumps(report) and version not in json.dumps(report)

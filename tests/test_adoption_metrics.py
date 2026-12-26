@@ -170,10 +170,13 @@ def test_http_adoption_endpoint_preserves_7d_and_adds_bounded_30d_summary(tmp_pa
             "retention_days": app.services.adoption_metrics.retention_days,
             "zero_means_no_recorded_events": True,
             "traffic_classification": "client_profile_outcome_only",
+            "client_attribution": "adapter_or_protocol_declared_unverified",
             "opportunity_measurement": "unavailable_without_controlled_client_traces",
             "activity_detail_included": True,
         }
         assert payload["adoption"]["mcp_activity"][0]["client"] == "codex"
+        assert payload["adoption"]["mcp_clients"][0]["client"] == "codex"
+        assert payload["adoption_30d"]["mcp_clients"][0]["client_attribution"] == "adapter_identity_unverified"
         assert payload["adoption"]["mcp_activity"][0]["attempts"] == 2
         assert payload["adoption_30d"]["mcp_activity"][0]["client"] == "codex"
         assert payload["adoption_30d"]["mcp_activity"][0]["profile"] == "balanced"
@@ -186,6 +189,8 @@ def test_http_adoption_endpoint_preserves_7d_and_adds_bounded_30d_summary(tmp_pa
         assert disabled_payload["measurement"]["activity_detail_included"] is False
         assert "mcp_activity" not in disabled_payload["adoption"]
         assert "mcp_activity" not in disabled_payload["adoption_30d"]
+        assert "mcp_clients" not in disabled_payload["adoption"]
+        assert "mcp_clients" not in disabled_payload["adoption_30d"]
     finally:
         server.shutdown(); server.server_close(); http_server.APP = previous; app.close()
 
@@ -203,3 +208,46 @@ def test_removed_adoption_status_arguments_reject_before_fetch(monkeypatch):
         with pytest.raises(TypeError):
             mcp_server.local_ai_status(**{name: value})
     assert calls == []
+
+
+def test_complete_mcp_client_counts_survive_truncated_action_groups(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    store = AdoptionMetricsStore(tmp_path)
+    now = datetime.now(timezone.utc)
+    for client, action, outcome, n in (
+        ("generic_mcp", "search", "used", 4), ("generic_mcp", "context", "failed", 2),
+        ("codex", "search", "used", 3), ("http_declared_codex", "search", "used", 1),
+    ):
+        for _ in range(n):
+            store.record("local_ai_repo", action, "repository", outcome, now=now,
+                client=client, profile="high", attempts=1, retries=0)
+    # A legacy unsupported label must remain unknown, not become a raw identity.
+    store.record("local_ai_repo", "map", "repository", "used", now=now,
+                 client="foreign-private-name", profile="high")
+    seen = []
+    original = store._connect
+    def connect(*args, **kwargs):
+        con = original(*args, **kwargs)
+        con.set_trace_callback(seen.append)
+        return con
+    store._connect = connect
+    report = store.report(days=1, now=now, include_activity=True, activity_limit=1)
+    assert len(report["mcp_activity"]) == 1
+    assert report["mcp_activity_status"] == {"groups_returned": 1, "groups_total": 5, "row_limit": 1, "truncated": True}
+    by_client = {row["client"]: row for row in report["mcp_clients"]}
+    assert by_client["generic_mcp"]["calls"] == 6
+    assert by_client["generic_mcp"]["outcomes"] == {"failed": 2, "used": 4}
+    assert by_client["codex"]["calls"] == 3
+    assert by_client["http_declared_codex"]["calls"] == 1
+    assert by_client["http_declared_codex"]["client_attribution"] == "protocol_declared_unverified"
+    assert by_client["unknown"]["calls"] == 1
+    assert sum(row["calls"] for row in report["mcp_clients"]) == 11
+    assert sum(row["attempts"] for row in report["mcp_clients"]) == 10
+    assert report["totals"]["used"] == 9
+    assert sum("SELECT" in sql.upper() for sql in seen) == 4  # same existing report query count
+    with closing(sqlite3.connect(store.path)) as con:
+        clients = {row[0] for row in con.execute("SELECT DISTINCT client FROM daily_mcp_activity")}
+    assert clients == {"generic_mcp", "codex", "http_declared_codex", "unknown"}
+    opt_out = store.report(days=1, now=now, include_activity=False)
+    assert "mcp_clients" not in opt_out

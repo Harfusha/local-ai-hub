@@ -899,6 +899,7 @@ class HttpGetMixin:
                         "terminal_failures": adoption_30d["terminal_failures"],
                         **({
                             "mcp_activity": adoption_30d["mcp_activity"],
+                            "mcp_clients": adoption_30d["mcp_clients"],
                             "mcp_activity_status": adoption_30d["mcp_activity_status"],
                         } if diagnostics_enabled else {}),
                     },
@@ -908,6 +909,7 @@ class HttpGetMixin:
                         "retention_days": int(getattr(store, "retention_days", 35)),
                         "zero_means_no_recorded_events": True,
                         "traffic_classification": "client_profile_outcome_only",
+                        "client_attribution": "adapter_or_protocol_declared_unverified",
                         "opportunity_measurement": "unavailable_without_controlled_client_traces",
                         "activity_detail_included": diagnostics_enabled,
                     },

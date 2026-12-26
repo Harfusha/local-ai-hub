@@ -17,6 +17,27 @@ from .operation_contracts import HARDWARE_PROFILE_ORDER
 from .sqlite_support import connect_sqlite, is_busy_error
 
 
+_MCP_ADAPTER_IDENTITIES = (
+    "codex", "claude", "antigravity", "cursor", "windsurf", "devin",
+    "gemini_cli", "opencode", "vscode", "generic_mcp",
+)
+# A protocol declaration is explicitly not a verified host or adapter.
+_MCP_DECLARED_HTTP_IDENTITIES = ("http_declared_codex",)
+_MCP_CLIENT_IDENTITIES = (*_MCP_ADAPTER_IDENTITIES, *_MCP_DECLARED_HTTP_IDENTITIES, "unknown")
+
+
+def _safe_client_identity(value: Any) -> str:
+    return value if type(value) is str and value in _MCP_CLIENT_IDENTITIES else "unknown"
+
+
+def _client_attribution(value: str) -> str:
+    if value in _MCP_DECLARED_HTTP_IDENTITIES:
+        return "protocol_declared_unverified"
+    if value in _MCP_ADAPTER_IDENTITIES:
+        return "adapter_identity_unverified"
+    return "unknown"
+
+
 _IDENTIFIER = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 _OUTCOMES = {"used", "bypassed", "blocked", "failed", "recommended", "fallback_used", "outcome_unknown", "in_progress"}
 _REASONS = {"policy", "unsupported", "unavailable", "timeout", "validation", "explicit_client_signal", "other"}
@@ -120,10 +141,9 @@ class AdoptionMetricsStore:
         profile: str | None = None, **unsafe: Any,
     ) -> None:
         if client is not None:
-            # Only adapter identities may enter storage, never request labels or headers.
-            if client not in ("codex", "claude", "antigravity", "cursor", "windsurf", "devin",
-                              "gemini_cli", "opencode", "vscode", "generic_mcp"):
-                client = "unknown"
+            # Only fixed adapter/explicitly unverified protocol categories,
+            # never raw request labels, headers, session IDs or versions.
+            client = _safe_client_identity(client)
             if profile not in HARDWARE_PROFILE_ORDER:
                 profile = "unknown"
         if type(attempts) is not int or type(retries) is not int or not 0 <= retries <= attempts:
@@ -190,10 +210,21 @@ class AdoptionMetricsStore:
             with closing(self._connect()) as con:
                 rows = con.execute("SELECT day, tool, action, outcome, reason, latency_bucket, output_bucket, count FROM daily_adoption WHERE day >= ? AND day <= ?", (start_text, end_text)).fetchall()
                 if include_activity:
-                    activity_group_count = int(con.execute("""SELECT COUNT(*) FROM (
-                        SELECT 1 FROM daily_mcp_activity WHERE day BETWEEN ? AND ?
-                        GROUP BY tool, action, client, profile, outcome
-                    )""", (start_text, end_text)).fetchone()[0])
+                    # Reuse the existing grouped-count read to obtain complete
+                    # bounded per-client counts even when action groups truncate.
+                    # Normalize unexpected legacy labels in SQL before exposure.
+                    placeholders = ",".join("?" for _ in _MCP_CLIENT_IDENTITIES)
+                    client_totals = con.execute(f"""SELECT
+                        CASE WHEN client IN ({placeholders}) THEN client ELSE 'unknown' END AS client_label,
+                        outcome, COUNT(*), SUM(calls), SUM(attempts), SUM(retries)
+                        FROM (
+                            SELECT client, outcome, SUM(calls) AS calls, SUM(attempts) AS attempts,
+                                SUM(retries) AS retries FROM daily_mcp_activity
+                            WHERE day BETWEEN ? AND ?
+                            GROUP BY tool, action, client, profile, outcome
+                        ) GROUP BY client_label, outcome""",
+                        (*_MCP_CLIENT_IDENTITIES, start_text, end_text)).fetchall()
+                    activity_group_count = sum(int(row[2]) for row in client_totals)
                     activity = con.execute("""SELECT tool, action, client, profile, outcome,
                         SUM(calls), SUM(attempts), SUM(retries) FROM daily_mcp_activity
                         WHERE day BETWEEN ? AND ? GROUP BY tool, action, client, profile, outcome
@@ -221,6 +252,19 @@ class AdoptionMetricsStore:
             count for (tool, _action, outcome), count in actions.items()
             if tool == "local_ai_task" and outcome == "used"
         )
+        mcp_clients: dict[str, dict[str, Any]] = {}
+        if include_activity:
+            for label, outcome, _groups, calls, attempts, retries in client_totals:
+                client = _safe_client_identity(label)
+                row = mcp_clients.setdefault(client, {
+                    "client": client, "client_attribution": _client_attribution(client),
+                    "calls": 0, "attempts": 0, "retries": 0, "outcomes": {},
+                })
+                row["calls"] += int(calls)
+                row["attempts"] += int(attempts)
+                row["retries"] += int(retries)
+                safe_outcome = outcome if outcome in _OUTCOMES else "unknown"
+                row["outcomes"][safe_outcome] = row["outcomes"].get(safe_outcome, 0) + int(calls)
         return {
             "days": days,
             "daily": list(daily.values()),
@@ -232,10 +276,12 @@ class AdoptionMetricsStore:
                 "fallback_used": totals.get("fallback_used", 0),
             },
             **({"mcp_activity": [
-                {"tool": tool, "action": action, "client": client, "profile": profile,
+                {"tool": tool, "action": action, "client": _safe_client_identity(client),
+                 "client_attribution": _client_attribution(_safe_client_identity(client)), "profile": profile,
                  "outcome": outcome, "calls": calls, "attempts": attempts, "retries": retries}
                 for tool, action, client, profile, outcome, calls, attempts, retries in activity
-            ], "mcp_activity_status": {
+            ], "mcp_clients": sorted(mcp_clients.values(), key=lambda row: (-row["calls"], row["client"])),
+            "mcp_activity_status": {
                 "groups_returned": len(activity), "groups_total": activity_group_count,
                 "row_limit": activity_limit, "truncated": activity_group_count > len(activity),
             }} if include_activity else {}),

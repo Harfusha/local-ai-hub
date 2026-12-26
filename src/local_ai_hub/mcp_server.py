@@ -874,6 +874,34 @@ def _adoption_target(arguments: dict[str, Any]) -> tuple[str, str] | None:
     return tool, action
 
 
+def _adoption_client_identity() -> str:
+    """Observe a protocol-declared identity, never authorize from it.
+
+    The shared HTTP transport has a generic process adapter. The MCP SDK
+    owns each initialized session; the Codex client declares the exact
+    implementation name "codex-mcp-client". Retain only the fixed,
+    explicitly unverified category, never the supplied name or version.
+    Named process adapters and stdio behavior remain unchanged.
+    """
+    adapter = getattr(_client_adapter, "client_id", "unknown")
+    if adapter != "generic_mcp":
+        return adapter
+    try:
+        from starlette.requests import Request
+
+        context = mcp._mcp_server.request_context
+        request = context.request
+        if not isinstance(request, Request) or request.method != "POST" or request.scope.get("path") != "/mcp":
+            return adapter
+        params = context.session.client_params
+        name = params.clientInfo.name if params is not None else None
+        if type(name) is str and name == "codex-mcp-client":
+            return "http_declared_codex"
+    except (LookupError, AttributeError, TypeError):
+        pass
+    return adapter
+
+
 def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration_ms: float, *, failed: bool = False, recommended: bool = False, event_id: str = "", attempts: int = 0, retries: int = 0) -> None:
     """Best-effort aggregate telemetry; never retain request/response values."""
     try:
@@ -912,7 +940,7 @@ def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration
                 ADOPTION_METRICS.record(tool, action, intent, outcome, fallback_reason=reason,
                                         duration_ms=duration_ms, output_size=output_size,
                                         attempts=attempts, retries=retries,
-                                        client=getattr(_client_adapter, "client_id", "unknown"),
+                                        client=_adoption_client_identity(),
                                         profile=getattr(FEATURES, "hardware_profile", "unknown"))
                 if recommended:
                     ADOPTION_METRICS.record(tool, action, intent, "recommended",
