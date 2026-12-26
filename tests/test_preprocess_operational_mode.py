@@ -24,6 +24,7 @@ def _preprocessor(state_dir: Path) -> ProjectPreprocessor:
         con.execute(
             "CREATE TABLE IF NOT EXISTS projects ("
             "root TEXT PRIMARY KEY, paused INTEGER DEFAULT 0, phase TEXT, status TEXT, updated_at REAL, "
+            "stats_json TEXT NOT NULL DEFAULT '{}', "
             "inventory_request_generation INTEGER NOT NULL DEFAULT 0, "
             "inventory_completed_generation INTEGER NOT NULL DEFAULT 0)"
         )
@@ -64,6 +65,9 @@ def test_filesystem_watch_budget_prefers_recent_roots(tmp_path, monkeypatch):
     pre._db_lock = threading.RLock()
     pre._stats["watcher_errors"] = 0
     pre._background_work_allowed = lambda: True
+    # This test isolates watch selection; inventory reconciliation has separate
+    # coverage and the lightweight fixture does not model its full schema.
+    pre.request_project_inventory = lambda _root: True
     observed = []
 
     class Connection:
@@ -201,8 +205,11 @@ def test_gaming_unschedules_watcher_and_active_resyncs_once(
     pre._dirty_lock = threading.RLock()
     pre._dirty_paths = {}
     pre._watch_revisions = {}
+    pre._missed_watch_events = {}
     pre._watcher_active = False
     pre._stats["watcher_errors"] = 0
+    inventory_requests: list[str] = []
+    pre.request_project_inventory = lambda watched_root: inventory_requests.append(watched_root) or True
 
     class Cursor:
         def fetchall(self):
@@ -286,6 +293,8 @@ def test_gaming_unschedules_watcher_and_active_resyncs_once(
     assert len(observer.unscheduled) == 2
     assert observer.stops == observer.joins == 1
     assert pre._dirty_paths == {}
+    assert inventory_requests == [str(root), str(root)]
+    assert pre._missed_watch_events == {}
 
 class _Noop:
     def __getattr__(self, name):

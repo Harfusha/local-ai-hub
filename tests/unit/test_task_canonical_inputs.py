@@ -36,6 +36,7 @@ def _active_task_mode(monkeypatch, tmp_path):
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "high")
+    monkeypatch.setattr(mcp_server.FEATURES, "code_generation_enabled", True)
     monkeypatch.setattr(mcp_server.FEATURES, "vision", True)
     monkeypatch.setattr(mcp_server.FEATURES, "transcription_task_enabled", True, raising=False)
     monkeypatch.setattr(mcp_server.FEATURES, "transcription_enabled", True, raising=False)

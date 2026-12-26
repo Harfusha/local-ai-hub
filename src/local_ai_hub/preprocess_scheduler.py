@@ -1044,6 +1044,7 @@ class PreprocessSchedulerMixin:
                             observer.unschedule(watches[root])
                             del watches[root]
 
+                    reconciled_roots: set[str] = set()
                     for root in sorted(roots):
                         if root not in watches:
                             handler = _Handler(self, root)
@@ -1051,13 +1052,16 @@ class PreprocessSchedulerMixin:
                             # Changes made while the watch was detached have no
                             # events. Reconcile after attaching and before exposing
                             # coverage, so cached fingerprints cannot hide them.
-                            if not self.request_project_inventory(root):
+                            if self.request_project_inventory(root):
+                                reconciled_roots.add(root)
+                            else:
                                 self._defer_watch_reconciliation(root)
                     with self._dirty_lock:
                         missed = dict(self._missed_watch_events)
                     for root, count in missed.items():
                         # A detached watch will reconcile when it is attached.
-                        if root in watches and not self.request_project_inventory(root):
+                        if (root in watches and root not in reconciled_roots
+                                and not self.request_project_inventory(root)):
                             continue
                         with self._dirty_lock:
                             if self._missed_watch_events.get(root) == count:

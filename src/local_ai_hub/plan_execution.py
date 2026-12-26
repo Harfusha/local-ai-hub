@@ -440,7 +440,10 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
     unresolved_pending_preview = sorted(unresolved_pending)[:12]
     dependency_truncated = dependency_truncated or bool(unresolved_pending)
     exhaustive = len(rows) == len(tasks)
-    complete = not page_verification and bool(tasks) and stable and exhaustive and not dependency_truncated and not unresolved and counts["verified"] == len(tasks) and all(
+    # Restricted mode bounds work, but does not make a fully observed small
+    # graph incomplete. Unselected local tasks, unresolved dependencies and
+    # budget exhaustion already fail the same evidence checks below.
+    complete = bool(tasks) and stable and exhaustive and not dependency_truncated and not unresolved and counts["verified"] == len(tasks) and all(
         group["verified_complete"] for group in partitions
     )
     hierarchy_rows = [
@@ -483,7 +486,8 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
         "complete": complete, "status": "snapshot" if stable else "snapshot_changed",
         "total_tasks": len(tasks), "scanned_tasks": sum(row["status"] != "unchecked" for row in rows),
         "graph_tasks": len(graph_rows),
-        "truncated": page_verification or not exhaustive or dependency_truncated, "counts": dict(counts),
+        "truncated": (not exhaustive or dependency_truncated
+                      or page_verification and counts["unchecked"] > 0), "counts": dict(counts),
         "verification_scope": "page" if page_verification else "graph",
         "repository_revision": revision, "plan_revision": snapshot["file_revision"],
         "execution_snapshot_id": snapshot_id,
@@ -510,7 +514,10 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
                                                    "cross_plan_attempts": RESTRICTED_EXTERNAL_ATTEMPTS} if page_verification else {})},
                                     "truncated": dependency_truncated},
         "actionability": plan_actionability(plan_id, tasks, rows, external_verified=external_verified,
-                                             external_observed=external_observed) if stable and exhaustive and not dependency_truncated and not page_verification else {
+                                             external_observed=external_observed) if (
+                                                 stable and exhaustive and not dependency_truncated
+                                                 and (not page_verification or complete)
+                                             ) else {
             "status": "partial_or_changed_snapshot", "next_plan_task": None,
         },
         "obligation_coverage": {"tasks_with_coverage": tasks_with_coverage,
