@@ -23,6 +23,7 @@ recursive-include src/local_ai_hub/grammars *.gbnf
 recursive-include desktop *.rs Cargo.toml Cargo.lock
 recursive-include desktop/assets *.ttf
 recursive-include desktop/licenses *.txt
+recursive-include plugins *.py *.json *.md *.mdc *.yaml *.yml *.js *.cjs
 prune desktop/target
 recursive-include src/local_ai_hub/data *.json
 include src/local_ai_hub/automation_browser.js

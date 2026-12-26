@@ -34,7 +34,7 @@ classifiers = [
 
 [project.optional-dependencies]
 native = ["Cython>=3,<4"]
-ast-index = ["tree-sitter-language-pack==1.18.0"]
+ast-index = ["tree-sitter-language-pack==1.18.0", "tree-sitter==0.25.2"]
 local-nlp = ["sentence-transformers>=5.4,<6", "transformers>=4.57.4,<4.58"]
 local-nlp-onnx = ["sentence-transformers[onnx]>=5.4,<6", "transformers>=4.57.4,<4.58"]
 laya-runtime = ["laya==0.4.31", "vegaml==0.16.1", "psutil>=7,<8"]
