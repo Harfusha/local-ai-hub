@@ -81,7 +81,7 @@ def test_manual_resume_commits_project_state_and_clears_pause(tmp_path):
         prep.close()
 
 
-def test_restart_fences_interrupted_checkpoints_but_clean_close_releases_them(tmp_path):
+def test_restart_fences_interrupted_checkpoints_but_clean_close_releases_them(tmp_path, monkeypatch):
     root = tmp_path / "project"
     root.mkdir()
     state_dir = tmp_path / "state"
@@ -98,6 +98,24 @@ def test_restart_fences_interrupted_checkpoints_but_clean_close_releases_them(tm
         prep.enabled = True
         assert prep.register(str(root))["success"]
         prep._set_project(str(root), status="running", phase="hash")
+    finally:
+        prep.close()
+    with closing(sqlite3.connect(state_dir / "preprocess.sqlite3")) as con, con:
+        assert con.execute("SELECT status FROM projects WHERE root=?", (str(root),)).fetchone()[0] == "queued"
+        con.execute("UPDATE projects SET status='running' WHERE root=?", (str(root),))
+    with monkeypatch.context() as patch:
+        def fail_repair(*args, **kwargs):
+            raise OSError("fixture storage unavailable")
+        patch.setattr(ProjectPreprocessor, "_rebalance_processing_slots", fail_repair)
+        prep = open_preprocessor()
+    try:
+        assert prep._startup_repair_unconfirmed and prep._paused.is_set()
+        prep.resume(source="battery")
+        assert prep._paused.is_set()
+        assert prep.resume()["success"]
+        assert not prep._startup_repair_unconfirmed and not prep._paused.is_set()
+        row = prep._project_row(str(root))
+        assert (row["status"], row["phase"]) == ("queued", "inventory")
     finally:
         prep.close()
     with closing(sqlite3.connect(state_dir / "preprocess.sqlite3")) as con, con:
