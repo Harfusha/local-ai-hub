@@ -4837,3 +4837,52 @@ The Qwen3.5 4B GGUF exists in canonical storage at
 bytes). The main Ollama catalog lists Qwen3.5 2B and 9B, but no 4B target.
 No weights were downloaded and no server was started. This verifies asset
 presence and the unavailable endpoint only. CUDA inference remains unverified.
+
+## Installed project-picker paths (LAH-495)
+
+Using the existing desktop test executable built at 20:10, six focused tests
+passed. They cover opening the picker, retaining the last list after refresh
+failure, adopting a completed inventory into picker cache, listing only
+registered projects, returning to All projects while preserving the view and
+clearing project filters, and selecting All projects while already there. The
+current `shell.rs` has no edits after its source commit at 18:44, so these
+checks cover the present picker implementation. This is isolated native UI
+test evidence; installed clicks remain unverified.
+
+## Model-runtime and residency views (LAH-496)
+
+The existing desktop test executable passed 6/6 focused checks: runtime
+workspace renders reported device, fallback and policy without writes; MoE
+inventory shows only reported context placement and fallback; and native
+residency remains independent of Ollama availability; loaded-model detail shows
+identity before metrics and opens the exact benchmark; missing GPU memory stays
+unknown; and model actions fit compact and wide layouts. These checks cover
+display and evidence handling. They do not prove that the configured Qwen
+preprocessing endpoint is online or that any model executes on the reported
+device.
+
+### Resumed installed runtime and admission snapshot — 26 December 20:03 UTC
+
+A fresh read of installed `/api/live/status?light=1` showed Hub 8.2.1 and
+Ollama online. Registered-project states totaled 64: 4 running, 23 waiting,
+5 queued, 6 missing and 26 stale; no project was complete. Processing was
+still active in existing RAG phases. The configured Qwen3.5 4B Q4 route remains
+CUDA-only with CPU fallback disabled. Its managed endpoint `127.0.0.1:12441`
+actively refused both `/health` and `/v1/models`; status reported the managed
+CUDA server offline and the preprocessing accelerator unqualified because the
+owned process was absent. No server was started manually.
+
+The same status reported the fine-tuned embedding route loaded on CUDA with
+84,579 runtime computations. Reranking was enabled but not loaded. This is
+observed CUDA embedding activity; it does not prove Qwen preprocessing or
+reranking inference.
+
+The fresh VRAM policy snapshot was more conservative than the device inventory:
+4,352 MiB available headroom at moderate pressure, 1.48 GB host RAM available,
+1.04 GB host commit available, and 85% CPU utilization. Scheduler background
+admission was false. A single bounded installed Hub `assist` request for the
+configured MiniCPM fast route returned terminal HTTP 409
+`vram_budget_after_unload`, with `operation_not_started=true` and zero model
+calls. The request did not reach a provider. Preserve scheduler/resource
+fences; do not retry or bypass them. The 4B CUDA route has no queued enrichment
+job yet, so actual GPU preprocessing remains unverified.
