@@ -8384,6 +8384,25 @@ SHA-256 at verification:
 - `tests/test_preprocess_isolated_lifecycle.py`: `84985467D8809321ED947113EBE97014F7677FC9AAB442315B01C5A6237ED7A7`
 - `tests/unit/test_cascading_dead_project_cleanup.py`: `D6B1BA1B51A13FB988AE1091C61ACA0EAFDD2EC8FA5CF07E867B315F21C7E853`
 
+### Automatic recovery of restored checkouts
+
+Due root-access waits now queue a full inventory after the directory returns.
+The durable inventory generation advances, and operator-paused projects stay
+paused. Maintenance does not postpone another root's pending retry. The
+isolated restoration regression passed 1/1 after correcting its simulated
+retry deadline. The related HTTP/MCP scope test passed in the preceding run.
+Installed service behavior remains unverified.
+
+SHA-256 at verification:
+- `src/local_ai_hub/preprocess_registry.py`: `2C2E584E8B1E0EC176ED593CC6C9C07B353C63DA24AC807167A480F268FB899A`
+- `src/local_ai_hub/preprocess_storage.py`: `B465590E17B6EAD9DDF759B305AFE51932F245633854CEF774F4AF84E3EDF9C3`
+- `tests/test_preprocess_isolated_lifecycle.py`: `F821A89E62C91A17060DE439B907B72DDF3A72F7C29BB1E7A91C54E3DB32A5FE`
+
+The full isolated lexical lifecycle now restores the checkout through due
+maintenance rather than a manual inventory request. It completes indexing
+and verifies the changed content and lexical records. Passed 1/1 in 5.62 s.
+Updated test SHA-256 `A212F55BC66FE964722BA4FE0F59563E5F09147337A0D664ABFADF1F6DB12390`.
+
 ### Static reachability through literal module dispatch
 
 The analyzer now follows unescaped top-level `importlib.import_module`
