@@ -4,7 +4,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from types import SimpleNamespace
 
 from local_ai_hub.features import FeatureSet
-from local_ai_hub.http_server import _http_hardware_capability_error
+from local_ai_hub.http_server import _http_hardware_capability_error, _http_mode_policy
 from local_ai_hub.operation_contracts import operation_actions
 from local_ai_hub.service_code_assist import generate_tests
 
@@ -41,6 +41,10 @@ def test_cpu_mcp_test_scaffold_without_model_dispatch(monkeypatch, tmp_path):
     rejected = mcp_tools_repo._local_ai_repo_impl(action="generate_tests", root=str(tmp_path), query="example")
     assert rejected["status_code"] == 403 and len(calls) == 1
     assert _http_hardware_capability_error("/api/generate_tests", {}, config)["status_code"] == 403
+    assert mcp_server._classify_mcp_operation("local_ai_repo", {"action": "generate_tests", "template_only": True}) == ("generate_tests", False)
+    assert mcp_server._classify_mcp_operation("local_ai_repo", {"action": "generate_tests"}) == ("generate_tests", True)
+    assert _http_mode_policy("POST", "/api/generate_tests", {"template_only": True}) == "gaming_read"
+    assert _http_mode_policy("POST", "/api/generate_tests", {}) == "blocked"
 
 
 def test_scaffold_still_requires_repository_feature(monkeypatch, tmp_path):

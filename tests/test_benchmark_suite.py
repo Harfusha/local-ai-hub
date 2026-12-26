@@ -257,6 +257,29 @@ def test_benchmark_does_not_reuse_pre_request_placement(tmp_path: Path) -> None:
     assert "loaded_model_context_tokens" not in result
 
 
+def test_benchmark_excludes_placement_metadata_from_latency(tmp_path: Path, monkeypatch) -> None:
+    import time
+    from types import SimpleNamespace
+    from local_ai_hub import benchmark
+
+    clock = [0.0]
+    monkeypatch.setattr(benchmark, "time", SimpleNamespace(
+        perf_counter=lambda: clock[0], time=time.time, monotonic=time.monotonic))
+
+    class Runtime:
+        def loaded_model_details(self, **_kwargs):
+            clock[0] += 10.0
+            return []
+
+        def generate_stream(self, *_args, **_kwargs):
+            clock[0] += 0.1
+            yield "answer"
+
+    runner = HardwareBenchmarkRunner(benchmarks_path=tmp_path / "benchmarks.json", runtime=Runtime())
+    result = runner.run(model="selected-model", prompt="prompt", num_tokens=1)
+    assert result["call_latency_ms"] == 100.0
+
+
 def test_benchmark_rejects_duplicate_placement(tmp_path: Path) -> None:
     runtime = MagicMock()
     runtime.generate_stream.side_effect = lambda *_args, **_kwargs: iter(["one"])
