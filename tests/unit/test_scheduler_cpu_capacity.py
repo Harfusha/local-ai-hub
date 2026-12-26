@@ -90,6 +90,74 @@ def test_foreground_cpu_memory_admission_includes_windows_commit_headroom(monkey
     assert result["cpu_memory_commit_available_bytes"] == gib
 
 
+@pytest.mark.parametrize(("running", "switching", "resident", "expected"), [
+    (True, False, "Model", 0),
+    (True, False, "model", 1024**3),
+    (False, False, "Model", 1024**3),
+    (True, True, "Model", 1024**3),
+])
+def test_cpu_memory_admission_only_credits_exact_running_residency(
+    monkeypatch, running, switching, resident, expected,
+):
+    from local_ai_hub import hardware, scheduler as scheduler_module
+
+    gib = 1024**3
+    monkeypatch.setattr(hardware, "_memory_bytes", lambda: (16 * gib, 8 * gib))
+    monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: 8 * gib)
+
+    class NoCgroup:
+        @staticmethod
+        def read_text(**_kwargs):
+            raise OSError("no cgroup file")
+
+    monkeypatch.setattr(scheduler_module, "Path", lambda _path: NoCgroup())
+    scheduler = _scheduler()
+    scheduler._running = running
+    scheduler._switching = switching
+    scheduler._active_model = scheduler._verified_resident_model = resident
+    result = AffinityScheduler._cpu_route_memory_admission(scheduler, "Model", {"required_memory_bytes": gib})
+    assert result["cpu_memory_required_bytes"] == expected
+
+
+@pytest.mark.parametrize(("strategy", "background", "expected"), [
+    ("same", False, 0), ("different", False, 1024**3), ("same", True, 1024**3),
+])
+def test_cpu_memory_admission_checks_residency_route(monkeypatch, strategy, background, expected):
+    from local_ai_hub import hardware, scheduler as scheduler_module
+
+    gib = 1024**3
+    monkeypatch.setattr(hardware, "_memory_bytes", lambda: (16 * gib, 8 * gib))
+    monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: 8 * gib)
+
+    class NoCgroup:
+        @staticmethod
+        def read_text(**_kwargs):
+            raise OSError("no cgroup file")
+
+    monkeypatch.setattr(scheduler_module, "Path", lambda _path: NoCgroup())
+    scheduler = AffinityScheduler.__new__(AffinityScheduler)
+    scheduler.__dict__.update(vars(_scheduler()))
+    scheduler._running = True
+    scheduler._active_model = scheduler._verified_resident_model = "Model"
+    scheduler._active_task_strategy = "foreground"
+    scheduler.runtime = SimpleNamespace(supports_task_strategy_routing=True,
+                                        residency_route_key=lambda model, task: (
+                                            "shared" if task in {"same", "foreground"} else task))
+    result = scheduler._cpu_route_memory_admission(
+        "Model", {"required_memory_bytes": gib}, task_strategy=strategy, background=background,
+    )
+    assert result["cpu_memory_required_bytes"] == expected
+
+
+def test_managed_cpu_route_without_estimator_is_not_admitted_as_unchecked():
+    scheduler = SimpleNamespace(runtime=SimpleNamespace(cpu_route_device_for_model=lambda model: "none"))
+    estimate = AffinityScheduler._cpu_route_memory_estimate(scheduler, "model")
+    assert estimate == {"unavailable": True}
+    result = AffinityScheduler._cpu_route_memory_admission(scheduler, "model", estimate)
+    assert result["state"] == "rejected"
+    assert result["reason"] == "cpu_memory_estimate_unavailable"
+
+
 def test_cpu_resource_provider_capacity_is_capped_by_commit(monkeypatch):
     from local_ai_hub import hardware
 

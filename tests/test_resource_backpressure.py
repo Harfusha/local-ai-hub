@@ -285,9 +285,14 @@ def test_gpu_profile_rejects_inference_when_capacity_telemetry_is_missing(tmp_pa
     {"available": False, "pressure_level": "unknown", "telemetry_error": "sample_pending"},
     {**fresh_gpu_resource(), "telemetry_stale": True, "sample_age_seconds": 9.0},
 ])
-def test_managed_cpu_route_can_run_without_fresh_gpu_sample(tmp_path, resource) -> None:
+def test_managed_cpu_route_can_run_without_fresh_gpu_sample(tmp_path, resource, monkeypatch) -> None:
+    from local_ai_hub import hardware
+
     scheduler = _scheduler(tmp_path, resource)
     scheduler.runtime.cpu_route_device_for_model = lambda _model: "none"
+    scheduler.runtime.cpu_memory_estimate_for_model = lambda *_args, **_kwargs: {"required_memory_bytes": 1024**3}
+    monkeypatch.setattr(hardware, "_memory_bytes", lambda: (16 * 1024**3, 8 * 1024**3))
+    monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: 8 * 1024**3)
     try:
         result = scheduler.submit(
             "fast", source="cpu-route", background=False,

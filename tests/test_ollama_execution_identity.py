@@ -116,7 +116,8 @@ def test_native_dispatch_checks_native_digest_when_managed_name_collides(expecte
     ("b" * 64, 4096, False),
     ("a" * 64, 2048, False),
 ])
-def test_native_http_identity_rebinds_only_stable_matching_alias(final_digest, context, accepted):
+@pytest.mark.parametrize("placement", ["alias", "exact", "ambiguous"])
+def test_native_http_identity_rebinds_only_stable_matching_alias(final_digest, context, accepted, placement):
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -139,8 +140,15 @@ def test_native_http_identity_rebinds_only_stable_matching_alias(final_digest, c
             elif self.path == "/api/version":
                 self.respond({"version": "fixture"})
             elif self.path == "/api/ps":
-                self.respond({"models": [{"name": "warm:latest", "digest": "a" * 64,
-                                          "context_length": context, "size": 100, "size_vram": 0}]})
+                models = [{"name": "warm:latest", "digest": "a" * 64,
+                           "context_length": context, "size": 100, "size_vram": 0}]
+                if placement != "alias":
+                    models.insert(0, {"name": "other:latest", "digest": "a" * 64,
+                                      "context_length": context, "size": 100, "size_vram": 100})
+                if placement == "exact":
+                    models.append({"name": "requested:latest", "digest": "a" * 64,
+                                   "context_length": context, "size": 100, "size_vram": 0})
+                self.respond({"models": models})
             else:
                 self.send_error(404)
 
@@ -170,6 +178,7 @@ def test_native_http_identity_rebinds_only_stable_matching_alias(final_digest, c
         assert runtime.model_digest("requested:latest") == "b" * 64
         identity = runtime.execution_identity("requested:latest", provider="ollama",
                                               payload={"options": {"num_ctx": 4096}})
+        accepted = accepted and placement != "ambiguous"
         assert (identity is not None) is accepted
         assert calls[:5] == ["/api/tags", "/api/show", "/api/version", "/api/ps", "/api/tags"]
         if accepted:

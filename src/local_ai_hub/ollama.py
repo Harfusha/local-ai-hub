@@ -2713,7 +2713,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
 
             return bool(canonical(model)) and canonical(item.get("name", item.get("model"))) == canonical(model)
 
-        row = next((item for item in rows if isinstance(item, dict)
+        candidates = [item for item in rows if isinstance(item, dict)
                     and isinstance(item.get("name", item.get("model")), str)
                     and bool(item.get("name", item.get("model")).strip())
                     and loaded_digest(item) == normalized_digest
@@ -2721,9 +2721,18 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                     and item["context_length"] > 0
                     and (expected_context is not None or same_name(item))
                     and (type(expected_context) is not int
-                         or item["context_length"] == expected_context)), None)
-        if row is None:
+                         or item["context_length"] == expected_context)]
+        # Prefer the requested resident name. If only aliases are present,
+        # conflicting placements cannot establish the execution device.
+        exact = [item for item in candidates if same_name(item)]
+        candidates = exact or candidates
+        if not candidates or any(
+            (item.get("size"), item.get("size_vram")) !=
+            (candidates[0].get("size"), candidates[0].get("size_vram"))
+            for item in candidates[1:]
+        ):
             return None
+        row = candidates[0]
         device, device_kind = "", ""
         if (isinstance(row, dict) and type(row.get("size")) is int and row["size"] > 0
                 and type(row.get("size_vram")) is int and row["size_vram"] == 0):

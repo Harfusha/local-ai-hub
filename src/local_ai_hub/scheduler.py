@@ -1195,7 +1195,9 @@ class AffinityScheduler:
         cpu_route = required_device == "none"
         cpu_memory_fields: dict[str, int] = {}
         if cpu_route and cpu_memory_estimate is not None:
-            checked = self._cpu_route_memory_admission(model or "", cpu_memory_estimate)
+            checked = self._cpu_route_memory_admission(
+                model or "", cpu_memory_estimate, task_strategy=task_strategy, background=background,
+            )
             if checked.get("state") == "rejected":
                 return {**checked, "pressure_level": pressure, "queue_age_ms": 0,
                         "vram_admission": "not_required", "vram_estimate_source": "not_applicable"}
@@ -1456,7 +1458,7 @@ class AffinityScheduler:
                 return None
             provider = getattr(self.runtime, "cpu_memory_estimate_for_model", None)
             if not callable(provider):
-                return None
+                return {"unavailable": True}
             profile_kwargs: dict[str, Any] = {"background": background, "resource_device": "cpu"}
             if task_strategy is not None:
                 profile_kwargs["task_strategy"] = task_strategy
@@ -1472,7 +1474,10 @@ class AffinityScheduler:
         except Exception:
             return {"unavailable": True}
 
-    def _cpu_route_memory_admission(self, model: str, estimate: Mapping[str, Any]) -> dict[str, Any]:
+    def _cpu_route_memory_admission(
+        self, model: str, estimate: Mapping[str, Any], *,
+        task_strategy: str | None = None, background: bool = False,
+    ) -> dict[str, Any]:
         """Check real host RAM for a cold, exact managed CPU model load."""
         if estimate.get("unavailable") is True:
             return {"state": "rejected", "reason": "cpu_memory_estimate_unavailable", "retryable": False,
@@ -1513,10 +1518,16 @@ class AffinityScheduler:
         # A resident model is already included in the live available-RAM sample.
         # Only check a small generation reserve for repeated use of that model.
         active = (
-            str(getattr(self, "_active_model", "") or "").casefold() == model.casefold()
-            and str(getattr(self, "_verified_resident_model", "") or "").casefold() == model.casefold()
+            bool(getattr(self, "_running", False))
+            and not getattr(self, "_switching", False)
+            and getattr(self, "_active_model", None) == model
+            and getattr(self, "_verified_resident_model", None) == model
             and getattr(self, "_active_execution_resource", None) is None
         )
+        if active and getattr(getattr(self, "runtime", None), "supports_task_strategy_routing", False) is True:
+            active = self._same_strategy_route(
+                model, task_strategy, getattr(self, "_active_task_strategy", None), isolated=background,
+            )
         model_bytes = 0 if active else required
         reserved = sum(
             lease.get("required_memory_bytes", 0) for lease in self._background_cpu_leases.values()
@@ -2426,11 +2437,15 @@ class AffinityScheduler:
             return self._defer_or_reject_capacity_locked(
                 job, {"state": "rejected", "reason": "cpu_outcome_unknown", "retryable": False})
         if job.required_inference_device == "none":
-            if job.cpu_memory_estimate is not None:
-                admission = self._cpu_route_memory_admission(job.model, job.cpu_memory_estimate)
-                job.admission.update(admission)
-                if admission.get("state") == "rejected":
-                    return self._defer_or_reject_capacity_locked(job, admission)
+            # A route can become CPU-only after the initial estimate. Never
+            # treat a missing estimate as an admitted cold CPU allocation.
+            admission = self._cpu_route_memory_admission(
+                job.model, job.cpu_memory_estimate if job.cpu_memory_estimate is not None else {"unavailable": True},
+                task_strategy=job.task_strategy, background=job.background,
+            )
+            job.admission.update(admission)
+            if admission.get("state") == "rejected":
+                return self._defer_or_reject_capacity_locked(job, admission)
             job.capacity_retry_at = 0.0
             return True
         store = getattr(self, "_external_gpu_store", None)
