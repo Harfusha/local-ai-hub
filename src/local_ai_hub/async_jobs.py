@@ -725,7 +725,7 @@ class AsyncJobManager:
             snapshot = self._operational_mode_snapshot()
             with self._lock:
                 release_in_progress = bool(self._resource_release_tokens)
-            if release_in_progress and action in self.INFERENCE_ADMISSION_ACTIONS:
+            if release_in_progress and action in self.INFERENCE_ADMISSION_ACTIONS - {"route"}:
                 rejection = {
                     "success": False,
                     "error": "in-process accelerator release is still in progress",
@@ -837,10 +837,14 @@ class AsyncJobManager:
     @classmethod
     def _mode_blocked_actions(cls, snapshot: dict[str, Any]) -> frozenset[str]:
         mode = str(snapshot.get("mode", "maintenance"))
-        if snapshot.get("degraded") or mode in {"maintenance", "preprocessing"}:
+        if snapshot.get("degraded") or mode == "maintenance":
             return frozenset(cls.ACTIONS | cls.DIRECT_INFERENCE_ACTIONS)
+        if mode == "preprocessing":
+            return frozenset((cls.ACTIONS | cls.DIRECT_INFERENCE_ACTIONS) - {"route"})
         if mode == "gaming":
-            return cls.INFERENCE_ADMISSION_ACTIONS
+            # Routing has a deterministic fallback. Its optional selector still
+            # passes the normal inference admission boundary.
+            return cls.INFERENCE_ADMISSION_ACTIONS - {"route"}
         return frozenset()
 
     def _mode_blocked_result(self, action: str, snapshot: dict[str, Any]) -> dict[str, Any] | None:
@@ -1449,7 +1453,9 @@ class AsyncJobManager:
                     return {"success": True, "job_id": existing[0], "trace_id": str(existing[2] or ""), "task_id": str(existing[3] or ""), "state": existing[1], "coalesced": True, "durability": "sqlite_committed", "admission": admission, "admission_state": admission["state"]}
                 # Lint runs the separately authorized command runner. GPU model
                 # pressure cannot establish whether that command can run.
-                admission = (self._admission("accepted", "model_resources_not_required", retryable=False)
+                admission = (self._admission("accepted", "optional_model_resources", retryable=False)
+                             if action == "route" else
+                             self._admission("accepted", "model_resources_not_required", retryable=False)
                              if action == "speculative_lint" else self._resource_admission())
                 if admission["state"] == "rejected":
                     return {"success": False, "state": "rejected", "error": "async job admission rejected by resource pressure", "admission": admission, "admission_state": admission["state"], "terminal": False, "retryable": True, "coalesced": False}
@@ -1466,7 +1472,7 @@ class AsyncJobManager:
                 try:
                     with child_scope as child_budget:
                         if child_budget is not None:
-                            if action in self.INFERENCE_ACTIONS - {"rag_index"} and (
+                            if action in self.INFERENCE_ACTIONS - {"rag_index", "route"} and (
                                 child_budget.limits["max_model_calls"] < 1
                                 or child_budget.limits["max_input_tokens_per_call"] < 1
                                 or child_budget.limits["max_output_tokens"] < 1
