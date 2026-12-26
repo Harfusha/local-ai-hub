@@ -611,6 +611,13 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
     detail_enabled = bool(detail_checker and detail_checker(services_module.CFG, arguments))
     budget_enabled = services_module.agent_response_budget_enabled(arguments, detail_enabled)
     if not enabled:
+        if (name == "local_ai_coord" and action == "plan_catalog" and isinstance(value, dict)
+                and isinstance(value.get("projects"), list)):
+            value = {**value, "projects": [
+                {key: item for key, item in row.items()
+                 if key not in {"_plan_cursors", "_plan_directory_revision"}}
+                if isinstance(row, dict) else row for row in value["projects"]
+            ]}
         return ([services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps(value))], value)
 
     if (name == "local_ai_repo" and action == "api_spec"
@@ -948,6 +955,13 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
         # independently of the corresponding rows.
         candidate = {key: item for key, item in value.items()
                      if key not in {"response_budget", "token_efficiency"}}
+        projects = value.get("projects")
+        if isinstance(projects, list):
+            candidate["projects"] = [
+                {key: item for key, item in row.items()
+                 if key not in {"_plan_cursors", "_plan_directory_revision"}}
+                if isinstance(row, dict) else row for row in projects
+            ]
         candidate["response_budget"] = {
             "requested_tokens": requested, "returned_tokens": 0,
             "truncated": False, "unit": "estimated_tokens",
@@ -961,6 +975,73 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
             candidate["response_budget"]["returned_tokens"] = returned
         if services_module.json_tokens(wire) <= requested:
             return [services_module.mcp_types.TextContent(type="text", text=wire["content"][0]["text"])], candidate
+        # A complete root prefix can be continued using the registry revision.
+        # Never cut a plan list or infer offsets across omitted registrations.
+        root_offset = value.get("root_offset")
+        if (isinstance(projects, list) and len(projects) > 0
+                and type(root_offset) is int and root_offset >= 0
+                and value.get("page_root_count") == len(projects)
+                and value.get("registration_snapshot_complete") is True
+                and isinstance(value.get("registry_revision"), str)):
+            for count in range(len(projects) - 1, 0, -1):
+                prefix = projects[:count]
+                if not all(isinstance(row, dict) and row.get("state") == "loaded"
+                           and row.get("has_more_plans") is False
+                           and row.get("budget_deferred") is not True for row in prefix):
+                    continue
+                reduced = {**candidate, "projects": candidate["projects"][:count], "page_root_count": count,
+                           "next_root_offset": root_offset + count,
+                           "next_plan_offset": None, "next_plan_revision": None,
+                           "checked_count": count, "unavailable_count": 0,
+                           "excluded_count": 0, "unknown_count": 0, "partial": True, "truncated": True}
+                reduced["response_budget"] = {**candidate["response_budget"], "truncated": True,
+                                              "returned_tokens": 0}
+                for _ in range(16):
+                    wire = services_module._mcp_wire_view(reduced, structured=True)
+                    returned = services_module.json_tokens(wire)
+                    if reduced["response_budget"]["returned_tokens"] == returned:
+                        break
+                    reduced["response_budget"]["returned_tokens"] = returned
+                if services_module.json_tokens(wire) <= requested:
+                    return [services_module.mcp_types.TextContent(type="text", text=wire["content"][0]["text"])], reduced
+            first = projects[0]
+            plans = first.get("plans") if isinstance(first, dict) else None
+            raw_projects = original_value.get("projects") if isinstance(original_value, dict) else None
+            raw_first = raw_projects[0] if isinstance(raw_projects, list) and raw_projects else None
+            same_plans = (isinstance(raw_first, dict) and isinstance(plans, list)
+                          and raw_first.get("plans") == plans and raw_first.get("root") == first.get("root"))
+            cursors = raw_first.get("_plan_cursors") if same_plans else None
+            revision = raw_first.get("_plan_directory_revision") if same_plans else None
+            if (isinstance(plans, list) and len(plans) > 1 and isinstance(cursors, list)
+                    and len(cursors) == len(plans) and all(
+                        isinstance(c, dict) and type(c.get("offset")) is int and c["offset"] > 0
+                        and type(c.get("invalid")) is int and c["invalid"] >= 0
+                        and type(c.get("unreadable")) is int and c["unreadable"] >= 0 for c in cursors)
+                    and all(a["offset"] < b["offset"] for a, b in zip(cursors, cursors[1:]))
+                    and type(revision) is str and len(revision) == 64
+                    and first.get("state") == "loaded"):
+                for count in range(len(plans) - 1, 0, -1):
+                    observed = cursors[count - 1]
+                    cursor = observed["offset"]
+                    row = {**candidate["projects"][0], "plans": plans[:count], "partial": True,
+                           "has_more_plans": True, "next_plan_offset": cursor, "plan_revision": revision,
+                           "invalid_plan_count": observed["invalid"],
+                           "unreadable_plan_count": observed["unreadable"]}
+                    reduced = {**candidate, "projects": [row], "page_root_count": 1,
+                               "next_root_offset": root_offset, "next_plan_offset": cursor,
+                               "next_plan_revision": revision, "checked_count": 1,
+                               "unavailable_count": 0, "excluded_count": 0, "unknown_count": 0,
+                               "partial": True, "truncated": True}
+                    reduced["response_budget"] = {**candidate["response_budget"], "truncated": True,
+                                                  "returned_tokens": 0}
+                    for _ in range(16):
+                        wire = services_module._mcp_wire_view(reduced, structured=True)
+                        returned = services_module.json_tokens(wire)
+                        if reduced["response_budget"]["returned_tokens"] == returned:
+                            break
+                        reduced["response_budget"]["returned_tokens"] = returned
+                    if services_module.json_tokens(wire) <= requested:
+                        return [services_module.mcp_types.TextContent(type="text", text=wire["content"][0]["text"])], reduced
         return services_module._mcp_bounded_error({
             "success": False, "error": "Complete catalog page exceeds the response budget",
             "next_action": "request_smaller_limit_or_larger_response_budget",

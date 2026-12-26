@@ -214,6 +214,7 @@ def _root_catalog(root: str, *, deadline: float, limit: int, plan_offset: int = 
         if plan_offset and (directory_revision != plan_revision or plan_offset >= len(names)):
             raise CatalogChanged("Plan directory changed")
         selected: dict[str, dict[str, Any]] = {}
+        selected_cursors: dict[str, dict[str, int]] = {}
         duplicate_ids: set[str] = set()
         name_index = None
         index_checked = False
@@ -260,10 +261,12 @@ def _root_catalog(root: str, *, deadline: float, limit: int, plan_offset: int = 
                     continue
                 if plan_id in selected:
                     selected.pop(plan_id)
+                    selected_cursors.pop(plan_id, None)
                     duplicate_ids.add(plan_id)
                     invalid += 2
                     continue
                 selected[plan_id] = metadata
+                selected_cursors[plan_id] = {"offset": plan_offset + reads, "invalid": invalid, "unreadable": unreadable}
                 if name != f"{plan_id}.plan.json":
                     remember_plan_filename(path, plan_id, name)
             except Exception:
@@ -274,7 +277,9 @@ def _root_catalog(root: str, *, deadline: float, limit: int, plan_offset: int = 
         row.update(plans=list(selected.values()), state="loaded", partial=has_more or invalid > 0 or unreadable > 0,
                    invalid_plan_count=invalid, unreadable_plan_count=unreadable, has_more_plans=has_more,
                    next_plan_offset=plan_offset + reads if has_more and not scan_partial and reads else None,
-                   plan_revision=directory_revision if has_more and not scan_partial and reads else None)
+                   plan_revision=directory_revision if has_more and not scan_partial and reads else None,
+                   _plan_directory_revision=directory_revision,
+                   _plan_cursors=list(selected_cursors.values()))
         if has_more and not scan_partial and reads == 0:
             row["budget_deferred"] = True
         return row, reads

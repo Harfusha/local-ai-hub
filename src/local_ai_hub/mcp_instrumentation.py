@@ -605,6 +605,18 @@ def _agent_output(
     if truncated and isinstance(projected, dict):
         projected["truncated"] = True
     projected = services_module._reconcile_existing_budget(projected) or projected
+    if (retain_internal_metadata and tool == "local_ai_coord" and arguments.get("action") == "plan_catalog"
+            and isinstance(value, dict) and isinstance(projected, dict)):
+        # The wire paginator needs observed file offsets, even after projection.
+        # It removes these fields before emitting the response.
+        source_rows, rows = value.get("projects"), projected.get("projects")
+        if isinstance(source_rows, list) and isinstance(rows, list) and len(source_rows) == len(rows):
+            for source, row in zip(source_rows, rows):
+                if (isinstance(source, dict) and isinstance(row, dict)
+                        and source.get("root") == row.get("root") and source.get("plans") == row.get("plans")):
+                    for field in ("_plan_cursors", "_plan_directory_revision"):
+                        if field in source:
+                            row[field] = source[field]
     if not budget_enabled and not retain_internal_metadata and isinstance(projected, dict):
         budget = projected.pop("response_budget", None)
         if isinstance(budget, dict):
