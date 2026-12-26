@@ -420,11 +420,6 @@ def local_ai_task(
     if profile and not services_module.PROFILE_CATALOG.enabled:
         return {"success": False, "unsupported": True, "error": "Ollama subagent profiles disabled"}
     if profile:
-        if profile.strip().lower() not in services_module.PROFILE_CATALOG.PROFILE_NAMES:
-            try:
-                services_module.PROFILE_CATALOG.resolve(profile)
-            except ValueError as exc:
-                return {"success": False, "unsupported": True, "error": str(exc)}
         if not root or not services_module.is_rooted_path(root):
             return {"success": False, "unsupported": True,
                     "error": "Named Ollama profiles require an explicit absolute repository root"}

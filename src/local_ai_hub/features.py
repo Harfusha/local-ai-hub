@@ -8,6 +8,7 @@ beyond the already-loaded config dict.
 from __future__ import annotations
 
 from typing import Any
+import re
 
 from local_ai_hub.model_capability_matrix import (
     ASSIST_PROMPT_CONTRACT_ID, ASSIST_OUTPUT_SCHEMAS, REPOSITORY_SEARCH_PURPOSE,
@@ -87,11 +88,17 @@ SUBAGENT_PROFILE_NAMES = ("qwen-explorer", "qwen-drafter", "qwen-critic")
 
 
 def available_subagent_profile_names(profiles: Any) -> tuple[str, ...]:
-    """The catalog supports these exact profiles; omitted entries remain enabled."""
+    """Include configured advisory profiles and the built-in defaults."""
     table = profiles if isinstance(profiles, dict) else {}
-    return tuple(name for name in SUBAGENT_PROFILE_NAMES
+    names = (*SUBAGENT_PROFILE_NAMES, *(name for name in table if valid_subagent_profile_name(name)
+                                      and name not in SUBAGENT_PROFILE_NAMES))
+    return tuple(name for name in names
                  if not isinstance(table.get(name), dict)
                  or table[name].get("enabled", True) is not False)
+
+
+def valid_subagent_profile_name(name: Any) -> bool:
+    return isinstance(name, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,63}", name) is not None
 
 
 class FeatureSet:

@@ -629,7 +629,10 @@ def validate_config(data: dict[str, Any]) -> None:
         profiles = subagents.get("profiles", {})
         if profiles is not None and not isinstance(profiles, dict):
             raise ConfigError("ollama_subagents.profiles must be a TOML table")
+        from .features import valid_subagent_profile_name
         for profile_name, profile in (profiles or {}).items():
+            if not valid_subagent_profile_name(profile_name):
+                raise ConfigError("ollama_subagents profile names must be lowercase letters, digits or hyphens, starting with a letter")
             if not isinstance(profile, dict):
                 raise ConfigError(f"ollama_subagents.profiles.{profile_name} must be a TOML table")
             if type(profile.get("enabled", True)) is not bool:

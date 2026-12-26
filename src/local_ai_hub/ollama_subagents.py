@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .features import SUBAGENT_PROFILE_NAMES, available_subagent_profile_names, feature_allowed
+from .features import SUBAGENT_PROFILE_NAMES, available_subagent_profile_names, feature_allowed, valid_subagent_profile_name
 from .managed_routes import managed_model_names
 
 from dataclasses import dataclass, replace
@@ -108,7 +108,9 @@ class OllamaSubagentCatalog:
     def resolve(self, name: str, available_models: set[str] | None = None, *,
                 model_override: str = "") -> OllamaSubagentProfile:
         requested = str(name or self.default_profile).strip().lower()
-        if requested not in self.PROFILE_NAMES:
+        if requested not in self.PROFILE_NAMES and not (
+            valid_subagent_profile_name(requested) and requested in self.raw_profiles
+        ):
             valid = ", ".join(available_subagent_profile_names(self.raw_profiles))
             raise ValueError(f"unknown Ollama subagent profile; valid profiles: {valid}")
 

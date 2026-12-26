@@ -26,7 +26,7 @@ def config(profiles, features=None, *, section_enabled=True):
 @pytest.mark.parametrize("profiles,flags,section_enabled,expected,enabled", [
     (disabled(*NAMES), {}, True, (), False),
     (disabled("qwen-explorer", "qwen-drafter"), {}, True, ("qwen-critic",), True),
-    ({**disabled("qwen-drafter"), "unknown-agent": {}}, {}, True,
+    ({**disabled("qwen-drafter"), "Unknown-agent": {}}, {}, True,
      ("qwen-explorer", "qwen-critic"), True),
     ({}, {}, True, NAMES, True),
     ({}, {"subagents": False}, True, NAMES, False),
@@ -78,3 +78,16 @@ def test_effective_known_profiles_match_catalog_and_generated_integration(
     for name in set(NAMES) - set(expected if enabled else ()):
         assert f'profile="{name}"' not in skill
     assert 'profile="unknown-agent"' not in skill
+
+
+def test_configured_custom_profile_is_shared_by_catalog_and_instructions():
+    cfg = config({"source-review": {"model": "custom-model", "role": "review", "max_steps": 2},
+                  "inactive": {"enabled": False}})
+    features = FeatureSet(cfg)
+    catalog = OllamaSubagentCatalog(cfg)
+    assert features.subagent_profiles == (*NAMES, "source-review")
+    profile = catalog.resolve("source-review")
+    assert (profile.model, profile.role, profile.max_steps) == ("custom-model", "review", 2)
+    with pytest.raises(ValueError, match="profile is disabled"):
+        catalog.resolve("inactive")
+    assert "`source-review`" in generate_skill_markdown(cfg)
