@@ -91,6 +91,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Choose project…", "Vybrat projekt…"),
     ("Open folder…", "Otevřít složku…"),
     ("Indexing controls", "Ovládání indexování"),
+    ("Finishing the current checkpoint. No new work will be scheduled.", "Dokončuje se aktuální krok. Nová práce se nenaplánuje."),
     ("Selected project", "Vybraný projekt"),
     ("Choose a project to use these actions.", "Nejprve vyberte projekt."),
     ("Register", "Registrovat"),

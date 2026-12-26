@@ -1463,6 +1463,10 @@ impl Desktop {
                     ui.small(&root).on_hover_text(&root);
                 }
                 if !status_stale {
+                    if project["paused"] == true && project["step_activity"]["state"] == "executing" {
+                        ui.small(translations::text(self.locale,
+                            "Finishing the current checkpoint. No new work will be scheduled."));
+                    }
                     if let Some(message) = project_preprocessing_route_guidance(self.locale, project) {
                         ui.small(message);
                     }
@@ -3197,6 +3201,31 @@ mod project_context_tests {
         }
         assert!(project_index_error_explanation(Locale::Czech, "rag_outcome_unknown")
             .unwrap().contains("GPU"));
+    }
+
+    #[test]
+    fn paused_project_shows_only_observed_finishing_checkpoint() {
+        use crate::settings::Locale;
+        for (locale, expected) in [
+            (Locale::English, "Finishing the current checkpoint. No new work will be scheduled."),
+            (Locale::Czech, "Dokončuje se aktuální krok. Nová práce se nenaplánuje."),
+        ] {
+            for state in ["executing", "idle", "unknown", "reserved"] {
+                let mut app = fixture();
+                app.locale = locale;
+                app.snapshot.as_mut().unwrap()["projects"][0] = json!({
+                    "project":"Shared", "root":"/repo/alpha/shared", "status":"paused",
+                    "paused":true, "step_activity":{"state":state, "phase":"hash"}
+                });
+                let ctx = egui::Context::default();
+                theme::install(&ctx);
+                ctx.enable_accesskit();
+                let output = frame(&mut app, &ctx, egui::vec2(1200.0, 760.0), false, vec![]);
+                let labels = output.platform_output.accesskit_update.unwrap().nodes;
+                let visible = labels.iter().any(|(_, node)| node.label().or_else(|| node.value()) == Some(expected));
+                assert_eq!(visible, state == "executing", "state={state}");
+            }
+        }
     }
 
     #[test]
