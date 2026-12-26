@@ -5474,3 +5474,16 @@ on `HEAD 1d9a0405`; these source and test paths remained unchanged through
 `HEAD 84953d21`. These isolate fallback scope and transport contracts; they do
 not prove successful live fallback inference. No provider model was loaded,
 downloaded, or removed.
+
+## Active endpoint-audit deployment gate (LAH-543)
+
+The live existing plan `plan_3a1fdfc49ddf`, task
+`task_endpoint_reliability_audit`, remains `in_progress` on `master` at
+`84953d213687ffb0e101ddbfbc5c5d1b1839a45a` (Hub request `req_f7e05d1154ee`,
+plan revision `c1069b1af65bebce4effc7a5c8a5b2eea2b73fa5129ea266cb1e2d1732559149`).
+Its blocker states installed Hub service is stale against source, with an
+endpoint returning 404, and setup requires a clean expected-revision checkout;
+the plan records 1,149 modified and 459 untracked paths. No install or restart
+was attempted. Direct Ollama `/api/tags` success recorded above is provider
+evidence only; it does not clear this Hub deployment gate or prove installed
+Hub HTTP integration.
