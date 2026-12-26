@@ -677,6 +677,69 @@ impl Desktop {
 mod tests {
     use super::*;
     #[test]
+    fn offline_refresh_click_checks_hub_connection() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Desktop::ready_for_test();
+        app.auto_probe = false;
+        app.service = Some(false);
+        (app.page, app.view) = view_destination(VIEW).expect("architecture view");
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 600.0),
+                    )),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+        };
+        let _ = frame(&mut app, vec![]);
+        let output = frame(&mut app, vec![]);
+        let bounds = output
+            .platform_output
+            .accesskit_update
+            .expect("accessibility tree")
+            .nodes
+            .into_iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Refresh")
+                    && !node.is_disabled()
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("enabled Refresh button");
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let expected = request("probe", json!({"inventory_watch": true}));
+        assert_eq!(
+            app.operations.last().expect("Hub connectivity probe").key,
+            request_operation_key(&expected).0
+        );
+    }
+
+    #[test]
     fn numeric_index_timestamp_displays_age_or_explicit_unknown() {
         assert_eq!(
             index_age(settings::Locale::English, &json!(940.0), Some(1000.0)),
