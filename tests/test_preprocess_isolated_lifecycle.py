@@ -148,7 +148,12 @@ def test_project_lifecycle_with_lexical_fallback(tmp_path):
         root.unlink()
         moved.rename(root)
         (root / "example.py").write_text("def answer():\n    return 45\n", encoding="utf-8")
-        assert prep.request_project_inventory(str(root))
+        # Simulate the root-access retry becoming due, without a manual refresh.
+        with closing(prep._connect()) as con, con:
+            con.execute("UPDATE projects SET retry_after=0,next_check_at=0 WHERE root=?", (str(root.resolve()),))
+        assert prep._cleanup_missing_projects_before_interval(time.time())
+        queued = prep._project_row(str(root.resolve()))
+        assert queued["status"] == "queued" and queued["phase"] == "inventory"
         for _ in range(100):
             row = prep._project_row(str(root.resolve()))
             if row["status"] == "complete":

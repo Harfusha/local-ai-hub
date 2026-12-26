@@ -293,6 +293,17 @@ class HubControl:
             )
             if (data.get("success") is False and not degraded_health) or data.get("outcome_unknown"):
                 raise RuntimeError(str(data.get("error") or "Hub request failed"))
+            if view in {"Model statistics", "Agent statistics", "Cache layers", "Execution routes"}:
+                # Light status deliberately never loads historical SQLite reports.
+                # An explicitly opened metrics view needs the scoped aggregate.
+                aggregate = client.get(
+                    "/api/metrics?" + urlencode({"scope": period}), **get_options,
+                )
+                metrics = aggregate.get("metrics")
+                if (aggregate.get("success") is not True or aggregate.get("outcome_unknown")
+                        or not isinstance(metrics, dict)):
+                    raise RuntimeError(str(aggregate.get("error") or "Metrics aggregate unavailable"))
+                data["observability"] = metrics
             if view == "Project and diagnostics archives":
                 data["desktop_project_scope"] = {
                     "selected_root": root, "resolved_root": str(root_path),

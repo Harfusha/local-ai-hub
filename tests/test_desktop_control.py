@@ -1796,10 +1796,27 @@ def test_operational_statistics_use_existing_light_status_endpoint(view):
     with patch.object(desktop, "HubClient") as factory:
         client = factory.return_value
         client._online.return_value = True
-        client.get.return_value = {"success": True, "observability": {}}
-        desktop.HubControl().read(view, period="window")
-        client.get.assert_called_once_with("/api/live/status?light=1&scope=window",
-                                           timeout=15.0, requires_heavy_work=False)
+        client.get.side_effect = [
+            {"success": True, "observability": {"data_available": False}},
+            {"success": True, "metrics": {"data_available": True, "execution_routes": [{"calls": 2}]}},
+        ]
+        result = desktop.HubControl().read(view, period="window")
+        paths = [call.args[0] for call in client.get.call_args_list]
+        expected = ["/api/live/status?light=1&scope=window"]
+        if view in {"Model statistics", "Agent statistics", "Cache layers", "Execution routes"}:
+            expected.append("/api/metrics?scope=window")
+            assert result["observability"]["execution_routes"] == [{"calls": 2}]
+        assert paths == expected
+        client.close.assert_called_once()
+
+
+def test_statistics_rejects_missing_aggregate():
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.side_effect = [{"success": True}, {"success": False, "error": "unavailable"}]
+        with pytest.raises(RuntimeError, match="unavailable"):
+            desktop.HubControl().read("Execution routes", period="process")
         client.close.assert_called_once()
 
 
