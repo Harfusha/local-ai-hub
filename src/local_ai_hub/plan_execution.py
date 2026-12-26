@@ -189,8 +189,8 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
     edge_count = sum(len(spec.get("depends_on", [])) for spec in tasks.values())
     manager = TaskBindingManager(root)
     binding_snapshots = {plan_id: manager.bindings_for_plan(plan_id)}
-    # Large graphs are read page by page. A page cannot authorize plan-wide
-    # actionability, even when its bounded dependency proofs are available.
+    # Large graphs are read page by page. A page can report only its own
+    # actionability; it cannot establish plan-wide completion.
     page_verification = restricted and (has_external or edge_count > MAX_PENDING_DEPENDENCIES
         or len(binding_snapshots[plan_id]) > 64 or (len(tasks) > 32 and bool(binding_snapshots[plan_id])))
     if page_verification and task_limit > RESTRICTED_VERIFICATION_PAGE:
@@ -198,6 +198,7 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
                 "tasks": [], "truncated": True, "task_page": {"offset": task_offset, "limit": task_limit,
                 "total": len(tasks), "next_offset": None, "has_more": False},
                 "maximum_verification_page": RESTRICTED_VERIFICATION_PAGE}
+    page_task_ids = set(sorted(tasks)[task_offset:task_offset + task_limit]) if page_verification else set()
     selected_tasks: set[str] = set()
     # Unbound restricted previews contain no repository verification claims.
     # Avoid a forced repository fingerprint for this structural-only read.
@@ -338,7 +339,11 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
         rows.append(row)
         graph_specs[(plan_id, plan_task_id)] = spec
         graph_rows[(plan_id, plan_task_id)] = row
-        enqueue_dependencies(spec, eligible=not page_verification or plan_task_id in selected_tasks)
+        enqueue_dependencies(
+            spec,
+            eligible=not page_verification or plan_task_id in selected_tasks
+            or plan_task_id in page_task_ids and not bindings_index(plan_id).get(plan_task_id),
+        )
 
     missing: set[tuple[str, str]] = set()
     unavailable_plans: set[str] = set()
@@ -513,11 +518,12 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
                                                **({"cross_plan_plans": RESTRICTED_EXTERNAL_PLANS,
                                                    "cross_plan_attempts": RESTRICTED_EXTERNAL_ATTEMPTS} if page_verification else {})},
                                     "truncated": dependency_truncated},
-        "actionability": plan_actionability(plan_id, tasks, rows, external_verified=external_verified,
-                                             external_observed=external_observed) if (
-                                                 stable and exhaustive and not dependency_truncated
-                                                 and (not page_verification or complete)
-                                             ) else {
+        "actionability": plan_actionability(
+            plan_id,
+            ({key: tasks[key] for key in sorted(page_task_ids)} if page_verification else tasks),
+            ([row for row in rows if row["plan_task_id"] in page_task_ids] if page_verification else rows),
+            external_verified=external_verified, external_observed=external_observed,
+        ) if stable and exhaustive and not dependency_truncated else {
             "status": "partial_or_changed_snapshot", "next_plan_task": None,
         },
         "obligation_coverage": {"tasks_with_coverage": tasks_with_coverage,

@@ -278,6 +278,52 @@ def test_restricted_execution_can_complete_when_entire_small_plan_and_dependenci
     assert result["actionability"]["waiting_count"] == 0
 
 
+def test_restricted_large_plan_exposes_actionability_for_verified_page_only(tmp_path, monkeypatch):
+    from local_ai_hub import agent_tasks, plan_execution, verification_rules
+    from local_ai_hub.repo_plan import agent_bridge
+
+    root = str(tmp_path)
+    root_tasks = {
+        f"task_{index:03}": {"work_status": "todo", "acceptance_criteria": ["inspect"]}
+        for index in range(80)
+    }
+    root_tasks["task_000"]["depends_on"] = [{"plan_id": "external", "task_id": "external-task"}]
+    snapshots = {
+        "large": {"plan": {"tasks": root_tasks}, "file_revision": "root-rev", "rel_path": "root.json"},
+        "external": {"plan": {"tasks": {"external-task": {
+            "work_status": "done", "acceptance_criteria": ["inspect"],
+        }}}, "file_revision": "external-rev", "rel_path": "external.json"},
+    }
+    external_binding = SimpleNamespace(
+        plan_task_id="external-task", task_id="external-bound", bound_at=1,
+        plan_rel_path="external.json", session_id="session", contract_revision=1,
+    )
+    monkeypatch.setattr(agent_bridge, "TaskBindingManager", lambda *_: SimpleNamespace(
+        bindings_for_plan=lambda plan_id: [] if plan_id == "large" else [external_binding]))
+    monkeypatch.setattr(agent_tasks, "_task_scope_root", lambda _: root)
+    monkeypatch.setattr(verification_rules, "evaluate_project_completion", lambda *_args, **_kwargs:
+                        SimpleNamespace(complete=True, execution={"coverage": {}, "dimensions": {}}))
+    completed_task = SimpleNamespace(
+        contract=SimpleNamespace(acceptance_criteria=("inspect",), slo_profile={}),
+        context=SimpleNamespace(session_id="session"), checkpoint=SimpleNamespace(state_data={}),
+        status=SimpleNamespace(value="completed"),
+    )
+    workspace = SimpleNamespace(repo_root=tmp_path, get_plan=lambda key, **_kwargs: snapshots[key])
+    store = SimpleNamespace(get=lambda task_id: completed_task if task_id == "external-bound" else None)
+    verifier = SimpleNamespace(state_store=SimpleNamespace(db_path=tmp_path / "state.sqlite"))
+    tracker = SimpleNamespace(fingerprint=lambda *_, **__: {"fingerprint": "repo-rev"})
+
+    result = plan_execution.plan_execution_preview(
+        workspace, "large", store, verifier, tracker, restricted=True, task_limit=1,
+    )
+
+    assert result["verification_scope"] == "page"
+    assert result["complete"] is False
+    assert result["tasks"][0]["plan_task_id"] == "task_000"
+    assert result["actionability"]["ready_count"] == 1
+    assert result["actionability"]["next_plan_task"]["plan_task_id"] == "task_000"
+
+
 def test_unbound_restricted_preview_never_fingerprints_repository(tmp_path, monkeypatch):
     from local_ai_hub import plan_execution
     from local_ai_hub.repo_plan import agent_bridge
