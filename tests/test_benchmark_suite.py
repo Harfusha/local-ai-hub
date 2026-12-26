@@ -236,6 +236,27 @@ def test_benchmark_preserves_observed_zero_vram(tmp_path: Path) -> None:
     assert result["loaded_model_vram_status"] == "observed_loaded_model"
 
 
+def test_benchmark_does_not_reuse_pre_request_placement(tmp_path: Path) -> None:
+    class Runtime:
+        generated = False
+
+        def loaded_model_details(self, **_kwargs):
+            if self.generated:
+                return []
+            return [{"name": "selected-model", "vram_bytes": 1234,
+                     "placement_observed": True, "context_length": 4096}]
+
+        def generate_stream(self, *_args, **_kwargs):
+            self.generated = True
+            yield "answer"
+
+    runner = HardwareBenchmarkRunner(benchmarks_path=tmp_path / "benchmarks.json", runtime=Runtime())
+    result = runner.run(model="selected-model", prompt="prompt", num_tokens=1)
+    assert result["loaded_model_vram_bytes"] is None
+    assert result["loaded_model_vram_status"] == "unavailable"
+    assert "loaded_model_context_tokens" not in result
+
+
 def test_benchmark_rejects_duplicate_placement(tmp_path: Path) -> None:
     runtime = MagicMock()
     runtime.generate_stream.side_effect = lambda *_args, **_kwargs: iter(["one"])

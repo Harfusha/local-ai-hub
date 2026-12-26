@@ -1049,9 +1049,9 @@ class HardwareBenchmarkRunner:
 
         def observe_loaded_model_vram() -> None:
             nonlocal loaded_model_vram_bytes, loaded_model_vram_status, loaded_model_context_tokens
-            # Context qualification must use the post-request runner snapshot.
-            # VRAM observed while the scheduler owns execution remains valid even
-            # when the runner has already been released by the time we recheck.
+            # Only the runner that handled this request can supply placement.
+            loaded_model_vram_bytes = None
+            loaded_model_vram_status = "unavailable"
             loaded_model_context_tokens = None
             details_provider = getattr(self.runtime, "loaded_model_details", None)
             if not callable(details_provider):
@@ -1151,8 +1151,6 @@ class HardwareBenchmarkRunner:
                 return failure
 
             try:
-                # Scheduler prepares the requested model before invoking this callback.
-                observe_loaded_model_vram()
                 t0 = time.perf_counter()
                 if not cpu_route and callable(getattr(self.vram_balancer, "sample_vram", None)):
                     sampler_thread = threading.Thread(
@@ -1375,6 +1373,9 @@ class HardwareBenchmarkRunner:
                 sampler_stop.set()
                 if sampler_thread is not None:
                     sampler_thread.join(timeout=0.5)
+            # Observe after generation while the scheduler still owns execution.
+            # Cold qualification can supply its in-stream snapshot here.
+            observe_loaded_model_vram()
             if not response_text:
                 failure = {"success": False, "error": "benchmark produced no visible output",
                            "measurement_warning": "thinking_only_output" if thinking_chars else "empty_visible_output",
@@ -1535,11 +1536,6 @@ class HardwareBenchmarkRunner:
             ):
                 model_digest = candidate_digest.lower()
                 model_digest_status = "backend_reported_installed"
-
-        # The request may resize or replace the Ollama runner. Observe after inference
-        # so context qualification describes the runner that handled the measurement,
-        # rather than a pre-request runner with a smaller default context.
-        observe_loaded_model_vram()
 
         record: dict[str, Any] = {
             "timestamp": time.time(),
