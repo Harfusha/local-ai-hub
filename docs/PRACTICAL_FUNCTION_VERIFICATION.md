@@ -4071,3 +4071,14 @@ comparison; concurrent changes can invalidate it.
 Live MCP Git diff (LAH-432): `git_diff` scoped to the verification document
 returned success with `truncated=true` (`req_bdf0ae81af53`). The response
 proves the route returned a bounded result, not that the full patch was read.
+
+## Git diff identity across HTTP and MCP (LAH-433)
+
+A temporary Git repository with a 100-line change exposed loss of the full
+stream digest and completeness flags in normal response projections. The
+source fixes retain these fields through HTTP and MCP compaction. The isolated
+HTTP/MCP regression passed 1/1, including comparison against SHA-256 of the
+actual Git stdout and matching text/structured MCP digests. The focused
+repository-stream and registered-MCP delta regressions also passed 2/2.
+The returned diff remains truncated; statistics are explicitly incomplete and
+path inventory complete for this fixture. Installed Hub was not redeployed.
