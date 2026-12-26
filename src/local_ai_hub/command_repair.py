@@ -314,6 +314,7 @@ class CommandRepairMixin:
 
         errors: list[dict[str, Any]] = []
         checker = "none"
+        diagnostics_complete = True
 
         if py_files:
             checker = "py_compile"
@@ -333,12 +334,13 @@ class CommandRepairMixin:
         if ts_files and not errors and (cwd_path / "tsconfig.json").is_file():
             checker = "tsc"
             try:
-                cp_tsc = subprocess.run(
+                cp_tsc = run_hidden(
                     ["npx", "tsc", "--noEmit", "--pretty", "false"],
                     cwd=str(cwd_path), capture_output=True, text=True, check=False,
-                    timeout=timeout, **hidden_run_kwargs()
+                    timeout=timeout, max_output_bytes=512_000, **hidden_run_kwargs()
                 )
-                if cp_tsc.returncode != 0:
+                diagnostics_complete = not (cp_tsc.stdout_truncated or cp_tsc.stderr_truncated)
+                if cp_tsc.returncode != 0 or not diagnostics_complete:
                     for line in cp_tsc.stdout.splitlines():
                         if ": error TS" in line:
                             parts = line.split(":", 3)
@@ -350,12 +352,27 @@ class CommandRepairMixin:
                                     "message": parts[3].strip(),
                                     "level": "type_error",
                                 })
-            except Exception:
-                pass
+                if (cp_tsc.returncode != 0 and not errors) or not diagnostics_complete:
+                    errors.append({
+                        "file": "tsconfig.json",
+                        "line": 1,
+                        "message": ("TypeScript diagnostics exceeded the capture limit"
+                                    if not diagnostics_complete else "TypeScript checker failed"),
+                        "level": "validation_incomplete",
+                    })
+            except (OSError, subprocess.SubprocessError):
+                diagnostics_complete = False
+                errors.append({
+                    "file": "tsconfig.json",
+                    "line": 1,
+                    "message": "TypeScript checker could not complete",
+                    "level": "validation_incomplete",
+                })
 
         return {
             "success": True,
-            "clean": len(errors) == 0,
+            "clean": len(errors) == 0 and diagnostics_complete,
+            "diagnostics_complete": diagnostics_complete,
             "checker": checker,
             "target_files": target_files[:10],
             "errors_count": len(errors),

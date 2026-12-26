@@ -50,6 +50,28 @@ def test_preprocessing_sycl_qualifies_by_name_and_rejects_ambiguity():
     assert qualified_sycl_device(output + "\nSYCL2: Intel Iris Xe Graphics", "Intel Iris Xe Graphics") is None
 
 
+def test_preprocessing_sycl_rejects_truncated_device_inventory(tmp_path, monkeypatch):
+    from local_ai_hub import llama_cpp_runtime as module
+    runtime = LlamaCppManagedRuntime({
+        "server": {"state_dir": str(tmp_path)},
+        "llama_cpp": {"mode": "on"},
+        "_preprocessing_igpu": {"name": "Intel Iris Xe Graphics", "model_dir": str(tmp_path / "trained")},
+    })
+    binary = tmp_path / "llama-server.exe"
+    binary.write_bytes(b"synthetic runner")
+    monkeypatch.setattr(runtime, "_find_server", lambda _root: binary)
+    calls = []
+
+    def run_hidden(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return SimpleNamespace(returncode=0, stdout="SYCL0: Intel Iris Xe Graphics", stderr="",
+                               stdout_truncated=True, stderr_truncated=False)
+
+    monkeypatch.setattr(module, "run_hidden", run_hidden)
+    assert runtime.device_attempts() == []
+    assert calls[0][1]["max_output_bytes"] == 128_000
+
+
 def test_preprocessing_managed_instance_is_separate_from_foreground(tmp_path):
     cfg = {"server": {"state_dir": str(tmp_path), "ollama_url": "http://127.0.0.1:11438"},
            "llama_cpp": {"mode": "on", "models": {"prep": {"url": "http://127.0.0.1:12439"}}},
@@ -1773,8 +1795,10 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                 returncode=0,
                 stdout="--models-memory-margin N --lazy-mode MODE --moe-cache-fit --moe-cache-cpu-share F --spec-type none,draft-dspark\n(env: LLAMA_MOE_RAM_CACHE_MIB)",
                 stderr="",
+                stdout_truncated=False,
+                stderr_truncated=False,
             )
-            with patch("local_ai_hub.llama_cpp_runtime.subprocess.run", return_value=help_result) as run:
+            with patch("local_ai_hub.llama_cpp_runtime.run_hidden", return_value=help_result) as run:
                 options = runtime._runner_options(binary)
                 self.assertIn("--models-memory-margin", options)
                 self.assertIn("spec-type:draft-dspark", options)
@@ -1784,6 +1808,20 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                 self.assertNotIn("--moe-cache-mib", options)
                 self.assertIs(runtime._runner_options(binary), options)
                 run.assert_called_once()
+                self.assertEqual(run.call_args.kwargs["max_output_bytes"], 1_000_000)
+
+    def test_runner_options_ignore_truncated_help(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({"server": {"state_dir": temp}, "llama_cpp": {"backend": "auto"}})
+            binary = runtime.runtime_dir / "llama-server"
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b"fixture runner")
+            help_result = SimpleNamespace(returncode=0, stdout="--moe-cache-fit", stderr="",
+                                          stdout_truncated=True, stderr_truncated=False)
+            with patch("local_ai_hub.llama_cpp_runtime.run_hidden", return_value=help_result) as run:
+                options = runtime._runner_options(binary)
+            self.assertNotIn("--moe-cache-fit", options)
+            self.assertEqual(run.call_args.kwargs["max_output_bytes"], 1_000_000)
 
     def test_cpu_pinned_runner_rejects_unsupported_moe_cache_flag(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1964,7 +2002,7 @@ class LlamaCppRuntimeTests(unittest.TestCase):
 
             with (patch("local_ai_hub.hardware._windows_commit_available_bytes", return_value=None),
                   patch("local_ai_hub.hardware.available_memory_mb", return_value=None)):
-                self.assertFalse(runtime._adaptive_moe_prefers_direct_io())
+                self.assertTrue(runtime._adaptive_moe_prefers_direct_io())
 
             with (patch("local_ai_hub.hardware._windows_commit_available_bytes", side_effect=OSError),
                   patch("local_ai_hub.hardware.available_memory_mb", return_value=3072)):

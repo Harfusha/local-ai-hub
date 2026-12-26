@@ -16,6 +16,22 @@ def _sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def test_provision_process_output_capture_is_bounded(tmp_path, monkeypatch):
+    calls = []
+
+    def run_hidden(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
+
+    monkeypatch.setattr(provision, "run_hidden", run_hidden)
+    command = [str(tmp_path / "python.exe"), "-I", "-c", "print('ok')"]
+    result = provision._run(command, cwd=tmp_path, env={}, timeout=10)
+
+    assert result.stdout == "ok\n"
+    assert calls[0][1]["max_output_bytes"] == provision._PROCESS_OUTPUT_BYTES
+    assert calls[0][1]["timeout"] == 10
+
+
 @pytest.fixture
 def artifacts(tmp_path, monkeypatch):
     upstream = tmp_path / "upstream"

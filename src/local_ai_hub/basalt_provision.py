@@ -20,10 +20,11 @@ import zipfile
 from .basalt_distribution import registered_basalt_install_candidate
 from .basalt_identity import prepare_basalt_identity_receipt, valid_basalt_file_receipt, verify_basalt_file
 from .llama_cpp_runtime import LlamaCppManagedRuntime, MAX_EXTRACTED_BYTES
-from .process_utils import atomic_write_file, managed_process_lock
+from .process_utils import atomic_write_file, managed_process_lock, run_hidden
 
 
 _DISK_RESERVE_BYTES = 10 * 1024**3  # Native doctor's recommended free space after provisioning.
+_PROCESS_OUTPUT_BYTES = 1_000_000
 _RUNTIME_MARKER = ".hub-basalt-release.json"
 
 
@@ -187,9 +188,9 @@ def _environment(cuda: Path) -> dict[str, str]:
 
 
 def _run(command: list[str], *, cwd: Path, env: dict[str, str], timeout: int) -> subprocess.CompletedProcess:
-    return subprocess.run(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                          text=True, timeout=timeout, check=False,
-                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return run_hidden(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                      text=True, timeout=timeout, check=False, max_output_bytes=_PROCESS_OUTPUT_BYTES,
+                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def _prepare_environment(root: Path, engine: Path, model_dir: Path, *, uv: Path, python: Path,

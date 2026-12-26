@@ -18,7 +18,7 @@ import pytest
 from command_module_patch import patch_split_command_module
 
 import local_ai_hub.command_broker as commands_module
-from local_ai_hub import command_daemon_process, command_execute, command_jobs
+from local_ai_hub import command_daemon_process, command_execute, command_jobs, command_repair
 import local_ai_hub.process_utils as process_utils_module
 from local_ai_hub.command_broker import CommandBroker, CommandInvocation
 from local_ai_hub.process_utils import pid_alive
@@ -859,6 +859,7 @@ def test_preflight_does_not_write_bytecode_and_reports_syntax_errors(tmp_path) -
     assert valid["checker"] == "py_compile"
     assert not (tmp_path / "__pycache__").exists()
 
+
     source.write_text("def broken(:\n    pass\n", encoding="utf-8")
     invalid = broker.preflight(tmp_path, paths=[source.name])
 
@@ -878,6 +879,29 @@ def test_preflight_does_not_write_bytecode_and_reports_syntax_errors(tmp_path) -
     assert invalid_encoding["errors"][0]["file"] == source.name
     assert invalid_encoding["errors"][0]["message"]
     assert not (tmp_path / "__pycache__").exists()
+
+
+@pytest.mark.parametrize("failure", ["truncated", "timeout"])
+def test_typescript_preflight_does_not_claim_clean_when_capture_is_incomplete(tmp_path, monkeypatch, failure):
+    (tmp_path / "tsconfig.json").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "sample.ts").write_text("const value: number = 1;\n", encoding="utf-8")
+    calls = []
+
+    def run_hidden(argv, **kwargs):
+        calls.append((argv, kwargs))
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return SimpleNamespace(returncode=0, stdout="", stderr="diagnostics", stdout_truncated=False,
+                               stderr_truncated=True)
+
+    monkeypatch.setattr(command_repair, "run_hidden", run_hidden)
+    result = _broker(tmp_path).preflight(tmp_path, paths=["sample.ts"])
+
+    assert result["clean"] is False
+    assert result["diagnostics_complete"] is False
+    assert result["errors"][0]["level"] == "validation_incomplete"
+    if failure == "truncated":
+        assert calls[0][1]["max_output_bytes"] == 512_000
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process-group cleanup contract")

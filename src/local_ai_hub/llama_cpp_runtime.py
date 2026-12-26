@@ -35,6 +35,7 @@ from .process_utils import (
     process_identity as read_process_identity,
     process_owner_state,
     process_parent_pid,
+    run_hidden,
     terminate_tree,
     windows_console_attached,
 )
@@ -306,12 +307,14 @@ class LlamaCppManagedRuntime:
             cached = self._runner_option_cache.get(cache_key)
             if cached is not None:
                 return cached
-            result = subprocess.run(
+            result = run_hidden(
                 [str(binary), "--help"], capture_output=True, timeout=3.0,
-                check=False, text=True, errors="replace", **hidden_run_kwargs(),
+                check=False, text=True, errors="replace", max_output_bytes=1_000_000,
+                **hidden_run_kwargs(),
             )
             help_text = (result.stdout or "") + "\n" + (result.stderr or "")
-            if result.returncode == 0 and len(help_text) <= 1_000_000:
+            if (result.returncode == 0 and not result.stdout_truncated and not result.stderr_truncated
+                    and len(help_text) <= 1_000_000):
                 option_set = {"--" + name for name in re.findall(r"(?<![A-Za-z0-9])--([a-z0-9]+(?:-[a-z0-9]+)*)", help_text)}
                 if re.search(r"\bLLAMA_MOE_RAM_CACHE_MIB\b", help_text):
                     option_set.add("env:LLAMA_MOE_RAM_CACHE_MIB")
@@ -1231,11 +1234,12 @@ class LlamaCppManagedRuntime:
             if binary is None:
                 return []
             try:
-                result = subprocess.run([str(binary), "--list-devices"], capture_output=True,
-                                        text=True, timeout=15, **hidden_run_kwargs())
+                result = run_hidden([str(binary), "--list-devices"], capture_output=True,
+                                    text=True, timeout=15, max_output_bytes=128_000,
+                                    **hidden_run_kwargs())
             except (OSError, subprocess.SubprocessError):
                 return []
-            if result.returncode != 0:
+            if result.returncode != 0 or result.stdout_truncated or result.stderr_truncated:
                 return []
             device = qualified_sycl_device(result.stdout + "\n" + result.stderr,
                                            self._preprocessing_igpu["name"])
