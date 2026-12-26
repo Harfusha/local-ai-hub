@@ -1,4 +1,5 @@
 import threading
+import sqlite3
 from contextlib import closing
 from pathlib import Path
 from types import MethodType, SimpleNamespace
@@ -76,6 +77,43 @@ def test_manual_resume_commits_project_state_and_clears_pause(tmp_path):
         with closing(prep._connect()) as con:
             row = con.execute("SELECT paused,status FROM projects WHERE root=?", (str(root),)).fetchone()
         assert row["paused"] == 0 and row["status"] == "queued"
+    finally:
+        prep.close()
+
+
+def test_restart_fences_interrupted_checkpoints_but_clean_close_releases_them(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    state_dir = tmp_path / "state"
+    config = {"server": {"state_dir": str(state_dir), "auto_start_ollama": False},
+              "preprocessing": {"enabled": False, "reject_temp_projects": False,
+                                "fs_watcher_enabled": False}}
+    def open_preprocessor():
+        return ProjectPreprocessor(config, None, SimpleNamespace(workspace_id=lambda _: "fixture"),
+                                   SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False),
+                                   None, None)
+
+    prep = open_preprocessor()
+    try:
+        prep.enabled = True
+        assert prep.register(str(root))["success"]
+        prep._set_project(str(root), status="running", phase="hash")
+    finally:
+        prep.close()
+    with closing(sqlite3.connect(state_dir / "preprocess.sqlite3")) as con, con:
+        assert con.execute("SELECT status FROM projects WHERE root=?", (str(root),)).fetchone()[0] == "queued"
+        # Simulate a process crash after a durable running claim.
+        con.execute("UPDATE projects SET status='running' WHERE root=?", (str(root),))
+    prep = open_preprocessor()
+    try:
+        row = prep._project_row(str(root))
+        assert (row["status"], row["paused"], row["last_error"]) == ("error", 1, "checkpoint_outcome_unknown")
+        public = prep.status(str(root))["projects"][0]
+        assert public["recovery_action"] == "inspect_unknown_outcome"
+        assert prep._next_cpu_project(rebalance=False) is None
+        assert prep.resume(str(root))["success"]
+        row = prep._project_row(str(root))
+        assert (row["status"], row["paused"], row["phase"]) == ("queued", 0, "inventory")
     finally:
         prep.close()
 
