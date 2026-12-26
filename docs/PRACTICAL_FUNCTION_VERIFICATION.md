@@ -4724,3 +4724,26 @@ for this source change. No second Cargo build was started.
 The selected-project detail now also suppresses phase counts when the
 snapshot is stale, the root was recovered, or the latest response failed.
 Rustfmt parsed the updated source; this dialog path has no new frame test yet.
+
+## Native project view regression run (LAH-493)
+
+The desktop test crate compiled successfully with seven existing warnings.
+The initial `--exact` filter selected zero tests. Running the compiled test
+executable with the corrected filters passed 5/5 individually: phase counts,
+compact library, and medium, wide and narrow project rows. The frame tests
+exercise egui accessibility and layout. The selected-project stale dialog
+still has no dedicated frame assertion. No executable was installed.
+
+## Native catalog and operations inventory (LAH-494)
+
+The existing desktop test executable passed six focused checks for partial
+operations inventory, continuation, exact operation selection, catalog
+refresh failure retention and fenced catalog navigation. Four further checks
+passed for status evidence, home connection states, model residency failure
+and stale overview restoration. These are isolated native tests.
+
+The all-view offline frame check failed at Architecture connections because
+its Refresh control was missing. Source now provides Refresh and uses a
+service probe when the Hub is unavailable. The changed source still needs a
+fresh desktop test build and a frame rerun. No installed UI verification or
+deployment is claimed for this change.

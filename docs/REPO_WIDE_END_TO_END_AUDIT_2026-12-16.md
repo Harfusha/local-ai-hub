@@ -9641,3 +9641,59 @@ SHA-256 at verification:
 
 The supported `task_runtime` edit was acknowledged at revision
 `c61ebd068666bef0de91724aaf63a9b9aeaad93d24bc771f7d108b583fac755e`.
+
+### Unreadable preprocessing checkpoints
+
+Malformed or non-object project statistics no longer break the entire status
+response or certify readiness. A step claim pauses the affected project while
+preserving its checkpoint. Scoped resume rejects it; global resume leaves its
+generation and checkpoint intact. Recovery requires inspection of the unknown
+outcome. Existing cleanup intent retains priority.
+
+Focused status, exclusive resume and durability suites passed 52/52 in
+10.62 s. Tests used isolated SQLite stores without live workers.
+
+SHA-256 at verification:
+- `src/local_ai_hub/preprocess_status.py`: `8D8895318A3A1049C31A4C93EFD9B476869C7DA8D9E19475FD37114A02860B8E`
+- `src/local_ai_hub/preprocess_scheduler.py`: `9B20F8CAF105F72907ECE4BDB190A4E1B001EB8EB65907DC3060DFAFD2832540`
+- `src/local_ai_hub/preprocess_registry.py`: `FCCCC25C5AF20A1EB2C873F42915AA820527E2ADD0D5512DFD0A88862F0CCC8F`
+- `tests/test_preprocess_status_scaling.py`: `1ADED2C87A98446FBD56F06E79B33DF9ECC785D1172D93D223E93C8D19A1E121`
+- `tests/unit/test_preprocess_exclusive_resume.py`: `CC419D81D0DF39E3255AF4E584F2C6E2C71E34BBD0BED56F0598A8FC1970782E`
+
+The supported `task_runtime` edit was acknowledged at revision
+`77f54fae1ce261982ca8362decebc0be2b270590b47c24882757ff4418606e43`.
+## Desktop All projects pagination
+
+The desktop bridge now reads bounded project pages with a shared revision
+validator. It rejects changed revisions, duplicate roots and incomplete pages
+instead of presenting a partial inventory as complete. Page-local counts are
+combined, while cross-page rates and timestamps remain unknown. The existing
+offline snapshot fallback applies only to a proven unsent first request.
+
+Focused desktop inventory/degraded cases passed 13/13. The desktop pagination
+and MCP project tests passed 8/8 after the unknown-outcome guard.
+An intermediate run failed because the loopback test patched the former
+module-level import; its instrumentation now observes only paged projections.
+This is isolated bridge and HTTP evidence. Native interactive rendering and
+installed service compatibility remain unverified.
+
+The supported `task_audits` edit and readback confirmed plan revision
+`c2e857ad7889b12aea6c9a716251b4141c4e5def0290830f3bfe8ee2f4c48c72`.
+
+The desktop bridge also passed an isolated HTTP smoke test with ten registered
+roots, including duplicate display names. An empty inventory smoke case passed
+separately. This verifies the bridge against a temporary Hub, with preprocessing
+paused. It does not verify native window rendering or the installed service.
+The subsequent supported plan edit returned revision
+`556bbc042e2d1cfe52a62509e713e1afbf574d28c800186af234bb1030f6905c`.
+
+## Project purge completeness
+
+Explicit project purge now deletes task capsules and external index state
+inside the same transaction as the registration and other derived rows.
+An isolated two-project regression verifies the other project's rows survive
+and re-registration does not restore old capsules. The purge/rollback checks
+passed 2/2. No live project was removed.
+
+The supported `task_runtime` edit and readback confirmed revision
+`e7a240f175d3f98b275f3eb980a91c4d40d21ab9f8bfdb05754cda9181032af9`.

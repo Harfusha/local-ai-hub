@@ -367,18 +367,20 @@
       "decision": "diagnostic",
       "role": "operator_diagnostic",
       "reason": "Operator troubleshooting, raw history, hardware inspection, routing experiment or model evaluation; gated before reading or execution. Trace list off returns only its disabled empty envelope.",
-      "response_policy": "Dashboard debug_traces.enabled required before work/read; normal response is actionable disabled error (empty disabled trace list is the exception). Enabled detail retains original payload; private accounting never goes on wire.",
+      "response_policy": "Read the bounded telemetry audit window without starting work. Preserve events, limit, has_more, total and explicit disabled or unavailable state. Invalid limits are rejected; private accounting remains off wire.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "do_GET",
         "literal_response_fields": [
           "error",
-          "events",
           "retryable",
           "success",
           "terminal"
         ],
-        "response_producers": [],
+        "response_producers": [
+          "APP.telemetry.tail_page",
+          "local:result"
+        ],
         "action_literals": []
       }
     },
@@ -1128,7 +1130,8 @@
         "handler": "_handle_admin_get",
         "literal_response_fields": [],
         "response_producers": [
-          "app.preprocessor.status"
+          "app.preprocessor.status",
+          "local:result"
         ],
         "action_literals": []
       }
@@ -6802,6 +6805,7 @@
         "literal_response_fields": [],
         "response_producers": [
           "_invoke_cancellable_request",
+          "local:response",
           "local:result",
           "service_method"
         ],
@@ -7420,6 +7424,7 @@
         "literal_response_fields": [],
         "response_producers": [
           "_invoke_cancellable_request",
+          "local:response",
           "local:result",
           "service_method"
         ],
@@ -7950,6 +7955,7 @@
         "literal_response_fields": [],
         "response_producers": [
           "_invoke_cancellable_request",
+          "local:response",
           "local:result",
           "service_method"
         ],
@@ -7967,6 +7973,7 @@
         "literal_response_fields": [],
         "response_producers": [
           "_invoke_cancellable_request",
+          "local:response",
           "local:result",
           "service_method"
         ],
@@ -8057,7 +8064,8 @@
         "handler": "post_evidence_get_1",
         "literal_response_fields": [],
         "response_producers": [
-          "APP.evidence.get"
+          "APP.evidence.get",
+          "local:result"
         ],
         "action_literals": []
       }
@@ -8110,6 +8118,7 @@
         "literal_response_fields": [],
         "response_producers": [
           "_invoke_cancellable_request",
+          "local:response",
           "local:result",
           "service_method"
         ],
@@ -8729,6 +8738,7 @@
         "literal_response_fields": [],
         "response_producers": [
           "_invoke_cancellable_request",
+          "local:response",
           "local:result",
           "service_method"
         ],
@@ -9579,7 +9589,13 @@
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_profile_digest_1",
-        "literal_response_fields": [],
+        "literal_response_fields": [
+          "error",
+          "error_code",
+          "retryable",
+          "success",
+          "terminal"
+        ],
         "response_producers": [
           "APP.services.profile_digest"
         ],
@@ -9866,6 +9882,7 @@
         "literal_response_fields": [],
         "response_producers": [
           "_invoke_cancellable_request",
+          "local:response",
           "local:result",
           "service_method"
         ],
@@ -9883,6 +9900,7 @@
         "literal_response_fields": [],
         "response_producers": [
           "_invoke_cancellable_request",
+          "local:response",
           "local:result",
           "service_method"
         ],
@@ -9900,6 +9918,7 @@
         "literal_response_fields": [],
         "response_producers": [
           "_invoke_cancellable_request",
+          "local:response",
           "local:result",
           "service_method"
         ],
@@ -9939,6 +9958,7 @@
         "literal_response_fields": [],
         "response_producers": [
           "_invoke_cancellable_request",
+          "local:response",
           "local:result",
           "service_method"
         ],
@@ -9994,6 +10014,7 @@
         "literal_response_fields": [],
         "response_producers": [
           "_invoke_cancellable_request",
+          "local:response",
           "local:result",
           "service_method"
         ],
