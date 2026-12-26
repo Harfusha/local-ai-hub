@@ -82,6 +82,28 @@ def test_registered_operation_pages_across_surfaces(tmp_path, monkeypatch):
                 seen.extend(row['root'] for row in direct['items'])
                 assert direct['items'][0][field]
             assert set(seen) == {str(root) for root in roots[:2]}
+        # Pin a project partition for item pagination, then advance to the
+        # next partition through the same HTTP, desktop and MCP surfaces.
+        first = client.get('/api/operations/inventory?kind=work_orders', requires_heavy_work=False)
+        registry = first['scope']['registry_revision']
+        for start, end in ((0, 1), (1, 2)):
+            args = {'kind': 'work_orders', 'offset': 0, 'limit': 1, 'scope_offset': start,
+                    'scope_end': end, 'registry_revision': registry}
+            direct = client.get('/api/operations/inventory?' + urlencode(args), requires_heavy_work=False)
+            args['scope_revision'] = direct['scope']['revision']
+            bridge = subprocess.run(source_desktop_command(repo, '--bridge', '--config', str(config)),
+                input=json.dumps({'op': 'registered_operations', 'args': args}),
+                capture_output=True, text=True, encoding='utf-8', timeout=40,
+                env={**os.environ, 'LOCAL_AI_CONFIG': str(config)}, cwd=repo, check=True)
+            result = json.loads(bridge.stdout)
+            assert result['ok'] and result['result']['items'] == direct['items']
+            assert result['result']['scope']['offset'] == start
+            mcp_args = {key: value for key, value in args.items() if key != 'scope_revision'}
+            mcp_args['state_revision'] = args['scope_revision']
+            _, mcp = asyncio.run(mcp_server.mcp.call_tool('local_ai_coord',
+                {'action': 'operations_inventory', **mcp_args, 'max_response_tokens': 4096}))
+            assert mcp['items'] == direct['items']
+            assert [row['root'] for row in direct['items']] == [str(roots[start])]
         with closing(app.work_orchestrator._connect()) as con:
             con.execute('INSERT INTO work_orders VALUES(?,?,?,?,?,?,0,?,?)',
                         ('pending-finalization', str(roots[0]), 'PRIVATE-SECRET', 'complete', '{}',

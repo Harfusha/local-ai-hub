@@ -95,6 +95,43 @@ fn fixture(stage: usize) -> Desktop {
 }
 
 #[test]
+fn operation_project_partition_button_requests_next_scope() {
+    let mut app = fixture(1);
+    let registry = "b".repeat(64);
+    let snapshot = app.snapshot.as_mut().unwrap();
+    snapshot["scope"]["registry_revision"] = json!(registry);
+    snapshot["scope"]["offset"] = json!(0);
+    snapshot["scope"]["end"] = json!(1);
+    snapshot["scope"]["next_offset"] = json!(1);
+    snapshot["scope"]["partial"] = json!(true);
+    app.locale = settings::Locale::English;
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    theme::install(&ctx);
+    let frame = |app: &mut Desktop, events: Vec<egui::Event>| {
+        crate::run_ui_frame(&ctx, egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 1000.0))),
+            events, ..Default::default()
+        }, |ui| app.render_ui(ui)).platform_output.accesskit_update.unwrap()
+    };
+    for _ in 0..3 { frame(&mut app, vec![]); }
+    let tree = frame(&mut app, vec![]);
+    let bounds = tree.nodes.iter().find(|(_, node)| node.role() == egui::accesskit::Role::Button
+        && node.label() == Some("Next projects") && !node.is_disabled())
+        .and_then(|(_, node)| node.bounds()).expect("next projects button");
+    let pos = egui::pos2((bounds.x0 + bounds.x1) as f32 * 0.5, (bounds.y0 + bounds.y1) as f32 * 0.5);
+    for pressed in [true, false] {
+        frame(&mut app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+        }]);
+    }
+    assert_eq!(app.global_operation_scope, Some((1, None, registry.clone())));
+    let expected = request("registered_operations", json!({"kind":"async_jobs", "offset":0,
+        "limit":50, "scope_offset":1, "registry_revision":registry}));
+    assert_eq!(app.operations.last().expect("scope read admitted").key, request_operation_key(&expected).0);
+}
+
+#[test]
 fn global_views_open_the_selected_project_item() {
     for (stage, button, destination) in [
         (0, "Open plan execution", "Plan execution"),
