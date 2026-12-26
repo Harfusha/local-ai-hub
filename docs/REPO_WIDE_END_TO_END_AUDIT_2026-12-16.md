@@ -8628,20 +8628,35 @@ Candidate SHA-256:
 - `src/local_ai_hub/project_policy_adapter.py`: `AB3E1BDA1E95A8378850F436C0DCFCD54FB2C62882F0E99490161E7AA2571467`
 - `tests/unit/test_reachability_analysis.py`: `D6384545F0CE12A32B969ECDB3BABEF1754EE7B5C769853148D846173064E38D`
 
+### Native Ollama metadata read — 26 December 15:17 UTC
+
+One direct loopback read of the native provider returned `/api/tags` 200 with
+14 models and `/api/ps` 200 with zero residents. `/api/show` for
+`minicpm5:15b-a2.5b-q4-k-m` returned 200, Q4_K_M, `minicpm5_moe`,
+completion/tools/thinking, and a model maximum context of 524288. The show
+response had no digest; tags reported
+`e39397b489201415d6161ce853674d83f30cb78fa39d3a461f387a9d3c04b026`.
+The model maximum is not an observed execution context. No resident alias or
+physical inference was verified. No model was loaded or pulled. Source
+`ollama.py` SHA-256 `E1619E860FECE77FB8F11C713DA5307F996EE3A3E5BAC7F6406EF977ED1B399B`.
+
 ### Plan update acknowledgement — current source
 
 The MCP plan update could commit successfully but lose its revision during
 response projection. The source now returns a compact committed acknowledgement
 and preserves its identity through the instrumentation projection. The focused
 `tests/unit/test_coord_plan_projection.py::test_plan_update_returns_committed_revision_without_full_plan`
-passed (1/1, 3.95 s). This is an isolated source test, and the installed Hub has
+and the insufficient-budget preflight regression passed (2/2, 4.22 s), including
+the actual MCP tool envelope and no dispatch when the acknowledgement cannot fit.
+This is an isolated source test, and the installed Hub has
 not been updated. A successful mutation with an incomplete response must be
 checked through the current plan revision before any retry.
 
 Candidate SHA-256 at verification:
-- `src/local_ai_hub/mcp_tools_coord.py`: `DB22828BB8BC154D6035A0502D9DEEBD49488A7770DAF26461DC9F4BC0D0A38C`
+- `src/local_ai_hub/mcp_tools_coord.py`: `B8A2F8127B8456C5DFEF055785E3667B6CAE335B90836A9636B2019759F9208B`
 - `src/local_ai_hub/mcp_instrumentation.py`: `1B463D41CF0531E61BC9233F9E939C1E8843381BF4B27FB82171F2C53751AD27`
-- `tests/unit/test_coord_plan_projection.py`: `A07AC00243DADB44A3B2E781B625BA21AB083E301AF13D642C5FF771ACA3303F`
+- `src/local_ai_hub/mcp_wire.py`: `FC47144F2F3797D6CF8508B53C2B2D4A99F607F3741F1E7DA69A4FEBCF048BCA`
+- `tests/unit/test_coord_plan_projection.py`: `4FFFBDF5D0B6F2038DF4F665527ACBB1A61F548D98BD1ED5C916E8ACE4DD62CC`
 
 ### Current source verification and plan synchronization
 
@@ -8762,9 +8777,10 @@ Acceptance scope for the existing unified plan remains open across these journey
   claims. Keep Basalt artifact discovery separate from successful execution.
   Hash static weights at startup or actual replacement, without rehashing on
   ordinary role switches.
-- Reconcile the complete 19-path Plan and Operations bundle only if its exact
-  artifact is recovered. Partial application remains unsafe. Track remaining
-  runtime and native acceptance in the existing plan once writes are available.
+- The complete All projects source route is present in shared commits
+  `37a7a6a9` and `eb95b0aa`. The historical 19-path packet itself was not
+  recovered, so its exact hunk identity is unverified. Do not apply a partial
+  packet. Installed interactive navigation and full live scope remain open.
 
 The reachability candidate resolves unique literal import names while keeping
 untraceable module dispatch incomplete. Focused `tests/unit/test_reachability_analysis.py`
@@ -8781,10 +8797,10 @@ retry receipt. No installed transport acceptance follows from these fixtures.
 The operator selected matching fresh digest and context as sufficient for a
 different resident Ollama alias. Source requires matching context for alias
 rebind and tests cover stale digest and mismatched context. Native warm-model
-execution remains unverified here. The authoritative plan update remains pending
-because `plan_list` returned `operational_mode_blocked`, gaming mode, with
-`terminal=false` and `retryable=true`. Retry through supported plan API after
-the mode changes; preserve existing task identities.
+execution remains unverified here. An earlier `plan_list` returned
+`operational_mode_blocked`, gaming mode, with `terminal=false` and
+`retryable=true`. Subsequent supported task edits succeeded after the mode
+changed, preserving the existing plan and task identities.
 
 ### Static project-policy adapter import experiment — 26 December
 
@@ -8806,3 +8822,61 @@ Current source SHA-256:
 - `src/local_ai_hub/project_policy_adapter.py`: `AB3E1BDA1E95A8378850F436C0DCFCD54FB2C62882F0E99490161E7AA2571467`
 - `src/local_ai_hub/deterministic_search.py`: `32B5EDC1C71756B8332F233DD2971D743EC416BFF566EFB84690D2D1C5B3F27F`
 - `tests/unit/test_reachability_analysis.py`: `D6384545F0CE12A32B969ECDB3BABEF1754EE7B5C769853148D846173064E38D`
+
+### Integrated All projects route — current source check
+
+The earlier proposal-only statement is superseded by the integrated source
+route in `37a7a6a9` and `eb95b0aa`. The original 19-path packet was not recovered
+and no patch was applied. A current checkout-bound HTTP/MCP stdio test passed
+1/1 in 15.32 s (`tests/test_registered_catalog_http_mcp.py::test_registered_catalogs_reach_mcp_without_exposing_unregistered_data`).
+It covers a plan, work order, async job and swarm, exclusion of unregistered
+rows, scope continuation and a changed registry fence. It does not prove
+installed native interaction or exhaustive live coverage. LAH-391 records the
+earlier desktop and source checks.
+
+SHA-256 at verification, HEAD `5efd824fd1af003d01dc5a4a254580be0b7bcce5`:
+- `registered_plan_catalog.py`: `7D6D4DEEFF01D0FBEC56990E2654110523B86588CA5ABBB01FD0214BD6A41A2F`
+- `registered_operation_inventory.py`: `07CCA50E066DB5CAEB1DD52BE7300177D7BD0FA7AB5418E41ACE8671854E3B6A`
+- `desktop/src/global_scope.rs`: `189F27CE853F50BA4B448DE56AE81BA8EB60131687F501D2570496ACC3947A76`
+- `desktop/src/global_operations.rs`: `DEE90A7AA4B7425FDD0286B19A3E0EA18D1D1CC71B8FF894E9CAA64B84727F19`
+- `tests/test_registered_catalog_http_mcp.py`: `44E1745B2041136466E3D2F81051B49CD75B19B6FDADA67A24E896DB7506805D`
+
+### All projects cursor range — source correction
+
+The desktop bridge rejected plan offsets above 4096 and registered-operation
+offsets above 100000 even though the backend can return larger cursors. Both
+bridge validators now use `MAX_REGISTRY_OFFSET`. Three focused checks passed
+in 1.00 s, covering forwarding and rejection of invalid bounds. The native
+operation-page validator still contains a 100000 cutoff and requires a matching
+desktop-owner change before claiming end-to-end coverage above that boundary.
+No installed bridge or desktop was changed.
+
+SHA-256:
+- `tools/desktop_dispatch_coordination.py`: `B5A6F25F599ED5092D9B85806472DA0F732587CC63A21BE4B3380FD1250A02E3`
+- `tools/desktop_dispatch_observability.py`: `4B8B09F91352833D6BC72BAD28A616E357F82FA9360844E80C9CBDD05CA1333B`
+- `tests/test_registered_catalog_mcp.py`: `9E8FF26F39F72C6D88502FB6A7CA868D12D52338BFF97DC2494C180B2F72CF0B`
+
+The operations bridge now also validates and forwards an optional
+`scope_revision` to the HTTP endpoint. The bridge forwarding test and existing
+backend scope-change regression passed 2/2 in 1.54 s. The native caller still
+needs to send the observed revision on continuation; current native rendering
+only checks it after the response. The updated SHA-256 values are
+`26D97136259F359B2B05BEB6F9B9E7363EF134A45898370728F9EDA5E9FBB041` for
+`tools/desktop_dispatch_observability.py` and
+`D7C84DA66CF1849D8C2C1377E68524F1C79AF96A1019355FA9FE68E7B9A4D47A` for
+`tests/test_registered_catalog_mcp.py`. The native caller change remains open.
+
+### Native Ollama qualification residency origin
+
+The qualification load-state check now explicitly reads the native Ollama
+artifact digest through the tiered runtime. A same-named managed Basalt model
+can no longer supply the digest for an Ollama `/api/ps` observation. The digest
+is checked again after inventory, so rebinding during the read yields unknown.
+The focused load-state cases passed 8/8 in 0.95 s, including conflicting provider
+digests, a same-digest resident alias and rebinding. This is a source contract test with synthetic
+inventory, without inference or installed-service verification.
+
+SHA-256 at verification:
+- `src/local_ai_hub/task_qualification.py`: `5082216CD9C72CEB9D2CA182B7BB25A74307BBD9AC8876C85A8FC143C681CC85`
+- `src/local_ai_hub/tiered_ollama.py`: `41996216AAF96C2C8F79FAE98ADE152C1166DB1BF722781AA8CDE720AE3FEC5B`
+- `tests/test_task_qualification.py`: `E001A0414BE07D536178A7DA085E637411734F3F088C335A33B8CC69B6150F98`

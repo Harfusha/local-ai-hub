@@ -42,12 +42,12 @@
         "Warm Agent OS task reads: the 256-record `tests/test_cold_task_reads.py` fixture passed 10/10 on current file hashes, checking warm paged/concurrent reuse, zero extra canonical-file identity scans after a valid generation, direct manifest-edit rescan, and real temporary Windows watcher invalidation. This closes the source-level O(n)-per-warm-scoped-read regression; it does not prove installed-service tail latency.",
         "Model routing: validate explicit role selection and host capability gates, reject retired aliases before implicit benchmark/chat/pull on AdamPC; accept a different resident Ollama alias only when a fresh digest and execution context both match, preserve fine-tuned embeddings/preprocessing/reranker, and require qualified same-workload evidence before promoting CPU/iGPU or alternate model routes.",
         "Dot's preprocessing observability source work is present in the dirty candidate (phase/status, measured progress, ETA, unknown outcomes); reported 21/21 tests are historical evidence only until exact current hashes and candidate-bound rerun are verified.",
-        "The separate 19-path/35-hunk All projects Plan/Operations bundle is not integrated; do not apply a partial route. Reconcile its exact dirty-path overlap and integrate only as a complete reviewed set.",
+        "All projects Plan/Operations source integration is present in shared commits 37a7a6a9 and eb95b0aa. Verify complete HTTP/MCP pagination, exact project navigation and native installed UI against the current candidate. Historical patch identity and live all-root coverage are not established by source integration alone.",
         "Supervisor runtime health hysteresis: candidate-bound focused tests cover healthy-child recovery after transient post-ready /health failure without recycle, persistent post-ready failure recycling after unhealthy_grace, and startup retry/grace paths; installed-service behavior remains a separate gate.",
         "Native Ollama compatibility business results: /api/show must use installed provider metadata and digest evidence; /api/ps must expose only observed resident identity/context/placement and preserve unknown or incomplete values. Synthetic route tests do not prove live provider or inference behavior.",
         "Business-level Ollama loopback: one local HTTP flow must exercise GET /api/tags and /api/ps, POST /api/show and POST /api/chat, then assert a completed assistant result and usage fields. Synthetic proxy fixtures do not prove live provider dispatch or model inference."
       ],
-      "blocker": "Source-level Agent OS warm-read cache and watcher invalidation are covered at matching file hashes, but installed-service tail latency and full installed preprocessing remain unverified. All projects UI and the 19-path bundle overlap dirty shared/backend/desktop files. Installed service/source binding and model quality/placement remain unverified.",
+      "blocker": "All projects catalog and operations source routes are integrated in shared commits; isolated HTTP/MCP and desktop checks are recorded in LAH-391. Installed interactive navigation and complete live scope remain unverified. Historical 19-path packet identity not established. Installed preprocessing latency and model placement/quality remain unverified.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -65,7 +65,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030, 031–048, 049–075, 076–112, 113–140, audit rounds 3–6, plans and handoffs. Carry forward only current items. Preserve authentic history and receipts; report every remaining NOT_VERIFIED or fail-closed state with its evidence and resolution condition.\n\nCurrent user steering is authoritative over historical publication/release text in the broader plan: work only in the existing master checkout, preserve dirty and staged work, and do not create branches/worktrees/stashes, commit, push, release, install, restart services, pull models, or read/change real user data. Core owns backend, shared contracts, instructions, docs and tests; do not edit desktop-owned paths. Run targeted tests serially and use source/test/runtime evidence labels. Keep model role separate from model identity; preserve fine-tuned embeddings/preprocessing/reranker. Integrate adaptive hardware-aware model selection and actual runner capabilities without unqualified model promotion, silent context/modality reduction, or fabricated resource telemetry. Record concrete scenario, cause, changed paths, targeted verification, actual wiring and remaining boundary in Core00-integrace.md. No live adoption, user data, running installation or qualified model comparison without permitted direct evidence.",
       "kind": "code",
-      "next_action": "Source-only MCP plan_update acknowledgement preserves revision through projection; focused regression 1/1 at source 1B463D41CF0531E61BC9233F9E939C1E8843381BF4B27FB82171F2C53751AD27, tools DB22828BB8BC154D6035A0502D9DEEBD49488A7770DAF26461DC9F4BC0D0A38C, test A07AC00243DADB44A3B2E781B625BA21AB083E301AF13D642C5FF771ACA3303F. Continue installed/native acceptance and remaining audit gaps.",
+      "next_action": "Operations bridge accepts and forwards validated scope_revision; focused bridge and backend scope-change tests passed 2/2. Native caller still needs to send the observed revision and align its cursor bound with MAX_REGISTRY_OFFSET. Source hashes in audit. Continue installed native acceptance.",
       "results": [
         {
           "evidence_id": "d0e6b367e510f9469cd7cb79d54646c4e8f9f5613e667b9257e6ee6bd7865c89",
@@ -390,7 +390,7 @@
         "Laya device preference follows NPU, GPU, iGPU, CPU where the exact provider supports each device. Embedding/reranker NPU routes and fallback require real capability and same-workload quality evidence; no silent CPU/iGPU promotion.",
         "Hash model/runtime assets at process start or actual same-role artifact replacement, not during ordinary model switching. Process-bound evidence must prove runtime identity and actual device placement."
       ],
-      "blocker": "Installed preprocessing registry and status files differ from checkout. Readiness req_90c7b3c622f2 returned a stale cached snapshot (30,945 ms), so live readiness is unconfirmed. No physical placement or quality comparison evidence.",
+      "blocker": "No live warm alias or physical inference evidence. Installed preprocessing source differs from checkout; deployment and native UX remain unverified.",
       "clarifications": [],
       "depends_on": [
         {
@@ -400,7 +400,7 @@
       ],
       "description": "Resolve the release-copy/source mismatch using the supported service update path. Preserve state/config/provider and Active mode. Verify actual Hub process identity, background progress, file-card enrichment, RAG embedding space and a fresh query; restore cap 7 only after progress. Recheck Klinika SQLite write-budget/selector findings and endpoint reliability on current runtime.",
       "kind": "code",
-      "next_action": "Metadata-only worktree status now retains operator pause and queue summary counts. Two focused status regressions passed 2/2 in 2.90s. Source and test SHA256 in audit. Continue installed acceptance after stable authorized rollout; runtime and model placement remain unverified.",
+      "next_action": "Native Ollama load-state checks digest before and after inventory. Focused source cases 8/8 passed, including conflicting providers, alias and rebinding. Live warm placement remains unverified.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",

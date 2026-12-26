@@ -3616,3 +3616,149 @@ With `PYTHONPATH=src`, the four installer files listed in LAH-380 passed
 **96**, with **1 skipped** symlink case, in 18.50 s. This covers isolated
 preflight and recovery fixtures. Windows installation, service restart and
 production rollback were not performed.
+
+## Repository state checkout and live transport (LAH-395)
+
+A single live `local_ai_repo` request for `repo_state` on this checkout
+failed at the MCP HTTP transport to 127.0.0.1:11436. No structured result,
+request ID or terminal/retryable classification was returned. No identical
+request or native fallback was attempted. Live outcome remains unknown.
+
+Independently, with `PYTHONPATH=src`, the repository-state fingerprint and
+HTTP repository-analysis test files passed **88/88** in 40.37 s. These
+fixtures verify the checkout implementation and HTTP route behavior only.
+They do not resolve the live transport failure.
+
+## Topology and schema evidence (LAH-396)
+
+With `PYTHONPATH=src`, the topology, import resolution, schema error and
+test-matrix validation files passed **39/39**. Added an in-memory MCP topology
+regression using a temporary project and the actual deterministic engine.
+It checks the HTTP dispatch target and preservation of unverified architecture
+and import evidence. The topology evidence file passed **4/4** after the
+addition. HTTP transport was stubbed in this regression, so live backend
+behavior remains unverified.
+
+The schema-inspection file also passed **2/2** after adding an in-memory MCP
+regression against a temporary SQLite database. It verifies the dispatch path,
+table/index projection and unchanged database hash. The HTTP client was
+stubbed; this is not live transport evidence.
+
+## Restricted capability gate recheck (LAH-397)
+
+The checkout gate cohort initially failed three assertions. The fixtures
+assumed hardware tier alone configures reasoning and disables bounded work.
+Current policy requires a configured text route for reasoning and exposes
+bounded work subject to its explicit feature flag and runtime checks.
+Updated the parity fixtures to supply a text route or explicitly disable
+bounded work as appropriate. Added a CPU regression for both behaviors.
+The eight-file source cohort passed **110/110** before the new regression;
+the updated parity file passed **43/43**. No work was submitted.
+The topology and SQLite MCP fixture checks also passed **8/8** across
+compact and minimal profiles.
+
+## Model hash switching on checkout (LAH-398)
+
+With `PYTHONPATH=src`, the model hash lifecycle, Basalt switch identity,
+proof digest cache and change identity tests passed **6/6**. The managed
+model fixture counts hashes across alternating roles and checks replacement
+with restored mtime. The Basalt fixture forbids reopening or hashing packs
+during repeated identity observation and invalidates a changed pack.
+These are synthetic files and source-level checks. No real weights were
+hashed, loaded, switched or downloaded. Physical startup cost remains
+unmeasured. On filesystems without reliable change time, the generic cache
+falls back to verification rather than reusing an unverifiable identity.
+
+## Native service status CLI (LAH-399)
+
+Ran `tools/hubctl.py service-status --json --no-auto-start` on this
+workstation. Exit 0 reported supervisor PID 55544 owned, Hub PID 67776,
+`hub_ready=true`, `running=true`, `status_stale=false` and zero restarts
+since its recorded start. This is the CLI's local supervisor ownership and
+status-file projection, not an independent HTTP health or inference check.
+No service was started or stopped.
+
+The distinct live `hubctl.py status --json --no-auto-start` command exited 0
+with parseable JSON, `running=true` and version 8.2.1. The response included
+model execution, scheduler, preprocessing, feature and hardware sections.
+Only envelope fields were inspected. No inference or service lifecycle action
+was requested.
+
+## Agent State schema inventory (LAH-400)
+
+The live local CLI `agent-state storage-inventory --json --no-auto-start`
+initially exited 1 with `complete=false`. Two tables,
+`retrieval_candidates` and `retrieval_candidate_exports`, lacked schema
+classifications. Their definitions and consumers in `retrieval_candidates.py`
+were reviewed. Added conservative local-only classifications to the inventory
+catalog, including mixed JSON fields. No database rows or model weights were
+changed. The source fixture passed **5/5**. Running the CLI against the
+current local database then exited 0 with **39 tables**, `complete=true`,
+no unclassified tables and `row_values_read=false`. This covers the offline
+schema snapshot only. It grants no export authority and does not establish
+migration readiness or JSON field-level portability.
+
+## Native Git change summary (LAH-401)
+
+Ran `tools/hubctl.py changes summary --root <checkout> --change-limit 2 --json`
+against the current dirty master checkout. Exit 0 returned `success=true`
+and a parseable bounded response with snapshot fingerprint, clusters,
+pagination and patch-coverage fields. The command took about 18 seconds.
+Only the response envelope was inspected. Full patch coverage, commit
+readiness and continuation are not established by this check. No staging,
+commit or publication action was requested.
+
+The separate read-only `changes verification-policy --root <checkout> --json`
+command exited 1 with `No configured git_commit project policy`. This checkout
+has no policy template to project. No verification commands were requested
+or executed. This is an observed configuration limit, not a passing
+commit-readiness check.
+
+## Existing-index RAG recovery regression (LAH-402)
+
+Added a fixture with an already published file and chunks. Two further
+language routes return different embedding spaces on both attempts. The
+focused source test passed **1/1**, comparing complete existing file and
+chunk rows before and after the rejected retry. No live embedding was invoked.
+This extends the earlier empty-index recovery test; live resumed-root
+completion remains a separate acceptance requirement.
+
+The complementary settled-space regression passed **1/1**. Starting from an
+existing index, the retry publishes the new space with a pending migration
+target, retains the old committed space, and promotes the target only after
+reindexing the unchanged old file. This is a temporary SQLite and stub
+embedding test, with no live model calls.
+
+## Scheduler preparation diagnostics (LAH-404)
+
+The checkout at `dd6abf1e` passed **48/48** tests in
+`test_scheduler_cpu_execution_policy.py` and
+`test_tiered_ollama_runtime.py` with `PYTHONPATH=src`. The new diagnostic
+reports only an allowlisted exception type for unclassified preparation
+failures. The prior live benchmark did not record that type. Its root cause
+remains unknown, and the diagnostic change has not been verified on the
+installed Hub. No benchmark was repeated.
+
+Follow-up on `req_69feae8cc7f1` used read-only SQLite queries against the
+existing telemetry and debug-trace databases. Telemetry contains one failed
+HTTP benchmark event and an HTTP error; no matching debug trace was found.
+The safe error message contains no recognized exception type or device
+diagnostic. Source signature binding for scheduler preparation arguments
+succeeded for both Ollama and tiered adapters. This rules out those direct
+signature mismatches only. It cannot identify the original exception.
+
+## Benchmark preparation diagnostics propagation (LAH-405)
+
+Found that the benchmark runner discarded the scheduler's new
+`preparation_failure` object, so the diagnostic would not reach callers.
+The hardware benchmark and T12 case now retain bounded stage, reason,
+exception type and dispatch flag. MCP projection protects that object.
+Native exception messages are excluded. The benchmark timeout and desktop
+MCP dispatch files passed **30/30** with `PYTHONPATH=src`, including
+synthetic scheduler and MCP regressions. The installed Hub was unchanged;
+the original Qwen failure is still unexplained.
+
+The HTTP boundary was checked separately using a temporary local HTTP Hub
+and the real benchmark runner with a stub scheduler. The focused test passed
+**1/1**. The preparation diagnostic survived the HTTP response. No actual
+model preparation or generation was performed.
