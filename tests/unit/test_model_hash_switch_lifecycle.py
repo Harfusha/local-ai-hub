@@ -1,5 +1,9 @@
 import hashlib
+import json
 import os
+import subprocess
+import sys
+from pathlib import Path
 
 from local_ai_hub import model_file_identity
 from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
@@ -41,3 +45,34 @@ def test_managed_model_hashes_once_per_process_and_rechecks_replacement(tmp_path
     assert runtime._verify_model_asset_once(paths[0], new_digest)
     assert runtime._verify_model_asset_once(paths[0], new_digest)
     assert calls == [paths[0], paths[1], paths[0], paths[0], paths[0]]
+
+
+def test_managed_hash_proof_is_reestablished_in_each_real_process(tmp_path):
+    paths = [tmp_path / "fast.gguf", tmp_path / "reasoning.gguf"]
+    for path in paths:
+        path.write_bytes(path.name.encode())
+    program = """
+import hashlib, json, sys
+from pathlib import Path
+from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
+runtime = object.__new__(LlamaCppManagedRuntime)
+runtime.model_dir = Path(sys.argv[1])
+calls = []
+real_hash = LlamaCppManagedRuntime._sha256
+def counted(path):
+    calls.append(path.name)
+    return real_hash(path)
+runtime._sha256 = counted
+for name in ('fast.gguf', 'reasoning.gguf', 'fast.gguf', 'reasoning.gguf'):
+    path = runtime.model_dir / name
+    digest = hashlib.sha256(name.encode()).hexdigest()
+    assert runtime._verify_model_asset_once(path, digest)
+print(json.dumps(calls))
+"""
+    env = os.environ.copy()
+    source = str(Path(__file__).resolve().parents[2] / "src")
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (source, env.get("PYTHONPATH"))))
+    for _ in range(2):
+        result = subprocess.run([sys.executable, "-B", "-c", program, str(tmp_path)],
+                                env=env, capture_output=True, text=True, check=True, timeout=30)
+        assert json.loads(result.stdout) == ["fast.gguf", "reasoning.gguf"]
