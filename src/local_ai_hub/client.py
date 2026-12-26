@@ -467,6 +467,12 @@ class HubClient:
                 pass
         parsed.setdefault("request_id", request_id)
         result = normalize_transport_error(exc.code, parsed)
+        # HTTP status defaults describe transport retryability. They cannot
+        # authorize a native fallback on behalf of an advertised Hub action.
+        explicit_terminal = parsed.get("terminal") is True and parsed.get("retryable") is False
+        if (verified_failure and not parsed.get("outcome_unknown") and not explicit_terminal
+                and result.get("terminal") is True and result.get("retryable") is False):
+            result["terminal"] = False
         if not replay_safe and (not verified_failure or parsed.get("outcome_unknown") is True):
             # The caller's timeout can expire while the server still owns the
             # job. Forbid replay without declaring that job finished.

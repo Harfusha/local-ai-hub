@@ -1,6 +1,9 @@
 import socket
 import threading
+import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import pytest
 
 from local_ai_hub.client import HubClient
 
@@ -60,6 +63,45 @@ def test_disconnect_after_accept_keeps_outcome_unknown():
             assert result["outcome_unknown"] is True
             assert result.get("request_not_sent") is not True
             assert result["retryable"] is False
+        finally:
+            client.close()
+            server.shutdown()
+            worker.join(timeout=3)
+        assert not worker.is_alive()
+
+
+@pytest.mark.parametrize("receipt,authorized", [
+    ({"success": False, "error": "failed"}, False),
+    ({"success": False, "error": "failed", "terminal": True}, False),
+    ({"success": False, "error": "failed", "retryable": False}, False),
+    ({"success": False, "error": "failed", "terminal": True, "retryable": False}, True),
+])
+def test_http_error_cannot_invent_native_fallback_authorization(receipt, authorized):
+    received = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            received.append(self.rfile.read(int(self.headers["Content-Length"])))
+            body = json.dumps(receipt).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        client = _client(server.server_address[1])
+        try:
+            result = client.post("/api/command", {"command": "echo fixture"}, timeout=2)
+            permitted = (result.get("terminal") is True and result.get("retryable") is False
+                         and not result.get("outcome_unknown"))
+            assert permitted is authorized
+            assert len(received) == 1
         finally:
             client.close()
             server.shutdown()
