@@ -4045,3 +4045,14 @@ Two bounded read-only requests to the configured loopback Hub returned 200:
 reported one line, `has_more=true` and a continuation cursor. Log contents and
 cursor were not recorded. Installed pagination continuation and UI navigation
 remain unverified. The isolated cursor lifecycle is covered in LAH-421.
+
+Installed log continuation (LAH-428): a bounded two-line page and its
+returned cursor each returned HTTP 200. Both pages contained two lines;
+the continuation matched the cursor and retained the same snapshot end.
+No log text or cursor was recorded. This verifies the installed HTTP
+pagination path, with interactive UI still unverified.
+
+Installed project configuration read (LAH-429): one bounded GET for the
+current checkout returned 200, success, a present configuration revision and
+settings object. No settings values were recorded or changed. This does not
+establish installed rejection of other roots; LAH-420 covers isolated HTTP.
