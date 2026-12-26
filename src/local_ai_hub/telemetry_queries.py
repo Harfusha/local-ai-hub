@@ -28,7 +28,7 @@ class TelemetryQueryMixin:
             with closing(self._connect()) as con:
                 rows = con.execute(
                     """SELECT id,created_at,event_type,agent,request_id,action,stage,model,cache_hit,coalesced,input_tokens,cache_read_tokens,output_tokens,
-                              avoided_cloud_tokens,duration_ms,queue_wait_ms,wait_count,wait_duration_ms,success,status_code,cache_layer,fallback_used,degraded,error_type,error_fingerprint,route,cache_hit_measured,coalesced_measured,success_measured
+                              avoided_cloud_tokens,duration_ms,queue_wait_ms,wait_count,wait_duration_ms,success,status_code,cache_layer,fallback_used,degraded,error_type,error_fingerprint,route,cache_hit_measured,coalesced_measured,success_measured,cache_read_tokens_measured
                        FROM events ORDER BY id DESC LIMIT ?""", (limit,)
                 ).fetchall()
         except (sqlite3.OperationalError, sqlite3.DatabaseError):
@@ -38,7 +38,7 @@ class TelemetryQueryMixin:
                 "id": r[0], "created_at": r[1], "event_type": r[2], "agent": r[3], "request_id": r[4],
                 "action": r[5], "stage": r[6], "model": r[7],
                 **timeline_cache_observation(r[2], r[8], r[9], r[20], r[26], r[27]),
-                "input_tokens": r[10], "cache_read_tokens": r[11], "output_tokens": r[12], "net_cloud_token_delta_est": r[13], "duration_ms": r[14],
+                "input_tokens": r[10], "cache_read_tokens": r[11] if r[29] else None, "output_tokens": r[12], "net_cloud_token_delta_est": r[13], "duration_ms": r[14],
                 "queue_wait_ms": r[15], "wait_count": r[16], "wait_duration_ms": r[17], "success": bool(r[18]) if r[28] == 1 else None, "status_code": r[19],
                 "fallback_used": bool(r[21]), "degraded": bool(r[22]), "error_type": r[23], "error_fingerprint": r[24],
                 "route": r[25],
@@ -81,7 +81,7 @@ class TelemetryQueryMixin:
                               SUM(CASE WHEN event_type='inference' THEN 1 ELSE 0 END),
                               SUM(CASE WHEN event_type='inference' AND cache_hit=1 THEN 1 ELSE 0 END),
                               SUM(CASE WHEN event_type='inference' THEN input_tokens ELSE 0 END),
-                              SUM(CASE WHEN event_type='inference' THEN cache_read_tokens ELSE 0 END),
+                              SUM(CASE WHEN event_type='inference' AND cache_read_tokens_measured=1 THEN cache_read_tokens END),
                               SUM(CASE WHEN event_type='inference' THEN output_tokens ELSE 0 END),
                               SUM(avoided_cloud_tokens),
                               SUM(gross_avoided_cloud_tokens),
@@ -114,7 +114,7 @@ class TelemetryQueryMixin:
             "cache_observed_events": cache_observed,
             "cache_hit_rate": round(cache_hits / cache_observed, 4) if cache_observed else None,
             "input_tokens": int(row[3] or 0),
-            "cache_read_tokens": int(row[4] or 0),
+            "cache_read_tokens": int(row[4]) if row[4] is not None else None,
             "output_tokens": int(row[5] or 0),
             "avoided_cloud_tokens": int(row[6] or 0),
             "gross_avoided_cloud_tokens": int(row[7] or 0),

@@ -199,14 +199,24 @@ def test_code_index_path_filtering_and_containment():
     from contextlib import closing
     from local_ai_hub.code_index import CodeIndex
     from local_ai_hub.process_utils import canonical_root
+    from local_ai_hub.repo_tools import RepositoryTools
     tmp = tempfile.mkdtemp()
     try:
         tmp_path = Path(tmp)
-        idx = CodeIndex({"code_index": {"enabled": True}, "server": {"state_dir": str(tmp_path)}}, MagicMock())
+        config = {"code_index": {"enabled": True}, "server": {"state_dir": str(tmp_path)}}
+        idx = CodeIndex(config, RepositoryTools(config))
         root = str(tmp_path)
         resolved = canonical_root(root)
+        (tmp_path / "src").mkdir()
+        for name in ("a.py", "b.py"):
+            (tmp_path / "src" / name).write_text("# fixture\n", encoding="utf-8")
 
         with idx._lock, closing(RelationFixtureConnection(idx._connect())) as con:
+            for name in ("a.py", "b.py"):
+                stat = (tmp_path / "src" / name).stat()
+                digest = hashlib.sha256((tmp_path / "src" / name).read_bytes()).hexdigest()
+                con.execute("INSERT INTO files(root,path,mtime_ns,size_bytes,content_hash) VALUES(?,?,?,?,?)",
+                            (resolved, "src/" + name, stat.st_mtime_ns, stat.st_size, digest))
             con.execute("INSERT INTO refs(root, path, name, line, kind) VALUES(?, ?, ?, ?, ?)",
                         (resolved, "src/a.py", "my_func", 10, "call"))
             con.execute("INSERT INTO refs(root, path, name, line, kind) VALUES(?, ?, ?, ?, ?)",

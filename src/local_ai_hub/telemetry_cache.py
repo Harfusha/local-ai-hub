@@ -29,6 +29,18 @@ def cache_flag_measured(value: Any) -> int:
     return int(type(value) in (bool, int) and value in (0, 1))
 
 
+def minimal_cache_metrics(stats: dict[str, Any]) -> dict[str, Any]:
+    """Expose measured coverage separately from observed reuse and retries."""
+    return {
+        "cache_hit_events": stats["cache_hit_events"],
+        "coalesced_events": stats["coalesced_events"],
+        "cache_hit_measured_events": stats["cache_hit_measured_events"],
+        "coalesced_measured_events": stats["coalesced_measured_events"],
+        "retry_count_events": stats["retry_count_events"],
+        "retries_observed": stats["retries_observed"] if stats["retry_count_events"] else None,
+    }
+
+
 def timeline_cache_observation(event_type: str, hit: Any, coalesced: Any, layer: Any,
                                hit_measured: Any = 0, coalesced_measured: Any = 0) -> dict[str, Any]:
     if event_type not in {"http", "inference"}:

@@ -3,6 +3,43 @@
 import os
 
 
+def parse_porcelain_status(output: bytes) -> dict | None:
+    """Parse porcelain v1 with -z -b, preserving literal paths and renames."""
+    if not isinstance(output, bytes) or not output.endswith(b"\0"):
+        return None
+    records = os.fsdecode(output).split("\0")[:-1]
+    if not records or not records[0].startswith("## "):
+        return None
+    result = {"branch": records[0][3:].split("...")[0].strip(), "modified": [],
+              "staged": [], "untracked": [], "conflicts": [], "renames": []}
+    i = 1
+    conflicts = {"DD", "AU", "UD", "UA", "DU", "AA", "UU"}
+    while i < len(records):
+        record = records[i]
+        i += 1
+        if len(record) < 4 or record[2] != " ":
+            return None
+        code, path = record[:2], record[3:]
+        if code == "??":
+            result["untracked"].append(path)
+            continue
+        if any(c not in " MADRCUT" for c in code) or code == "  ":
+            return None
+        if code in conflicts:
+            result["conflicts"].append(path)
+        else:
+            if code[0] in "MADRCT":
+                result["staged"].append(path)
+            if code[1] in "MDT":
+                result["modified"].append(path)
+        if "R" in code or "C" in code:
+            if i >= len(records) or not records[i]:
+                return None
+            result["renames"].append({"from": records[i], "to": path, "kind": "rename" if "R" in code else "copy"})
+            i += 1
+    return result
+
+
 def parse_porcelain_status_paths(output: bytes) -> list[str] | None:
     """Return changed paths, or ``None`` when Git returned malformed records."""
     if not isinstance(output, bytes) or (output and not output.endswith(b"\0")):

@@ -122,6 +122,36 @@ def test_minimal_counts_http_inference_and_attempts_separately(tmp_path):
     store.close()
 
 
+def test_minimal_cache_and_retry_measurements_do_not_invent_zero(tmp_path):
+    store = TelemetryStore(tmp_path, enabled=True, mode="minimal")
+    try:
+        store.record(event_type="inference", cache_hit="false", coalesced=None)
+        first = store.summary()
+        assert first["cache_or_coalesced_events"] == 0
+        assert first["cache_hit_measured_events"] == 0 and first["retries_observed"] is None
+        store.record(event_type="inference", cache_hit=False, coalesced=True, retry_count=0)
+        store.record(event_type="inference", cache_hit=True, coalesced=False, retry_count=2)
+        for result in (store.summary(), store.realtime_summary()):
+            assert result["cache_hit_events"] == 1 and result["coalesced_events"] == 1
+            assert result["cache_hit_measured_events"] == 2
+            assert result["retry_count_events"] == 2 and result["retries_observed"] == 2
+    finally:
+        store.close()
+
+
+def test_cache_layer_does_not_prove_provider_calls(tmp_path):
+    store = TelemetryStore(tmp_path, enabled=True, mode="full")
+    try:
+        store.record(event_type="inference", cache_layer="ollama", cache_hit=False, success=True)
+        assert store.flush(timeout=5)
+        summary = store.summary()
+        assert summary["cache_layers"]["ollama"] == 1
+        assert summary["ollama_inference_calls"] is None
+        assert summary["ollama_calls_avoided_est"] is None
+    finally:
+        store.close()
+
+
 def test_telemetry_store_minimal_mode(tmp_path):
     store = TelemetryStore(tmp_path, enabled=True, mode="minimal")
     assert store.enabled is True

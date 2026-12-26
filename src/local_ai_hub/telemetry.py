@@ -694,7 +694,8 @@ _LIVE_OMIT_EMPTY = frozenset({
     "response_bytes", "component", "operation", "fingerprint", "recovered",
     "preprocessed_hit", "root", "error_type", "error_fingerprint", "model",
     "stage", "task_type", "complexity", "route", "cache_layer", "coalesced",
-    "retry_count", "fallback_used", "degraded", "load_duration_ms", "trace_id",
+    "cache_hit_measured", "coalesced_measured", "cache_read_tokens_measured",
+    "retry_count", "fallback_used", "degraded", "load_duration_ms", "cache_read_tokens", "success", "trace_id",
 })
 
 _LAYA_DECISION_OPTIONS = {
@@ -1020,9 +1021,9 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
     _EVENT_COLUMNS = (
         "created_at", "event_type", "agent", "request_id", "trace_id",
         "action", "stage", "task_type", "complexity", "route", "model",
-        "cache_hit", "coalesced", "cache_hit_measured", "coalesced_measured", "cache_layer", "input_tokens", "cache_read_tokens", "output_tokens",
+        "cache_hit", "coalesced", "cache_hit_measured", "coalesced_measured", "cache_layer", "input_tokens", "cache_read_tokens", "cache_read_tokens_measured", "output_tokens",
         "avoided_cloud_tokens", "duration_ms", "queue_wait_ms", "wait_count", "wait_duration_ms", "service_ms",
-        "load_duration_ms", "success", "success_measured", "status_code", "degraded", "retry_count", "retry_count_measured",
+        "load_duration_ms", "load_duration_measured", "success", "success_measured", "status_code", "degraded", "retry_count", "retry_count_measured",
         "fallback_used", "bypass_reason", "queue_age_ms", "terminal", "retryable", "receipt_count",
         "error_type", "error_fingerprint", "tool_calls",
         "evidence_count", "response_bytes",
@@ -1067,6 +1068,12 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
             "inference_events": 0,
             "inference_attempts_observed": 0,
             "cache_or_coalesced_events": 0,
+            "cache_hit_events": 0,
+            "coalesced_events": 0,
+            "cache_hit_measured_events": 0,
+            "coalesced_measured_events": 0,
+            "retry_count_events": 0,
+            "retries_observed": 0,
             "confirmed_no_dispatch_events": 0,
             "errors_total": 0,
             "tokens_total": 0,
@@ -1318,7 +1325,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                     actual = {str(row[1]) for row in con.execute(f"PRAGMA table_info({table})")}
                     if not expected.issubset(actual):
                         prior_error_columns = (expected - {"request_id_exact"} if table == "errors" else
-                                           expected - {"cache_hit_measured", "coalesced_measured", "success_measured", "retry_count_measured"} if table == "events" else
+                                           expected - {"cache_hit_measured", "coalesced_measured", "success_measured", "retry_count_measured", "load_duration_measured", "cache_read_tokens_measured"} if table == "events" else
                                            expected - {"outcomes_observed", "outcomes_unknown", "failures_observed"} if table == "daily_rollups" else set())
                         if not prior_error_columns or not prior_error_columns.issubset(actual):
                             return False
@@ -1343,6 +1350,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                     coalesced_measured INTEGER NOT NULL DEFAULT 0 CHECK(coalesced_measured IN (0,1)),
                     input_tokens INTEGER NOT NULL DEFAULT 0,
                     cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_read_tokens_measured INTEGER NOT NULL DEFAULT 0 CHECK(cache_read_tokens_measured IN (0,1)),
                     output_tokens INTEGER NOT NULL DEFAULT 0,
                     avoided_cloud_tokens INTEGER NOT NULL DEFAULT 0,
                     duration_ms REAL NOT NULL DEFAULT 0,
@@ -1350,6 +1358,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                     success_measured INTEGER NOT NULL DEFAULT 0 CHECK(success_measured IN (0,1)),
                     cache_layer TEXT NOT NULL DEFAULT '',
                     load_duration_ms REAL NOT NULL DEFAULT 0,
+                    load_duration_measured INTEGER NOT NULL DEFAULT 0 CHECK(load_duration_measured IN (0,1)),
                     event_type TEXT NOT NULL DEFAULT 'inference',
                     agent TEXT NOT NULL DEFAULT '',
                     request_id TEXT NOT NULL DEFAULT '',
@@ -1482,13 +1491,16 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                 """
             )
             event_columns = {str(row[1]) for row in con.execute("PRAGMA table_info(events)")}
-            for name in ("cache_hit_measured", "coalesced_measured", "success_measured", "retry_count_measured"):
+            for name in ("cache_hit_measured", "coalesced_measured", "success_measured", "retry_count_measured", "load_duration_measured"):
                 if name not in event_columns:
                     con.execute(f"ALTER TABLE events ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0 CHECK({name} IN (0,1))")
                     if name == "success_measured":
                         # Historical success=1 is definitive: prior writers stored
                         # missing/None outcomes as 0. Historical zero is ambiguous.
                         con.execute("UPDATE events SET success_measured=1 WHERE success=1")
+            if "cache_read_tokens_measured" not in event_columns:
+                con.execute("ALTER TABLE events ADD COLUMN cache_read_tokens_measured INTEGER NOT NULL DEFAULT 0 CHECK(cache_read_tokens_measured IN (0,1))")
+                con.execute("UPDATE events SET cache_read_tokens_measured=1 WHERE cache_read_tokens>0")
             rollup_columns = {str(row[1]) for row in con.execute("PRAGMA table_info(daily_rollups)")}
             missing_rollup_outcomes = not {
                 "outcomes_observed", "outcomes_unknown", "failures_observed"

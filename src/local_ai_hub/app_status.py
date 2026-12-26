@@ -320,7 +320,8 @@ class AppStatusMixin:
                     for key in (
                         "status", "phase", "overall_progress_pct",
                         "git_common_dir", "is_worktree", "root_available", "paused", "waiting",
-                        "error_class", "error_code", "error_age_seconds", "waiting_reason", "active_detail",
+                        "error_class", "error_code", "error_age_seconds", "recovery_action", "waiting_reason", "active_detail",
+                        "preprocessing_route_error",
                         "phase_index", "total_phases", "phase_progress_pct", "phase_progress_measured", "phase_progress_counts",
                         "speed_str", "eta_str", "progress_age_seconds", "last_complete_at",
                         "step_activity", "updated_at", "next_check_at", "next_check_in_seconds",
@@ -330,6 +331,7 @@ class AppStatusMixin:
                         "rag_read_uncertain_files", "rag_coverage_state", "rag_active_profile", "rag_route_epoch", "rag_route_request",
                         "pending_file_card_enrichment", "failed_file_card_enrichment",
                         "unknown_file_card_enrichment", "terminal_file_card_enrichment",
+                        "file_card_failure_reasons",
                         "lexical_files", "deterministic_files", "module_cards", "project_cards",
                         "content_state", "content_ready",
                     ):

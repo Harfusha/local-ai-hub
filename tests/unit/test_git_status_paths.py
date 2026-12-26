@@ -1,6 +1,6 @@
 import pytest
 
-from local_ai_hub.git_status_paths import parse_porcelain_status_paths
+from local_ai_hub.git_status_paths import parse_porcelain_status, parse_porcelain_status_paths
 
 
 @pytest.mark.parametrize(
@@ -29,3 +29,12 @@ def test_parse_porcelain_status_paths(output, expected):
 )
 def test_parse_porcelain_status_paths_rejects_malformed_records(output):
     assert parse_porcelain_status_paths(output) is None
+
+
+def test_status_preserves_rename_and_literal_paths():
+    result = parse_porcelain_status("## main\0R  nové jméno.py\0old name.py\0 M .hidden\0?? a\nb.py\0".encode())
+    assert result["branch"] == "main"
+    assert result["staged"] == ["nové jméno.py"]
+    assert result["renames"] == [{"from": "old name.py", "to": "nové jméno.py", "kind": "rename"}]
+    assert result["modified"] == [".hidden"] and result["untracked"] == ["a\nb.py"]
+    assert parse_porcelain_status(b"## main\0R  missing-source\0") is None

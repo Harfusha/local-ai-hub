@@ -33,3 +33,29 @@ def test_timeline_preserves_http_cache_evidence_and_unknown(tmp_path):
 def test_unrecognized_layer_does_not_prove_a_cache_miss():
     assert timeline_cache_observation("http", 0, 0, "custom")["cache_hit"] is None
     assert timeline_cache_observation("stage", 1, 1, "exact")["cache_hit"] is None
+
+
+def test_live_telemetry_distinguishes_measured_cache_miss_from_unknown(tmp_path):
+    store = TelemetryStore(tmp_path, enabled=True, mode="full")
+    try:
+        store.record(event_type="inference")
+        store.record(event_type="inference", cache_hit=False, coalesced=False,
+                     success=False, cache_read_tokens=0)
+
+        events = store.live(compact=True)["events"]
+
+        assert events[0].get("cache_hit_measured") is None
+        assert events[0].get("coalesced_measured") is None
+        assert events[0].get("success_measured") == 0
+        assert events[0].get("success") is None
+        assert events[0].get("cache_read_tokens_measured") is None
+        assert events[1]["cache_hit_measured"] == 1
+        assert events[1]["coalesced_measured"] == 1
+        assert events[1]["success_measured"] == 1
+        assert events[1]["cache_read_tokens_measured"] == 1
+        assert events[1]["cache_hit"] == 0
+        assert events[1]["coalesced"] == 0
+        assert events[1]["success"] == 0
+        assert events[1]["cache_read_tokens"] == 0
+    finally:
+        store.close()

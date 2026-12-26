@@ -22,6 +22,7 @@ from .telemetry import (
     _tail_latency,
 )
 from . import telemetry as services_module
+from .telemetry_cache import minimal_cache_metrics
 from .telemetry_attempts import (
     inference_attempt_count_status, inference_attempt_error_type, inference_attempt_status,
 )
@@ -126,6 +127,7 @@ class TelemetryAggregateMixin:
                     "auxiliary_by_model": [],
                     "auxiliary_attempts_status": "unavailable",
                     "cache_or_coalesced_events": self._minimal_stats["cache_or_coalesced_events"],
+                    **minimal_cache_metrics(self._minimal_stats),
                     "confirmed_no_dispatch_events": self._minimal_stats["confirmed_no_dispatch_events"],
                     "errors_total": self._minimal_stats["errors_total"],
                     "uptime_seconds": round(time.time() - self._minimal_stats["start_time"], 2),
@@ -243,10 +245,11 @@ class TelemetryAggregateMixin:
             "p99_duration_ms": float(history.get("p99_duration_ms", 0.0) or 0.0),
             "aggregate_duration_scope": str(history.get("aggregate_duration_scope", "") or ""),
             "cohorts": history.get("cohorts", {}),
-            "avg_queue_wait_ms": float(history.get("avg_queue_wait_ms", 0.0) or 0.0),
+            "avg_queue_wait_ms": history.get("avg_queue_wait_ms"),
             "avg_measured_queue_wait_ms": history.get("avg_measured_queue_wait_ms"),
-            "ollama_inference_calls": int(history.get("ollama_inference_calls", 0) or 0),
-            "ollama_calls_avoided_est": int(history.get("ollama_calls_avoided_est", 0) or 0),
+            # A cache-layer label does not identify a dispatched provider.
+            "ollama_inference_calls": None,
+            "ollama_calls_avoided_est": None,
             "cache_layers": report.get("cache_layers", []) if isinstance(report, dict) else [],
             "http_tail_latency": report.get("http_tail_latency", {}) if isinstance(report, dict) else {},
             "http": history.get("http", {}),
@@ -539,6 +542,7 @@ class TelemetryAggregateMixin:
                         self._minimal_stats["inference_attempts_observed"],
                     ),
                     "cache_or_coalesced_events": self._minimal_stats["cache_or_coalesced_events"],
+                    **minimal_cache_metrics(self._minimal_stats),
                     "confirmed_no_dispatch_events": self._minimal_stats["confirmed_no_dispatch_events"],
                     "errors_total": self._minimal_stats["errors_total"],
                     "input_tokens": self._minimal_stats["input_tokens_total"],
@@ -572,8 +576,8 @@ class TelemetryAggregateMixin:
                           COALESCE(SUM(CASE WHEN success_measured=1 AND success=0 THEN 1 ELSE 0 END),0),
                           COALESCE(SUM(CASE WHEN success_measured=1 THEN 1 ELSE 0 END),0),
                           COALESCE(SUM(CASE WHEN success_measured=0 THEN 1 ELSE 0 END),0),
-                          COALESCE(AVG(CASE WHEN load_duration_ms>0 THEN load_duration_ms END),0),
-                          COALESCE(AVG(queue_wait_ms),0), COALESCE(SUM(fallback_used),0), COALESCE(SUM(degraded),0),
+                          AVG(CASE WHEN load_duration_measured=1 THEN load_duration_ms END),
+                          AVG(CASE WHEN queue_wait_measured=1 THEN queue_wait_ms END), COALESCE(SUM(fallback_used),0), COALESCE(SUM(degraded),0),
                           COALESCE(SUM(CASE WHEN retry_count_measured=1 THEN retry_count ELSE 0 END),0),
                           COALESCE(SUM(retry_count_measured),0),
                           COALESCE(SUM(CASE WHEN cache_hit_measured=1 OR cache_hit=1 THEN 1 ELSE 0 END),0),
@@ -581,10 +585,11 @@ class TelemetryAggregateMixin:
                    FROM events WHERE created_at>=? AND event_type='inference'""",
                 (cutoff,),
             ).fetchone()
-            provider_cache_read_tokens = con.execute(
-                "SELECT COALESCE(SUM(cache_read_tokens),0) FROM events WHERE created_at>=? AND event_type='inference'",
+            provider_cache_read_tokens, provider_cache_read_samples = con.execute(
+                "SELECT SUM(CASE WHEN cache_read_tokens_measured=1 THEN cache_read_tokens END), "
+                "COALESCE(SUM(cache_read_tokens_measured),0) FROM events WHERE created_at>=? AND event_type='inference'",
                 (cutoff,),
-            ).fetchone()[0]
+            ).fetchone()
             wait_metrics = con.execute(
                 "SELECT COALESCE(SUM(wait_count),0), COALESCE(SUM(wait_duration_ms),0) FROM events WHERE created_at>=? AND wait_count>0",
                 (cutoff,),
@@ -998,7 +1003,8 @@ class TelemetryAggregateMixin:
             },
             "http_outcomes": http_outcomes,
             "coalesced_waiters": int(row[2]), "local_input_tokens_est": int(row[3]),
-            "provider_cache_read_tokens": int(provider_cache_read_tokens),
+            "provider_cache_read_tokens": int(provider_cache_read_tokens) if provider_cache_read_samples else None,
+            "provider_cache_read_samples": int(provider_cache_read_samples),
             "local_output_tokens_est": int(row[4]),
             "context_tokens_avoided_est": int(row[5]),
             "net_cloud_token_delta_est": net_cloud_token_delta,
@@ -1034,15 +1040,17 @@ class TelemetryAggregateMixin:
             "failures": int(row[7]),
             "failure_rate": round(int(row[7]) / int(row[8]), 4) if int(row[8]) else None,
             "outcomes_observed": int(row[8]), "outcomes_unknown": int(row[9]),
-            "avg_model_load_duration_ms": round(float(row[10]), 1), "avg_queue_wait_ms": round(float(row[11]), 1),
+            "avg_model_load_duration_ms": round(float(row[10]), 1) if row[10] is not None else None, "avg_queue_wait_ms": round(float(row[11]), 1) if row[11] is not None else None,
             "avg_measured_queue_wait_ms": row[17],
             "wait_count": int(wait_metrics[0]), "wait_duration_ms": round(float(wait_metrics[1]), 1),
             "fallback_count": int(row[12]), "degraded_count": int(row[13]),
             "retry_count": int(row[14]) if int(row[15]) else None,
             "retry_count_observed_events": int(row[15]),
             "retry_count_unknown_events": max(0, int(row[0]) - int(row[15])),
-            "ollama_inference_calls": int(dict(by_cache).get("ollama", 0)),
-            "ollama_calls_avoided_est": max(0, total - int(dict(by_cache).get("ollama", 0))),
+            # Neither provider dispatch nor the counterfactual avoided call is
+            # established by an inference event's cache layer.
+            "ollama_inference_calls": None,
+            "ollama_calls_avoided_est": None,
             "cache_layers": {str(r[0]): int(r[1]) for r in by_cache},
             "by_action": [
                 {"action": r[0], "calls": int(r[1]), "context_tokens_avoided_est": int(r[2]), "avg_ms": round(float(r[3]), 1)}
@@ -1209,7 +1217,7 @@ class TelemetryAggregateMixin:
             by_model = con.execute(
                 """WITH inference AS (
                        SELECT model,COUNT(*) AS calls,COALESCE(AVG(duration_ms),0) AS avg_ms,
-                              COALESCE(AVG(load_duration_ms),0) AS avg_load_ms,
+                              AVG(CASE WHEN load_duration_measured=1 THEN load_duration_ms END) AS avg_load_ms,
                               COALESCE(SUM(CASE WHEN success_measured=1 AND success=0 THEN 1 ELSE 0 END),0) AS failures,
                               MAX(created_at) AS last_used_at,
                               COALESCE(SUM(CASE WHEN coalesced=1 OR (cache_hit=1 AND COALESCE(cache_layer,'')<>'stale-on-error') THEN 1 ELSE 0 END),0) AS no_dispatch_calls,
@@ -1233,7 +1241,7 @@ class TelemetryAggregateMixin:
                        SELECT model FROM attempts
                    )
                    SELECT models.model,COALESCE(inference.calls,0),COALESCE(inference.avg_ms,0),
-                          COALESCE(inference.avg_load_ms,0),COALESCE(inference.failures,0),inference.last_used_at,
+                          inference.avg_load_ms,COALESCE(inference.failures,0),inference.last_used_at,
                           COALESCE(attempts.inference_attempts,0),
                           ranked_attempts.created_at,ranked_attempts.success,ranked_attempts.error_type,
                           COALESCE(inference.no_dispatch_calls,0),COALESCE(inference.outcomes_observed,0),
@@ -1289,7 +1297,7 @@ class TelemetryAggregateMixin:
                               MIN(CASE WHEN action IN ({safe_route_placeholders}) THEN action END) AS safe_route
                        FROM events WHERE created_at>=? AND event_type='http' AND request_id<>'' GROUP BY request_id
                    ), provider_rows AS (
-                       SELECT i.action,i.task_type,i.model,i.input_tokens,i.cache_read_tokens,i.output_tokens,
+                       SELECT i.action,i.task_type,i.model,i.input_tokens,CASE WHEN i.cache_read_tokens_measured=1 THEN i.cache_read_tokens END AS cache_read_tokens,i.output_tokens,
                               CASE
                                 WHEN {exact_inference_request_id}
                                   AND h.http_count=1 AND h.safe_route_count=1 THEN h.safe_route
@@ -1309,14 +1317,14 @@ class TelemetryAggregateMixin:
                        WHERE i.created_at>=? AND i.event_type='inference'
                    )
                    SELECT action,task_type,model,caller_route,caller_route_status,
-                          COALESCE(SUM(input_tokens),0),COALESCE(SUM(cache_read_tokens),0),COALESCE(SUM(output_tokens),0)
+                          COALESCE(SUM(input_tokens),0),SUM(cache_read_tokens),COALESCE(SUM(output_tokens),0)
                    FROM provider_rows GROUP BY action,task_type,model,caller_route,caller_route_status
                    ORDER BY COUNT(*) DESC,action,task_type,model,caller_route_status LIMIT 50""",
                 (*safe_routes, *safe_routes, cutoff, cutoff),
             ).fetchall()
             actions = con.execute(
                 """SELECT action,event_type,COUNT(*),COALESCE(AVG(duration_ms),0),
-                          COALESCE(AVG(queue_wait_ms),0),
+                          AVG(CASE WHEN queue_wait_measured=1 THEN queue_wait_ms END),
                           COALESCE(SUM(CASE WHEN (success_measured=1 AND success=0)
                                                 OR (event_type='tool_accounting' AND stage='mcp_result_failed')
                                            THEN 1 ELSE 0 END),0),
@@ -1511,7 +1519,7 @@ class TelemetryAggregateMixin:
         summary_failure_rate = summary.get("failure_rate")
         if summary_failure_rate is not None and summary_failure_rate >= 0.02:
             hotspots.append({"type": "reliability", "signal": "inference_failure_rate", "value": summary["failure_rate"]})
-        if summary.get("avg_queue_wait_ms", 0) >= 500:
+        if summary.get("avg_queue_wait_ms") is not None and summary["avg_queue_wait_ms"] >= 500:
             hotspots.append({"type": "latency", "signal": "queue_wait", "value_ms": summary["avg_queue_wait_ms"]})
         if (summary.get("cache_hit_rate") is not None and summary["cache_hit_rate"] < 0.35
                 and summary.get("cache_observed_events", 0) >= 50):
@@ -1558,7 +1566,7 @@ class TelemetryAggregateMixin:
             "by_model": [
                 {
                     "model": r[0], "calls": int(r[1]), "avg_ms": round(float(r[2]), 1),
-                    "avg_load_ms": round(float(r[3]), 1), "failures": int(r[4]),
+                    "avg_load_ms": round(float(r[3]), 1) if r[3] is not None else None, "failures": int(r[4]),
                     "outcomes_observed": int(r[11]),
                     "outcomes_unknown": max(0, int(r[1]) - int(r[11])),
                     "failure_rate": round(int(r[4]) / int(r[11]), 4) if int(r[11]) else None,
@@ -1603,11 +1611,11 @@ class TelemetryAggregateMixin:
             "provider_token_usage": [
                 {"action": r[0], "task_type": r[1], "model": r[2], "caller_route": r[3],
                  "caller_route_status": r[4], "input_tokens": int(r[5]),
-                 "cache_read_tokens": int(r[6]), "output_tokens": int(r[7])}
+                 "cache_read_tokens": int(r[6]) if r[6] is not None else None, "output_tokens": int(r[7])}
                 for r in provider_usage
             ],
             "by_operation": [
-                {"action": r[0], "event_type": r[1], "calls": int(r[2]), "avg_ms": round(float(r[3]), 1), "avg_queue_wait_ms": round(float(r[4]), 1), "failures": int(r[5]), "cache_hits": int(r[6]), "fallbacks": int(r[7]), "retries": int(r[8]),
+                {"action": r[0], "event_type": r[1], "calls": int(r[2]), "avg_ms": round(float(r[3]), 1), "avg_queue_wait_ms": round(float(r[4]), 1) if r[4] is not None else None, "failures": int(r[5]), "cache_hits": int(r[6]), "fallbacks": int(r[7]), "retries": int(r[8]),
                  **({"outcomes": {"used": int(r[9]), "fallback_used": int(r[10]),
                                   "failed": int(r[11]), "blocked": int(r[12]),
                                   "in_progress": int(r[13]),

@@ -140,7 +140,7 @@ def test_review_accepts_default_prose_but_enforces_explicit_structure():
     plain = service.review({"code": "pass"})
     plain = service.review({"code": "pass", "format": "text"})
     assert plain["success"] is True and plain["text"] == "No findings."
-    assert plain["review_status"] == "requires_verification" and plain["semantic_quality"]["usable"] is False
+    assert plain["review_status"] == "custom_format" and plain["review_consistency"]["usable"] is None
 
 
 def test_custom_review_schema_preserves_nonstandard_json_as_advisory():
@@ -150,8 +150,8 @@ def test_custom_review_schema_preserves_nonstandard_json_as_advisory():
     service.delegate = lambda _args: {"success": True, "text": '{"custom":"ok"}'}
     result = service.review({"code": "pass", "format": {"type": "object"}})
     assert result["success"] is True
-    assert result["review_status"] == "requires_verification"
-    assert result["semantic_quality"]["usable"] is False
+    assert result["review_status"] == "custom_format"
+    assert result["review_consistency"]["usable"] is None
 
 
 def test_review_delivery_grounds_citation_in_supplied_diff():
@@ -190,7 +190,7 @@ def test_review_defaults_to_json_and_preserves_explicit_format(supplied, expecte
         assert "citation" in failures["items"]["required"]
     else:
         assert captured["format"] == expected
-    assert result["review_consistency"]["usable"] is True
+    assert result["review_consistency"]["usable"] is (True if expected is None else None)
     assert result["review_consistency"]["semantic_truth_verified"] is False
 
 

@@ -437,3 +437,17 @@ def test_opt_in_diagnostic_timeout_is_visible(tmp_path, monkeypatch):
         app.close()
 
 
+
+def test_command_diagnostic_uses_primary_before_legacy_heavy(monkeypatch):
+    import local_ai_hub.service_commands as commands
+    monkeypatch.setattr(commands, "rollout_feature_enabled", lambda *_args: True)
+    services = object.__new__(LocalAIServices)
+    services.config = {"features": {"tasks": True}, "models": {"primary": "primary", "heavy_code": "legacy"}}
+    calls = []
+    services.proxy_request = lambda endpoint, payload, **kwargs: (
+        calls.append(payload["model"]) or {"response": '{"diagnosis":"Check output"}'}
+    )
+    failure = {"success": False, "artifact_id": "test", "preview": "failure"}
+    services._synthesize_repair_patch("pytest", ".", failure)
+    assert calls == ["primary"]
+    assert failure["local_diagnostic"] == "Check output"

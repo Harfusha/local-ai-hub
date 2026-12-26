@@ -17,6 +17,16 @@ from .trace_context import current as current_trace_context
 from .telemetry_contracts import normalize_laya_decision_metadata
 
 
+_LIVE_MEASURED_VALUE_FIELDS = {
+    "cache_hit": "cache_hit_measured",
+    "coalesced": "coalesced_measured",
+    "cache_read_tokens": "cache_read_tokens_measured",
+    "load_duration_ms": "load_duration_measured",
+    "retry_count": "retry_count_measured",
+    "success": "success_measured",
+}
+
+
 # Import telemetry helpers inside methods: telemetry imports this mixin.
 class TelemetryEventMixin:
     @staticmethod
@@ -34,6 +44,7 @@ class TelemetryEventMixin:
             created = received_at
         queue_wait_ms, queue_wait_measured = _telemetry._phase_timing(event, "queue_wait_ms")
         service_ms, service_measured = _telemetry._phase_timing(event, "service_ms")
+        load_duration_ms, load_duration_measured = _telemetry._phase_timing(event, "load_duration_ms")
         event_type = _telemetry._safe_metadata(event.get("event_type", "inference"), 40)
         db_wait_ms, db_wait_measured = _telemetry._phase_timing(event, "db_wait_ms")
         exec_ms, exec_measured = _telemetry._phase_timing(event, "exec_ms")
@@ -78,6 +89,8 @@ class TelemetryEventMixin:
             "cache_layer": _telemetry._safe_metadata(event.get("cache_layer", ""), 80),
             "input_tokens": _telemetry._telemetry_counter(event.get("input_tokens")),
             "cache_read_tokens": _telemetry._telemetry_counter(event.get("cache_read_tokens")),
+            "cache_read_tokens_measured": int(type(event.get("cache_read_tokens")) is int
+                                              and 0 <= event["cache_read_tokens"] <= 2 ** 31 - 1),
             "output_tokens": _telemetry._telemetry_counter(event.get("output_tokens")),
             "avoided_cloud_tokens": _telemetry._telemetry_counter(event.get("avoided_cloud_tokens")),
             "duration_ms": _telemetry._bounded_number(event.get("duration_ms", 0)),
@@ -86,7 +99,8 @@ class TelemetryEventMixin:
             "wait_count": _telemetry._telemetry_counter(event.get("wait_count")),
             "wait_duration_ms": _telemetry._bounded_number(event.get("wait_duration_ms")),
             "service_ms": service_ms,
-            "load_duration_ms": _telemetry._bounded_number(event.get("load_duration_ms")),
+            "load_duration_ms": load_duration_ms,
+            "load_duration_measured": load_duration_measured,
             "success_measured": success_measured,
             # Keep the NOT NULL storage bit neutral when the operation outcome
             # is unknown. Readers use success_measured to distinguish that from
@@ -142,8 +156,10 @@ class TelemetryEventMixin:
         allowed = {
             "created_at", "event_type", "agent", "request_id", "request_id_exact", "trace_id",
             "action", "stage", "task_type", "complexity", "route", "model",
-            "cache_hit", "coalesced", "cache_layer", "duration_ms", "queue_wait_ms", "wait_count", "wait_duration_ms",
-            "service_ms", "load_duration_ms", "success", "status_code", "degraded",
+            "cache_hit", "coalesced", "cache_hit_measured", "coalesced_measured",
+            "cache_read_tokens", "cache_read_tokens_measured", "success_measured", "cache_layer",
+            "duration_ms", "queue_wait_ms", "wait_count", "wait_duration_ms",
+            "service_ms", "load_duration_ms", "load_duration_measured", "success", "status_code", "degraded",
             "retry_count", "retry_count_measured", "fallback_used", "bypass_reason", "queue_age_ms", "terminal", "retryable", "receipt_count",
             "error_type", "error_fingerprint",
             "tool_calls", "evidence_count", "response_bytes", "component", "operation",
@@ -153,6 +169,8 @@ class TelemetryEventMixin:
             "db_wait_measured", "exec_measured", "serialization_measured",
         }
         event = {k: v for k, v in payload.items() if k in allowed}
+        if event.get("success_measured") != 1:
+            event["success"] = None
         event["kind"] = kind
         event.setdefault("created_at", time.time())
         with self._live_lock:
@@ -188,8 +206,14 @@ class TelemetryEventMixin:
             cursor = self._live_seq
             oldest = int(self._live_events[0].get("seq", 0)) if self._live_events else cursor
         if compact:
+            def omit_empty(e: dict[str, Any], key: str, value: Any) -> bool:
+                if key not in _telemetry._LIVE_OMIT_EMPTY or value not in ("", 0, 0.0, -1, None):
+                    return False
+                measured_field = _LIVE_MEASURED_VALUE_FIELDS.get(key)
+                return measured_field is None or e.get(measured_field) != 1
+
             events = [
-                {k: v for k, v in e.items() if not (k in _telemetry._LIVE_OMIT_EMPTY and (v in ("", 0, 0.0, -1, None)))}
+                {k: v for k, v in e.items() if not omit_empty(e, k, v)}
                 for e in raw_events
             ]
         else:
@@ -269,8 +293,18 @@ class TelemetryEventMixin:
                     and event.get("error_type") != "http_redirect"
                 )
                 self._minimal_stats["cache_or_coalesced_events"] += int(
-                    inference and bool(event.get("cache_hit") or event.get("coalesced"))
+                    inference and ((cache_flag_measured(event.get("cache_hit")) and bool(event.get("cache_hit")))
+                                   or (cache_flag_measured(event.get("coalesced")) and bool(event.get("coalesced"))))
                 )
+                if inference:
+                    for field in ("cache_hit", "coalesced"):
+                        if cache_flag_measured(event.get(field)):
+                            self._minimal_stats[field + "_measured_events"] += 1
+                            self._minimal_stats[field + "_events"] += int(bool(event[field]))
+                    retries = event.get("retry_count")
+                    if type(retries) is int and 0 <= retries <= 2 ** 31 - 1:
+                        self._minimal_stats["retry_count_events"] += 1
+                        self._minimal_stats["retries_observed"] += retries
                 self._minimal_stats["confirmed_no_dispatch_events"] += int(
                     inference and confirmed_no_dispatch(event.get("cache_hit"), event.get("coalesced"), event.get("cache_layer"))
                 )

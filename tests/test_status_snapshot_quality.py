@@ -253,6 +253,10 @@ def test_status_reports_laya_runtime_lifecycle_without_claiming_hardware_release
         "unload_count": 0,
         "last_close_error": None,
         "runtime_verification": "NOT_VERIFIED",
+        "device_fallback": None,
+        "device_policy": "prefer_accelerator_allow_cpu",
+        "loaded_device_class": None,
+        "npu_cache_state": "not_configured",
     }
 
 
@@ -308,6 +312,8 @@ def test_light_live_status_preserves_bounded_preprocessing_progress():
         "active_detail": "FTS5 full-text indexing: 276/1921 files (14.4%)",
         "progress_age_seconds": 20.0, "git_common_dir": "C:/repo/.git", "is_worktree": False,
         "error_code": "rag_outcome_unknown",
+        "recovery_action": "inspect_unknown_outcome",
+        "preprocessing_route_error": "registered_preprocessing_cpu_route_unavailable",
         "stats": {"large_private_payload": "must not be copied"},
     }
     app.preprocessor = Probe(status={"success": True, "projects": [project]}, stats={})
@@ -323,6 +329,8 @@ def test_light_live_status_preserves_bounded_preprocessing_progress():
     assert row["active_detail"] == project["active_detail"]
     assert row["is_worktree"] is False
     assert row["error_code"] == "rag_outcome_unknown"
+    assert row["recovery_action"] == "inspect_unknown_outcome"
+    assert row["preprocessing_route_error"] == "registered_preprocessing_cpu_route_unavailable"
     assert "stats" not in row
 
 

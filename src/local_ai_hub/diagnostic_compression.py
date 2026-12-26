@@ -3,6 +3,36 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
+from .budget import estimate_tokens
+
+
+def _bound_diagnostic_excerpt(lines: list[str], target_tokens: int, needles: tuple[str, ...]) -> str:
+    """Keep long log lines from defeating the requested output budget."""
+    text = "\n".join(lines)
+    budget = max(128, target_tokens)
+    if estimate_tokens(text) <= budget:
+        return text
+    marker = "[... diagnostic excerpt truncated ...]"
+    byte_limit = int(budget * 3.4)
+    remaining = byte_limit - len(marker.encode("utf-8")) - 1
+    order = sorted(range(len(lines)), key=lambda i: (
+        not any(needle in lines[i].lower() for needle in needles), i
+    ))
+    kept = {}
+    for index in order:
+        if remaining < 8:
+            break
+        raw = lines[index].encode("utf-8", errors="replace")
+        # Leave room for another diagnostic line when one line is enormous.
+        limit = min(remaining - 1, max(8, byte_limit // 2))
+        if len(raw) > limit:
+            suffix = b"... [line truncated]"
+            raw = raw[:max(0, limit - len(suffix))].decode("utf-8", errors="ignore").encode("utf-8") + suffix
+            raw = raw[:limit]
+        kept[index] = raw.decode("utf-8", errors="ignore")
+        remaining -= len(raw) + 1
+    return "\n".join([*(kept[i] for i in sorted(kept)), marker])
+
 
 def compress_diagnostic_text(text: str, target_tokens: int = 650) -> dict[str, Any]:
     """Compress repetitive diagnostics without an inference call.
@@ -39,11 +69,14 @@ def compress_diagnostic_text(text: str, target_tokens: int = 650) -> dict[str, A
     if repeats:
         selected.append("REPEATED: " + "; ".join(f"{count}x {line[:120]}" for line, count in repeats))
     confidence = min(0.98, 0.82 + min(0.12, diagnostic * 0.01) + min(0.04, repetitive * 0.08))
+    excerpt = _bound_diagnostic_excerpt(selected, target_tokens, needles)
+    truncated = excerpt != "\n".join(selected)
     return {
         "success": True,
-        "text": "\n".join(selected),
+        "text": excerpt,
         "confidence": round(confidence, 4),
         "deterministic": True,
         "original_lines": len(lines),
-        "selected_lines": len(selected),
+        "selected_lines": len(excerpt.splitlines()) - int(truncated),
+        **({"excerpt_truncated": True} if truncated else {}),
     }
