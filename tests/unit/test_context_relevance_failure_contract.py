@@ -15,7 +15,7 @@ def test_adaptive_relevance_prefers_configured_context_relevance_model():
     service.consistency_guard = _Guard()
     service.config = {
         "models": {
-            "context_relevance_model": "qwen2.5-coder:3b",
+            "context_relevance_model": "fixture-context",
             "fast_code": "qwen2.5-coder:7b",
         }
     }
@@ -43,7 +43,7 @@ def test_adaptive_relevance_prefers_configured_context_relevance_model():
         request, ({"evidence_id": "evidence-1", "path": "src/main.py"},), "rev-1", "mem-1"
     )
 
-    assert captured["model"] == "qwen2.5-coder:3b"
+    assert captured["model"] == "fixture-context"
 
 
 def test_semantic_critic_returns_only_findings_with_current_evidence():
@@ -269,7 +269,7 @@ def test_semantic_critic_skips_non_review_phase_without_model_call():
 def test_adaptive_relevance_preserves_backend_degraded_reason(failure, expected_reason):
     service = LocalAIServices.__new__(LocalAIServices)
     service.consistency_guard = _Guard()
-    service.config = {"models": {"fast_code": "qwen2.5-coder:3b"}}
+    service.config = {"models": {"fast_code": "fixture-context"}}
     service._generate = lambda *_args, **_kwargs: {"success": False, **failure}
     service._repo_cached = lambda _op, _root, _params, compute: compute()
     request = SimpleNamespace(
@@ -297,7 +297,7 @@ def test_adaptive_relevance_preserves_backend_degraded_reason(failure, expected_
 def test_adaptive_relevance_bounds_optional_model_request_time():
     service = LocalAIServices.__new__(LocalAIServices)
     service.consistency_guard = _Guard()
-    service.config = {"models": {"fast_code": "qwen2.5-coder:3b"}}
+    service.config = {"models": {"fast_code": "fixture-context"}}
     captured = {}
 
     def generate(*_args, **kwargs):
@@ -335,7 +335,7 @@ def test_adaptive_relevance_bounds_optional_model_request_time():
 def test_adaptive_relevance_skips_model_while_scheduler_has_pending_work():
     service = LocalAIServices.__new__(LocalAIServices)
     service.consistency_guard = _Guard()
-    service.config = {"models": {"fast_code": "qwen2.5-coder:3b"}}
+    service.config = {"models": {"fast_code": "fixture-context"}}
     service.scheduler = SimpleNamespace(pending_count=lambda: 1)
     calls = []
     service._generate = lambda *_args, **_kwargs: calls.append(1)
@@ -363,6 +363,7 @@ def test_adaptive_relevance_skips_model_while_scheduler_has_pending_work():
 
 @pytest.mark.parametrize("models", [
     {"context_relevance_model": "local"},
+    {"primary": "local", "fast_code": "legacy"},
     {"fast_code": "local"},
     {"general": "local"},
 ])
@@ -394,7 +395,7 @@ def test_adaptive_relevance_cools_down_after_queue_full(monkeypatch):
     monkeypatch.setattr(services_module.time, "monotonic", lambda: now[0])
     service = LocalAIServices.__new__(LocalAIServices)
     service.consistency_guard = _Guard()
-    service.config = {"models": {"fast_code": "qwen2.5-coder:3b"}}
+    service.config = {"models": {"fast_code": "fixture-context"}}
     service._repo_cached = lambda _op, _root, _params, compute: compute()
     calls = []
 
@@ -445,7 +446,7 @@ def test_adaptive_relevance_cools_down_after_timeout(monkeypatch):
     monkeypatch.setattr(services_module.time, "monotonic", lambda: now[0])
     service = LocalAIServices.__new__(LocalAIServices)
     service.consistency_guard = _Guard()
-    service.config = {"models": {"fast_code": "qwen2.5-coder:3b"}}
+    service.config = {"models": {"fast_code": "fixture-context"}}
     service._repo_cached = lambda _op, _root, _params, compute: compute()
     calls = []
 

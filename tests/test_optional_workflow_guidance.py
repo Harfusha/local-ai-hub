@@ -12,6 +12,8 @@ def test_generated_guidance_does_not_require_routine_hub_rituals():
     assert "MUST prioritize" not in policy
     assert "Ordinary local work may use authorized native tools directly" in policy
     assert "After edits, run the applicable indexed" not in skill
+    assert "Before native discovery or validation" not in skill
+    assert "Focused native reads and checks may run directly" in skill
     assert "call `local_ai_repo(action=\"context\", mode=\"adaptive\")` once" not in context_pack_guidance()
     assert "terminal=true" in policy and "retryable=false" in policy
 
@@ -23,6 +25,8 @@ def test_routine_native_checks_do_not_require_hub_audit_records():
     assert "Before native discovery or validation retain" not in policy
     assert "For formal audits, retain relevant Hub action" in policy
     assert "`terminal=true`" in policy and "`retryable=false`" in policy
+    assert "A Hub-classified unknown command requires" not in generate_skill_markdown({})
+    assert "Respect explicit policy denials and native-tool permissions" in generate_skill_markdown({})
 
 
 def test_global_policy_does_not_repeat_workflow_recipes():

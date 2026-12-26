@@ -3170,13 +3170,13 @@ def test_mixed_setup_only_provisions_native_and_pulls_ollama_roles(monkeypatch):
     class ManagedRuntime:
         def __init__(self, config):
             assert config is cfg
-        def provision(self):
-            invoked.append("provision")
+        def provision(self, *, allow_model_download):
+            invoked.append(("provision", allow_model_download))
         def ensure_running(self):
             raise AssertionError("setup must not own the mixed GPU router")
     monkeypatch.setattr(setup, "LlamaCppManagedRuntime", ManagedRuntime)
     assert setup.ensure_llama_cpp_for_setup(cfg)
-    assert invoked == ["provision"]
+    assert invoked == [("provision", True)]
     assert setup.configured_ollama_models(cfg) == ["vision-model", "trained-prep"]
 
 
@@ -3188,13 +3188,33 @@ def test_lazy_native_setup_only_provisions_without_start(monkeypatch, allow_down
     class ManagedRuntime:
         def __init__(self,config):
             assert config is cfg
-        def provision(self, *, allow_download):
-            invoked.append(allow_download)
+        def provision(self, *, allow_download, allow_model_download):
+            invoked.append((allow_download, allow_model_download))
         def ensure_running(self):
             raise AssertionError("lazy setup must not start CUDA")
     monkeypatch.setattr(setup,"LlamaCppManagedRuntime",ManagedRuntime)
     assert setup.ensure_llama_cpp_for_setup(cfg)
-    assert invoked==[allow_download]
+    assert invoked==[(allow_download, allow_download)]
+
+
+@pytest.mark.parametrize("allow_models", [False, True])
+def test_nonlazy_native_setup_only_pulls_with_consent(monkeypatch, allow_models):
+    cfg = {"ollama": {"enabled": False}, "features": {"pull_models_during_setup": allow_models},
+           "llama_cpp": {"mode": "on"}}
+    calls = []
+    class ManagedRuntime:
+        def __init__(self, config):
+            pass
+        def provision(self, *, allow_model_download):
+            calls.append(("provision", allow_model_download))
+        def ensure_running(self):
+            calls.append(("start",))
+            return True
+        def status(self):
+            return {"url": "synthetic", "mode": "cpu"}
+    monkeypatch.setattr(setup, "LlamaCppManagedRuntime", ManagedRuntime)
+    assert setup.ensure_llama_cpp_for_setup(cfg)
+    assert calls == ([("provision", True)] if allow_models else []) + [("start",)]
 
 
 def test_managed_llama_setup_fails_closed_when_server_never_becomes_healthy(monkeypatch):

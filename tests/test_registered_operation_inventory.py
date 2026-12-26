@@ -8,6 +8,92 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from local_ai_hub import registered_operation_inventory as inventory
+from local_ai_hub.monotonic_deadline import MonotonicDeadline, deadline_scope
+from local_ai_hub.repository_scope import RepositoryScopeError
+
+
+def test_expired_parent_budget_does_not_read_registry_or_store():
+    import pytest
+
+    with patch.object(inventory, "_authorized_scope") as scope, deadline_scope(MonotonicDeadline.from_timeout(0)):
+        with pytest.raises(inventory.OperationInventoryDeadline):
+            inventory.read_registered_operation_inventory(_app(), {"kind": ["swarms"]})
+    scope.assert_not_called()
+
+
+def test_parent_budget_bounds_both_inventory_phases():
+    @contextmanager
+    def store(_path, *, deadline):
+        assert deadline <= parent.deadline
+        con = _fixture("swarms")
+        try:
+            yield con
+        finally:
+            con.close()
+
+    def scope(_app, *, deadline):
+        assert deadline <= parent.deadline
+        return ("/fixture/a",), {"revision": "a" * 64, "registry_complete": True,
+                                 "unchecked_count": 0, "invalid_count": 0, "partial": False}
+
+    parent = MonotonicDeadline.from_timeout(1)
+    with deadline_scope(parent), patch.object(inventory, "_authorized_scope", scope), \
+            patch.object(inventory, "_read_store_connection", store):
+        result = inventory.read_registered_operation_inventory(_app(), {"kind": ["swarms"]})
+    assert result["count"] == 1
+
+
+def test_slow_authorization_can_continue_without_replaying_or_losing_roots():
+    import pytest
+
+    snapshot = _snapshot(("/fixture/a", "/fixture/denied", "/fixture/b"))
+    snapshot.revision = "a" * 64
+    clock = [0.0]
+
+    def authorize(_config, root):
+        clock[0] += 1.1
+        if root.endswith("denied"):
+            raise ValueError("denied")
+        return root
+
+    with patch.object(inventory, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time)):
+        first, _ = _request("swarms", snapshot=snapshot, authorize=authorize)
+        assert first["scope"]["next_offset"] == 2
+        assert first["scope"]["partitioned"] and first["total"] is None
+        clock[0] = 0
+        repeated, _ = _request("swarms", snapshot=snapshot, authorize=authorize,
+                               scope_end=2, registry_revision="a" * 64,
+                               scope_revision=first["scope"]["revision"])
+        assert [row["swarm_id"] for row in repeated["items"]] == [row["swarm_id"] for row in first["items"]]
+        clock[0] = 0
+        last, calls = _request("swarms", snapshot=snapshot, authorize=authorize,
+                               scope_offset=2, registry_revision="a" * 64)
+        assert calls["authorize"] == ["/fixture/b"]
+        assert last["scope"]["next_offset"] is None
+        assert last["items"][0]["swarm_id"] == "swarm-b"
+        clock[0] = 0
+        with pytest.raises(inventory.OperationInventoryChanged):
+            _request("swarms", snapshot=snapshot, authorize=authorize,
+                     scope_offset=2, registry_revision="b" * 64)
+
+
+def test_scope_range_reaches_http_from_mcp():
+    from urllib.parse import parse_qs, urlsplit
+    from local_ai_hub import mcp_server, mcp_tools_coord
+    from local_ai_hub.client import HubClient
+    from local_ai_hub.operation_contracts import validate_operation_arguments
+
+    args = {"kind": "swarms", "scope_offset": 2, "scope_end": 5,
+            "registry_revision": "a" * 64, "state_revision": "b" * 64}
+    assert validate_operation_arguments("local_ai_coord", "operations_inventory", args) is None
+    assert validate_operation_arguments("local_ai_coord", "operations_inventory", {**args, "registry_revision": ""})
+    client = HubClient.__new__(HubClient)
+    with patch.object(client, "get", return_value={"success": True}) as get, \
+            patch.object(mcp_server, "CLIENT", client), patch.object(mcp_server, "FEATURES", SimpleNamespace(coord=True)):
+        assert mcp_tools_coord.local_ai_coord(action="operations_inventory", **args)["success"]
+    query = parse_qs(urlsplit(get.call_args.args[0]).query)
+    assert query["scope_offset"] == ["2"] and query["scope_end"] == ["5"]
+    assert query["registry_revision"] == ["a" * 64] and query["scope_revision"] == ["b" * 64]
 
 
 def _fixture(kind: str) -> sqlite3.Connection:
@@ -62,14 +148,14 @@ def _fixture(kind: str) -> sqlite3.Connection:
                 receipt_id TEXT, created_at REAL, updated_at REAL, history TEXT);
         """)
         for sid, root, state, age in (
-            ("swarm-a", "/fixture/a", "running", 2),
-            ("swarm-b", "/fixture/b", "done", 4),
+            ("swarm-a", "/fixture/a", "CODING", 2),
+            ("swarm-b", "/fixture/b", "COMPLETED", 4),
             ("swarm-denied", "/fixture/denied", "running", 0),
             ("swarm-unregistered", "/fixture/unregistered", "running", 0),
         ):
             con.execute("INSERT INTO agent_swarms VALUES (?,?,?,?,?,?,?,?,?,?,?)", (
                 sid, root, "PRIVATE-SENTINEL", '["PRIVATE-SENTINEL"]', "PRIVATE-SENTINEL",
-                "PRIVATE-SENTINEL", state, "receipt-b" if state == "done" else None,
+                "PRIVATE-SENTINEL", state, "receipt-b" if state == "COMPLETED" else None,
                 now - age, now - age, "PRIVATE-SENTINEL",
             ))
     con.commit()
@@ -107,7 +193,7 @@ def _request(kind, *, snapshot=None, authorize=None, **query):
         if authorize:
             return authorize(config, root)
         if root == "/fixture/denied":
-            raise ValueError("outside authorized roots")
+            raise RepositoryScopeError("outside authorized roots", "root_not_allowed", 403)
         return root
 
     @contextmanager
@@ -145,6 +231,19 @@ def test_async_global_page_exact_actual_root_progress_and_one_sql_snapshot():
     assert result["scope"]["authorized_count"] == 2
     assert result["scope"]["excluded_count"] == 1
     assert result["scope"]["unchecked_count"] == 0 and result["scope"]["partial"]
+
+
+def test_operation_scope_revision_fences_changed_registrations():
+    import pytest
+
+    first, _ = _request("async_jobs", limit=1)
+    revision = first["scope"]["revision"]
+    second, _ = _request("async_jobs", offset=1, limit=1, scope_revision=revision)
+    assert second["scope"]["revision"] == revision
+    with pytest.raises(inventory.OperationInventoryChanged):
+        _request("async_jobs", offset=1, limit=1, scope_revision="0" * 64)
+    with pytest.raises(ValueError):
+        _request("async_jobs", scope_revision="invalid")
 
 
 def test_async_global_next_page_filters_sort_and_private_error_only_flag():
@@ -208,8 +307,15 @@ def test_swarms_global_exact_metadata_without_goal_paths_commands_or_author():
                 set(result["items"][0]))
     assert "PRIVATE-SENTINEL" not in json.dumps(result)
     assert calls["connections"] == ["swarms"]
-    filtered, _ = _request("swarms", state="done")
+    filtered, _ = _request("swarms", state="COMPLETED")
     assert filtered["total"] == 1 and filtered["items"][0]["swarm_id"] == "swarm-b"
+
+
+def test_invalid_state_filters_do_not_report_an_empty_complete_inventory():
+    import pytest
+    for kind, state in (("swarms", "done"), ("work_orders", "invented")):
+        with pytest.raises(ValueError, match="state filter"):
+            _request(kind, state=state)
 
 
 def test_complete_scope_vs_truncated_and_rejected_redirects_are_truthful():
@@ -222,6 +328,8 @@ def test_complete_scope_vs_truncated_and_rejected_redirects_are_truthful():
     assert scope["registered_count"] == 4 and scope["checked_count"] == 2
     assert scope["authorized_count"] == 1 and scope["excluded_count"] == 1
     assert scope["unchecked_count"] == 2 and scope["partial"] and not partial["complete"]
+    assert partial["total"] is None and partial["known_total"] == 1
+    assert partial["total_complete"] is False
     assert [row["swarm_id"] for row in partial["items"]] == ["swarm-a"]
     assert "/fixture/other" not in json.dumps(partial)
     assert len(calls["authorize"]) == 2
@@ -232,6 +340,29 @@ def test_known_empty_scope_is_not_unknown_or_fake_root():
     result, calls = _request("work_orders", snapshot=_snapshot((), total=0))
     assert result["total"] == 0 and result["complete"] and not result["scope"]["partial"]
     assert calls["connections"] == [] and calls["authorize"] == []
+
+
+def test_unavailable_root_is_not_a_denied_or_complete_inventory():
+    def authorize(_config, root):
+        if root.endswith("missing"):
+            raise RepositoryScopeError("unavailable", "invalid_root")
+        if root.endswith("denied"):
+            raise RepositoryScopeError("outside allowlist", "root_not_allowed", 403)
+        return root
+
+    result, _ = _request("swarms", snapshot=_snapshot(
+        ("/fixture/a", "/fixture/missing", "/fixture/denied")), authorize=authorize)
+    assert result["scope"]["unavailable_count"] == 1
+    assert result["scope"]["excluded_count"] == 1
+    assert result["total"] is None and not result["total_complete"]
+    assert "/fixture/missing" not in json.dumps(result)
+
+
+def test_unchecked_registry_does_not_report_zero_operations():
+    result, calls = _request("swarms", snapshot=_snapshot((), total=3, complete=False))
+    assert result["items"] == [] and result["known_total"] == 0
+    assert result["total"] is None and not result["total_complete"]
+    assert not result["complete"] and calls["connections"] == []
 
 
 def test_unknown_registry_is_unavailable_not_empty_success():
@@ -268,7 +399,7 @@ def test_query_rejects_root_injection_duplicates_unknown_kind_invalid_filters_an
     invalid = (
         {"kind": ["async_jobs"], "root": [""]}, {"kind": ["async_jobs", "swarms"]},
         {"kind": ["unsupported"]}, {"kind": ["swarms"], "limit": ["101"]},
-        {"kind": ["swarms"], "offset": ["100001"]}, {"kind": ["swarms"], "sort": ["action"]},
+        {"kind": ["swarms"], "offset": ["2147483648"]}, {"kind": ["swarms"], "sort": ["action"]},
         {"kind": ["swarms"], "job_action": ["reason"]},
         {"kind": ["work_orders"], "since_seconds": ["3600"]},
         {"kind": ["async_jobs"], "state": ["bogus"]},
@@ -283,6 +414,28 @@ def test_query_rejects_root_injection_duplicates_unknown_kind_invalid_filters_an
             except ValueError:
                 continue
             raise AssertionError(f"unvalidated request {query!r}")
+
+
+def test_operation_inventory_continues_beyond_old_offset_limit():
+    from local_ai_hub.operation_contracts import validate_operation_arguments
+
+    args = {"action": "operations_inventory", "kind": "swarms", "offset": 100001, "limit": 1}
+    assert validate_operation_arguments("local_ai_coord", "operations_inventory", args) is None
+    with patch.object(inventory, "registered_project_roots", return_value=_snapshot(
+            ("/fixture/a",), total=1)), patch.object(
+            inventory, "authorized_repository_root", side_effect=lambda config, root: root):
+        @contextmanager
+        def connection(path, *, deadline):
+            yield None
+
+        row = {"root": "/fixture/a", "swarm_id": "swarm-x", "state": "CODING",
+               "created_at": 1.0, "updated_at": 2.0, "receipt_id": None}
+        with patch.object(inventory, "_read_store_connection", connection), patch.object(
+                inventory, "_page_rows", return_value=(100003, [row])):
+            result = inventory.read_registered_operation_inventory(
+                _app(), {"kind": ["swarms"], "offset": ["100001"], "limit": ["1"]})
+    assert result["next_offset"] == 100002 and result["has_more"]
+    assert not result["pagination_limited"]
 
 
 def test_http_handler_maps_exact_invalid_and_unavailable_without_leaking_detail():
@@ -356,7 +509,7 @@ def test_real_shared_registration_snapshot_and_real_sql_join_exclude_unregistere
     def authorize(config, root):
         if root == fixture_a:
             return root
-        raise ValueError("outside authorized roots")
+        raise RepositoryScopeError("outside authorized roots", "root_not_allowed", 403)
 
     app = _app()
     app.preprocessor = SimpleNamespace(_read_connection=registry_connection)

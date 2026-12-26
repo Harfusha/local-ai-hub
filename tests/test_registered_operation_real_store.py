@@ -10,6 +10,24 @@ from local_ai_hub.swarm import SwarmCoordinator, SwarmState
 from local_ai_hub.work_orchestrator import WorkOrchestrator
 
 
+def test_swarm_inventory_uses_root_sort_indexes(tmp_path):
+    coordinator = SwarmCoordinator(tmp_path / "swarm.sqlite3")
+    with closing(sqlite3.connect(coordinator.db_path)) as con:
+        for column, index in (("updated_at", "idx_agent_swarms_root_updated"),
+                              ("created_at", "idx_agent_swarms_root_created")):
+            plan = con.execute(
+                f"EXPLAIN QUERY PLAN SELECT swarm_id FROM agent_swarms WHERE root=? "
+                f"ORDER BY {column} DESC, swarm_id DESC LIMIT 50", ("fixture-root",),
+            ).fetchall()
+            assert any(index in str(row) for row in plan)
+        scoped_plan = con.execute(
+            "EXPLAIN QUERY PLAN SELECT swarm_id FROM agent_swarms "
+            "WHERE root IN (SELECT value FROM json_each(?)) "
+            "ORDER BY updated_at DESC, swarm_id DESC LIMIT 50", ('["a", "b"]',),
+        ).fetchall()
+        assert any("idx_agent_swarms_root_" in str(row) for row in scoped_plan)
+
+
 def test_registered_swarm_inventory_reads_coordinator_store(tmp_path, monkeypatch):
     root = str(tmp_path / "project")
     (tmp_path / "project").mkdir()
@@ -17,7 +35,7 @@ def test_registered_swarm_inventory_reads_coordinator_store(tmp_path, monkeypatc
     created = coordinator.dispatch("private fixture goal", root=root)
     assert created["success"]
     assert created["state"] == SwarmState.CODING.value
-    scope = {"partial": False, "revision": "a" * 64}
+    scope = {"partial": False, "revision": "a" * 64, "registry_complete": True, "unchecked_count": 0}
     monkeypatch.setattr(inventory, "_authorized_scope", lambda app, **kwargs: ((root,), scope))
     app = SimpleNamespace(swarm=coordinator, preprocessor=object())
     page = inventory.read_registered_operation_inventory(
@@ -45,7 +63,7 @@ def test_registered_work_order_inventory_reads_real_schema(tmp_path, monkeypatch
             "private result", 0, now, now,
         ))
     monkeypatch.setattr(inventory, "_authorized_scope", lambda app, **kwargs: (
-        (root,), {"partial": False, "revision": "a" * 64}
+        (root,), {"partial": False, "revision": "a" * 64, "registry_complete": True, "unchecked_count": 0}
     ))
     app = SimpleNamespace(work_orchestrator=store, preprocessor=object())
     page = inventory.read_registered_operation_inventory(
@@ -79,7 +97,7 @@ def test_registered_async_progress_uses_current_attempt(tmp_path, monkeypatch):
                 ("stale", 1, 90, "old", now), ("current", 2, 37.5, "current", now),
             ))
         monkeypatch.setattr(inventory, "_authorized_scope", lambda app, **kwargs: (
-            (root,), {"partial": False, "revision": "a" * 64}
+            (root,), {"partial": False, "revision": "a" * 64, "registry_complete": True, "unchecked_count": 0}
         ))
         page = inventory.read_registered_operation_inventory(
             SimpleNamespace(async_jobs=manager, preprocessor=object()), {"kind": ["async_jobs"]}

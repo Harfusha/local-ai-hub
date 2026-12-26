@@ -323,6 +323,17 @@ def default_agent_search_mode(query: str) -> str:
     return default_search_mode(query)
 
 
+def is_lexical_repository_search(arguments: Mapping[str, Any]) -> bool:
+    """Only explicit or deterministically resolved lexical search avoids model work."""
+    query = arguments.get("query", "")
+    if not isinstance(query, str) or not query.strip():
+        return False
+    mode = arguments.get("search_mode")
+    if mode is None:
+        mode = default_search_mode(query)
+    return canonical_search_mode(mode) == "lexical" and arguments.get("summarize_results") is not True
+
+
 _SEMANTIC_QUERY_TERMS = {
     "jak": "how",
     "nainstalovat": "install",

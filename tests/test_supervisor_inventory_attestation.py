@@ -68,6 +68,21 @@ def sibling(tmp_path, monkeypatch):
                            receipt=tmp_path / "llama.cpp.inventory-owner.json")
 
 
+def test_inventory_preset_hash_reused_until_file_changes(sibling, monkeypatch):
+    runtime = sibling.client
+    original = runtime._sha256
+    calls = []
+    monkeypatch.setattr(runtime, "_sha256", lambda path: (calls.append(path), original(path))[1])
+    native_identity = sibling.proc[103]
+    first = runtime._inventory_artifact_proof(native_identity)
+    assert first is not None
+    assert runtime._inventory_artifact_proof(native_identity) == first
+    assert calls == [sibling.preset]
+    sibling.preset.write_text("[changed]\n", encoding="utf-8")
+    assert runtime._inventory_artifact_proof(native_identity) != first
+    assert calls == [sibling.preset, sibling.preset]
+
+
 def test_legacy_supervisor_sibling_receipt_maps_loaded_alias_and_admits_exact_unload(sibling, monkeypatch):
     s = sibling
     s.current[0] = 102

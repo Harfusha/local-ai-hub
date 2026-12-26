@@ -62,7 +62,8 @@ def _model_capability_guidance(cfg: dict[str, Any]) -> str:
 
     router = ModelRouter(cfg)
     roles_by_model: dict[str, list[str]] = {}
-    for role in ("background_code", "fast_code", "heavy_code", "reasoning", "general", "opencode", "vision"):
+    for role in ("background_code", "fast_code", "heavy_code", "reasoning", "general", "opencode",
+                 "draft_code", "context_relevance_model", "compression_fallback", "vision"):
         model = router.model_for_role(role)
         if model:
             roles_by_model.setdefault(model, []).append(role)
@@ -306,10 +307,10 @@ def context_pack_guidance(*, preprocessing_enabled: bool = True) -> str:
         + "The adaptive orchestrator fuses deterministic and "
         "indexed evidence with Serena, the built-in code index, bounded lexical search and RAG when available; "
         "It deduplicates and preserves file diversity. "
-        "Send task/context, not grep terms. Reuse candidates first, then carry forward evidence IDs and artifact slices; cite every factual claim. Deterministic/indexed evidence is authoritative; models only rank, select or compress structured evidence. "
+        "Send task/context, not grep terms. Reuse candidates first; carry evidence IDs or artifact slices when needed for provenance. Deterministic/indexed evidence is authoritative; models only rank, select or compress structured evidence. "
         "Guarded scope or drift overrides require an explicit `override_reason` and approval when requested. "
         "Omit raw model/debug fields unless explicitly requested through `extra_fields`; responses remain compact; "
-        "the aggregate response budget follows `[mcp.response_budget]` and any explicit `max_response_tokens`, independently of the context-content budget. The canonical adaptive context pack is the default."
+        "the aggregate response budget follows `[mcp.response_budget]` and any explicit `max_response_tokens`, independently of the context-content budget. Use adaptive context only when focused evidence is insufficient."
     )
 
 
@@ -651,7 +652,7 @@ Direct ownership is the default. Do not delegate audits, inventory, status check
 
 Routine authorized local commits can use native Git after inspecting the selected paths. Use the Hub publication workflow only when requested. Reconcile unknown publication outcomes before another mutation. Never auto-push. See the repository's `docs/GIT_CHANGE_INTELLIGENCE.md` for the operator CLI and API workflow.
 
-## Ownership and tiering
+## Ownership and model routing
 
     The main agent owns task boundaries, permissions, unresolved decisions and the final user answer. {work_owner_note}
 
@@ -661,10 +662,10 @@ Routine authorized local commits can use native Git after inspecting the selecte
 
 ## READ-ONLY AUDIT CONTRACT
 
-- Read-only means no Git writes, `git worktree add` or removal, dependency installation, builds/imports, generated artifacts, or other workspace side effects; split validation into a separately owned, explicitly side-effecting task.
-- Before native discovery or validation, retain the preceding Hub result with action, absolute root, status, cache/in_progress state, and evidence IDs. If the live schema has no action for an operation, use the authorized native tool directly without calling Hub. Hub-unknown commands require broker `native_fallback_allowed=true` and native-tool authorization. After an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`.
+- Read-only means no Git writes, worktree changes, dependency installation, builds, generated artifacts, or other workspace side effects. Run needed side-effecting validation within the user's authorized scope and identify it separately.
+- Focused native reads and checks may run directly within the authorized scope. For formal audits, retain relevant Hub action, root, status and evidence IDs. If the live schema has no action for an operation, use the authorized native tool directly. After an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`.
 {audit_fallback}
-- A Hub-classified unknown command requires `native_fallback_allowed=true` plus native-tool authorization for the exact command and scope. `native_fallback_allowed=false`, a dangerous command, or a policy denial blocks fallback; this rule does not apply when the live schema has no action.
+- Respect explicit policy denials and native-tool permissions. An unrecognized command is not itself a denial; apply the fallback rule above only after a Hub action was called.
 - The host controls native subagent permissions per task. Subagents may write only when the host explicitly enables it within the authorized scope, and write work stays in the assigned workspace/worktree. The primary agent remains integrator.
 - Do not run parallel duplicate commands or scopes. Tool labels are not evidence; preserve exact action, arguments, result, and ownership in the audit record.
 

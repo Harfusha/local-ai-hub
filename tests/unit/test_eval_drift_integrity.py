@@ -84,7 +84,7 @@ def test_model_change_starts_new_drift_baseline(tmp_path):
     assert run("b", 0.5)["status"] == "improved"
 
 
-def test_mcp_eval_drift_forwards_model(mcp_diagnostics_enabled):
+def test_mcp_eval_drift_forwards_model(mcp_diagnostics_enabled, configured_mcp_text_route):
     import asyncio
     from local_ai_hub import mcp_server
     from unittest.mock import patch

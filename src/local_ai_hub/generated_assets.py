@@ -211,12 +211,16 @@ def publish_generation(
                 if not recoverable(name):
                     raise ValueError(f"managed generation conflict: {name}")
                 recovered[name] = path.read_bytes()
-        if portable_assets:
-            for name in prepared.keys() - previous_files.keys():
-                path = _regular_target(root, name)
-                if (PurePosixPath(name).parts[0] in {"skills", "plugins"} and path.exists()
-                        and not matches_expected_or_portable(name, path.read_bytes(), prepared[name], None)):
-                    raise ValueError(f"managed generation conflict: {name}")
+        for name in prepared.keys() - previous_files.keys():
+            parts = PurePosixPath(name).parts
+            # Plugin payloads may be copied before their first managed generation.
+            # Their portable ownership checks require the supplied baseline.
+            if parts[0] != "generated" and not (portable_assets and parts[0] in {"skills", "plugins"}):
+                continue
+            path = _regular_target(root, name)
+            if (path.exists() and not matches_expected_or_portable(
+                    name, path.read_bytes(), prepared[name], None)):
+                raise ValueError(f"managed generation conflict: {name}")
         retired = [name for name in previous_files if name not in prepared]
         # A modified old managed file has become a conflict, not permission to
         # delete operator data. Preserve it and report the publication failure.

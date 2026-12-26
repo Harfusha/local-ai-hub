@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .monotonic_deadline import current_deadline
 from .search_modes import (
     canonical_search_mode,
     default_search_mode,
@@ -413,6 +414,11 @@ def repo_search(
     }
 
 def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    parent = current_deadline()
+    if parent is not None and parent.is_expired:
+        return [], {"success": False, "error_code": "request_deadline_exceeded", "timed_out": True,
+                    "terminal": True, "retryable": False, "operation_not_started": True,
+                    "request_not_sent": True, "index_state": "unknown"}
     rag = getattr(self, "rag", None)
     reranker_requested = bool(self.config.get("features", {}).get("reranker", True))
     if rag is None or not self.config.get("features", {}).get("rag", True):
@@ -432,7 +438,14 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
                 "reranker": {"requested": use_reranker, "used": False,
                              "degraded": bool(use_reranker)},
             }
-        deadline = time.perf_counter() + repository_search_timeout(self.config)
+        timeout = repository_search_timeout(self.config)
+        if parent is not None:
+            timeout = parent.remaining_or_default(timeout)
+        if timeout <= 0:
+            return [], {"success": False, "error_code": "request_deadline_exceeded", "timed_out": True,
+                        "terminal": True, "retryable": False, "operation_not_started": True,
+                        "request_not_sent": True, "index_state": "unknown"}
+        deadline = time.perf_counter() + timeout
         raw = rag.search(query, workspace=workspace, top_k=min(MAX_PAGE_SIZE, max(1, top_k)),
                          use_reranker=use_reranker, semantic_only=True, priority=1,
                          deadline=deadline)

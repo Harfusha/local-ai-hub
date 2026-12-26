@@ -23,6 +23,23 @@ def _index(tmp_path: Path, *, max_file_bytes: int = MAX_FILE_BYTES) -> tuple[Pat
     return root, tools, CodeIndex(config, repo_tools=tools)
 
 
+def test_diagnostics_bound_json_and_do_not_claim_unknown_languages_clean(tmp_path: Path) -> None:
+    root, _, index = _index(tmp_path, max_file_bytes=128)
+    (root / "large.json").write_text('"' + "x" * 200 + '"', encoding="utf-8")
+    (root / "valid.json").write_text('{"value": 1}', encoding="utf-8")
+    (root / "separator.json").write_text('{"value": "a\u2028b"}', encoding="utf-8")
+    (root / "invalid.json").write_text('{"value": }', encoding="utf-8")
+    (root / "notes.txt").write_text("unparsed", encoding="utf-8")
+    large = index.get_diagnostics_for_file(str(root), "large.json")
+    unknown = index.get_diagnostics_for_file(str(root), "notes.txt")
+    assert large["skipped"] and large["clean"] is None
+    assert unknown["skipped"] and unknown["clean"] is None
+    assert index.get_diagnostics_for_file(str(root), "valid.json")["clean"] is True
+    assert index.get_diagnostics_for_file(str(root), "separator.json")["clean"] is True
+    invalid = index.get_diagnostics_for_file(str(root), "invalid.json")
+    assert invalid["clean"] is False and invalid["diagnostics_count"] == 1
+
+
 def test_oversized_file_skips_full_snapshot_and_ast_but_keeps_path_metadata(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

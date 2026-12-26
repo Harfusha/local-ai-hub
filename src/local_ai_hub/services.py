@@ -932,7 +932,11 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
 
     def _resident_optimize(self, route: dict[str, Any], task_type_override: str, complexity_override: str) -> dict[str, Any]:
         cfg = self.config.get("routing", {})
-        if (not cfg.get("prefer_resident_model", True)
+        # A configured primary owns foreground identity. Residency may optimize
+        # legacy role-only configurations, but must not silently replace it.
+        if self.config.get("models", {}).get("primary"):
+            return route
+        if (not cfg.get("prefer_resident_model", False)
                 or complexity_override == "heavy" or route.get("model_override") is True):
             return route
         try:
@@ -975,6 +979,9 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
                 resident_execution_role = "fast_code"
 
         if desired != route["model"]:
+            from .model_retirement import is_retired_model_on_host
+            if is_retired_model_on_host(desired):
+                return route
             route = dict(route)
             route["original_model"] = route["model"]
             route["model"] = desired
@@ -987,7 +994,6 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
         cfg = self.config.get("resilience", {})
         if not bool(cfg.get("model_fallback_enabled", True)):
             return []
-        models = self.config.get("models", {})
         preprocessing = self.config.get("preprocessing", {})
         preprocessing_model = preprocessing.get("model") if isinstance(preprocessing, dict) else None
         if requested == preprocessing_model:
@@ -1000,23 +1006,20 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
             and preprocessing_model != requested
         ):
             return [preprocessing_model][: int(cfg.get("max_model_fallbacks", 2))]
-        # Multiple configured roles may share one model. A dict keyed by model
-        # would silently overwrite earlier role fallbacks in that case.
-        role_fallbacks = (
-            ("heavy_code", ("reasoning", "fast_code", "general")),
-            ("reasoning", ("heavy_code", "fast_code")),
-            ("fast_code", ("general",)),
-            ("general", ("fast_code",)),
-        )
+        # Role names do not establish model compatibility. Only an explicit
+        # model-to-model mapping authorizes a foreground fallback.
+        configured = cfg.get("model_fallbacks", {})
+        candidates = configured.get(requested, []) if isinstance(configured, dict) else []
+        if not isinstance(candidates, list):
+            return []
         out: list[str] = []
-        for role, fallbacks in role_fallbacks:
-            if models.get(role) != requested:
-                continue
-            for fallback in fallbacks:
-                candidate = models.get(fallback)
-                if isinstance(candidate, str) and candidate and candidate != requested and candidate not in out:
-                    out.append(candidate)
-        return out[: int(cfg.get("max_model_fallbacks", 2))]
+        from .model_retirement import is_retired_model_on_host
+        for candidate in candidates:
+            if (isinstance(candidate, str) and candidate and candidate == candidate.strip()
+                    and candidate != requested and candidate not in out and "\x00" not in candidate
+                    and not is_retired_model_on_host(candidate)):
+                out.append(candidate)
+        return out[:max(0, _safe_int(cfg.get("max_model_fallbacks"), 2))]
 
     def _semantic_scope_lock(self, scope: str) -> threading.Lock:
         with self._semantic_lock_guard:

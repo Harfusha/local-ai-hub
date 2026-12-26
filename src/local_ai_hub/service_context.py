@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 
 from .execution_admission import request_budgeted
+from .model_policy import explicit_relevance_model
 
 logger = logging.getLogger(__name__)
 
@@ -76,11 +77,6 @@ _WARM_RELEVANCE_SYSTEM = (
     "Use only supplied deterministic evidence IDs. Never invent repository facts, repeat source text, "
     "reveal secrets, or use the user prompt as evidence."
 )
-
-
-def explicit_relevance_model(config: dict[str, Any]) -> Any:
-    models = config.get("models", {})
-    return config.get("context_relevance_model") or (models.get("context_relevance_model") if isinstance(models, dict) else None)
 
 
 def _relevance_degraded(reason: str) -> dict[str, Any]:
@@ -242,7 +238,7 @@ class ServiceContextMixin:
             models = getattr(self, "config", {}).get("models", {})
             models = models if isinstance(models, dict) else {}
             selected = explicit_relevance_model(getattr(self, "config", {}))
-            model = selected or models.get("fast_code") or models.get("general")
+            model = selected or models.get("primary") or models.get("fast_code") or models.get("general")
             configured_basalt = isinstance(model, str) and model in configured_basalt_model_ids(getattr(self, "config", {}))
             warm = selected == model and configured_basalt
             projector = getattr(guard, "structured_evidence", None)
@@ -284,6 +280,9 @@ class ServiceContextMixin:
             }
             if not isinstance(model, str) or not model.strip():
                 return {"success": False, "skipped": True, "degraded_reason": "model_unconfigured", "warnings": []}
+            from .model_retirement import is_retired_model_on_host
+            if is_retired_model_on_host(model):
+                return {"success": False, "skipped": True, "degraded_reason": "model_retired", "warnings": []}
             if (configured_basalt or model.startswith("basalt:")) and not warm:
                 return _relevance_degraded("model_unavailable")
             params = {
@@ -462,6 +461,9 @@ class ServiceContextMixin:
         model = self.config.get("models", {}).get("semantic_critic_model")
         if not model:
             return {"success": False, "skipped": True, "degraded_reason": "model_unconfigured", "warnings": ()}
+        from .model_retirement import is_retired_model_on_host
+        if isinstance(model, str) and is_retired_model_on_host(model):
+            return {"success": False, "skipped": True, "degraded_reason": "model_retired", "warnings": ()}
         projector = getattr(guard, "structured_evidence", None)
         processor = getattr(guard, "postprocess_model_claims", None)
         if not callable(projector) or not callable(processor):

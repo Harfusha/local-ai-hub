@@ -703,7 +703,9 @@ class TestOllamaDisabled:
         cfg = {"ollama": {"enabled": False}, "llama_cpp": {"mode": "off"}}
         features = FeatureSet(cfg)
         assert not features.has_any_model()
-        assert not {"delegate", "reason", "review", "compress"}.intersection(features.supported_task_actions())
+        actions = set(features.supported_task_actions())
+        assert not {"delegate", "reason", "review"}.intersection(actions)
+        assert {"compress", "route"} <= actions
 
     def test_cheapest_path_no_model_when_ollama_off(self):
         cfg = {"ollama": {"enabled": False}}
@@ -1060,7 +1062,8 @@ def test_forced_workstation_profile_cannot_enable_text_defaults_on_aux_only_hard
                                                  "reasoning", "draft_code", "vision", "opencode"))
     assert not fs.tasks and not fs.subagents and not fs.vision
     assert not {"reason", "assist", "complete_code"}.intersection(fs.supported_task_actions())
-    assert not {"delegate", "solve", "review_diff"}.intersection(fs.supported_repo_actions())
+    assert not {"delegate", "solve"}.intersection(fs.supported_repo_actions())
+    assert "review_diff" in fs.supported_repo_actions()  # AST mode needs no text model.
     assert fs.preprocessing and fs.embedding_retrieval_enabled and fs.reranking_enabled and fs.laya_enabled
     assert cfg["preprocessing"]["model"] == "gemma4:e2b-it-qat-q4_0"
     assert cfg["background_gpu"]["enabled"] is False and cfg["background_gpu"]["cpu_fallback_enabled"] is True

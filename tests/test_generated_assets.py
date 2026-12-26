@@ -57,6 +57,20 @@ def test_user_modified_managed_file_is_preserved_as_conflict(tmp_path, retire):
     assert assets.read_generation(tmp_path)["generation_id"] == first["generation_id"]
 
 
+@pytest.mark.parametrize("existing_generation", [False, True])
+def test_new_generated_target_never_overwrites_unowned_file(tmp_path, existing_generation):
+    if existing_generation:
+        assets.publish_generation(tmp_path, {"generated/old.md": b"old"}, capability_generation="one")
+    target = tmp_path / "generated/new.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"operator content")
+    with pytest.raises(ValueError, match="managed generation conflict: generated/new.md"):
+        assets.publish_generation(tmp_path, {"generated/new.md": b"generated"}, capability_generation="two")
+    assert target.read_bytes() == b"operator content"
+    if existing_generation:
+        assert (tmp_path / "generated/old.md").read_bytes() == b"old"
+
+
 @pytest.mark.parametrize("retire", [False, True])
 def test_exact_portable_snapshot_can_cross_generation_swap(tmp_path, retire):
     root = tmp_path / "install"

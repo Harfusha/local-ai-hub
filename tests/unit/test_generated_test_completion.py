@@ -24,7 +24,7 @@ def test_generated_tests_do_not_promote_incomplete_code(flags):
 
 
 def test_generated_tests_accept_completed_discoverable_code():
-    service = SimpleNamespace(config={"models": {}}, _generate=lambda *a, **k: {
+    service = SimpleNamespace(config={"models": {"fast_code": "fixture"}}, _generate=lambda *a, **k: {
         "success": True, "text": "def test_example():\n    assert True\n",
     })
     result = generate_tests(service, {"code": "def example(): return True", "framework": "pytest"})
@@ -48,7 +48,7 @@ def test_code_insertion_does_not_promote_incomplete_output(flags):
 
 
 def _diff_generated(text):
-    service = SimpleNamespace(config={"models": {}}, _generate=lambda *a, **k: {
+    service = SimpleNamespace(config={"models": {"fast_code": "fixture"}}, _generate=lambda *a, **k: {
         "success": True, "text": text,
     })
     return generate_tests(service, {"code": "+def example(): return True"}, diff_context=True)
@@ -74,7 +74,7 @@ def test_diff_generation_preserves_mixed_language_blocks():
     assert result["test_code_format"] == "fenced_multiple_languages"
     assert f"{fence}python" in result["test_code"]
     assert f"{fence}javascript" in result["test_code"]
-    service = SimpleNamespace(config={"models": {}}, _generate=lambda *a, **k: {
+    service = SimpleNamespace(config={"models": {"fast_code": "fixture"}}, _generate=lambda *a, **k: {
         "success": True, "text": text,
     })
     single = generate_tests(service, {"code": "def example(): return True", "framework": "pytest"})
@@ -109,7 +109,7 @@ def test_diff_service_returns_mixed_blocks_with_format():
     fence = chr(96) * 3
     text = (f"{fence}python\ndef test_a(): assert True\n{fence}\n"
             f"{fence}javascript\ntest('a', () => {{}})\n{fence}")
-    service = SimpleNamespace(config={"models": {}}, deterministic=None,
+    service = SimpleNamespace(config={"models": {"fast_code": "fixture"}}, deterministic=None,
                               _generate=lambda *a, **k: {"success": True, "text": text})
     result = generate_tests_for_diff(service, ".", diff="+changed")
     assert result["success"] is True
@@ -117,3 +117,18 @@ def test_diff_service_returns_mixed_blocks_with_format():
     assert result["test_skeleton"] == text.replace(f"{fence}\n{fence}", f"{fence}\n\n{fence}")
     assert result["requires_review"] is True
     assert result["validated"] is False
+
+def test_implicit_code_tasks_use_primary_before_legacy_fast():
+    from local_ai_hub.service_code_assist import complete_code, generate_tests
+
+    calls = []
+
+    def generate(model, *_args, **_kwargs):
+        calls.append(model)
+        return {"success": True, "text": "def test_example():\n    assert True\n"}
+
+    service = SimpleNamespace(config={"models": {"primary": "primary", "fast_code": "legacy"}},
+                              _generate=generate)
+    complete_code(service, {"prefix": "def example():\n"})
+    generate_tests(service, {"code": "def example(): return True", "framework": "pytest"})
+    assert calls == ["primary", "primary"]

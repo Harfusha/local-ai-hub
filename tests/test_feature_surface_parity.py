@@ -254,7 +254,7 @@ def test_generated_repo_schema_declares_guarded_context_and_compact_controls():
 
     guidance = schema["description"].lower()
     for phrase in (
-        "canonical adaptive context pack is the default",
+        "use adaptive context only when focused evidence is insufficient",
         "planning, editing, review or testing",
         "evidence ids",
         "reuse candidates first",
@@ -328,6 +328,16 @@ def test_native_route_identity_and_explicit_vision_capability():
     assert FeatureSet(cfg).vision
 
 
+@pytest.mark.parametrize("role", ["opencode", "draft_code"])
+def test_selected_text_role_is_not_hidden_by_unrelated_feature_gate(role):
+    cfg = {"hardware": {"profile": "high"}, "ollama": {"enabled": False},
+           "models": {role: "selected"}, "llama_cpp": {"mode": "auto", "models": {
+               "selected": {"url": "http://127.0.0.1:12438"}}}}
+    assert FeatureSet(cfg).tasks
+    cfg["models"][role] = "unavailable"
+    assert not FeatureSet(cfg).tasks
+
+
 @pytest.mark.parametrize("projector,expected", [("absent", False), ("unpinned", False), ("pinned", True)])
 def test_exclusive_managed_cuda_vision_requires_pinned_projector_declaration(tmp_path, projector, expected):
     import hashlib
@@ -392,6 +402,8 @@ def test_async_submit_retry_projection_requires_a_legal_configured_job(flags, li
     cfg = {"hardware": {"profile": "high"}, "ollama": {"enabled": True}, "models": {"fast_code": "fixture"},
            "features": {"tasks": True, "local_models": False, "rag": False, "commands": False, **flags},
            "speculative_lint": {"enabled": lint}, "async_jobs": {"enabled": async_enabled}}
+    # Routing, compression and AST diff review can run without a text model.
+    expected = expected | {"compress", "route", "review_diff"}
     fs = FeatureSet(cfg)
     assert {kind for kind in AsyncJobManager.ACTIONS if fs.async_job_action_enabled(kind)} == expected
     # The same per-kind admission is called by new jobs and safe retry.

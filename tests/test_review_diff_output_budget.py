@@ -5,6 +5,41 @@ from local_ai_hub.service_review_diff import _review_failure_details
 from local_ai_hub.services import LocalAIServices
 
 
+def test_review_scope_and_ast_remain_available_without_a_text_model():
+    from local_ai_hub.features import FeatureSet
+
+    features = FeatureSet({"models": {}, "ollama": {"enabled": False}})
+    assert not features.tasks
+    assert features.operation_enabled("local_ai_repo", "review_diff")
+    assert not FeatureSet({"features": {"repo": False}}).operation_enabled("local_ai_repo", "review_diff")
+
+
+def test_model_review_reports_missing_route_before_dispatch():
+    service = SimpleNamespace(
+        config={}, _battery_context_budget_factor=lambda: 1.0, deterministic=None, incident_store=None,
+        router=SimpleNamespace(classify=lambda *_args: {"model": "", "complexity": "fast"}),
+        _resident_optimize=lambda route, *_args: route,
+        delegate=lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("unexpected dispatch")),
+    )
+    result = LocalAIServices.review_diff(service, {"diff": "diff --git a/a.py b/a.py\n+change\n"})
+    assert result["error_code"] == "model_unavailable" and result["operation_not_started"]
+
+
+def test_supplied_diff_does_not_trigger_repository_retrieval(tmp_path):
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("supplied diff must not initiate repository retrieval")
+
+    service = SimpleNamespace(
+        config={}, deterministic=None, _hybrid_context=unexpected,
+        router=SimpleNamespace(classify=lambda *_args: {"model": "", "complexity": "fast"}),
+        _resident_optimize=lambda route, *_args: route,
+    )
+    result = LocalAIServices.review_diff(service, {
+        "root": str(tmp_path), "diff": "diff --git a/a.py b/a.py\n+change\n",
+    })
+    assert result["error_code"] == "model_unavailable"
+
+
 def test_review_failure_preserves_safe_http_status_code():
     assert _review_failure_details({"status_code": 422}) == {"status_code": 422}
     assert _review_failure_details({"status_code": True}) == {}
@@ -80,6 +115,29 @@ def test_review_diff_reduces_output_budget_to_fit_selected_model_context():
     assert requested_outputs == [4096, 2048, 1024]
     assert len(review_calls) == 1
     assert review_calls[0]["max_tokens"] == 1024
+
+
+def test_review_diff_preserves_full_caller_instructions():
+    payloads = []
+
+    def delegate(payload, **_kwargs):
+        payloads.append(payload)
+        return {"success": True, "model": "model", "text": '{"verdict":"pass","findings":[]}'}
+
+    service = SimpleNamespace(
+        config={}, _battery_context_budget_factor=lambda: 1.0, deterministic=None, incident_store=None,
+        router=SimpleNamespace(classify=lambda *_args: {"model": "model", "complexity": "fast"}),
+        _resident_optimize=lambda route, *_args: route,
+        model_policy=SimpleNamespace(tier_for=lambda _: "fast",
+                                     profile=lambda *a, **k: SimpleNamespace(prompt_budget_tokens=8192)),
+        vram_balancer=None, delegate=delegate,
+    )
+    instructions = "Inspect the changed code. " * 180 + "Preserve the final constraint."
+    result = LocalAIServices.review_diff(service, {
+        "diff": "diff --git a/file.py b/file.py\n+def changed(): pass\n", "instructions": instructions,
+    })
+    assert result["success"] is True
+    assert instructions in payloads[0]["task"]
 
 
 def test_review_diff_fails_before_dispatch_when_even_minimum_output_cannot_fit():
@@ -327,10 +385,12 @@ def test_review_cancelled_during_project_retrieval_never_dispatches():
 
     service = SimpleNamespace(
         config={}, deterministic=None, incident_store=None, _hybrid_context=retrieve,
+        repo_diff=lambda *_a, **_kw: {"success": True, "diff": "diff --git a/a.py b/a.py\n+x=1\n",
+                                     "changed_files": ["a.py"], "untracked_inventory_complete": True},
         delegate=lambda *_a, **_k: calls.append("delegate"),
     )
     result = LocalAIServices.review_diff(
-        service, {"root": ".", "diff": "diff --git a/a.py b/a.py\n+x=1\n"}, cancel_event=cancel
+        service, {"root": "."}, cancel_event=cancel
     )
     assert result["cancelled"] is True
     assert calls == ["retrieve"]

@@ -8,6 +8,7 @@ import math
 import os
 import re
 import time
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,9 @@ from .scheduler import SchedulerCancelledError, SchedulerTimeoutError
 from .service_cancellation import resolve_request_cancel_event
 from .execution_admission import explicit_evaluation_request, installed_policy
 from .monotonic_deadline import current_deadline
+from .model_retirement import default_evaluation_model, retired_benchmark_response
+
+_EVAL_HISTORY_LOCK = threading.Lock()
 
 
 def eval_suite(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
@@ -27,10 +31,6 @@ def eval_suite(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
     reject_retired_tenancy_fields(payload)
     suite_name = str(payload.get("suite_name", "default"))
     models = getattr(services, "config", {}).get("models", {})
-    requested_model = payload.get("model") or models.get("primary") or models.get("fast_code")
-    if not isinstance(requested_model, str) or not requested_model.strip():
-        return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
-                "error_code": "model_not_configured", "error": "Select a model for evaluation."}
     benchmark_kind = str(payload.get("benchmark_kind", "text") or "text").strip().lower()
     if benchmark_kind != "text":
         return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
@@ -140,6 +140,13 @@ def eval_suite(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
                 "error_code": "invalid_eval_case_rubric",
                 "message": "required_citations must be included in allowed_citations",
             }
+    requested_model = payload.get("model") or default_evaluation_model(models)
+    if not isinstance(requested_model, str) or not requested_model.strip():
+        return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
+                "error_code": "model_not_configured", "error": "Select a model for evaluation."}
+    requested_model = requested_model.strip()
+    if rejection := retired_benchmark_response(requested_model):
+        return rejection
     configured_roles = tuple(
         str(role)
         for role, model in (getattr(services, "config", {}).get("models", {}) or {}).items()
@@ -460,50 +467,61 @@ def eval_drift(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
         return {"success": False, "error_code": "invalid_eval_result", "terminal": True, "retryable": False}
     curr_rate = float(current_summary["pass_rate"])
 
-    model = current.get("model")
-    model = model if isinstance(model, str) and model.strip() else None
-    digest = current.get("model_digest")
-    digest = digest if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) else None
-    prev_entry = history.get(suite_name)
-    if prev_entry is not None:
-        if not isinstance(prev_entry, dict) or not valid_summary(prev_entry.get("summary")):
-            return {"success": False, "error_code": "invalid_eval_history", "terminal": True, "retryable": False}
-        if prev_entry.get("model") != model or (digest and prev_entry.get("model_digest") and prev_entry["model_digest"] != digest):
-            prev_rate, delta, status = curr_rate, 0.0, "baseline"
-        else:
-            prev_rate = float(prev_entry["summary"]["pass_rate"])
-            delta = round(curr_rate - prev_rate, 3)
-            if delta > 0.01:
-                status = "improved"
-            elif delta < -0.01:
-                status = "regressed"
+    # Evaluation may take a long time. Merge against the latest history only
+    # after it finishes, while serializing the read/compare/write transaction.
+    with _EVAL_HISTORY_LOCK:
+        history = {}
+        if history_file.exists():
+            try:
+                history = json.loads(history_file.read_text(encoding="utf-8"))
+                if not isinstance(history, dict):
+                    raise ValueError("history must be an object")
+            except (OSError, ValueError, UnicodeError):
+                return {"success": False, "error_code": "invalid_eval_history", "terminal": True, "retryable": False}
+        model = current.get("model")
+        model = model if isinstance(model, str) and model.strip() else None
+        digest = current.get("model_digest")
+        digest = digest if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) else None
+        prev_entry = history.get(suite_name)
+        if prev_entry is not None:
+            if not isinstance(prev_entry, dict) or not valid_summary(prev_entry.get("summary")):
+                return {"success": False, "error_code": "invalid_eval_history", "terminal": True, "retryable": False}
+            if prev_entry.get("model") != model or (digest and prev_entry.get("model_digest") and prev_entry["model_digest"] != digest):
+                prev_rate, delta, status = curr_rate, 0.0, "baseline"
             else:
-                status = "stable"
-    else:
-        prev_rate = curr_rate
-        delta = 0.0
-        status = "baseline"
+                prev_rate = float(prev_entry["summary"]["pass_rate"])
+                delta = round(curr_rate - prev_rate, 3)
+                if delta > 0.01:
+                    status = "improved"
+                elif delta < -0.01:
+                    status = "regressed"
+                else:
+                    status = "stable"
+        else:
+            prev_rate = curr_rate
+            delta = 0.0
+            status = "baseline"
 
-    history[suite_name] = {
-        **({"model": model} if model is not None else {}),
-        **({"model_digest": digest} if digest else {}),
-        "timestamp": time.time(),
-        "summary": current_summary,
-        "cases": current.get("cases", []),
-    }
-    try:
-        process_utils.atomic_write_file(history_file, json_dumps(history, indent=2))
-    except Exception:
-        return {"success": False, "error_code": "eval_history_write_failed", "outcome_unknown": True, "retryable": False}
+        history[suite_name] = {
+            **({"model": model} if model is not None else {}),
+            **({"model_digest": digest} if digest else {}),
+            "timestamp": time.time(),
+            "summary": current_summary,
+            "cases": current.get("cases", []),
+        }
+        try:
+            process_utils.atomic_write_file(history_file, json_dumps(history, indent=2))
+        except Exception:
+            return {"success": False, "error_code": "eval_history_write_failed", "outcome_unknown": True, "retryable": False}
 
-    return {
-        "success": True,
-        "suite": suite_name,
-        "status": status,
-        **({"comparison_reason": "model_identity_changed"} if prev_entry is not None and prev_entry.get("model") != model else
-           {"comparison_reason": "model_revision_changed"} if prev_entry is not None and digest and prev_entry.get("model_digest") and prev_entry["model_digest"] != digest else {}),
-        "current_pass_rate": curr_rate,
-        "previous_pass_rate": prev_rate,
-        "drift_delta": delta,
-        "summary": current_summary,
-    }
+        return {
+            "success": True,
+            "suite": suite_name,
+            "status": status,
+            **({"comparison_reason": "model_identity_changed"} if prev_entry is not None and prev_entry.get("model") != model else
+               {"comparison_reason": "model_revision_changed"} if prev_entry is not None and digest and prev_entry.get("model_digest") and prev_entry["model_digest"] != digest else {}),
+            "current_pass_rate": curr_rate,
+            "previous_pass_rate": prev_rate,
+            "drift_delta": delta,
+            "summary": current_summary,
+        }

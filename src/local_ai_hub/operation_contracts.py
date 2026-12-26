@@ -17,6 +17,7 @@ from .automation import AUTOMATION_REQUEST_SCHEMA
 from .context_phases import CONTEXT_PHASES
 from .request_budget import LIMIT_FIELDS, _validated_limits
 from .rag_constants import RAG_WORKSPACE_DEFAULT_LIMIT, RAG_WORKSPACE_MAX_LIMIT, RAG_WORKSPACE_MAX_OFFSET
+from .registered_project_snapshot import MAX_REGISTRY_OFFSET
 
 # Keep nested job selectors and submit/retry capability projections aligned.
 ASYNC_JOB_ACTIONS = ("delegate", "reason", "review", "review_diff", "second_opinion",
@@ -564,12 +565,12 @@ _ACTION_SCOPED_FIELDS = {
         "source_offset": frozenset({"source"}),
         "expected_file_sha256": frozenset({"source"}),
         "search_mode": frozenset({"search"}),
-        "limit": frozenset({"search", "code_index", "callers", "callees", "implementations", "hotspots", "call_graph", "find_files", "git_log", "reachability_dead_code", "security_audit", "knowledge_query", "split_changes"}),
+        "limit": frozenset({"search", "code_index", "callers", "callees", "implementations", "hotspots", "call_graph", "find_files", "git_log", "reachability_dead_code", "security_audit", "knowledge_query", "split_changes", "preprocess_status"}),
         "max_results": frozenset({"structural_search"}),
-        "offset": frozenset({"search", "code_index", "callers", "callees", "implementations", "find_files", "structural_search", "split_changes"}),
+        "offset": frozenset({"search", "code_index", "callers", "callees", "implementations", "find_files", "structural_search", "split_changes", "preprocess_status"}),
         "match_offset": frozenset({"structural_search"}),
         "file_offset": frozenset({"structural_search"}),
-        "expected_revision": frozenset({"structural_search", "split_changes"}),
+        "expected_revision": frozenset({"structural_search", "split_changes", "preprocess_status"}),
         "current_observed_change_set_id": frozenset({"split_changes"}),
         "continuation_revision": frozenset({"split_changes"}),
         "continuation_token": frozenset({"split_changes"}),
@@ -611,7 +612,7 @@ _ACTION_SCOPED_FIELDS = {
         "budget": frozenset({"task_budget_increase"}),
         "stream_id": frozenset({"task_sync"}),
         "events": frozenset({"task_sync"}),
-        "limit": frozenset({"task_sync", "task_list", "pubsub_poll", "negative_knowledge_find", "plan_list", "plan_board_view", "memory_find", "operations_inventory"}),
+        "limit": frozenset({"task_sync", "task_list", "pubsub_poll", "negative_knowledge_find", "plan_list", "plan_board_view", "memory_find", "operations_inventory", "plan_catalog"}),
         "offset": frozenset({"task_list", "plan_list", "plan_board_view", "plan_catalog", "operations_inventory"}),
         "task_offset": frozenset({"plan_validate"}),
         "task_limit": frozenset({"plan_validate"}),
@@ -891,7 +892,8 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "approval": {"type": ["boolean", "string"], "default": ""},
             "override_reason": {"type": "string", "default": ""},
             "staged": {"type": "boolean", "default": False},
-            "mode": {"type": "string", "enum": ["adaptive", "fast", *SPLIT_CHANGE_MODES]},
+            "mode": {"type": "string", "enum": ["adaptive", "fast", "all_projects", *SPLIT_CHANGE_MODES],
+                     "description": "Use all_projects with preprocess_status for the registered inventory. Continue with offset and expected_revision=inventory_revision."},
             "language": {"type": "string", "default": "auto"},
             "relation": {"type": "string", "default": ""},
             "max_tokens": {"type": "integer", "default": 0},
@@ -927,7 +929,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         "local_ai_task", "task_tool_available", "action", _TASK_ACTIONS, timeout="model 1800 seconds or long 2400 seconds; HubClient cap applies",
         projection="semantic result", default_effect="local_model_execution",
         action_requirements={"vision": ("vision",)},
-        read_only=("status", "wait", "result", "evaluation_report"),
+        read_only=("status", "wait", "result", "evaluation_report", "prompt_eval"),
         required={
             "assist": ("task_kind", "purpose", "text"),
             "review": ("code",),
@@ -968,7 +970,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "candidate_advance": ("candidate", "candidate_status"),
             "candidate_promote": ("candidate", "approval_receipt", "approver"),
             "hardware_benchmark": ("model", "prompt", "max_tokens", "context_tokens"),
-            "speculative_draft": ("task", "candidate", "context", "root", "model", "use_cascade", "smart_review", "verify_tests"),
+            "speculative_draft": ("task", "candidate", "context", "root", "model", "max_tokens", "use_cascade", "smart_review", "verify_tests"),
             "vision": (
                 "prompt", "candidate", "model", "image_artifact_id", "screenshot_artifact_id",
                 "baseline_screenshot_artifact_id", "bundle_artifact_id", "dom_artifact_id",
@@ -1253,8 +1255,9 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "plan_validate": ("root", "plan_id", "include", "task_offset", "task_limit"),
             "plan_archive": ("root", "plan_id", "expected_revision", "idempotency_key", "owner"),
             "plan_board_view": ("root", "plan_id", "query", "worktree_id", "limit", "offset"),
-            "plan_catalog": ("offset", "state_revision", "plan_offset", "plan_revision"),
-            "operations_inventory": ("kind", "offset", "limit", "inventory_filters"),
+            "plan_catalog": ("offset", "state_revision", "plan_offset", "plan_revision", "limit"),
+            "operations_inventory": ("kind", "offset", "limit", "inventory_filters", "state_revision",
+                                     "scope_offset", "scope_end", "registry_revision"),
             "plan_bind_task": ("root", "task_id", "plan_id", "plan_task_id", "expected_revision", "session_id"),
             "plan_reconcile_steering": ("root", "task_id", "steering_id", "spec_rel_path", "spec_content", "acceptance_criteria", "expected_revision", "expected_spec_revision", "summary", "execution_patch"),
         },
@@ -1389,7 +1392,10 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
                 "target_date", "description", "purpose", "owner",
                 "plan_id", "idempotency_key", "plan_task_id", "steering_id", "spec_rel_path", "spec_content", "expected_spec_revision", "accountable_role",
             )},
-            "plan_offset": {"type": "integer", "minimum": 0, "maximum": 4096},
+            "plan_offset": {"type": "integer", "minimum": 0, "maximum": MAX_REGISTRY_OFFSET},
+            "scope_offset": {"type": "integer", "minimum": 0, "maximum": MAX_REGISTRY_OFFSET},
+            "scope_end": {"type": "integer", "minimum": 1, "maximum": MAX_REGISTRY_OFFSET},
+            "registry_revision": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
             "plan_revision": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
             "reason": {"type": "string"},
             "consent": {"type": "boolean", "default": False},
@@ -1510,7 +1516,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "stream_id": {"type": "string", "default": ""},
             "events": {"type": "array", "items": {"type": "object"}},
             "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 1000},
-            "offset": {"type": "integer", "minimum": 0, "maximum": MAX_PAGE_WINDOW - 1, "default": 0},
+            "offset": {"type": "integer", "minimum": 0, "maximum": MAX_REGISTRY_OFFSET, "default": 0},
             "contract": {"type": "object"},
             "checkpoint": {
                 "type": "object",
@@ -1554,7 +1560,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "after_seq": {"type": "integer", "minimum": 0, "maximum": MAX_EVENT_SEQUENCE, "default": 0},
             "include_stale": {"type": "boolean", "default": False},
             "capacity": {"type": "integer", "minimum": 1, "default": 1},
-            "timeout": {"type": "number", "minimum": 0, "default": 0},
+            "timeout": {"type": "number", "minimum": 0, "maximum": 600, "default": 0},
             "labels": {"type": "array", "items": {"type": "string"}},
             "details": {"type": "object"},
             "filter_payload": {"type": "object"},
@@ -1919,7 +1925,7 @@ def operation_input_schema(tool: str, action: str, features: Any = None) -> dict
             "type": "integer", "minimum": 1, "maximum": 100, "default": 50,
         }
         schema["properties"]["offset"] = {
-            "type": "integer", "minimum": 0, "maximum": MAX_PAGE_WINDOW - 1, "default": 0,
+            "type": "integer", "minimum": 0, "maximum": MAX_REGISTRY_OFFSET, "default": 0,
         }
     if tool == "local_ai_repo" and action == "knowledge_query":
         schema["properties"]["limit"] = {
@@ -1945,6 +1951,10 @@ def operation_input_schema(tool: str, action: str, features: Any = None) -> dict
         *action_contract.get("non_empty", ()),
     ]
     schema["required"] = list(dict.fromkeys([*schema.get("required", []), *required]))
+    if tool == "local_ai_coord" and action not in {"plan_catalog", "operations_inventory", "plan_board_view"} and "offset" in schema["properties"]:
+        schema["properties"]["offset"]["maximum"] = MAX_PAGE_WINDOW - 1
+    if tool == "local_ai_coord" and action in {"operations_inventory", "plan_board_view"}:
+        schema["properties"]["offset"]["maximum"] = MAX_REGISTRY_OFFSET
     if tool == "local_ai_task" and action == "review":
         schema["properties"].setdefault("code", {})["minLength"] = 1
     return schema
@@ -2107,10 +2117,14 @@ def operation_tool_input_schema(
                 "type": "integer", "minimum": 1, "maximum": 100, "default": 50,
             }
             then["properties"]["offset"] = {
-                "type": "integer", "minimum": 0, "maximum": MAX_PAGE_WINDOW - 1, "default": 0,
+                "type": "integer", "minimum": 0, "maximum": MAX_REGISTRY_OFFSET, "default": 0,
             }
         if tool == "local_ai_artifact" and action == "list" and "artifact_id" in disallowed:
             then["not"] = {"required": ["artifact_id"]}
+        if tool == "local_ai_coord" and action not in {"plan_catalog", "operations_inventory", "plan_board_view"}:
+            then.setdefault("properties", {}).setdefault("offset", {})["maximum"] = MAX_PAGE_WINDOW - 1
+        if tool == "local_ai_coord" and action in {"operations_inventory", "plan_board_view"}:
+            then.setdefault("properties", {}).setdefault("offset", {})["maximum"] = MAX_REGISTRY_OFFSET
         if not then:
             continue
         conditions.append({
@@ -2730,7 +2744,8 @@ def _cached_operation_parameters_schema(
             )
         properties["max_tokens"].update(minimum=0, maximum=100000)
         properties["offset"] = {
-            "type": "integer", "minimum": 0, "maximum": MAX_PAGE_WINDOW - 1, "default": 0,
+            "type": "integer", "minimum": 0,
+            "maximum": MAX_REGISTRY_OFFSET if tool == "local_ai_coord" else MAX_PAGE_WINDOW - 1, "default": 0,
         }
         properties["scope"]["enum"] = ["", "global", "repository", "clone", "worktree", "branch", "task", "session"]
         properties["scope"]["description"] = (
@@ -3454,15 +3469,18 @@ def validate_operation_arguments(
                 return str(exc)
         if action == "plan_catalog":
             offset = arguments.get("offset", 0)
+            limit = arguments.get("limit")
+            if limit is not None and (type(limit) is not int or not 1 <= limit <= 32):
+                return "Plan catalog limit must be an integer in 1..32"
             revision = arguments.get("state_revision", "")
             plan_offset = arguments.get("plan_offset", 0)
             plan_revision = arguments.get("plan_revision")
-            if (type(plan_offset) is not int or not 0 <= plan_offset <= 4096
+            if (type(plan_offset) is not int or not 0 <= plan_offset <= MAX_REGISTRY_OFFSET
                     or (plan_revision is not None and (not isinstance(plan_revision, str)
                         or len(plan_revision) != 64 or any(c not in "0123456789abcdef" for c in plan_revision)))
                     or bool(plan_offset) != bool(plan_revision) or (plan_offset and not revision)):
                 return "A valid plan directory revision is required for catalog continuation"
-            if type(offset) is not int or not 0 <= offset <= 4096:
+            if type(offset) is not int or not 0 <= offset <= MAX_REGISTRY_OFFSET:
                 return "Invalid registered plan catalog offset"
             if (not isinstance(revision, str) or (revision and
                     (len(revision) != 64 or any(c not in "0123456789abcdef" for c in revision)))
@@ -3482,9 +3500,21 @@ def validate_operation_arguments(
                 return "expected_revision must be a lowercase 64-character SHA-256 checkpoint digest"
     if tool == "local_ai_coord" and action == "operations_inventory":
         offset, limit = arguments.get("offset", 0), arguments.get("limit", 50)
+        scope_offset, scope_end = arguments.get("scope_offset", 0), arguments.get("scope_end")
+        registry_revision = arguments.get("registry_revision")
+        if (type(scope_offset) is not int or not 0 <= scope_offset <= MAX_REGISTRY_OFFSET
+                or scope_end is not None and (type(scope_end) is not int or not scope_offset < scope_end <= MAX_REGISTRY_OFFSET)
+                or registry_revision is not None and (not isinstance(registry_revision, str) or len(registry_revision) != 64
+                    or any(c not in "0123456789abcdef" for c in registry_revision))
+                or (scope_offset or scope_end is not None) and not registry_revision):
+            return "Invalid registered operation scope continuation"
+        revision = arguments.get("state_revision")
+        if revision is not None and (not isinstance(revision, str) or len(revision) != 64
+                                     or any(c not in "0123456789abcdef" for c in revision)):
+            return "Invalid registered operation scope revision"
         if not isinstance(arguments.get("kind"), str) or arguments["kind"] not in {"async_jobs", "work_orders", "swarms"}:
             return "Invalid registered operation kind"
-        if type(offset) is not int or not 0 <= offset <= 100_000 or type(limit) is not int or not 1 <= limit <= 100:
+        if type(offset) is not int or not 0 <= offset <= MAX_REGISTRY_OFFSET or type(limit) is not int or not 1 <= limit <= 100:
             return "Invalid registered operation pagination"
         if "inventory_filters" in arguments:
             from .registered_operation_inventory import inventory_filter_query

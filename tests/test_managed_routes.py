@@ -6,6 +6,17 @@ from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
 from local_ai_hub.ollama_subagents import OllamaSubagentCatalog
 
 
+def test_shipped_managed_defaults_do_not_select_retired_models():
+    import tomllib
+    from importlib.resources import files
+
+    defaults = tomllib.loads(files("local_ai_hub").joinpath("defaults.toml").read_text(encoding="utf-8"))
+    settings = defaults["llama_cpp"]
+    assert settings["models"] == {}
+    assert managed_model_names(settings) == ()
+    assert settings["managed_model_filename"] == "hub-managed.gguf"
+
+
 def test_multiple_cuda_models_are_exactly_selected_and_have_independent_presets(tmp_path):
     settings = {'mode': 'on', 'backend': 'cuda', 'managed_with_ollama': True,
                 'managed_model_logicals': ['minicpm', 'qwen'], 'models': {

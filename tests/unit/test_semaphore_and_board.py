@@ -209,17 +209,14 @@ def test_semaphore_waiter_wakes_when_holder_ttl_expires(tmp_path: Path) -> None:
     assert held["acquired"] is True
 
     waiting = threading.Event()
-    original_wait = pubsub.wait_for_event
+    original_subscribe = pubsub.subscribe
 
-    def observe_wait(
-        topic: str,
-        timeout: float = 60.0,
-        filter_payload: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
+    def observe_subscribe(topic: str, maxsize: int = 100):
+        result = original_subscribe(topic, maxsize=maxsize)
         waiting.set()
-        return original_wait(topic, timeout=timeout, filter_payload=filter_payload)
+        return result
 
-    pubsub.wait_for_event = observe_wait
+    pubsub.subscribe = observe_subscribe
     result: dict[str, Any] = {}
 
     def waiter() -> None:

@@ -81,11 +81,15 @@ class IOCPFileWatcher:
         recursive: bool = True,
         debounce_ms: float = 200.0,
         callback: Optional[Callable[[FileChangeEvent], None]] = None,
+        notify_initial_arm: bool = False,
+        queue_events: bool = True,
     ):
         self.directory = Path(directory).resolve()
         self.recursive = recursive
         self.debounce_seconds = debounce_ms / 1000.0
         self.callback = callback
+        self.notify_initial_arm = notify_initial_arm
+        self.queue_events = queue_events
 
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -151,6 +155,10 @@ class IOCPFileWatcher:
         recovery_pending = not armed
         if not armed:
             self._publish_control_event("watcher_error")
+        elif self.notify_initial_arm:
+            # The worker may start after start() returns. Trust cached scans
+            # only once the first directory read is armed.
+            self._publish_control_event("watcher_rearmed")
 
         while not self._stop_event.is_set():
             num_bytes = ctypes.c_ulong(0)
@@ -228,8 +236,9 @@ class IOCPFileWatcher:
     def _publish_control_event(self, action: str) -> None:
         """Publish root-wide invalidation when event details are incomplete."""
         event = FileChangeEvent(path=str(self.directory), action=action, timestamp=time.time())
-        with self._lock:
-            self._event_queue.append(event)
+        if self.queue_events:
+            with self._lock:
+                self._event_queue.append(event)
         if self.callback:
             try:
                 self.callback(event)
@@ -261,10 +270,12 @@ class IOCPFileWatcher:
                 # Debounce check
                 with self._lock:
                     last_time = self._recent_events.get(full_path, 0.0)
-                    if now - last_time >= self.debounce_seconds:
-                        self._recent_events[full_path] = now
+                    if self.debounce_seconds <= 0 or now - last_time >= self.debounce_seconds:
+                        if self.debounce_seconds > 0:
+                            self._recent_events[full_path] = now
                         evt = FileChangeEvent(path=full_path, action=action_name, timestamp=now)
-                        self._event_queue.append(evt)
+                        if self.queue_events:
+                            self._event_queue.append(evt)
                         if self.callback:
                             try:
                                 self.callback(evt)

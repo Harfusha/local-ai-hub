@@ -65,7 +65,7 @@ class AsyncJobManager:
     DIRECT_INFERENCE_ACTIONS = frozenset({
         "embed", "rerank", "transcribe", "vision", "benchmark", "complete_code",
         "scaffold", "speculative_draft", "generate_tests", "solve", "eval_suite",
-        "prompt_eval", "eval_drift", "rag_index",
+        "eval_drift", "rag_index", "preprocess_generation",
     })
     INFERENCE_ADMISSION_ACTIONS = INFERENCE_ACTIONS | DIRECT_INFERENCE_ACTIONS
     TERMINAL_STATES = frozenset({"done", "failed", "cancelled", "expired", "outcome_unknown"})
@@ -407,8 +407,6 @@ class AsyncJobManager:
 
     def _read_done_result(self, artifact_id: str, result_json: str) -> tuple[dict[str, Any] | None, str]:
         """Use the same publication contract for result, status and submit replay."""
-        if not self._result_artifact_available(artifact_id):
-            return None, "async job result artifact unavailable"
         try:
             value = json.loads(result_json)
         except (ValueError, TypeError, RecursionError):
@@ -740,6 +738,10 @@ class AsyncJobManager:
                 }
             else:
                 rejection = self._mode_blocked_result(action, snapshot)
+                if action == "preprocess_generation" and rejection is not None:
+                    from .operational_mode import preprocessing_generation_gate_error
+                    if preprocessing_generation_gate_error(self.path.parent, snapshot.get("snapshot")) is None:
+                        rejection = None
             if rejection is not None:
                 self._cancel_jobs_blocked_by_mode(snapshot)
             elif job_id is not None:
@@ -1445,7 +1447,10 @@ class AsyncJobManager:
                     age_ms = self._queue_age_ms(existing[1], existing[5], (now - float(existing[4])) * 1000.0)
                     admission = self._admission("coalesced", "duplicate_active_job", retryable=False, queue_age_ms=age_ms)
                     return {"success": True, "job_id": existing[0], "trace_id": str(existing[2] or ""), "task_id": str(existing[3] or ""), "state": existing[1], "coalesced": True, "durability": "sqlite_committed", "admission": admission, "admission_state": admission["state"]}
-                admission = self._resource_admission()
+                # Lint runs the separately authorized command runner. GPU model
+                # pressure cannot establish whether that command can run.
+                admission = (self._admission("accepted", "model_resources_not_required", retryable=False)
+                             if action == "speculative_lint" else self._resource_admission())
                 if admission["state"] == "rejected":
                     return {"success": False, "state": "rejected", "error": "async job admission rejected by resource pressure", "admission": admission, "admission_state": admission["state"], "terminal": False, "retryable": True, "coalesced": False}
                 pending = int(con.execute(
@@ -1523,6 +1528,20 @@ class AsyncJobManager:
             with closing(self._connect()) as con:
                 con.row_factory = sqlite3.Row
                 return con.execute("SELECT * FROM async_jobs WHERE job_id=?", (job_id,)).fetchone()
+        return retry_busy(read, retries=3)
+
+    def _status_row(self, job_id: str) -> sqlite3.Row | None:
+        """Read status metadata without materializing the request or completed output."""
+        def read() -> sqlite3.Row | None:
+            with closing(self._connect()) as con:
+                con.row_factory = sqlite3.Row
+                return con.execute(
+                    "SELECT state,attempts,cancel_requested,created_at,updated_at,expires_at,"
+                    "trace_id,error,artifact_id,CASE WHEN state='done' THEN "
+                    "CASE WHEN json_valid(result_json) THEN CASE WHEN json_type(result_json,'$.success')='true' "
+                    "THEN '{\"success\":true}' ELSE '' END ELSE '' END ELSE result_json END AS result_json "
+                    "FROM async_jobs WHERE job_id=?", (job_id,),
+                ).fetchone()
         return retry_busy(read, retries=3)
     def _dispatch(self, job_id: str) -> None:
         if not self.enabled or self._shutdown.is_set():
@@ -2004,7 +2023,7 @@ class AsyncJobManager:
             result = {"success": False, "error": "async executor returned non-terminal state",
                       "outcome_unknown": True, "retryable": False}
 
-        # N06 Phase 1: Pre-check ownership and store artifact outside DB write transaction
+        # Serialize the authoritative result independently of the optional artifact copy.
         pre_artifact_id = ""
         pre_result_json = ""
         if result.get("success") is True:
@@ -2031,6 +2050,11 @@ class AsyncJobManager:
             if is_valid_attempt:
                 try:
                     pre_result_json = json_dumps(result, ensure_ascii=False, separators=(",", ":"))
+                except (TypeError, ValueError, RecursionError):
+                    pre_result_json = ""
+                try:
+                    if not pre_result_json:
+                        raise ValueError("result cannot be serialized")
                     stored_id = self.artifacts.put(
                         pre_result_json,
                         kind="async-job",
@@ -2039,6 +2063,8 @@ class AsyncJobManager:
                     pre_artifact_available = self._result_artifact_available(pre_artifact_id)
                 except Exception:
                     pass
+                if not pre_artifact_available:
+                    pre_artifact_id = ""
 
         # A cancelled or uncertain operation can still have partial output and
         # reconciliation evidence. Prepare its retained receipt before taking
@@ -2051,13 +2077,13 @@ class AsyncJobManager:
         unknown_result_json = ""
         if (
             outcome_uncertain
-            or (result.get("success") is True and not pre_artifact_available)
-            or (result.get("success") is False and result.get("retryable", True))
+            or (result.get("success") is True and not pre_result_json)
+            or (result.get("success") is False and result.get("retryable") is True)
         ):
             unknown_final, unknown_result_json = self._prepare_terminal_failure(
                 result, state="outcome_unknown", cleanup_unconfirmed=cleanup_unconfirmed,
                 error=(
-                    "async job result artifact unavailable"
+                    "async job result payload unavailable"
                     if result.get("success") is True and not outcome_uncertain
                     else None
                 ),
@@ -2231,7 +2257,7 @@ class AsyncJobManager:
                     )
                 if now >= float(owner[2]):
                     return {"success": False, "job_id": job_id, "error": "async job attempt expired during finalization", "error_code": "stale_attempt", "terminal": True, "retryable": False}
-                if not pre_artifact_available:
+                if not pre_result_json:
                     final = unknown_final
                     con.execute("UPDATE async_jobs SET state='outcome_unknown',result_json=?,artifact_id='',error=?,lease_until=0,updated_at=? WHERE job_id=?", (unknown_result_json, final["error"][:500], time.time(), job_id))
                     if task_id and self.task_store is not None:
@@ -2244,8 +2270,10 @@ class AsyncJobManager:
                 con.row_factory = sqlite3.Row
                 cur_row = con.execute("SELECT attempts FROM async_jobs WHERE job_id=?", (job_id,)).fetchone()
                 attempts = int(cur_row["attempts"] if cur_row else 1)
-                retryable = bool(result.get("retryable", True))
-                if retryable and (
+                retryable = result.get("retryable") is True
+                safe_replay = (result.get("safe_to_retry") is True
+                               and result.get("operation_not_started") is True)
+                if retryable and safe_replay and (
                     self._can_replay_after_interruption(action, stored_payload, attempts)
                     or (
                         action == "reason"
@@ -2460,7 +2488,7 @@ class AsyncJobManager:
 
     def status(self, job_id: str, **fields: Any) -> dict[str, Any]:
         self._reject_retired_fields(fields)
-        row = self._row(job_id)
+        row = self._status_row(job_id)
         if not row: return {"success": False, "error": "async job not found", "terminal": True, "retryable": False}
         if float(row["expires_at"]) <= time.time() and row["state"] in self.TERMINAL_STATES:
             return self._expired_job_response(
@@ -2617,10 +2645,23 @@ class AsyncJobManager:
 
     def wait(self, job_id: str, timeout_seconds: float, **fields: Any) -> dict[str, Any]:
         self._reject_retired_fields(fields)
+        try:
+            valid_timeout = (type(timeout_seconds) in (int, float)
+                             and math.isfinite(timeout_seconds) and timeout_seconds >= 0)
+        except OverflowError:
+            valid_timeout = False
+        if not valid_timeout:
+            return {"success": False, "error": "timeout_seconds must be a finite nonnegative number",
+                    "operation_not_started": True, "terminal": True, "retryable": False}
         started = time.perf_counter()
         # A zero-duration wait is a status snapshot, never a request to wait
         # for the configured maximum. Honor short caller deadlines as well.
         timeout = max(0.0, min(self.wait_max_seconds, float(timeout_seconds)))
+        from .monotonic_deadline import current_deadline
+
+        deadline = current_deadline()
+        if deadline is not None:
+            timeout = min(timeout, deadline.remaining_seconds)
         status = self.status(job_id)
         if timeout > 0 and status.get("success") and status.get("state") in {"queued", "running"}:
             with self._lock:
@@ -2632,6 +2673,8 @@ class AsyncJobManager:
                     if self._events.get(job_id) is event:
                         self._events.pop(job_id, None)
             else:
+                if deadline is not None:
+                    timeout = min(timeout, deadline.remaining_seconds)
                 event.wait(timeout)
         result = self.status(job_id) if timeout > 0 else status
         result["wait_timeout_seconds"] = timeout

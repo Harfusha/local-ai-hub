@@ -66,9 +66,6 @@ def compress(
     models = models if isinstance(models, dict) else {}
     general_model = models.get("primary") or models.get("general") or models.get("fast_code") or ""
     profile = str(services.config.get("_hardware", {}).get("profile", "auto")).strip().lower()
-    fast_model = models.get("fast_code")
-    if profile in {"cpu", "integrated", "low"} and isinstance(fast_model, str) and fast_model.strip():
-        general_model = fast_model
     requested_role = args.get("model_role")
     requested_model = args.get("model")
     if requested_role is not None and requested_model not in (None, ""):
@@ -127,6 +124,26 @@ def compress(
                 "chunks": 0, "method": "deterministic-script", "ollama_calls": 0,
             }
             return det
+
+    # Restricted modes may use the deterministic compressor above, but must
+    # never turn a low-confidence or explicit-model request into inference.
+    state_dir = services.config.get("server", {}).get("state_dir")
+    if state_dir is not None:
+        from .operational_mode import load_operational_mode, operational_mode_gate_error
+        rejection = operational_mode_gate_error(load_operational_mode(state_dir), "compress")
+        if rejection is not None:
+            return {**rejection, "model_operation_not_started": True}
+
+    features = services.config.get("features", {})
+    if isinstance(features, dict) and features.get("local_models") is False:
+        return {"success": False, "error_code": "local_models_disabled", "operation_not_started": True,
+                "terminal": True, "retryable": False}
+    from .model_retirement import is_retired_model_on_host
+    if allow_automatic_fallback and is_retired_model_on_host(fallback_model):
+        allow_automatic_fallback = False
+    if requested_role is None and requested_model in (None, "") and isinstance(general_model, str) and is_retired_model_on_host(general_model):
+        return {"success": False, "error_code": "model_retired", "operation_not_started": True,
+                "terminal": True, "retryable": False}
 
     chunk_tokens = int(services.config.get("token_saving", {}).get("compression_chunk_tokens", 4800))
     laya_context_budget = None
@@ -396,7 +413,8 @@ def complete_code(
         return {"success": False, "error_code": "invalid_model", "error": "model must be a valid model name",
                 "terminal": True, "retryable": False, "validated": False}
     models = services.config.get("models", {})
-    model = selected or ((models.get("primary") or models.get("fast_code")) if isinstance(models, dict) else "")
+    model = selected or ((models.get("primary") or models.get("fast_code") or models.get("general"))
+                         if isinstance(models, dict) else "")
     if not isinstance(model, str) or not model.strip() or model != model.strip() or chr(0) in model:
         return {"success": False, "error_code": "completion_model_not_configured",
                 "error": "Configure a code model or select one explicitly.", "terminal": True,
@@ -661,7 +679,7 @@ def generate_tests(
         "- Return ONLY the executable test code inside markdown code blocks\n"
     )
     models = services.config.get("models", {})
-    model = models.get("primary") or models.get("fast_code")
+    model = models.get("primary") or models.get("fast_code") or models.get("general")
     if not isinstance(model, str) or not model.strip():
         return {"success": False, "error_code": "model_not_configured", "operation_not_started": True}
     laya_model_route = None
@@ -691,6 +709,13 @@ def generate_tests(
             laya_model_route = None
     if cancel_event is not None and cancel_event.is_set():
         return {"success": False, "cancelled": True, "reason": "cancelled"}
+    # This operation selects its model from configuration, even when a
+    # routing advisory has changed the initial choice.
+    from .model_retirement import is_retired_model_on_host
+    if is_retired_model_on_host(model):
+        return {"success": False, "error_code": "model_retired", "complete": False,
+                "operation_not_started": True, "request_not_sent": True,
+                "terminal": True, "retryable": False}
     res = services._generate(model, prompt, "You are an expert test engineer.", 1500, 0.2, source="generate_tests", priority=5,
                              adaptive_output=True,
                              **({"cancel_event": cancel_event} if cancel_event is not None else {}))

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import errno
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -40,6 +41,22 @@ BOOTSTRAP_STATE_ENTRIES = {
 }
 
 
+def _acquire_state_lock(try_lock: Any, *, timeout: float = 30.0) -> None:
+    """Bound contention on both platforms without hiding filesystem errors."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            try_lock()
+            return
+        except OSError as exc:
+            if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("timed out acquiring state activation lock") from exc
+            time.sleep(min(0.05, remaining))
+
+
 @contextmanager
 def state_activation_lock(root: Path) -> Iterator[None]:
     """Serialize startup and offline activation using a stable sibling lock."""
@@ -54,20 +71,14 @@ def state_activation_lock(root: Path) -> Iterator[None]:
             if handle.tell() == 0:
                 handle.write(b"\0")
                 handle.flush()
-            deadline = time.monotonic() + 30.0
-            while True:
+            def lock_windows() -> None:
                 handle.seek(0)
-                try:
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError("timed out acquiring state version initialization lock")
-                    time.sleep(0.05)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            _acquire_state_lock(lock_windows)
         else:
             import fcntl
 
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            _acquire_state_lock(lambda: fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB))
         try:
             yield
         finally:

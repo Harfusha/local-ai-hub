@@ -304,7 +304,7 @@ def test_shutdown_distinguishes_unstarted_and_previously_started_queued_jobs(man
 
 
 @pytest.mark.parametrize("artifact_failure", ["write", "read"])
-def test_artifact_failure_preserves_completed_receipt_without_claiming_success(manager_factory, artifact_failure):
+def test_artifact_failure_keeps_successful_inline_result(manager_factory, artifact_failure):
     receipt = _receipt(success=True)
     receipt.pop("error")
     receipt.pop("error_code")
@@ -317,19 +317,16 @@ def test_artifact_failure_preserves_completed_receipt_without_claiming_success(m
     finalized = manager._execute(job_id)
     row = manager._row(job_id)
     retained = json.loads(row["result_json"])
-    for result in (finalized, retained):
-        assert result["success"] is False
-        assert result["state"] == "outcome_unknown"
-        assert result["partial_output"] == receipt["partial_output"]
-        assert result["error"] == "async job result artifact unavailable"
-        assert result.get("cleanup_unconfirmed") is not True
+    assert finalized["success"] is True
+    assert all(retained[key] == value for key, value in receipt.items())
+    assert row["state"] == "done"
     assert row["artifact_id"] == ""
-    for response in (manager.status(job_id), manager.result(job_id), manager.submit("batch", payload)):
-        _assert_public_metadata(response, receipt)
-        assert response["error"] == "async job result artifact unavailable"
+    assert manager.status(job_id)["state"] == "done"
+    assert all(manager.result(job_id)["result"][key] == value for key, value in receipt.items())
+    assert manager.submit("batch", payload)["state"] == "done"
 
 
-def test_lost_artifact_keeps_reconciliation_metadata_in_readback(manager_factory):
+def test_lost_optional_artifact_does_not_invalidate_inline_result(manager_factory):
     receipt = _receipt(success=True)
     artifacts = _Artifacts()
     manager = manager_factory(lambda *_args: receipt, artifacts=artifacts)
@@ -339,9 +336,8 @@ def test_lost_artifact_keeps_reconciliation_metadata_in_readback(manager_factory
     artifacts.items.clear()
 
     for response in (manager.status(job_id), manager.result(job_id), manager.submit("batch", payload)):
-        _assert_public_metadata(response, receipt)
-        assert response["state"] == "outcome_unknown"
-        assert response["error"] == "async job result artifact unavailable"
+        assert response["state"] == "done"
+    assert all(manager.result(job_id)["result"][key] == value for key, value in receipt.items())
 
 
 @pytest.mark.parametrize("damaged", ["{", "null", "[]", "{}", '{"success":false}', '{"success":1}'])
@@ -434,7 +430,7 @@ def test_unencodable_receipt_does_not_crash_finalization_or_lose_recovery_ids(ma
         assert result["state"] == "outcome_unknown"
         assert result["retryable"] is False
         assert result["receipt_serialization_failed"] is True
-        assert result["error"] == "async job result artifact unavailable"
+        assert result["error"] == "async job result payload unavailable"
         assert result["recovery_id"] == receipt["recovery_id"]
         assert result["evidence_ids"] == list(receipt["evidence_ids"][:32])
     public = manager.result(job_id)
@@ -486,7 +482,9 @@ def test_terminal_receipt_encoding_stays_outside_sqlite_writer_fence(manager_fac
 
     assert finalized["partial_output"] == receipt["partial_output"]
     assert observed_receipts
-    assert manager._row(job_id)["state"] == ("cancelled" if outcome == "cancelled" else "outcome_unknown")
+    assert manager._row(job_id)["state"] == (
+        "cancelled" if outcome == "cancelled" else "done" if outcome == "artifact_failure" else "outcome_unknown"
+    )
 
 
 def test_cancellation_after_artifact_publication_is_retained_and_encoded_once(manager_factory, monkeypatch):

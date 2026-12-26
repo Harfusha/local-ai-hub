@@ -48,6 +48,161 @@ def test_reachability_dead_code_preserves_report_shape(tmp_path):
     assert {item["name"] for item in result["unreachable_symbols"]} == {"main", "unused"}
 
 
+def test_reachability_marks_runtime_derived_import_module_as_incomplete(tmp_path):
+    (tmp_path / "main.py").write_text(
+        "import importlib as loader\n"
+        "def main(module_name):\n"
+        "    return loader.import_module(module_name)\n",
+        encoding="utf-8",
+    )
+    engine = object.__new__(DeterministicEngine)
+
+    result = engine.reachability_dead_code(str(tmp_path))
+
+    assert result["complete"] is False
+    assert result["unresolved_dynamic_imports_count"] == 1
+    assert result["unresolved_dynamic_imports"] == [{"file": "main.py", "line": 3}]
+    assert any("runtime-derived names" in warning for warning in result["warnings"])
+
+
+def test_reachability_keeps_reassigned_top_level_import_name_unresolved(tmp_path):
+    (tmp_path / "main.py").write_text(
+        "import importlib\n"
+        "import os\n"
+        "_MODULE = 'fixture.plugin'\n"
+        "_MODULE = os.environ.get('PLUGIN_MODULE', _MODULE)\n"
+        "importlib.import_module(_MODULE)\n",
+        encoding="utf-8",
+    )
+    engine = object.__new__(DeterministicEngine)
+
+    result = engine.reachability_dead_code(str(tmp_path))
+
+    assert result["complete"] is False
+    assert result["unresolved_dynamic_imports"] == [{"file": "main.py", "line": 5}]
+
+
+def test_reachability_keeps_shadowed_import_names_unresolved(tmp_path):
+    (tmp_path / "main.py").write_text(
+        "import importlib\n"
+        "MODULE = 'fixture.plugin'\n"
+        "def main(MODULE):\n"
+        "    importlib.import_module(MODULE)\n",
+        encoding="utf-8",
+    )
+    result = object.__new__(DeterministicEngine).reachability_dead_code(str(tmp_path))
+    assert result["complete"] is False
+    assert result["unresolved_dynamic_imports"] == [{"file": "main.py", "line": 4}]
+
+
+def test_reachability_keeps_pattern_and_exception_bindings_unresolved(tmp_path):
+    (tmp_path / "main.py").write_text(
+        "import importlib\n"
+        "MODULE = 'fixture.plugin'\n"
+        "def main(value):\n"
+        "    match value:\n"
+        "        case {'module': MODULE}:\n"
+        "            importlib.import_module(MODULE)\n"
+        "def other():\n"
+        "    try: pass\n"
+        "    except Exception as MODULE:\n"
+        "        importlib.import_module(MODULE)\n",
+        encoding="utf-8",
+    )
+    result = object.__new__(DeterministicEngine).reachability_dead_code(str(tmp_path))
+    assert result["unresolved_dynamic_imports"] == [
+        {"file": "main.py", "line": 6}, {"file": "main.py", "line": 10}
+    ]
+
+
+def test_reachability_resolves_literal_import_name_but_marks_module_return_incomplete(tmp_path):
+    (tmp_path / "main.py").write_text(
+        "from importlib import import_module as load_module\n"
+        "_MODULE = '.plugin'\n"
+        "_PACKAGE = 'fixture'\n"
+        "def main():\n"
+        "    return load_module(_MODULE, _PACKAGE)\n",
+        encoding="utf-8",
+    )
+    engine = object.__new__(DeterministicEngine)
+
+    result = engine.reachability_dead_code(str(tmp_path))
+
+    assert result["complete"] is False
+    assert result["unresolved_dynamic_imports_count"] == 0
+    assert result["unresolved_module_dispatches"] == [{"file": "main.py", "line": 5}]
+
+
+def test_reachability_keeps_literal_import_incomplete_for_module_type_getattr_dispatch(tmp_path):
+    (tmp_path / "main.py").write_text(
+        "import importlib as loader\n"
+        "_PLUGIN = 'fixture.plugin'\n"
+        "def load_plugin():\n"
+        "    return loader.import_module(_PLUGIN)\n"
+        "def main():\n"
+        "    plugin = load_plugin()\n"
+        "    return getattr(plugin, 'entry')()\n",
+        encoding="utf-8",
+    )
+    engine = object.__new__(DeterministicEngine)
+
+    result = engine.reachability_dead_code(str(tmp_path))
+
+    assert result["complete"] is False
+    assert result["unresolved_dynamic_imports_count"] == 0
+    assert result["unresolved_module_dispatches_count"] == 1
+    assert result["unresolved_module_dispatches"] == [{"file": "main.py", "line": 4}]
+    assert any("dynamic ModuleType objects" in warning for warning in result["warnings"])
+
+
+def test_reachability_marks_module_type_attribute_call_incomplete(tmp_path):
+    (tmp_path / "main.py").write_text(
+        "import types as type_factory\n"
+        "plugin = type_factory.ModuleType('fixture.plugin')\n"
+        "plugin.entry()\n",
+        encoding="utf-8",
+    )
+    engine = object.__new__(DeterministicEngine)
+
+    result = engine.reachability_dead_code(str(tmp_path))
+
+    assert result["complete"] is False
+    assert result["unresolved_module_dispatches"] == [{"file": "main.py", "line": 3}]
+
+
+def test_reachability_marks_positional_dynamic_relative_package_unknown(tmp_path):
+    (tmp_path / "main.py").write_text(
+        "from importlib import import_module as load_module\n"
+        "def main(package_name):\n"
+        "    return load_module('.plugin', package_name)\n",
+        encoding="utf-8",
+    )
+    engine = object.__new__(DeterministicEngine)
+
+    result = engine.reachability_dead_code(str(tmp_path))
+
+    assert result["complete"] is False
+    assert result["unresolved_dynamic_imports"] == [{"file": "main.py", "line": 3}]
+
+
+def test_reachability_marks_dynamic_builtin_and_relative_package_unknown(tmp_path):
+    (tmp_path / "main.py").write_text(
+        "import importlib\n"
+        "def main(module_name, package_name):\n"
+        "    importlib.import_module('.plugin', package=package_name)\n"
+        "    return __import__(module_name)\n",
+        encoding="utf-8",
+    )
+    engine = object.__new__(DeterministicEngine)
+
+    result = engine.reachability_dead_code(str(tmp_path), limit=1)
+
+    assert result["complete"] is False
+    assert result["unresolved_dynamic_imports_count"] == 2
+    assert result["unresolved_dynamic_imports"] == [{"file": "main.py", "line": 3}]
+    assert result["truncated"] is True
+
+
 def test_reachability_seeds_declared_console_script_functions_in_src_layout(tmp_path):
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname = "fixture"\n'

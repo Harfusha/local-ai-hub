@@ -63,6 +63,21 @@ def test_iocp_watcher_graceful_stop_without_start() -> None:
         assert events == []
 
 
+def test_callback_only_watcher_does_not_accumulate_events_or_paths(tmp_path):
+    received = []
+    watcher = IOCPFileWatcher(
+        directory=tmp_path, callback=received.append, debounce_ms=0, queue_events=False,
+    )
+    name = "sample.json".encode("utf-16le")
+    notification = struct.pack("<III", 0, 3, len(name)) + name
+    watcher._parse_notifications(notification, len(notification))
+    watcher._parse_notifications(notification, len(notification))
+    watcher._publish_control_event("watcher_error")
+    assert [event.action for event in received] == ["modified", "modified", "watcher_error"]
+    assert watcher.poll_events() == []
+    assert watcher._recent_events == {}
+
+
 @pytest.mark.parametrize(
     ("first_result", "first_count", "invalidation_action"),
     [(1, 0, "rescan_required"), (0, 0, "watcher_error")],

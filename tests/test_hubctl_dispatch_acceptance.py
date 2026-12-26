@@ -32,6 +32,34 @@ def test_hubctl_status_dispatch_reports_offline(monkeypatch, capsys):
     assert "Local AI Hub: Offline (stopped)" in capsys.readouterr().out
 
 
+def test_hubctl_status_calls_managed_routes_online_not_loaded_models(monkeypatch, capsys):
+    monkeypatch.setattr(hubctl, "status", lambda *_args: {
+        "running": True,
+        "hub_pid": 321,
+        "version": "8.2.1",
+        "ollama_online": True,
+        "scheduler": {"active_model": None},
+        "ollama_profile": {"llama_cpp": {
+            "online": True,
+            "online_models": ["minicpm5:15b-a2.5b-q4-k-m", "qwen3.8:27b-iq3-s"],
+            "mode": "CUDA0",
+        }},
+        "hardware": {"gpus": []},
+    })
+    monkeypatch.setattr(hubctl, "load_config", lambda *_args: {
+        "ollama": {"enabled": True},
+        "llama_cpp": {"mode": "on", "backend": "cuda", "managed_with_ollama": True},
+    })
+    monkeypatch.setattr(hubctl, "_activity_mode_request", lambda **_kwargs: {
+        "success": True, "mode": "active",
+    })
+
+    assert _invoke(monkeypatch, "status") == 0
+    output = capsys.readouterr().out
+    assert "2 model routes online" in output
+    assert "2 models online" not in output
+
+
 def test_hubctl_start_dispatch_calls_start_and_reports_result(monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(hubctl, "start", lambda: calls.append("start") or True)

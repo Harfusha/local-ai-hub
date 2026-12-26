@@ -279,7 +279,7 @@ def backup_instruction(source: Path, stage_root: Path) -> StagedInstruction:
 def compress_backed_up_instruction(
     prepared: StagedInstruction,
     compressor: Callable[[str], str],
-    reviewer: Callable[[str, str], dict[str, object]],
+    reviewer: Callable[[str, str], dict[str, object]] | None,
 ) -> StagedInstruction:
     started = time.perf_counter()
     if prepared.candidate is not None or prepared.candidate_sha256 is not None:
@@ -311,14 +311,15 @@ def compress_backed_up_instruction(
     candidate_bytes = output.replace("\n", newline).encode("utf-8")
     if len(candidate_bytes) >= len(original):
         raise ValueError("compressed candidate does not reduce source size")
-    review = reviewer(text, output)
-    if not isinstance(review, dict):
-        raise ValueError("semantic review returned invalid result")
-    for key in ("missing", "weakened", "changed", "uncertain"):
-        if review.get(key) != []:
-            raise ValueError(f"semantic review found {key} content. {_REVIEW_ISSUES[key]}")
-    if review.get("equivalent") is not True:
-        raise ValueError("semantic review did not affirm equivalence")
+    review = reviewer(text, output) if reviewer is not None else None
+    if reviewer is not None:
+        if not isinstance(review, dict):
+            raise ValueError("semantic review returned invalid result")
+        for key in ("missing", "weakened", "changed", "uncertain"):
+            if review.get(key) != []:
+                raise ValueError(f"semantic review found {key} content. {_REVIEW_ISSUES[key]}")
+        if review.get("equivalent") is not True:
+            raise ValueError("semantic review did not affirm equivalence")
     if _sha256(_bounded_regular_bytes(source, 1024 * 1024)) != prepared.original_sha256:
         raise ValueError("source changed while compression ran")
     candidate = prepared.backup.parent / f"candidate{source.suffix.lower()}"

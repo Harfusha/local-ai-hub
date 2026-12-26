@@ -14,6 +14,8 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator, Sequence, TypeVar
 
+from .monotonic_deadline import current_deadline
+
 
 _LOGGER = logging.getLogger(__name__)
 _MAX_DURABLE_SCHEMA_SQL_BYTES = 8192
@@ -146,6 +148,11 @@ def connect_sqlite(
             timeout = max(0.001, val_timeout)
     except (TypeError, ValueError, OverflowError):
         timeout = 5.0
+
+    deadline = current_deadline()
+    if deadline is not None:
+        deadline.check("SQLite connection")
+        timeout = min(timeout, max(0.001, deadline.remaining_seconds))
 
     kwargs: dict[str, Any] = {
         "timeout": timeout,
@@ -640,7 +647,10 @@ def retry_busy(
     """
     attempts = max(1, int(retries))
     delay = max(0.0, float(base_delay_seconds))
+    deadline = current_deadline()
     for attempt in range(attempts):
+        if deadline is not None:
+            deadline.check("SQLite retry")
         try:
             return operation()
         except Exception as exc:
@@ -655,6 +665,9 @@ def retry_busy(
             if delay:
                 backoff = min(max_delay_seconds, delay * (2 ** attempt))
                 sleep_time = random.uniform(0.5 * backoff, backoff) if jitter else backoff
+                if deadline is not None:
+                    deadline.check("SQLite retry")
+                    sleep_time = min(sleep_time, deadline.remaining_seconds)
                 time.sleep(sleep_time)
     raise AssertionError("unreachable")
 

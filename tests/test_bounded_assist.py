@@ -126,8 +126,7 @@ def test_assist_quality_route_preserves_overrides_extraction_and_smaller_profile
                 service.output = {"summary": "Disk full.", "spans": ["disk full"]}
             generate = service._generate
             service._generate = lambda *a, **kw: {**generate(*a, **kw), "model": a[0]}
-            expected = "configured-reasoner" if profile in ("high", "max") and kind != "extract" else "small:1.5b"
-            assert service.assist(args)["model"] == expected
+            assert service.assist(args)["model"] == "small:1.5b"
             assert service.assist({**args, "model": "small:1.5b"})["model"] == "small:1.5b"
             assert len(service.calls) == 2
             assert all(not kw["allow_model_fallback"] for _, kw in service.calls)
@@ -258,7 +257,7 @@ def test_assist_executes_one_bounded_local_inference_without_receipt_gate():
     assert service.calls[0][1]["internal"] is True
     assert service.calls[0][1]["route"] == {
         "model": "small:1.5b", "advisory_model": "small:1.5b",
-        "task_kind": "classify", "purpose": "log_level", "local_only": True,
+        "task_kind": "classify", "task_strategy": "fast", "purpose": "log_level", "local_only": True,
         "language": "en", "modality": "text", "domain": "general",
         "prompt_contract": BOUNDED_ASSIST_PROMPT_CONTRACT, "label_count": 2, "field_count": 0,
     }
@@ -542,16 +541,19 @@ def test_assist_leaves_context_admission_to_generation():
     service = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=MANIFEST)
     service.config["models"]["heavy_code"] = "heavy:9b"
     service.config["model_execution"] = {
-        "fast": {"context_tokens": 4096, "large_context_tokens": 4096, "max_context_tokens": 4096},
-        "smart": {"context_tokens": 16384, "large_context_tokens": 16384, "max_context_tokens": 16384},
+        "fast": {"context_tokens": 16384, "large_context_tokens": 16384, "max_context_tokens": 16384},
     }
+    service.config["llama_cpp"] = {"models": {
+        "small:1.5b": {"context_length": 4096}, "heavy:9b": {"context_length": 16384},
+    }}
     policy = ModelExecutionPolicy(service.config)
     service.model_policy = policy
     generate = service._generate
     def admitted_generate(model, prompt, system, max_tokens, *args, **kwargs):
         from local_ai_hub.budget import estimate_tokens
         size = estimate_tokens(prompt) + estimate_tokens(system)
-        profile = policy.profile(model, input_tokens=size, output_tokens=max_tokens, vram_free_mb=12000)
+        profile = policy.profile(model, task_strategy=kwargs["route"]["task_strategy"],
+                                 input_tokens=size, output_tokens=max_tokens, vram_free_mb=12000)
         if size > profile.prompt_budget_tokens:
             return {"success": False, "error_code": "context_budget_exceeded", "operation_not_started": True}
         return {**generate(model, prompt, system, max_tokens, *args, **kwargs), "model": model}
@@ -580,3 +582,13 @@ def test_assist_rejects_valid_json_from_incomplete_generation():
         assert result["error_code"] == "assist_incomplete_generation"
         assert all(result[key] == value for key, value in flags.items())
         assert "result" not in result
+
+def test_assist_uses_primary_without_legacy_role_identity():
+    service = Fake(output={"label": "INFO", "spans": ["INFO"]})
+    service.config["models"] = {"primary": "primary-text", "fast_code": "legacy-fast",
+                                "reasoning": "legacy-reasoner"}
+    service.config["_hardware"] = {"profile": "high"}
+    service.assist({"task_kind": "classify", "purpose": "log_level",
+                    "text": "INFO Ready.", "labels": ["INFO", "ERROR"]})
+    assert service.calls[0][0][0] == "primary-text"
+    assert service.calls[0][1]["route"]["model"] == "primary-text"

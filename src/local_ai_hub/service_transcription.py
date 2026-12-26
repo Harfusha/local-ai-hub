@@ -90,6 +90,10 @@ def transcribe(
             "model": model,
             "reason": "audio_not_found",
             "error": "Audio file not found.",
+            "status_code": 404,
+            "terminal": True,
+            "retryable": False,
+            "operation_not_started": True,
         }
     except OSError:
         return {

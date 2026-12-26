@@ -116,23 +116,10 @@ def test_json_counterexample_blocks_a_false_pass_without_executing_code():
     assert not json_boolean_evidence(code.replace("return bool(flag)", "return flag"))
     assert not json_boolean_evidence(code.replace("boolean required", "null unsupported"))
     assert not json_boolean_evidence("bool = custom\n" + code)
-    import json
-    trace = {"guard": "not isinstance(flag, bool)"}
-
-    def trace_model(payload):
-        assert "JSON string accepted" not in payload["task"]
-        assert "verdict" not in payload["format"]["properties"]
-        return {"success": True, "text": json.dumps(trace)}
-
-    service.delegate = trace_model
-    result = service.review({"model": "qwen2.5-coder:3b", "code": code})
-    assert result["model_repair"] == trace
-    assert result["review_status"] == "usable_advisory", result
-    assert json.loads(result["text"])["verdict"] == "fail"
-    trace["guard"] = "unchanged"
-    result = service.review({"model": "qwen2.5-coder:3b", "code": code})
+    result = service.review({"model": "other:7b", "code": code})
     assert result["review_status"] == "requires_verification"
     assert "model_repair" not in result
+    assert result["static_findings"][0]["citation"]["line"] == 6
 
 
 @pytest.mark.parametrize("snippet,bad,fix", [
@@ -144,7 +131,7 @@ def test_json_counterexample_blocks_a_false_pass_without_executing_code():
     ('def limit(n):\n    """Use 5 only for None."""\n    return n or 5',
      "n or 5", "5 if n is None else n"),
 ])
-def test_small_review_checks_concrete_counterexamples_without_forging_model_output(snippet, bad, fix):
+def test_review_checks_concrete_counterexamples_without_forging_model_output(snippet, bad, fix):
     from local_ai_hub.services import LocalAIServices
     service = object.__new__(LocalAIServices)
     original = '{"verdict":"pass","findings":[]}'
@@ -155,5 +142,6 @@ def test_small_review_checks_concrete_counterexamples_without_forging_model_outp
     assert result["text"] == original
     citation = result["static_findings"][0]["citation"]
     assert snippet.splitlines()[citation["line"] - 1] == citation["quote"]
-    for override in ({"code": snippet.replace(bad, fix)}, {"format": "text"}, {"model": "other:7b"}):
+    assert service.review({**request, "model": "other:7b"})["static_findings"] == result["static_findings"]
+    for override in ({"code": snippet.replace(bad, fix)}, {"format": "text"}):
         assert "static_findings" not in service.review({**request, **override})

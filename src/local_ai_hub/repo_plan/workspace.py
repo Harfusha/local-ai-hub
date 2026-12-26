@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from local_ai_hub.project_config import resolve_project_config
 from local_ai_hub.search_pagination import MAX_PAGE_WINDOW
+from local_ai_hub.registered_project_snapshot import MAX_REGISTRY_OFFSET
 
 from .models import PlanLifecycle
 from .schema_validation import (
@@ -296,12 +297,27 @@ class RepoPlanWorkspace:
         ws_dir = self.repo_root / ".local-ai-hub"
         return ws_dir.exists() and (self.plans_dir.exists() or any(ws_dir.iterdir()))
 
-    def _plan_rel_path(self, plan_id: str) -> str:
+    def _plan_rel_path(self, plan_id: str, *, canonical_only: bool = False) -> str:
         if not isinstance(plan_id, str) or not PLAN_ID_REGEX.fullmatch(plan_id):
             raise RepoPlanValidationError(f"Invalid plan ID: {plan_id!r}")
         direct = self.plans_dir / f"{plan_id}.plan.json"
         if direct.exists():
             return direct.relative_to(self.repo_root).as_posix()
+        if canonical_only:
+            from ..plan_catalog_hints import plan_filename_hint
+            filename = plan_filename_hint(self.repo_root, plan_id)
+            if filename is None or not (self.plans_dir / filename).is_file():
+                import time
+                from ..monotonic_deadline import current_deadline
+                from ..registered_plan_catalog import CatalogUnavailable, resolve_catalog_plan_filename
+                parent = current_deadline()
+                budget = 3.0 if parent is None else parent.remaining_or_default(3.0)
+                try:
+                    filename = resolve_catalog_plan_filename(self, plan_id, deadline=time.monotonic() + budget)
+                except CatalogUnavailable as exc:
+                    raise RepoPlanValidationError(str(exc)) from exc
+            target = self.plans_dir / filename if filename else direct
+            return target.relative_to(self.repo_root).as_posix()
         matches: list[Path] = []
         if self.plans_dir.exists():
             for path in sorted(self.plans_dir.glob("*.plan.json")):
@@ -365,15 +381,22 @@ class RepoPlanWorkspace:
                 if query_clean not in searchable:
                     continue
 
-            if matched < offset:
-                matched += 1
-                continue
-            matched += 1
-
             try:
                 updated_at = path.stat().st_mtime
             except FileNotFoundError:
                 continue
+            except OSError as exc:
+                logger.warning("Failed to inspect plan %s: %s", path, exc)
+                if matched >= offset:
+                    plans.append({"invalid": True, "rel_path": rel_path, "error": str(exc)})
+                matched += 1
+                if len(plans) >= limit:
+                    break
+                continue
+            if matched < offset:
+                matched += 1
+                continue
+            matched += 1
             tasks = data.get("tasks", {})
             plans.append({
                 "id": data.get("id"),
@@ -391,9 +414,9 @@ class RepoPlanWorkspace:
 
         return plans
 
-    def get_plan(self, plan_id: str) -> dict[str, Any]:
+    def get_plan(self, plan_id: str, *, canonical_only: bool = False) -> dict[str, Any]:
         """Get full plan file dictionary and file revision."""
-        rel_path = self._plan_rel_path(plan_id)
+        rel_path = self._plan_rel_path(plan_id, canonical_only=canonical_only)
         try:
             data, rev = self.storage.read_plan_file(rel_path)
         except FileNotFoundError as exc:
@@ -744,10 +767,12 @@ class RepoPlanWorkspace:
             _client_request_fingerprint=_client_request_fingerprint,
         )
 
-    def validate_plan(self, plan_id: str) -> dict[str, Any]:
+    def validate_plan(self, plan_id: str, *, canonical_only: bool = False) -> dict[str, Any]:
         """Validate an existing plan file against schema and semantic invariants."""
-        rel_path = self._plan_rel_path(plan_id)
+        rel_path = self._plan_rel_path(plan_id, canonical_only=canonical_only)
         data, rev = self.storage.read_plan_file(rel_path)
+        if data.get("id") != plan_id:
+            raise RepoPlanNotFoundError(f"Plan '{plan_id}' not found")
         try:
             validate_plan_dict(data, repo_root=self.repo_root)
             return {"success": True, "valid": True, "plan_id": plan_id, "file_revision": rev}
@@ -761,12 +786,14 @@ class RepoPlanWorkspace:
         worktree_id: str | None = None,
         limit: int = 50,
         offset: int = 0,
+        *,
+        canonical_only: bool = False,
     ) -> dict[str, Any]:
         """Project repository plan files into a scoped Kanban board view."""
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
             raise RepoPlanValidationError("limit must be an integer from 1 to 100")
-        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0 or offset + limit > MAX_PAGE_WINDOW + 1:
-            raise RepoPlanValidationError(f"offset + limit must not exceed {MAX_PAGE_WINDOW}")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0 or offset + limit > MAX_REGISTRY_OFFSET + 1:
+            raise RepoPlanValidationError("offset + limit exceeds the supported board range")
         branch, head = get_git_context(self.repo_root)
 
         columns: dict[str, list[dict[str, Any]]] = {
@@ -781,8 +808,10 @@ class RepoPlanWorkspace:
         plans_to_inspect = []
         if plan_id:
             try:
-                rel_path = self._plan_rel_path(plan_id)
+                rel_path = self._plan_rel_path(plan_id, canonical_only=canonical_only)
                 data, rev = self.storage.read_plan_file(rel_path)
+                if data.get("id") != plan_id:
+                    raise RepoPlanValidationError("Plan identity does not match the requested ID")
                 plans_to_inspect.append((plan_id, rel_path, data, rev))
             except FileNotFoundError as exc:
                 raise RepoPlanNotFoundError(f"Plan {plan_id!r} not found") from exc

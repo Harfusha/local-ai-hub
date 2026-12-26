@@ -266,6 +266,13 @@ def test_release_workflow_contracts() -> None:
     assert "--post-test" in ci_workflow
     assert "SHA256SUMS.txt" in release_workflow
     assert "git diff --exit-code" in release_workflow and "git diff --exit-code" in ci_workflow
+    assert "ref: ${{ github.sha }}" in release_workflow
+    assert 'receipt["repository_revision"] = os.environ["GITHUB_SHA"]' in release_workflow
+    assert 'or receipt.get("signed_render_smoke") != "passed"' in release_workflow
+    assert "signed_render_smoke = 'passed'" in ci_workflow
+    assert "wizard-test/signed-smoke.txt" in ci_workflow
+    assert '"-p:HubRevision=$env:GITHUB_SHA"' in ci_workflow
+    assert "windows_setup_acceptance.py --disposable-windows --revision $env:GITHUB_SHA" in ci_workflow
     assert "ORIGINAL_REQUEST.md" not in {p.name for p in ROOT.iterdir()}
 
 

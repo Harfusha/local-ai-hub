@@ -34,7 +34,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--discover-caveman", action="append", metavar="ROOT", help="Discover instruction files under an explicit agent root; repeat for multiple roots.")
     parser.add_argument("--caveman-skill-dir", help="Directory containing the upstream caveman-compress scripts.")
     parser.add_argument("--caveman-model", help="Installed local model for caveman compression.")
-    parser.add_argument("--caveman-review-model", default="mimo-v2.6:9b-q4_K_M", help="Installed local model for independent semantic review (default: mimo-v2.6:9b-q4_K_M).")
+    parser.add_argument("--caveman-review-model", default=None, help="Local semantic review model (default: configured reasoning route).")
     parser.add_argument("--caveman-endpoint", default=None, help="Local OpenAI-compatible endpoint (default: http://127.0.0.1:11434/v1).")
     parser.add_argument("--caveman-staging-dir", help="Directory outside the source tree for backups and candidates.")
     parser.add_argument("--apply-caveman", action="store_true", help="Apply semantically reviewed candidates after verifying backup and source hashes.")
@@ -65,13 +65,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 failures += 1
                 print(f"restore failed: {manifest}\nreason: {type(exc).__name__}: {exc}")
         return 1 if failures else 0
-    if not caveman_mode and (args.caveman_skill_dir or args.caveman_model or args.caveman_staging_dir or args.caveman_endpoint or args.caveman_review_model != "mimo-v2.6:9b-q4_K_M"):
+    if not caveman_mode and (args.caveman_skill_dir or args.caveman_model or args.caveman_staging_dir or args.caveman_endpoint or args.caveman_review_model):
         raise SystemExit("caveman options require --stage-caveman or --discover-caveman")
     if caveman_mode:
         from pathlib import Path
         from . import caveman_instructions
         if args.generate or not args.caveman_model or not args.caveman_staging_dir:
             raise SystemExit("Caveman compression requires compressor model and staging directory; cannot combine with --generate")
+        if args.apply_caveman and not args.caveman_review_model:
+            from .config import load_config
+            models = load_config(args.config).get("models", {})
+            args.caveman_review_model = models.get("reasoning") or models.get("primary") or models.get("general")
+            if not isinstance(args.caveman_review_model, str) or not args.caveman_review_model.strip():
+                raise SystemExit("Configure a reasoning model or pass --caveman-review-model")
         roots = [Path(value) for value in (args.discover_caveman or [])]
         files = [Path(value) for value in (args.stage_caveman or [])]
         if roots:
@@ -102,9 +108,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     lambda text: caveman_instructions.compress_with_caveman(
                         text, skill_dir=Path(args.caveman_skill_dir) if args.caveman_skill_dir else None, model=args.caveman_model, endpoint=endpoint
                     ),
-                    lambda original, candidate: caveman_instructions.review_instruction_semantics(
+                    (lambda original, candidate: caveman_instructions.review_instruction_semantics(
                         original, candidate, model=args.caveman_review_model, endpoint=endpoint
-                    ),
+                    )) if args.caveman_review_model else None,
                 )
                 if args.apply_caveman:
                     caveman_instructions.apply_instruction(result)
@@ -114,7 +120,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"source: {source}\nbackup: {result.backup} sha256={result.backup_sha256}"
                     f"\nmanifest: {result.backup.parent / 'manifest.json'}"
                     f"\ncandidate: {result.candidate} sha256={result.candidate_sha256}"
-                    f"\nsemantic review: PASS ({args.caveman_review_model})"
+                    f"\nsemantic review: {'PASS (' + args.caveman_review_model + ')' if args.caveman_review_model else 'not requested'}"
                     f"\nbytes: {before} -> {after}; compression: {100 * (before - after) / max(before, 1):.1f}%"
                     f"\nelapsed: {result.duration_seconds:.3f}s; applied: {args.apply_caveman}"
                 )
@@ -124,14 +130,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1 if failures else 0
     if args.generate:
         from pathlib import Path
+        import sys
         from .config import load_config
         from .generator import should_include_profiled_plugin_assets, write_all_generated
-        cfg = load_config(args.config)
-        out = Path(args.output_dir).resolve() if args.output_dir else Path.cwd()
-        res = write_all_generated(
-            cfg, out,
-            include_profiled_plugin_assets=should_include_profiled_plugin_assets(cfg, out),
-        )
+        try:
+            cfg = load_config(args.config)
+            out = Path(args.output_dir).resolve() if args.output_dir else Path.cwd()
+            res = write_all_generated(
+                cfg, out,
+                include_profiled_plugin_assets=should_include_profiled_plugin_assets(cfg, out),
+            )
+        except (ValueError, OSError, RuntimeError) as exc:
+            print(f"Generation failed: {exc}", file=sys.stderr)
+            return 1
         print(f"Generated artifacts in {out}:")
         for k, v in res.items():
             print(f"  {k}: {len(v)} files")

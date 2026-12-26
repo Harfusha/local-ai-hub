@@ -15,13 +15,17 @@ def _record_optional_telemetry(telemetry: Any, method: str, *args: Any, **kwargs
 
 
 def _startup_foreground_model(config: dict[str, Any], prewarm: dict[str, Any]) -> Any:
-    """An explicit local-model opt-out wins over a retained startup model setting."""
+    """Resolve startup prewarm without selecting a retired host model."""
     from .features import feature_allowed
+    from .model_retirement import is_retired_model_on_host
 
     if not feature_allowed(config, "local_models"):
         return None
     model_ref = str(prewarm.get("startup_model", "fast_code"))
-    return config.get("models", {}).get(model_ref, model_ref)
+    model = config.get("models", {}).get(model_ref, model_ref)
+    if isinstance(model, str) and is_retired_model_on_host(model):
+        return None
+    return model
 
 
 def _create_laya_lifecycle(laya_cfg: Any, close_session: Any, *, force_cpu_only: bool = False) -> LayaSessionLifecycle:
@@ -67,7 +71,8 @@ class AppRuntimeMixin:
 
         self.logger = configure_logging(state_dir, self.config)
         fast_runtime = OllamaRuntime(self.config)
-        self.runtime = TieredOllamaRuntime(self.config, fast_runtime=fast_runtime) if bool(self.config.get("smart_ollama", {}).get("enabled", False)) else fast_runtime
+        from .tiered_ollama import configured_sidecar_model
+        self.runtime = TieredOllamaRuntime(self.config, fast_runtime=fast_runtime) if configured_sidecar_model(self.config) else fast_runtime
         from .execution_pool import ExecutionPool
         pool_config = self.config.get("worker_pool", {})
         pool_config = pool_config if isinstance(pool_config, dict) else {}
@@ -853,16 +858,10 @@ class AppRuntimeMixin:
                     "task_context_etag": str(task_context.get("etag") or "")[:80],
                     "task_context_evidence_ids": evidence_ids,
                 }
-                receipt_text = (
-                    f"Task context receipt: context_id={task_context_receipt['task_context_id'] or 'unknown'} "
-                    f"etag={task_context_receipt['task_context_etag'] or 'unknown'} "
-                    f"evidence_ids={','.join(evidence_ids) or 'none'}"
-                )
                 async_payload["context"] = "\n\n".join(
                     part for part in (
                         str(async_payload.get("context") or "").strip(),
                         "Task-scoped context:\n" + task_text,
-                        receipt_text,
                     ) if part
                 )
                 report_job_progress(0.1, "task_context:compiled")

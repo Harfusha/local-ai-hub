@@ -269,6 +269,42 @@ def publish_preprocessing_ready(state_dir: str | Path, snapshot: OperationalMode
             raise
 
 
+def preprocessing_generation_gate_error(state_dir: str | Path, snapshot: OperationalModeSnapshot | None):
+    """Admit internal preprocessing only after the current revision drained foreground work."""
+    if preprocessing_mode_ready(state_dir, snapshot):
+        return None
+    return operational_mode_gate_error(snapshot, "preprocess")
+
+
+def scoped_plan_board_read(arguments: object) -> bool:
+    """Recognize a bounded page or exact task lookup in one existing plan."""
+    import re
+    from .registered_project_snapshot import MAX_REGISTRY_OFFSET
+
+    if not isinstance(arguments, dict):
+        return False
+    plan, query = arguments.get("plan_id"), arguments.get("query", "")
+    limit, offset = arguments.get("limit", 50), arguments.get("offset", 0)
+    return (isinstance(plan, str) and re.fullmatch(r"plan_[A-Za-z0-9][A-Za-z0-9_-]{0,79}", plan) is not None
+            and isinstance(query, str) and (query == "" or re.fullmatch(r"task_[A-Za-z0-9][A-Za-z0-9_-]{0,79}", query) is not None)
+            and arguments.get("worktree_id", "") == ""
+            and type(limit) is int and 1 <= limit <= 100 and type(offset) is int
+            and 0 <= offset and offset + limit <= MAX_REGISTRY_OFFSET + 1)
+
+
+def scoped_plan_execution_read(arguments: object) -> bool:
+    """Recognize a bounded, read-only execution preview of one plan."""
+    import re
+
+    if not isinstance(arguments, dict):
+        return False
+    plan = arguments.get("plan_id")
+    offset, limit = arguments.get("task_offset", 0), arguments.get("task_limit", 64)
+    return (isinstance(plan, str) and re.fullmatch(r"plan_[A-Za-z0-9][A-Za-z0-9_-]{0,79}", plan) is not None
+            and arguments.get("include") == ["execution"] and type(offset) is int and offset >= 0
+            and type(limit) is int and 1 <= limit <= 128 and offset + limit <= 4096)
+
+
 def operational_mode_gate_error(
     snapshot: OperationalModeSnapshot | None,
     action: str = "",
@@ -293,9 +329,9 @@ def operational_mode_gate_error(
     }:
         return None
     safe_job_actions = {"status", "wait", "result", "cancel", "evaluation_report"}
-    if not degraded and mode == "gaming" and clean_action in safe_job_actions:
+    if not degraded and mode in {"gaming", "preprocessing"} and clean_action in safe_job_actions:
         return None
-    if not degraded and mode == "gaming" and not requires_heavy_work:
+    if not degraded and mode in {"gaming", "preprocessing"} and not requires_heavy_work:
         return None
     return {
         "success": False,

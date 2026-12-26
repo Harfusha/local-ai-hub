@@ -10,6 +10,21 @@ from local_ai_hub.services import LocalAIServices
 from local_ai_hub.token_accounting import finalize_tool_accounting
 
 
+def test_draft_verification_rejects_unscoped_roots_and_paths_before_generation(tmp_path):
+    allowed = tmp_path / "allowed"
+    denied = tmp_path / "denied"
+    allowed.mkdir()
+    denied.mkdir()
+    services = object.__new__(LocalAIServices)
+    services.config = {"security": {"allowed_roots": [str(allowed)]}}
+    services._generate = MagicMock(side_effect=AssertionError("generation before scope check"))
+    for root, file in ((denied, "fixture.py"), (allowed, "../fixture.py")):
+        result = services.speculative_draft({"task": "Return 42", "root": str(root),
+                                             "file": file, "verify_tests": True})
+        assert result["error_code"] == "draft_scope_denied" and result["operation_not_started"]
+    services._generate.assert_not_called()
+
+
 def test_split_changes(tmp_path: Path) -> None:
     changed = [
         "src/models/user.py",

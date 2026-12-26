@@ -41,6 +41,9 @@ class _Runtime:
     def loaded_model_details(self) -> list[dict[str, object]]:
         return []
 
+    def model_digest(self, _model: str, *, force_refresh: bool = False) -> str:
+        return "a" * 64
+
     def loaded_models(self) -> list[str]:
         return []
 
@@ -712,7 +715,7 @@ def test_vram_admission_recognizes_only_observed_resident_model_with_sufficient_
     scheduler.runtime.loaded_model_details = lambda **_kwargs: [{
         "name": "fast", "size_bytes": size_bytes,
         "vram_bytes": vram_bytes, "cpu_bytes": cpu_bytes,
-        "context_length": context_length, "placement_observed": placement_observed,
+        "context_length": context_length, "placement_observed": placement_observed, "digest": "a" * 64,
     }]
     scheduler.runtime.model_policy = SimpleNamespace(
         profile=lambda _model: SimpleNamespace(num_ctx=16384),
@@ -748,7 +751,7 @@ def test_llama_runner_measured_hybrid_placement_is_reused_at_request_admission()
     }, max_loaded_models=2)
     scheduler._model_vram_bytes = {"fast": 3 * 1024**3}
     scheduler._active_model = "other"
-    scheduler.runtime.loaded_model_details = lambda **_kwargs: [{"name": "fast", **measured}]
+    scheduler.runtime.loaded_model_details = lambda **_kwargs: [{"name": "fast", "digest": "a" * 64, **measured}]
     scheduler.runtime.model_policy = SimpleNamespace(profile=lambda _model: SimpleNamespace(num_ctx=8192))
     try:
         result = scheduler._admission(background=False, model="fast", request_context_tokens=8192)
@@ -890,7 +893,7 @@ def test_observed_resident_model_uses_the_effective_request_context() -> None:
     scheduler.runtime.loaded_model_details = lambda **_kwargs: [{
         "name": "fast", "size_bytes": 6 * 1024**3,
         "vram_bytes": 5 * 1024**3, "cpu_bytes": 1024**3,
-        "context_length": 8192, "placement_observed": True,
+        "context_length": 8192, "placement_observed": True, "digest": "a" * 64,
     }]
     scheduler.runtime.model_policy = SimpleNamespace(profile=lambda _model: SimpleNamespace(num_ctx=32768))
     try:
@@ -919,7 +922,7 @@ def test_resident_context_uses_explicit_task_strategy(task_strategy: str, expect
     row = {
         "name": "shared-model", "size_bytes": 6 * 1024**3,
         "vram_bytes": 5 * 1024**3, "cpu_bytes": 1024**3,
-        "context_length": 8192, "placement_observed": True,
+        "context_length": 8192, "placement_observed": True, "digest": "a" * 64,
     }
     scheduler.runtime.loaded_model_details_for_strategy = (
         lambda model, *, task_strategy=None, **_kwargs: [row]
@@ -947,7 +950,7 @@ def test_residency_from_other_tier_does_not_bypass_vram_admission(task_strategy:
     scheduler.runtime.loaded_model_details = lambda **_kwargs: [{
         "name": "shared-model", "size_bytes": 6 * 1024**3,
         "vram_bytes": 5 * 1024**3, "cpu_bytes": 1024**3,
-        "context_length": 8192, "placement_observed": True,
+        "context_length": 8192, "placement_observed": True, "digest": "a" * 64,
     }]
     routed_calls = []
     scheduler.runtime.loaded_model_details_for_strategy = (
@@ -977,7 +980,7 @@ def test_observed_resident_model_is_not_recharged_against_external_gpu_lease() -
     scheduler.runtime.loaded_model_details = lambda **_kwargs: [{
         "name": "fast", "size_bytes": 6 * 1024**3,
         "vram_bytes": 5 * 1024**3, "cpu_bytes": 1024**3,
-        "context_length": 16384, "placement_observed": True,
+        "context_length": 16384, "placement_observed": True, "digest": "a" * 64,
     }]
     scheduler.runtime.model_policy = SimpleNamespace(profile=lambda _model: SimpleNamespace(num_ctx=16384))
     scheduler._owned_internal_gpu_digest = lambda: None
@@ -1136,7 +1139,7 @@ def test_async_admission_states_and_queued_result_are_explicit(tmp_path) -> None
 
     manager = AsyncJobManager(
         {
-            "server": {"state_dir": str(tmp_path / "state")},
+            "models": {"general": "fixture"}, "server": {"state_dir": str(tmp_path / "state")},
             "async_jobs": {"max_pending": 1},
             "_hardware": {"profile": "high"},
         },
@@ -1167,7 +1170,7 @@ def test_async_admission_degrades_with_context_pressure(tmp_path) -> None:
 
     manager = AsyncJobManager(
         {
-            "server": {"state_dir": str(tmp_path / "state")},
+            "models": {"general": "fixture"}, "server": {"state_dir": str(tmp_path / "state")},
             "async_jobs": {"max_pending": 1},
             "_hardware": {"profile": "high"},
         },
@@ -1186,7 +1189,7 @@ def test_async_admission_degrades_with_context_pressure(tmp_path) -> None:
 
 def test_async_cancel_terminates_registered_process(tmp_path) -> None:
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}, "_hardware": {"profile": "high"}},
+        {"models": {"general": "fixture"}, "server": {"state_dir": str(tmp_path / "state")}, "_hardware": {"profile": "high"}},
         scheduler=None,
         artifacts=None,
         executor=lambda _action, _payload: {"success": True},
@@ -1289,7 +1292,7 @@ def test_async_cleanup_does_not_assume_exited_leader_means_tree_stopped(tmp_path
 
 def test_async_cancel_reports_unknown_when_tree_cleanup_is_unconfirmed(tmp_path, monkeypatch) -> None:
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}, "_hardware": {"profile": "high"}},
+        {"models": {"general": "fixture"}, "server": {"state_dir": str(tmp_path / "state")}, "_hardware": {"profile": "high"}},
         scheduler=None,
         artifacts=None,
         executor=lambda _action, _payload: {"success": True},
@@ -1352,7 +1355,7 @@ def test_async_worker_records_unknown_when_process_tree_cleanup_fails(tmp_path, 
         return {"success": True}
 
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}, "_hardware": {"profile": "high"}},
+        {"models": {"general": "fixture"}, "server": {"state_dir": str(tmp_path / "state")}, "_hardware": {"profile": "high"}},
         scheduler=None,
         artifacts=None,
         executor=execute,
@@ -1405,5 +1408,49 @@ def test_windows_cpu_admission_requires_commit_evidence(tmp_path, monkeypatch):
         result = scheduler._cpu_route_memory_admission("fast", {"required_memory_bytes": 1024**3})
         assert result["reason"] == "cpu_memory_telemetry_unavailable"
         assert result["operation_not_started"] is True
+    finally:
+        scheduler.close()
+
+@pytest.mark.parametrize(("resident", "installed", "expected"), [
+    ("a" * 64, "a" * 64, True),
+    ("a" * 64, "b" * 64, False),
+    (None, "a" * 64, False),
+    ("a" * 64, None, False),
+])
+def test_resident_budget_requires_current_artifact_identity(resident, installed, expected):
+    scheduler = _scheduler(None)
+    scheduler.runtime.model_policy = SimpleNamespace(profile=lambda *_a, **_kw: SimpleNamespace(num_ctx=8192))
+    scheduler.runtime.loaded_model_details = lambda **_kw: [{
+        "name": "alias", "size_bytes": 100, "vram_bytes": 80, "cpu_bytes": 20,
+        "context_length": 8192, "placement_observed": True, "digest": resident,
+    }]
+    scheduler.runtime.model_digest = lambda *_a, **_kw: installed
+    try:
+        assert scheduler._is_gpu_resident_for_model("alias") is expected
+    finally:
+        scheduler.close()
+
+
+@pytest.mark.parametrize("changes", [
+    {"placement_observed": False},
+    {"size_bytes": True},
+    {"vram_bytes": True},
+    {"cpu_bytes": True},
+    {"size_bytes": 101},
+    {"vram_bytes": 0},
+    {"context_length": 4096},
+])
+def test_hybrid_residency_rejects_unknown_or_inconsistent_measurements(changes):
+    scheduler = _scheduler(None)
+    scheduler.runtime.model_policy = SimpleNamespace(profile=lambda *_a, **_kw: SimpleNamespace(num_ctx=8192))
+    row = {
+        "name": "alias", "size_bytes": 100, "vram_bytes": 80, "cpu_bytes": 20,
+        "context_length": 8192, "placement_observed": True, "digest": "a" * 64,
+    }
+    row.update(changes)
+    scheduler.runtime.loaded_model_details = lambda **_kw: [row]
+    scheduler.runtime.model_digest = lambda *_a, **_kw: "a" * 64
+    try:
+        assert scheduler._is_gpu_resident_for_model("alias") is False
     finally:
         scheduler.close()

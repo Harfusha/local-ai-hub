@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-MAX_REGISTERED_ROOTS = 4096
+MAX_REGISTRY_OFFSET = (1 << 31) - 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,12 +25,15 @@ class RegisteredProjectSnapshot:
     rows: tuple[RegisteredProjectRow, ...]
     complete: bool
     revision: str | None
+    invalid_count: int = 0
 
 
 def registered_project_roots(preprocessor: Any, *, deadline: float) -> RegisteredProjectSnapshot:
     """One existing WAL read snapshot; only registrations, never source/status scans."""
     rows: list[RegisteredProjectRow] = []
     count = None
+    observed = invalid = 0
+    digest = hashlib.sha256()
     if preprocessor is None or time.monotonic() >= deadline:
         return RegisteredProjectSnapshot(None, (), False, None)
     try:
@@ -38,27 +41,33 @@ def registered_project_roots(preprocessor: Any, *, deadline: float) -> Registere
             count = con.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
             if type(count) is not int or count < 0:
                 return RegisteredProjectSnapshot(None, (), False, None)
-            for record in con.execute(
-                "SELECT root,registered_at FROM projects ORDER BY root LIMIT ?", (MAX_REGISTERED_ROOTS,),
-            ):
+            for record in con.execute("SELECT root,registered_at FROM projects ORDER BY root"):
                 if time.monotonic() >= deadline:
                     break
+                observed += 1
                 root, epoch = record[0], record[1]
                 if (type(root) is str and root and root == root.strip() and len(root) <= 4096
                         and not any(ord(ch) < 32 for ch in root) and Path(root).is_absolute()
                         and type(epoch) in (int, float) and math.isfinite(epoch) and epoch > 0):
+                    try:
+                        encoded = json.dumps([root, float(epoch)], ensure_ascii=False,
+                                             separators=(",", ":"), allow_nan=False).encode("utf-8")
+                    except (UnicodeError, ValueError):
+                        invalid += 1
+                        continue
+                    digest.update(encoded + b"\n")
                     rows.append(RegisteredProjectRow(root, float(epoch)))
+                else:
+                    invalid += 1
     except Exception:
-        return RegisteredProjectSnapshot(count, tuple(rows), False, None)
-    complete = count == len(rows) and len({row.root for row in rows}) == len(rows) and time.monotonic() < deadline
+        return RegisteredProjectSnapshot(count, tuple(rows), False, None, invalid)
+    # Invalid registrations cannot be returned as roots, but do not prevent
+    # paging the valid registrations after a complete registry observation.
+    complete = count == observed and len({row.root for row in rows}) == len(rows) and time.monotonic() < deadline
     # This hashes only the small current registration metadata, never a repo
     # or plan's content. A different registration epoch invalidates paging.
     revision = None
     if complete:
-        try:
-            raw = json.dumps([(row.root, row.registered_at) for row in rows],
-                             ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
-            revision = hashlib.sha256(raw).hexdigest()
-        except (UnicodeError, ValueError):
-            complete = False
-    return RegisteredProjectSnapshot(count, tuple(rows), complete, revision)
+        digest.update(str(invalid).encode("ascii"))
+        revision = digest.hexdigest()
+    return RegisteredProjectSnapshot(count, tuple(rows), complete, revision, invalid)

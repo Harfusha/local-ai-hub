@@ -7,6 +7,7 @@ from typing import Any, Mapping
 
 from . import __version__
 from .cache import stable_hash
+from .monotonic_deadline import current_deadline
 
 logger = logging.getLogger("local_ai_hub.services")
 
@@ -26,6 +27,16 @@ def is_retryable_local_backend_error(value: Any) -> bool:
 def _generation_cache_dispatch(cache: Any, key: str, compute: Any, compute_inner: Any, *,
                                use_cache: bool, request_cancel_event: threading.Event | None,
                                wait_timeout_seconds: float | None = None) -> tuple[Any, bool, bool]:
+    deadline = current_deadline()
+    if deadline is not None:
+        remaining = deadline.remaining_seconds
+        if remaining <= 0:
+            return {"success": False, "error_code": "request_deadline_exceeded",
+                    "request_not_sent": True, "operation_not_started": True,
+                    "terminal": True, "retryable": False, "_cacheable": False}, False, False
+        if remaining != float("inf"):
+            configured = wait_timeout_seconds if wait_timeout_seconds is not None else getattr(cache, "wait_timeout_seconds", remaining)
+            wait_timeout_seconds = min(configured, remaining)
     # Cancellation belongs to one request, so its in-flight computation must never
     # become the shared leader for another caller.
     if use_cache and request_cancel_event is None:

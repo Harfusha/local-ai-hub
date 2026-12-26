@@ -81,11 +81,12 @@ def test_cache_fingerprint_does_not_hide_unexpected_project_config_error(tmp_pat
     with closing(sqlite3.connect(db_path)) as connection, connection:
         connection.execute(
             "CREATE TABLE projects (root TEXT, status TEXT, phase TEXT, generation INTEGER, "
-            "inventory_hash TEXT, structural_hash TEXT, paused INTEGER)"
+            "inventory_hash TEXT, structural_hash TEXT, paused INTEGER, "
+            "inventory_request_generation INTEGER, inventory_completed_generation INTEGER)"
         )
         connection.execute(
-            "INSERT INTO projects VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (str(tmp_path), "complete", "complete", 1, "inventory", "structure", 0),
+            "INSERT INTO projects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (str(tmp_path), "complete", "complete", 1, "inventory", "structure", 0, 0, 0),
         )
 
     def connect(*, read_only=False):
@@ -108,6 +109,7 @@ def test_cache_fingerprint_does_not_hide_unexpected_project_config_error(tmp_pat
     preprocessor._dirty_lock = threading.RLock()
     preprocessor._watch_revisions = {}
     preprocessor._dirty_paths = {}
+    preprocessor._pending_inventory_requests = {}
     preprocessor._project_config_context = fail_config
 
     with pytest.raises(RuntimeError, match="unexpected project config failure"):
@@ -130,6 +132,18 @@ def test_touch_if_registered_degrades_on_writer_timeout():
     preprocessor = _preprocessor_for_touch(time_out)
 
     assert preprocessor.touch_if_registered("C:/repo") is False
+
+
+def test_unsuccessful_touch_is_not_reported_as_debounced_success():
+    from types import SimpleNamespace
+
+    outcomes = iter([SimpleNamespace(rowcount=0), SimpleNamespace(rowcount=1)])
+    preprocessor = _preprocessor_for_touch(lambda _operation: next(outcomes))
+    preprocessor._touch_debounce_seconds = 60
+    assert not preprocessor.touch_if_registered("C:/unregistered")
+    assert not preprocessor._last_touch
+    assert preprocessor.touch_if_registered("C:/unregistered")
+    assert preprocessor.touch_if_registered("C:/unregistered")
 
 
 def test_touch_if_registered_propagates_unexpected_error():

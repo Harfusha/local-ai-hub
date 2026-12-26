@@ -42,8 +42,12 @@ def test_read_only_db_query_caps_returned_rows_at_100(monkeypatch, tmp_path) -> 
 
     assert result["success"] is True
     assert result["count"] == 100
+    assert result["truncated"] is True
     assert result["rows"][0] == [0]
     assert result["rows"][-1] == [99]
+    exact = http_server.Handler._handle_db_query(None, "agent_state", "SELECT value FROM numbers WHERE value < 100")
+    assert exact["count"] == 100
+    assert exact["truncated"] is False
 
 
 def test_read_only_db_query_rejects_results_over_byte_budget(monkeypatch, tmp_path) -> None:

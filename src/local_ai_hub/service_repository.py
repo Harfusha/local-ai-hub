@@ -825,7 +825,19 @@ class ServiceRepositoryMixin:
             # Do not duplicate that work synchronously inside a foreground query;
             # the durable index is safer than making the feature wait on a large batch.
             if state.get("kind") == "preprocessed-watcher":
-                return True
+                return (state.get("status") == "complete" and state.get("phase") == "complete"
+                        and state.get("changed_files") == 0
+                        and not state.get("degraded") and not state.get("stale"))
+            if state.get("degraded") or state.get("stale") or state.get("truncated"):
+                return False
+            if state.get("changed_paths"):
+                from .operational_mode import load_operational_mode
+                from .state_paths import configured_state_dir
+                mode = load_operational_mode(configured_state_dir(getattr(self, "config", None), create=False))
+                if mode.degraded or mode.mode != "active":
+                    # Read-only lookup remains available. Do not turn it into
+                    # synchronous indexing while foreground work is paused.
+                    return False
             fp = str(state.get("fingerprint") or "")
             base = Path(root).expanduser().resolve()
             if not fp:
@@ -843,7 +855,13 @@ class ServiceRepositoryMixin:
             with self._index_refresh_lock:
                 if fp and self._index_refresh_state.get(root_key) == fp:
                     return True
-            paths = [str(x) for x in state.get("changed_paths", [])][:256]
+            raw_paths = state.get("changed_paths", [])
+            if (not isinstance(raw_paths, (list, tuple)) or len(raw_paths) > 256
+                    or (type(state.get("changed_files")) is int and state["changed_files"] > len(raw_paths))):
+                # Foreground work cannot prove the whole index current from a
+                # bounded prefix. Leave reconciliation to preprocessing.
+                return False
+            paths = [str(x) for x in raw_paths]
             if not paths:
                 with self._index_refresh_lock:
                     if fp:

@@ -5,6 +5,21 @@ from local_ai_hub import resilience
 from local_ai_hub.resilience import CircuitBreakerRegistry
 
 
+def test_healthy_capacity_is_reusable_and_late_results_are_fenced():
+    registry = CircuitBreakerRegistry(failure_threshold=1, max_breakers=1)
+    first = registry.allow("first")
+    second = registry.allow("second")
+    assert first and second
+    current = registry.allow("first")
+    assert current and current.epoch != first.epoch
+    registry.failure("first", admission_epoch=first.epoch)
+    registry.success("first", admission_epoch=first.epoch)
+    assert registry.status()["first"]["failures"] == 0
+    registry.failure("first", admission_epoch=current.epoch)
+    assert not registry.allow("second")
+    assert registry.status()["first"]["open"]
+
+
 def test_capacity_never_evicts_open_circuit_or_creates_unbounded_success_keys(monkeypatch):
     tick = [10.0]
     monkeypatch.setattr(resilience.time, "monotonic", lambda: tick[0])

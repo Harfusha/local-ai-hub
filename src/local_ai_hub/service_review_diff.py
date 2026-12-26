@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Callable
@@ -12,6 +13,24 @@ _REVIEW_DIFF_CONTEXT_FRACTION: float = 0.5
 _MAX_REVIEW_DIFF_CHUNKS: int = 8
 _REVIEW_SYNTHESIS_CONTEXT_TOKENS: int = 6000
 _UNIFIED_HUNK_RE: re.Pattern[str] = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
+
+
+def review_output_schema() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": {
+            "verdict": {"type": "string", "enum": ["pass", "fail"]},
+            "findings": {"type": "array", "minItems": 0, "maxItems": 32, "items": {
+                "type": "object", "properties": {
+                    "title": {"type": "string", "minLength": 1, "maxLength": 140},
+                    "body": {"type": "string", "minLength": 1, "maxLength": 800},
+                    "citation": {"type": "object", "properties": {
+                        "path": {"type": "string"}, "line": {"type": "integer"}, "quote": {"type": "string"},
+                    }, "required": ["path", "line", "quote"], "additionalProperties": False},
+                }, "required": ["title", "body", "citation"], "additionalProperties": False,
+            }},
+        }, "required": ["verdict", "findings"], "additionalProperties": False,
+    }
 
 # Public aliases for constants
 REVIEW_DIFF_MIN_CHUNK_TOKENS = _REVIEW_DIFF_MIN_CHUNK_TOKENS
@@ -46,6 +65,31 @@ def _review_text_error(value: Any) -> str | None:
         lines = text.splitlines()
         if len(lines) >= 3:
             text = "\n".join(lines[1:-1]).strip()
+
+    # Segment requests use a JSON schema. Accept its actual response contract
+    # without requiring a prose SUMMARY header from a constrained decoder.
+    if text.startswith("{"):
+        try:
+            report = json.loads(text)
+        except (ValueError, RecursionError):
+            return "Model returned malformed review JSON."
+        if not isinstance(report, dict) or report.get("verdict") not in ("pass", "fail"):
+            return "Model returned an invalid review verdict."
+        findings = report.get("findings")
+        if not isinstance(findings, list) or len(findings) > 32:
+            return "Model returned invalid review findings."
+        if (report["verdict"] == "pass") != (not findings):
+            return "Review verdict contradicts findings."
+        for finding in findings:
+            citation = finding.get("citation") if isinstance(finding, dict) else None
+            if (not isinstance(finding, dict) or not all(isinstance(finding.get(key), str)
+                    and finding[key].strip() for key in ("title", "body"))
+                    or not isinstance(citation, dict) or not isinstance(citation.get("path"), str)
+                    or not citation["path"].strip() or type(citation.get("line")) is not int
+                    or citation["line"] < 1 or not isinstance(citation.get("quote"), str)
+                    or not citation["quote"].strip()):
+                return "Model returned an incomplete review finding."
+        return None
 
     # Match SUMMARY: with tolerance for markdown headers (#, ##), bullet points (- , * ),
     # bolding (**SUMMARY:** or **SUMMARY**), backticks (`SUMMARY:`), or 1 introductory line.
@@ -137,12 +181,18 @@ def _merge_review_segment_results(
 
     if estimate_tokens(raw_text) > synthesis_context_budget:
         return raw_text, {"enabled": True, "degraded": True, "error": "Segment findings exceed synthesis budget."}
+    structured = all(
+        isinstance(item.get("text"), str) and item["text"].lstrip().startswith("{")
+        and _review_text_error(item["text"]) is None for item in segment_results
+    )
     try:
         merged = delegate(
             {
                 "task_type": task_type,
-                "task": synthesis_task,
+                "task": synthesis_task + ("\nReturn the requested JSON verdict and findings."
+                                           if structured else "\nBegin with a SUMMARY: line."),
                 "context": raw_text,
+                **({"format": review_output_schema()} if structured else {}),
                 "complexity": complexity,
                 "max_tokens": min(max_output_tokens, 1800),
                 "priority": int(priority),

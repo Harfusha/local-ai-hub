@@ -30,9 +30,9 @@ from .service_review_diff import (
     _review_failure_details,
     _review_result_pending,
     _review_result_truncated,
-    _review_model_identity,
     _review_text_error,
     _split_review_diff,
+    review_output_schema,
 )
 from typing import (
     Any,
@@ -222,9 +222,8 @@ class ServiceReviewMixin:
             return {"success": False, "error_code": "invalid_output_budget",
                     "error": "The output budget must be positive.",
                     "operation_not_started": True, "terminal": True, "retryable": False}
-        # Keep non-diff prompt material bounded too; metadata descriptions and custom
-        # instructions can otherwise undo the per-segment input limit.
-        instructions = fit_text(instructions, 600).text
+        # Caller instructions are required input. Budget the complete text below
+        # so a constraint at the end cannot silently disappear.
         det_hint = fit_text(det_hint, 700).text if det_hint else ""
 
         diff_text = str(diff["diff"])
@@ -240,7 +239,9 @@ class ServiceReviewMixin:
         review_root = args.get("root")
         if cancelled():
             return cancelled_result()
-        if not laya_evidence_ids and isinstance(review_root, str) and review_root.strip():
+        # A supplied diff is already the requested review scope. Do not start
+        # repository retrieval just because a root was also supplied.
+        if not provided_diff and not laya_evidence_ids and isinstance(review_root, str) and review_root.strip():
             pack_context = getattr(self, "_hybrid_context", None)
             if callable(pack_context):
                 try:
@@ -281,6 +282,11 @@ class ServiceReviewMixin:
         )
         full_route = self._resident_optimize(full_route, "review", complexity_hint)
         review_model = str(full_route.get("model", ""))
+        if not review_model:
+            return {"success": False, "error_code": "model_unavailable", "status_code": 503,
+                    "error": "No text model is configured for review. AST mode remains available.",
+                    "operation_not_started": True, "terminal": True, "retryable": False,
+                    "changed_files": diff.get("changed_files", [])}
         complexity = str(full_route.get("complexity", "fast")).strip().lower()
         if complexity not in {"fast", "heavy"}:
             complexity = "fast"
@@ -325,20 +331,18 @@ class ServiceReviewMixin:
             int(self.config.get("token_saving", {}).get("max_local_input_tokens", 56000)),
         )
         effective_prompt_budget_tokens = min(configured_input_budget, profile.prompt_budget_tokens)
-        task_budget = max(128, int(effective_prompt_budget_tokens * 0.15))
-        review_task = fit_text(
-            instructions + "\nReturn one SUMMARY: line followed by a fenced JSON object with verdict and findings. "
+        review_task = (
+            instructions + "\nReturn only the JSON object with verdict and findings. "
             "Each finding must cite path, post-image line, and exact full source line as citation.quote."
-            + det_hint, task_budget,
-        ).text
-        prompt_overhead = estimate_tokens(f"TASK:\n{review_task}\n\nCONTEXT:\n") + 64
-        synthesis_task = fit_text(
+            + ("\n" + det_hint if det_hint else "")
+        )
+        prompt_overhead = estimate_tokens(f"TASK:\n{review_task}\n\nCONTEXT:\n") + 128
+        synthesis_task = (
             "SYNTHESIZE REVIEW FINDINGS ONLY. Merge duplicate findings and keep distinct actionable findings. "
             "Preserve file paths, hunk/line references, severity and uncertainty. Do not re-review the source, "
             "invent new findings, or discard a finding unless supplied findings show it is a duplicate or false positive. "
-            f"Return a concise final review.\n\nReview goal: {review_task}",
-            task_budget,
-        ).text
+            f"Return a concise final review.\n\nReview goal: {review_task}"
+        )
         synthesis_prompt_overhead = estimate_tokens(f"TASK:\n{synthesis_task}\n\nCONTEXT:\n") + 64
         synthesis_context_budget = max(
             0,
@@ -458,35 +462,7 @@ class ServiceReviewMixin:
                 **({"evidence_ids": laya_evidence_ids} if laya_evidence_ids else {}),
                 "changed_paths": diff.get("changed_files", []),
                 "static_facts": det_hint,
-                "format": {
-                    "type": "object",
-                    "properties": {
-                        "verdict": {"type": "string", "enum": ["pass", "fail"]},
-                        "findings": {
-                            "type": "array", "minItems": 0, "maxItems": 32,
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "title": {"type": "string", "minLength": 1, "maxLength": 140},
-                                    "body": {"type": "string", "minLength": 1, "maxLength": 800},
-                                    "citation": {
-                                        "type": "object",
-                                        "properties": {
-                                            "path": {"type": "string"}, "line": {"type": "integer"},
-                                            "quote": {"type": "string"},
-                                        },
-                                        "required": ["path", "line", "quote"],
-                                        "additionalProperties": False,
-                                    },
-                                },
-                                "required": ["title", "body", "citation"],
-                                "additionalProperties": False,
-                            },
-                        },
-                    },
-                    "required": ["verdict", "findings"],
-                    "additionalProperties": False,
-                },
+                "format": review_output_schema(),
                 "complexity": complexity,
                 "max_tokens": per_chunk_output_tokens,
                 "priority": int(args.get("priority", 5)),
@@ -536,34 +512,17 @@ class ServiceReviewMixin:
                     }
                 format_recovery_used = True
                 primary_model = str(response.get("model") or "").strip()
-                models = self.config.get("models", {})
-                role_ranks = {"fast_code": 0, "general": 0, "heavy_code": 1, "reasoning": 2}
-                model_ranks: dict[str, tuple[int, str]] = {}
-                if isinstance(models, dict):
-                    for role, rank in role_ranks.items():
-                        candidate = str(models.get(role) or "").strip()
-                        identity = _review_model_identity(candidate)
-                        if identity:
-                            previous = model_ranks.get(identity)
-                            if previous is None or rank > previous[0]:
-                                model_ranks[identity] = (rank, candidate)
-                primary_identity = _review_model_identity(primary_model)
-                primary_rank = model_ranks.get(primary_identity, (0, primary_model))[0]
-                retry_candidates = [
-                    (rank, index, candidate)
-                    for index, (role, rank) in enumerate(role_ranks.items())
-                    if (candidate := str(models.get(role) or "").strip())
-                    and _review_model_identity(candidate) != primary_identity
-                    and model_ranks.get(_review_model_identity(candidate), (rank, candidate))[0] >= primary_rank
-                ] if isinstance(models, dict) else []
-                retry_model = min(retry_candidates)[2] if retry_candidates else primary_model
+                # A format error does not establish that another role's model
+                # is better. Recover with the model that produced the response.
+                retry_model = primary_model
                 retry_payload = dict(review_payload)
                 if retry_model:
                     retry_payload["model"] = retry_model
                 retry_payload["task"] = (
                     f"{review_payload.get('task', review_task)}\n\nFORMAT RECOVERY: The previous response was unusable ({output_error}). "
-                    "Review this diff again. Return plain text whose first line begins `SUMMARY:` followed by at least two words. "
-                    "Then list only actionable defects, or write `- None.` when there are none. Do not emit fragments or markdown fences."
+                    "Review this diff again. Return the requested JSON object with verdict and findings. "
+                    "Use pass with an empty findings array when there are no actionable defects. "
+                    "Each finding needs a title, body and source citation."
                 )
                 try:
                     retry_response = delegate_review(retry_payload)
@@ -792,6 +751,12 @@ class ServiceReviewMixin:
 
         action = str(args.get("action", "status")).strip().lower().replace("-", "_")
         root = str(args.get("root", "."))
+        if action in {"start", "register", "preprocess", "refresh", "force_refresh",
+                      "refresh_business_logic", "unregister", "remove", "delete", "cancel", "stop"}:
+            requested_root = args.get("root")
+            if not isinstance(requested_root, str) or not requested_root.strip() or requested_root.strip() == ".":
+                return {"success": False, "error_code": "project_root_required",
+                        "operation_not_started": True, "terminal": True, "retryable": False}
         if action in STRUCTURAL_RAG_OPERATOR_ACTIONS and local_operator is not True:
             return {"success": False, "error_code": "loopback_operator_required", "status_code": 403}
         if action == "recheck_all" and local_operator is not True:
@@ -880,6 +845,13 @@ class ServiceReviewMixin:
         if action in {"cleanup_orphans", "cleanup_orphaned_indexes"}:
             return self.preprocessor.cleanup_orphaned_indexes()
         if action in {"status", "get"}:
+            if type(args.get("include_vector_coverage", False)) is not bool:
+                return {"success": False, "error_code": "invalid_vector_coverage_option", "terminal": True, "retryable": False}
+            if args.get("include_vector_coverage", False) is True:
+                from .process_utils import is_rooted_path
+                if not isinstance(args.get("root"), str) or not is_rooted_path(args["root"].strip()):
+                    return {"success": False, "error_code": "project_root_required", "terminal": True, "retryable": False}
+                return self.preprocessor.status(root, include_vector_coverage=True)
             return self.preprocessor.status(root if args.get("root") else None)
         if action in {"lookup", "context"}:
             return self.preprocessor.lookup(root, str(args.get("query", "")), int(args.get("limit", 5)))

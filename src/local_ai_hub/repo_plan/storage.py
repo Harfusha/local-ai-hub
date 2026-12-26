@@ -785,7 +785,7 @@ class RepoPlanStorage:
         return names, partial
 
     def catalog_plan_snapshot(self, relative_directory: str, *, deadline: float,
-                              scan_limit: int) -> tuple[list[str], bool, str | None]:
+                              scan_limit: int | None) -> tuple[list[str], bool, str | None]:
         """Observe names and file metadata for a bounded continuation fence."""
         validate_repo_path(relative_directory, repo_root=self.repo_root)
         path = self.repo_root / relative_directory
@@ -794,7 +794,7 @@ class RepoPlanStorage:
             entries_seen: list[tuple[Any, ...]] = []
             with os.scandir(directory) as entries:
                 for index, entry in enumerate(entries):
-                    if index >= scan_limit or time.monotonic() >= deadline:
+                    if (scan_limit is not None and index >= scan_limit) or time.monotonic() >= deadline:
                         return sorted(item[0] for item in entries_seen), True, None
                     if entry.name.endswith(".plan.json"):
                         info = entry.stat(follow_symlinks=False)

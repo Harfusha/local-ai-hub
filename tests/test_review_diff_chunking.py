@@ -134,6 +134,21 @@ class ReviewDiffChunkingTests(unittest.TestCase):
         self.assertTrue(result["invalid_model_output"])
         self.assertIn("SUMMARY:", result["error"])
 
+    def test_structured_review_does_not_trigger_format_recovery(self):
+        diff_text = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n"
+        services = self._services(diff_text, estimate_tokens(diff_text))
+        calls = []
+
+        def fake_delegate(payload):
+            calls.append(payload)
+            return {"success": True, "text": '{"verdict":"pass","findings":[]}', "model": "fixture"}
+
+        services.delegate = fake_delegate
+        result = LocalAIServices.review_diff(services, {"root": "."})
+        self.assertTrue(result["success"])
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("format_recoveries", result)
+
     def test_malformed_review_gets_one_bounded_format_recovery(self):
         diff_text = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n"
         services = self._services(diff_text, estimate_tokens(diff_text))
@@ -146,7 +161,7 @@ class ReviewDiffChunkingTests(unittest.TestCase):
             return {
                 "success": True,
                 "text": "SUMMARY: No actionable findings were identified.",
-                "model": "qwen2.5-coder:7b-instruct-q5_K_M",
+                "model": "qwen2.5-coder:3b-instruct-q5_K_M",
             }
 
         services.delegate = fake_delegate
@@ -155,11 +170,11 @@ class ReviewDiffChunkingTests(unittest.TestCase):
         self.assertTrue(result["success"])
         self.assertEqual(len(calls), 2)
         self.assertIn("FORMAT RECOVERY", calls[1]["task"])
-        self.assertEqual(calls[1]["model"], services.config["models"]["heavy_code"])
+        self.assertEqual(calls[1]["model"], "qwen2.5-coder:3b-instruct-q5_K_M")
         self.assertTrue(result["degraded"])
         self.assertEqual(result["format_recoveries"][0]["from_model"], "qwen2.5-coder:3b-instruct-q5_K_M")
 
-    def test_heavy_review_format_recovery_never_downgrades_model_tier(self):
+    def test_review_format_recovery_preserves_selected_model(self):
         diff_text = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n"
         services = self._services(diff_text, estimate_tokens(diff_text))
         services.config["models"]["reasoning"] = "qwen3.5:9b-nvfp4"
@@ -172,7 +187,7 @@ class ReviewDiffChunkingTests(unittest.TestCase):
             return {
                 "success": True,
                 "text": "SUMMARY: No actionable findings were identified.",
-                "model": "qwen3.5:9b-nvfp4",
+                "model": "qwen2.5-coder:7b-instruct-q5_K_M",
             }
 
         services.delegate = fake_delegate
@@ -180,7 +195,7 @@ class ReviewDiffChunkingTests(unittest.TestCase):
 
         self.assertTrue(result["success"])
         self.assertEqual(len(calls), 2)
-        self.assertEqual(calls[1]["model"], "qwen3.5:9b-nvfp4")
+        self.assertEqual(calls[1]["model"], "qwen2.5-coder:7b-instruct-q5_K_M")
 
     def test_malformed_synthesis_falls_back_to_valid_segment_reviews(self):
         changed_lines = [f"+    value_{index} = {index}\n" for index in range(500)]

@@ -667,8 +667,9 @@ class RepoToolsPatchMixin:
             changed: list[str] = []
             staged: list[str] = []
             untracked: list[str] = []
+            renames: list[dict[str, str]] = []
 
-            for path_str, x, y, state, _ in entries:
+            for path_str, x, y, state, original in entries:
                 if state == "untracked":
                     untracked.append(path_str)
                 else:
@@ -676,6 +677,11 @@ class RepoToolsPatchMixin:
                         staged.append(path_str)
                     if y != ".":
                         changed.append(path_str)
+                    if original and (x == "R" or y == "R"):
+                        changed.append(original)
+                        if x == "R":
+                            staged.append(original)
+                        renames.append({"from": original, "to": path_str})
 
             all_modified = list(dict.fromkeys(changed + [p for p, x, y, s, _ in entries if s != "untracked"]))
 
@@ -688,6 +694,7 @@ class RepoToolsPatchMixin:
                 "changed_paths": all_modified,
                 "staged_paths": list(dict.fromkeys(staged)),
                 "untracked_paths": untracked,
+                "renames": renames,
                 "count": len(entries),
             }
         except Exception as exc:

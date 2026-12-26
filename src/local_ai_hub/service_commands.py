@@ -53,7 +53,7 @@ from .telemetry_attempts import inference_attempt_callback
 
 
 def _completed_proxy_generation(value: Any) -> bool:
-    if not isinstance(value, dict) or not _completed_cache_result(value):
+    if not isinstance(value, dict) or value.get("_lah_artifact_changed") or not _completed_cache_result(value):
         return False
     if value.get("done") is not True and value.get("_lah_backend_completed") is not True:
         return False
@@ -62,11 +62,28 @@ def _completed_proxy_generation(value: Any) -> bool:
                 or isinstance(message, dict) and isinstance(message.get("content"), str) and message["content"])
 
 
+def _proxy_cache_identity(runtime: Any, model: str) -> str | None:
+    """A cache miss is safe when the current artifact cannot be identified."""
+    from .monotonic_deadline import MonotonicDeadline, deadline_scope
+
+    reader = getattr(runtime, "model_digest", None)
+    if not callable(reader):
+        return None
+    try:
+        with deadline_scope(MonotonicDeadline.from_timeout(1.0)):
+            value = reader(model, force_refresh=True)
+    except Exception:
+        return None
+    value = value.removeprefix("sha256:").lower() if isinstance(value, str) else ""
+    return value if re.fullmatch(r"[0-9a-f]{64}", value) else None
+
+
 def _proxy_semantic_scope(endpoint, model, source, repository_root, payload, query):
     """Bind semantic reuse to all input outside the current query."""
     # Similar coding prompts can change identifiers, numbers or requirements.
     # OpenCode must use exact request caching only, never approximate answers.
-    if "opencode" in str(source).lower() or not isinstance(query, str) or not query or payload.get("tools"):
+    if ("opencode" in str(source).lower() or not isinstance(query, str) or not query
+            or payload.get("tools") or "format" in payload or "expected_model_digest" in payload):
         return None
     context = dict(payload)
     prompt = context.get("prompt")
@@ -462,12 +479,25 @@ class ServiceCommandMixin:
                     "operation_not_started": True}
         if payload.get("stream") is True:
             return {"success": False, "error": "streaming is intentionally disabled through the affinity queue"}
-        explicit_model = str(payload.get("model") or "").strip()
-        model_load = _pure_model_load(endpoint, payload)
+        supplied_model = payload.get("model")
+        if supplied_model is not None and not isinstance(supplied_model, str):
+            return {"success": False, "error_code": "invalid_model", "operation_not_started": True,
+                    "request_not_sent": True, "terminal": True, "retryable": False, "status_code": 400}
+        explicit_model = (supplied_model or "").strip()
+        from .model_retirement import is_model_unload, retired_inference_response
+        model_unload = is_model_unload(endpoint, payload)
+        model_load = model_unload or _pure_model_load(endpoint, payload)
         models = self.config.get("models", {})
-        model = explicit_model or models.get("primary") or models.get("general")
+        model = explicit_model or models.get("general") or models.get("primary")
         if not isinstance(model, str) or not model.strip():
             return {"success": False, "error_code": "model_not_configured", "operation_not_started": True}
+        if rejection := retired_inference_response(endpoint, {**payload, "model": model}):
+            return rejection
+        if model_unload:
+            return self.scheduler.unload_idle_model(
+                model, cancel_event=cancel_event,
+                timeout=self._proxy_timeout_seconds(self.config, diagnostic_timeout_seconds),
+            )
         clean = dict(payload)
         clean.pop("_hub_timeout_seconds", None)
         clean.pop("execution_budget", None)
@@ -563,6 +593,7 @@ class ServiceCommandMixin:
             if (
                 endpoint in {"/api/generate", "/api/chat"}
                 and (not explicit_model or model_route_requested)
+                and "expected_model_digest" not in clean
                 and isinstance(repository_root, str)
                 and repository_root.strip()
                 and len(semantic_query) >= 8
@@ -601,6 +632,11 @@ class ServiceCommandMixin:
                 except Exception as exc:
                     logger.debug("Laya proxy model-route fallback: %s", type(exc).__name__)
 
+            # Advisory routing may replace the initially selected identity.
+            # Apply the same retirement policy before resource planning or dispatch.
+            if rejection := retired_inference_response(endpoint, {**clean, "model": model}):
+                return rejection
+
             input_tokens = (model_input_tokens(clean) if endpoint in {"/api/generate", "/api/chat"}
                             else estimate_tokens(json_dumps(promptish, ensure_ascii=False, default=str)
                                                  if not isinstance(promptish, str) else promptish))
@@ -608,9 +644,13 @@ class ServiceCommandMixin:
             output_tokens = int(opts.get("num_predict", 0) or 0)
             vram_free = self._available_vram_mb() if hasattr(self, "_available_vram_mb") else None
             proxy_role = "opencode" if "opencode" in source else "proxy"
+            resource_device = resource_device_for_model(self.runtime, model)
             resident_ctx = (observed_resident_context(self.runtime, model, task_strategy="opencode")
-                            if proxy_role == "opencode" and type(vram_free) is int
-                            and 2048 <= vram_free < 8192 and not model_load else None)
+                            if proxy_role == "opencode" and not model_load
+                            and (resource_device is None or str(resource_device).strip().lower() not in {"cpu", "none"}) and (
+                                type(vram_free) is not int or vram_free < 8192
+                                or type(opts.get("num_ctx")) is int and opts["num_ctx"] > 65536
+                            ) else None)
             fixed_basalt_ctx = (resident_context if resident_request else
                                 observed_basalt_context(self.runtime, model) if not model_load else None)
             requested_context = opts.get("num_ctx")
@@ -623,17 +663,27 @@ class ServiceCommandMixin:
                 preserve_explicit_think=True,
                 vram_free_mb=vram_free,
                 context_budget_factor=self._battery_context_budget_factor(),
-                resource_device=resource_device_for_model(self.runtime, model),
+                resource_device=resource_device,
                 resident_context_tokens=resident_ctx,
                 fixed_resident_context_tokens=fixed_basalt_ctx,
                 explicit_native_context_limit=explicit_limit,
                 explicit_plain_native_context_limit=explicit_plain_limit,
             )
-            if (explicit_limit is not None or explicit_plain_limit is not None) and requested_context is not None and proxy_profile.num_ctx != requested_context:
+            if requested_context is not None and (
+                type(requested_context) is not int or requested_context < 1 or proxy_profile.num_ctx != requested_context
+            ):
                 return {"success": False, "error_code": "context_budget_exceeded",
-                        "error": "The explicit native context exceeds the configured route or active context policy.",
+                        "error": "The explicit context does not match the configured route or active context policy.",
                         "request_not_sent": True, "operation_not_started": True,
                         "terminal": True, "retryable": False,
+                        "context_adjustment": {
+                            "requested_tokens": requested_context if type(requested_context) is int else None,
+                            "effective_tokens": proxy_profile.num_ctx,
+                            "reason": ("invalid_context" if type(requested_context) is not int or requested_context < 1
+                                       else "configured_context_limit" if requested_context > proxy_profile.max_ctx
+                                       else "active_context_policy"),
+                            "resource_reasons": list(proxy_profile.context_adjustment_reasons),
+                        },
                         "_local_ai_execution": proxy_profile.cache_scope()}
             clean["model"] = model
             if resident_request and (proxy_profile is None or not 0 < proxy_profile.num_ctx <= resident_context):
@@ -651,9 +701,20 @@ class ServiceCommandMixin:
         cache_allowed = (endpoint in {"/api/generate", "/api/chat"} and not model_load
                          and not resident_request and not clean.get("tools") and cancel_event is None
                          and payload.get("execution_budget") is None)
+        cache_identity = None
+        if cache_allowed and (getattr(self.generation_cache, "enabled", True)
+                              or self.semantic_cache.enabled):
+            expected = clean.get("expected_model_digest")
+            # The explicit contract was checked above against this exact model.
+            cache_identity = (expected.removeprefix("sha256:").lower() if isinstance(expected, str)
+                              else _proxy_cache_identity(self.runtime, model))
+        cache_allowed = cache_allowed and cache_identity is not None
+        identity_stable = True
         sem_scope = None
         if cache_allowed and self.semantic_cache.enabled and len(semantic_query) >= 8:
             sem_scope = _proxy_semantic_scope(endpoint, model, source, repository_root, clean, semantic_query)
+            if sem_scope is not None:
+                sem_scope = stable_hash({"scope": sem_scope, "artifact": cache_identity})
         if sem_scope is not None:
             sem_val, sem_score = self.semantic_cache.get(sem_scope, semantic_query)
             if _completed_proxy_generation(sem_val):
@@ -663,11 +724,12 @@ class ServiceCommandMixin:
                     res["_local_ai_execution"] = proxy_profile.cache_scope()
                 return res
 
-        key = stable_hash({"proxy": endpoint, "payload": clean, "source": source,
+        key = stable_hash({"proxy": endpoint, "payload": clean, "source": source, "artifact": cache_identity,
                            "repository_root": repository_root, "app_version": __version__,
                            "response_contract": 2})
 
         def compute() -> dict[str, Any]:
+            nonlocal identity_stable
             submit_kwargs: dict[str, Any] = {"priority": int(payload.get("priority", 5))}
             if proxy_profile is not None and not resident_request:
                 submit_kwargs.update(cpu_context_tokens=proxy_profile.num_ctx,
@@ -805,6 +867,10 @@ class ServiceCommandMixin:
                     "retryable": False,
                     "terminal": not result.get("in_progress") and result.get("terminal") is not False,
                 }
+            if cache_allowed and _completed_proxy_generation(result):
+                identity_stable = _proxy_cache_identity(self.runtime, model) == cache_identity
+                if not identity_stable:
+                    result = {**result, "_cacheable": False, "_lah_artifact_changed": True}
             return result
 
         raw, hit, coalesced = _generation_cache_dispatch(
@@ -818,7 +884,7 @@ class ServiceCommandMixin:
         if proxy_profile is not None:
             result["_local_ai_execution"] = proxy_profile.cache_scope()
 
-        if sem_scope is not None and _completed_proxy_generation(result):
+        if sem_scope is not None and identity_stable and _completed_proxy_generation(result):
             try:
                 self.semantic_cache.set(sem_scope, semantic_query, result)
             except Exception:

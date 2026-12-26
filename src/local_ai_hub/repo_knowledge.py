@@ -1137,7 +1137,7 @@ def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, 
         store = RepoKnowledgeStore(root)
         epoch = store.read_epoch()
         try:
-            manifest_revision = store.manifest()[1]
+            manifest, manifest_revision = store.manifest()
         except FileNotFoundError:
             # A generated project draft can exist before a declarations store
             # is initialized. Only expose the overview in that specific case.
@@ -1152,8 +1152,28 @@ def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, 
                 "truncated": False, "answer_status": "declarations_only",
                 "query_mode": "business_logic_overview", "degraded": True, "evidence_ids": [],
             }
-        catalog = store.catalog(verify_sources=False)
-        found = query_declared_knowledge(catalog, query, limit=limit)
+        page_target = business_record_page_target(query)
+        found = None
+        if page_target is not None:
+            from .business_inventory_pages import _inventory, paged_business_inventory
+
+            snapshot = _inventory(store)
+            if snapshot is None:
+                return {"success": False, "status_code": 503, "error": "Knowledge inventory unavailable within budget",
+                        "terminal": True, "retryable": False}
+            if snapshot is not None and len(snapshot[0]) > _MAX_RECORDS:
+                # Large explicit pages need only their own records. Do not
+                # repeatedly parse the first 128 files on every continuation.
+                catalog = {"project_id": manifest["project_id"], "checkout_revisions": {}}
+                found = paged_business_inventory(store, *page_target, limit, manifest["project_id"], snapshot=snapshot)
+        if found is None:
+            catalog = store.catalog(verify_sources=False)
+            if page_target is not None and any(issue.get("code") == "inventory_limit" for issue in catalog["issues"]):
+                from .business_inventory_pages import paged_business_inventory
+
+                found = paged_business_inventory(store, *page_target, limit, catalog["project_id"])
+        if found is None:
+            found = query_declared_knowledge(catalog, query, limit=limit)
         selected = []
         for item in found["records"]:
             record = item["record"]

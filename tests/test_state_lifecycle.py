@@ -237,3 +237,27 @@ def test_interrupted_activation_refuses_empty_startup(tmp_path: Path) -> None:
         ensure_state_version(state, target_version=6)
     assert read_state_version(state) is None
     assert (original / "cache.sqlite").read_bytes() == b"preserve"
+def test_activation_lock_retries_only_contention_with_deadline(monkeypatch):
+    import errno
+    from types import SimpleNamespace
+    import pytest
+    from local_ai_hub import state_lifecycle
+
+    now = [0.0]
+    monkeypatch.setattr(state_lifecycle, "time", SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)))
+    attempts = []
+
+    def busy():
+        attempts.append(now[0])
+        raise BlockingIOError(errno.EAGAIN, "busy")
+
+    with pytest.raises(TimeoutError):
+        state_lifecycle._acquire_state_lock(busy, timeout=0.1)
+    assert len(attempts) >= 2 and now[0] == pytest.approx(0.1)
+
+    def broken():
+        raise OSError(errno.EIO, "disk error")
+
+    with pytest.raises(OSError, match="disk error"):
+        state_lifecycle._acquire_state_lock(broken, timeout=1)

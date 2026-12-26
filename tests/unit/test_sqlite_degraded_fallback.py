@@ -61,14 +61,6 @@ def _request(api, path, *, method="GET", payload=None):
         connection.close()
 
 
-def _qualify_async_reason(monkeypatch):
-    from capability_evidence_support import execution_manifest_for_task_actions
-    from local_ai_hub import model_capability_matrix
-
-    manifest = execution_manifest_for_task_actions(("reason",))
-    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: manifest)
-
-
 def test_unavailable_recovery_journal_status_routes_use_real_loopback_without_database_creation(
     api, tmp_path, monkeypatch,
 ):
@@ -177,13 +169,12 @@ def test_locked_sqlite_retries_degrade_at_real_http_boundary(
 
     app = SimpleNamespace(
         logger=logging.getLogger("task14-test"),
-        config={"monitoring": {"live_max_batch": 200}, "hardware": {"profile": "balanced"}, "features": {"local_semantic_analysis": True}},
+        config={"monitoring": {"live_max_batch": 200}, "hardware": {"profile": "balanced"},
+                "ollama": {"enabled": True}, "models": {"reasoning": "fixture-model"}},
         realtime_status=lambda **_kwargs: exhausted_read(),
         async_jobs=SimpleNamespace(ACTIONS=frozenset({"reason"}), submit=submit_with_side_effect),
     )
     monkeypatch.setattr(http_server, "APP", app)
-    if install_operation == "async_submit":
-        _qualify_async_reason(monkeypatch)
     try:
         if install_operation == "realtime_status":
             status, body = _request(api, path)
@@ -218,7 +209,8 @@ def test_nonbusy_sqlite_error_keeps_internal_error_response(api, monkeypatch, me
 
     app = SimpleNamespace(
         logger=logging.getLogger("task14-test"),
-        config={"monitoring": {"live_max_batch": 200}, "hardware": {"profile": "balanced"}, "features": {"local_semantic_analysis": True}},
+        config={"monitoring": {"live_max_batch": 200}, "hardware": {"profile": "balanced"},
+                "ollama": {"enabled": True}, "models": {"reasoning": "fixture-model"}},
         realtime_status=lambda **_kwargs: retry_busy(fail, retries=2, base_delay_seconds=0),
         async_jobs=SimpleNamespace(
             ACTIONS=frozenset({"reason"}),
@@ -226,8 +218,6 @@ def test_nonbusy_sqlite_error_keeps_internal_error_response(api, monkeypatch, me
         ),
     )
     monkeypatch.setattr(http_server, "APP", app)
-    if method == "POST":
-        _qualify_async_reason(monkeypatch)
 
     if method == "GET":
         status, body = _request(api, "/api/live/status")

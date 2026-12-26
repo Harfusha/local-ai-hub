@@ -65,6 +65,7 @@ def test_lazy_native_candidate_uses_exact_installed_asset_without_start_or_hash_
     name=plan["models"]["fast_code"]
     entry=plan["llama_cpp"]["models"][name]
     content=b"synthetic model artifact"
+    entry["model_filename"]="synthetic.gguf"
     entry["model_sha256"]=hashlib.sha256(content).hexdigest()
     runtime=LlamaCppManagedRuntime(cfg)
     runtime.model_dir.mkdir(parents=True,exist_ok=True)

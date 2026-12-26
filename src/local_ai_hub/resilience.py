@@ -96,6 +96,7 @@ class CircuitBreakerRegistry:
         self.max_breakers = max(1, min(4096, int(max_breakers)))
         self._lock = threading.RLock()
         self._states: dict[str, BreakerState] = {}
+        self._generation = 0
 
     @staticmethod
     def _clean_key(key: str) -> str:
@@ -103,10 +104,21 @@ class CircuitBreakerRegistry:
             raise ValueError("circuit breaker key must be a non-empty string of at most 512 characters")
         return key.strip()
 
-    def _get_or_create_locked(self, key: str) -> BreakerState | None:
+    def _next_generation_locked(self) -> int:
+        self._generation += 1
+        return self._generation
+
+    def _get_or_create_locked(self, key: str, *, reclaim_healthy: bool = False) -> BreakerState | None:
         state = self._states.get(key)
+        if state is None and reclaim_healthy and len(self._states) >= self.max_breakers:
+            # Keep failures, open circuits and probes until they recover. Healthy
+            # entries can be replaced because their admissions carry an epoch.
+            victim = next((name for name, item in self._states.items()
+                           if not item.failures and not item.opened_at and not item.half_open_probe), None)
+            if victim is not None:
+                del self._states[victim]
         if state is None and len(self._states) < self.max_breakers:
-            state = BreakerState()
+            state = BreakerState(epoch=self._next_generation_locked())
             self._states[key] = state
         return state
 
@@ -114,7 +126,7 @@ class CircuitBreakerRegistry:
         key = self._clean_key(key)
         now = time.monotonic()
         with self._lock:
-            state = self._get_or_create_locked(key)
+            state = self._get_or_create_locked(key, reclaim_healthy=True)
             if state is None:
                 # Unknown resources fail closed at capacity. Never evict an
                 # open circuit or a live probe to admit a fresh resource name.
@@ -132,13 +144,13 @@ class CircuitBreakerRegistry:
                     return CircuitBreakerAdmission(False)
             state.half_open_probe = True
             state.half_open_probe_since = now
-            state.probe_generation += 1
+            state.probe_generation = self._next_generation_locked()
             return CircuitBreakerAdmission(True, state.probe_generation, state.epoch)
 
     def probe_generation(self, key: str) -> int:
         key = self._clean_key(key)
         with self._lock:
-            state = self._get_or_create_locked(key)
+            state = self._states.get(key)
             return state.probe_generation if state is not None else 0
 
     def abandon_probe(self, key: str, *, probe_generation: int) -> None:
@@ -156,7 +168,8 @@ class CircuitBreakerRegistry:
         if type(required_successes) is not int or not 1 <= required_successes <= 32:
             raise ValueError("required_successes must be an integer between 1 and 32")
         with self._lock:
-            state = self._get_or_create_locked(key)
+            state = (self._states.get(key) if admission_epoch is not None or probe_generation is not None
+                     else self._get_or_create_locked(key))
             if state is not None:
                 if admission_epoch is not None and admission_epoch != state.epoch:
                     return
@@ -188,7 +201,8 @@ class CircuitBreakerRegistry:
         if type(immediate) is not bool:
             raise ValueError("immediate must be a boolean")
         with self._lock:
-            state = self._get_or_create_locked(key)
+            state = (self._states.get(key) if admission_epoch is not None or probe_generation is not None
+                     else self._get_or_create_locked(key))
             if state is None:
                 return
             if admission_epoch is not None and admission_epoch != state.epoch:
@@ -202,7 +216,7 @@ class CircuitBreakerRegistry:
             ):
                 return
             state.failures += 1
-            state.epoch += 1
+            state.epoch = self._next_generation_locked()
             if immediate:
                 state.failures = max(state.failures, self.failure_threshold)
             state.recovery_successes = 0

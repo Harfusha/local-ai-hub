@@ -534,23 +534,14 @@ class ServiceBoundedAssistMixin:
             value for value in (
                 getattr(policy, "fast_model", ""),
                 *(models.get(key) for key in (
-                    "background_code", "draft_code", "fast_code", "heavy_code",
+                    "primary", "background_code", "draft_code", "fast_code", "heavy_code",
                     "general", "reasoning", "compression_fallback", "opencode",
                     "context_relevance_model",
                 )),
             ) if isinstance(value, str) and value.strip()
         }
-        hardware = config.get("_hardware") if isinstance(config, Mapping) else None
-        profile = hardware.get("profile") if isinstance(hardware, Mapping) else None
-        if not profile and isinstance(config, Mapping) and isinstance(config.get("hardware"), Mapping):
-            profile = config["hardware"].get("profile")
-        reasoner = models.get("reasoning")
-        prefer_reasoner = (
-            kind in ("summarize", "classify") and profile in ("high", "max")
-            and isinstance(reasoner, str) and bool(reasoner.strip())
-        )
         selected_model = (
-            model or (reasoner if prefer_reasoner else None) or getattr(policy, "fast_model", "")
+            model or models.get("primary") or getattr(policy, "fast_model", "")
             or models.get("fast_code") or models.get("general")
         )
         if not isinstance(selected_model, str) or not selected_model.strip() or selected_model not in configured:
@@ -560,6 +551,7 @@ class ServiceBoundedAssistMixin:
             **({"model_override": True} if model else {}),
             "advisory_model": selected_model,
             "task_kind": kind,
+            "task_strategy": "fast",
             "purpose": purpose,
             "local_only": True,
         }

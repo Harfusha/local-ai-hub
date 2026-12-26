@@ -2284,6 +2284,12 @@ def test_dynamic_client_target_matches_concrete_coord_routes():
     )
 
 
+def test_high_level_hubclient_request_is_post():
+    call = ast.parse("self.request(path, payload)").body[0].value
+
+    assert MODULE._client_http_method(call) == "POST"
+
+
 def test_hubclient_target_links_match_the_client_method_handler():
     inventory = MODULE.collect_inventory(ROOT)
     findings = MODULE._findings(inventory)

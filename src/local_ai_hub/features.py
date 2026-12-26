@@ -43,9 +43,12 @@ def project_runtime_capabilities(capabilities: dict[str, dict[str, Any]], rerank
     is_enabled = getattr(reranker, "is_enabled", None)
     try:
         enabled = callable(is_enabled) and is_enabled()
+        if callable(is_enabled) and type(enabled) is not bool:
+            raise TypeError("invalid enablement state")
     except Exception:
-        enabled = False
-        is_enabled = None
+        reranking.update(available=False, operational_state="runtime_not_ready",
+                         reason="reranker_probe_failed", provider_readiness="unknown")
+        return capabilities
     available = bool(reranking.get("available")) and enabled
     is_loaded = getattr(reranker, "is_loaded", None)
     readiness = "not_checked"
@@ -161,7 +164,7 @@ class FeatureSet:
         self.basalt: bool = bool(basalt_routes)
         self.task_tool_available: bool = bool(feat.get("tasks", True))
         self.task_tools_enabled: bool = self.task_tool_available and bool(feat.get("local_models", True))
-        text_roles = ("fast_code", "heavy_code", "reasoning", "general", "background_code")
+        text_roles = ("fast_code", "heavy_code", "reasoning", "general", "opencode", "background_code", "draft_code")
         def valid_model(value: Any) -> bool:
             return isinstance(value, str) and bool(value) and value == value.strip() and "\x00" not in value
 
@@ -175,11 +178,15 @@ class FeatureSet:
             detected_hardware.get("inventory_deferred") is True
             and str(hardware.get("profile", "")).lower() in {"auto", "cpu", "integrated", "low", "balanced", "medium", "high", "max"}
         )
-        # An explicitly enabled Ollama accepts caller-selected models even when
-        # no default is configured. Dispatch still requires an exact model.
-        explicit_provider = ollama_table.get("enabled") is True and not detected_hardware
+        # A portable config without text-role declarations may accept an
+        # explicit caller model. Hardware profiles that deliberately clear
+        # those roles must not advertise text routes through a default backend.
+        explicit_provider = self.ollama and not detected_hardware and (
+            ollama_table.get("enabled") is True or not any(key in mdl for key in (*text_roles, "primary"))
+        )
         self.tasks: bool = self.task_tools_enabled and (self._text_route_configured or deferred_text_profile or explicit_provider)
-        vision_model = mdl.get("vision", "" if "models" in clean_cfg else "qwen3-vl:4b")
+        self.deterministic_compression = _tbl("deterministic").get("compression", True) is True
+        vision_model = mdl.get("vision", "")
         vision_model_is_valid = (
             type(vision_model) is str
             and bool(vision_model)
@@ -304,7 +311,8 @@ class FeatureSet:
             dict(execution_manifest) if isinstance(execution_manifest, dict) else None
         )
         self.bounded_work_enabled = bool(
-            self.work_orchestrator and self.bounded_work_allowed and feat.get("local_models", True) is not False
+            self.work_orchestrator and self.bounded_work_allowed and self.task_tool_available
+            and feat.get("local_models", True) is not False
         )
         self.capability_generation = (
             str(self.execution_manifest.get("generation_id", ""))
@@ -433,11 +441,26 @@ class FeatureSet:
         if tool == "local_ai_task" and action == "speculative_lint":
             # Local validation uses the command runner, not a text model.
             return self.speculative_lint and self.commands
+        if tool == "local_ai_task" and action == "route":
+            # Exact-line lexical routing works without a configured selector.
+            return self.task_tool_available
+        if tool == "local_ai_task" and action == "prompt_eval":
+            # Template substitution and token estimation do not invoke a model.
+            return self.task_tool_available
+        if tool == "local_ai_task" and action == "compress" and self.deterministic_compression:
+            # Repetitive logs can be compressed without a text provider.
+            return self.task_tool_available
+        if tool == "local_ai_repo" and action == "route":
+            return self.repo
         if tool == "local_ai_task" and not self.tasks:
             return False
         if tool == "local_ai_task" and action in {"complete_code", "scaffold", "speculative_draft"}:
             return self.code_generation_enabled
-        if tool == "local_ai_repo" and action in {"delegate", "review_diff", "solve"}:
+        if tool == "local_ai_repo" and action == "review_diff":
+            # AST review and scope inspection work without a text model.
+            # Model-backed review checks its selected route at execution.
+            return self.repo
+        if tool == "local_ai_repo" and action in {"delegate", "solve"}:
             return self.repo and self.tasks
         if tool == "local_ai_repo" and action in {"generate_tests", "generate_tests_for_diff"}:
             return self.repo and self.code_generation_enabled
@@ -774,7 +797,7 @@ class FeatureSet:
             specialties.append("audio")
         if task & {"browser", "automation"}:
             specialties.append("browser/desktop")
-        if task & {"benchmark", "hardware_benchmark", "evaluation_record", "evaluation_report", "eval_suite", "prompt_eval", "eval_drift"}:
+        if task & {"benchmark", "hardware_benchmark", "evaluation_record", "evaluation_report", "eval_suite", "eval_drift"}:
             specialties.append("benchmark/evaluation")
         if task & {"candidate_create", "candidate_promote", "speculative_draft"}:
             specialties.append("candidate workflows")
