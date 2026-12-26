@@ -1,5 +1,6 @@
 """Deferred integration cases for reviewed gemini/wave-8-task-81 hunks."""
 import tracemalloc
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,6 +11,26 @@ def test_strip_ansi_extended_sequences():
     assert token_economy.strip_ansi("\x1b[?25hVisible\x1b[?25l") == "Visible"
     assert token_economy.strip_ansi("\x1b]0;Title\x07Clean Text") == "Clean Text"
     assert token_economy.strip_ansi("\x1b]8;;https://example.com\x1b\\Click Here\x1b]8;;\x1b\\") == "Click Here"
+
+
+def test_repo_map_bounds_grep_output_and_marks_limited_fallback(tmp_path, monkeypatch):
+    source = tmp_path / "sample.py"
+    source.write_bytes(b"class LocalFixture:\n" + b"x" * (token_economy._REPO_MAP_FALLBACK_FILE_BYTES + 32))
+    monkeypatch.setattr(token_economy.shutil, "which", lambda _name: "grep-ast")
+    calls = []
+
+    def run_hidden(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return SimpleNamespace(stdout="1: class PartialGrepOutput:", stdout_truncated=True)
+
+    monkeypatch.setattr(token_economy, "run_hidden", run_hidden)
+    lines, total = token_economy.generate_repo_map(tmp_path, max_lines=10)
+
+    assert total == 1
+    assert any("class LocalFixture:" in line for line in lines)
+    assert not any("PartialGrepOutput" in line for line in lines)
+    assert any("source scan capped at" in line for line in lines)
+    assert calls[0][1]["max_output_bytes"] == token_economy._REPO_MAP_GREP_OUTPUT_BYTES
     assert token_economy.strip_ansi("\x1b(BNormal") == "Normal"
 
 

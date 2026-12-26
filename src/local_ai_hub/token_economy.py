@@ -30,7 +30,10 @@ from typing import Any, Iterable
 
 logger = logging.getLogger(__name__)
 
-from local_ai_hub.process_utils import hidden_run_kwargs, popen_managed
+from local_ai_hub.process_utils import hidden_run_kwargs, popen_managed, run_hidden
+
+_REPO_MAP_GREP_OUTPUT_BYTES = 256_000
+_REPO_MAP_FALLBACK_FILE_BYTES = 2_000_000
 
 ANSI_REGEX = re.compile(
     r"\x1b(?:\][^\x07\x1b]*?(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|\([A-Za-z0-9]|[@-Z\\-_])"
@@ -366,16 +369,17 @@ def generate_repo_map(root_dir: str | Path, max_lines: int = 250, exts: set[str]
                 extracted_lines: list[str] = []
                 if has_grep_ast:
                     try:
-                        res = subprocess.run(
+                        res = run_hidden(
                             ["grep-ast", "-i", grep_ast_pattern, str(full_path)],
                             capture_output=True,
                             text=True,
                             encoding="utf-8",
                             errors="replace",
                             timeout=5,
+                            max_output_bytes=_REPO_MAP_GREP_OUTPUT_BYTES,
                             **hidden_run_kwargs(),
                         )
-                        if res.stdout and res.stdout.strip():
+                        if res.stdout and res.stdout.strip() and not res.stdout_truncated:
                             candidates = [l for l in res.stdout.splitlines() if l.strip()]
                             # Some grep-ast releases print only a file heading
                             # for Python files they cannot parse. Treat that as
@@ -385,16 +389,28 @@ def generate_repo_map(root_dir: str | Path, max_lines: int = 250, exts: set[str]
                                 source_line = re.sub(r"^.*?:\d+:\s*", "", candidate_line)
                                 if _OUTLINE_PATTERN.search(source_line):
                                     extracted_lines.append(source_line.rstrip())
+                                    if len(extracted_lines) >= safe_max_lines:
+                                        break
                     except Exception:
                         pass
 
                 if not extracted_lines:
-                    # Built-in regex AST fallback scanner
+                    # Built-in scanner reads bounded prefix only; marker keeps
+                    # a large file from looking like a complete outline.
                     try:
-                        text = full_path.read_text(encoding="utf-8", errors="replace")
+                        with full_path.open("rb") as handle:
+                            raw = handle.read(_REPO_MAP_FALLBACK_FILE_BYTES + 1)
+                        file_scan_limited = len(raw) > _REPO_MAP_FALLBACK_FILE_BYTES
+                        text = raw[:_REPO_MAP_FALLBACK_FILE_BYTES].decode("utf-8", errors="replace")
                         for line in text.splitlines():
                             if _OUTLINE_PATTERN.search(line):
                                 extracted_lines.append(line.rstrip())
+                                if len(extracted_lines) >= safe_max_lines:
+                                    break
+                        if file_scan_limited:
+                            extracted_lines.append(
+                                f"[... source scan capped at {_REPO_MAP_FALLBACK_FILE_BYTES} bytes]"
+                            )
                     except Exception:
                         pass
 
