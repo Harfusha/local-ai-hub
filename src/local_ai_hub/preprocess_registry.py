@@ -1387,6 +1387,9 @@ class PreprocessRegistryMixin:
                 return self.status()
         def resume_all(con: sqlite3.Connection) -> None:
             now = services_module.time.time()
+            fenced = tuple(getattr(self, "_unconfirmed_writes", ()))
+            if source == "manual":
+                con.executemany("UPDATE projects SET paused=1,status='paused' WHERE root=?", ((root,) for root in fenced))
             # A global pause also marks completed projects paused. Ordinary
             # resume must preserve their inventory and scheduled check time.
             resume_pending = "paused=1" if recheck_completed else "(paused=1 AND NOT (status='complete' AND phase='complete'))"
@@ -1399,6 +1402,8 @@ class PreprocessRegistryMixin:
                 f"retry_after=CASE WHEN {reset_schedule} THEN 0 ELSE retry_after END, "
                 f"next_check_at=CASE WHEN {reset_schedule} THEN ? ELSE next_check_at END, updated_at=?", (now, now),
             )
+            if source == "battery":
+                con.executemany("UPDATE projects SET paused=1,status='error' WHERE root=?", ((root,) for root in fenced))
             if source == "manual":
                 self._retry_exhausted_card_failures(con, now)
             if recheck_completed:
@@ -1416,6 +1421,9 @@ class PreprocessRegistryMixin:
         except OSError:
             self._paused.set()
             return {"success": False, "error": "preprocessing pause marker could not be removed"}
+        if source == "manual" and getattr(self, "_unconfirmed_writes", None):
+            with self._step_locks_guard:
+                self._unconfirmed_writes.clear()
         self._paused.clear()
         self._wake_all()
         return self.status()
@@ -1431,8 +1439,12 @@ class PreprocessRegistryMixin:
         if root is None:
             return self._resume_all_projects(source)
         resolved = self._root(root)
+        if source == "battery" and resolved in getattr(self, "_unconfirmed_writes", ()):
+            return self.status(resolved)
         def _resume_tx(con: sqlite3.Connection) -> None:
             now = services_module.time.time()
+            if resolved in getattr(self, "_unconfirmed_writes", ()):
+                con.execute("UPDATE projects SET paused=1,status='paused' WHERE root=?", (resolved,))
             # Resume must not relabel an already-running step as queued.
             con.execute("""UPDATE projects SET
                 inventory_request_generation=inventory_request_generation+paused,
@@ -1448,6 +1460,9 @@ class PreprocessRegistryMixin:
                 self._retry_exhausted_card_failures(con, now, resolved)
             self._rebalance_processing_slots(con, preferred_root=resolved)
         self._write_retry(_resume_tx, actor_priority=0)
+        if resolved in getattr(self, "_unconfirmed_writes", ()):
+            with self._step_locks_guard:
+                self._unconfirmed_writes.discard(resolved)
         self._wake_all(); return self.status(resolved)
 
     def start_exclusive(self) -> dict[str, Any]:

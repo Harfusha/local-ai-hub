@@ -486,6 +486,8 @@ class PreprocessControlsMixin:
             if sum(lock.locked() for lock in self._step_locks.values()) >= self._project_limit():
                 return None
             for row in rows:
+                if str(row["root"]) in getattr(self, "_unconfirmed_writes", ()):
+                    continue
                 lock = self._step_locks.get(str(row["root"]))
                 if lock is None or not lock.locked():
                     return row
@@ -526,6 +528,20 @@ class PreprocessControlsMixin:
         for t in (self._cpu_thread, self._gpu_thread, self._fs_watcher_thread, *self._extra_cpu_threads):
             if t and t.is_alive() and services_module.threading.current_thread() is not t:
                 t.join(timeout=3.0)
+        workers = (self._cpu_thread, self._gpu_thread, self._fs_watcher_thread, *self._extra_cpu_threads)
+        with self._step_locks_guard:
+            clean = not any(t and t.is_alive() for t in workers) and not any(
+                lock.locked() for lock in self._step_locks.values()
+            ) and not self._unconfirmed_writes
+        if clean:
+            try:
+                # Only release checkpoints after every worker has stopped.
+                # A crash leaves running rows for startup's conservative fence.
+                self._write_retry(lambda con: con.execute(
+                    "UPDATE projects SET status='queued' WHERE status='running' AND paused=0"
+                ), actor_priority=0)
+            except (services_module.sqlite3.Error, OSError, RuntimeError) as exc:
+                services_module.logger.warning("Preprocessing shutdown checkpoint unavailable (%s)", type(exc).__name__)
         self._cpu_pool.shutdown(wait=False, cancel_futures=True)
         exclusive_pool = getattr(self, "_exclusive_cpu_pool", None)
         if exclusive_pool is not None and exclusive_pool is not self._cpu_pool:

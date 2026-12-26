@@ -4,6 +4,7 @@ import sqlite3
 import pytest
 
 from local_ai_hub.preprocess_status import _preprocess_error_code, _project_recovery_action
+from local_ai_hub.preprocess_write_actor import BatchRolledBackError, WriteOutcomeUnknown
 
 
 @pytest.mark.parametrize(("error", "code"), [
@@ -36,3 +37,9 @@ def test_explicit_error_code_and_unknown_outcome_take_precedence():
     code = _preprocess_error_code(error)
     assert code == "rag_outcome_unknown"
     assert _project_recovery_action("error", True, code, 0, 0) == "inspect_unknown_outcome"
+
+
+def test_write_actor_preserves_storage_and_unknown_outcomes():
+    wrapped = BatchRolledBackError("private path", cause_sqlite_code=sqlite3.SQLITE_FULL | (1 << 8))
+    assert _preprocess_error_code(wrapped) == "storage_full"
+    assert _preprocess_error_code(WriteOutcomeUnknown("private path")) == "write_outcome_unknown"

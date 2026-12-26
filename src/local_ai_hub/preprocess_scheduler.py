@@ -4,7 +4,7 @@ import io
 import sqlite3
 from typing import TYPE_CHECKING, Any
 
-from .preprocess_write_actor import BatchRolledBackError
+from .preprocess_write_actor import BatchRolledBackError, WriteOutcomeUnknown
 from .preprocess_card_store import (
     ENRICHABLE_DETERMINISTIC_MODELS,
     FILE_CARD_ENRICHMENT_BLOCKED,
@@ -748,6 +748,17 @@ class PreprocessSchedulerMixin:
             self._wait_after_state_write_failure(record_exc, poll)
 
     def _record_project_step_failure(self, root: str, exc: Exception, poll: float) -> None:
+        if isinstance(exc, WriteOutcomeUnknown):
+            # Keep admission closed even if persisting the pause also fails.
+            with self._control_lock:
+                with self._step_locks_guard:
+                    self._unconfirmed_writes.add(root)
+                self._invalidate_status_cache()
+                self._record_project_step_failure_owned(root, exc, poll)
+            return
+        self._record_project_step_failure_owned(root, exc, poll)
+
+    def _record_project_step_failure_owned(self, root: str, exc: Exception, poll: float) -> None:
         from . import preprocess as services_module
         from .preprocess_status import _preprocess_error_code
         with self._stats_lock:
@@ -773,7 +784,9 @@ class PreprocessSchedulerMixin:
             saved_stats["last_error_class"] = type(exc).__name__
             saved_stats["last_error_code"] = _preprocess_error_code(exc)
             saved_stats["last_error_at"] = failed_at
-            retryable = getattr(exc, "retryable", True) is not False
+            # A timed-out running write may still commit. Never automatically
+            # replay the checkpoint until its durable outcome is inspected.
+            retryable = not isinstance(exc, WriteOutcomeUnknown) and getattr(exc, "retryable", True) is not False
             backoff = min(float(self.cfg.get("max_error_backoff_seconds", 300)), 2 ** min(errors, 8))
             self._set_project(
                 root,

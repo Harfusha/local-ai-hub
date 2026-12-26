@@ -14,6 +14,7 @@ from local_ai_hub.deterministic import DeterministicEngine
 from local_ai_hub.code_index import CodeIndex
 from local_ai_hub.repo_tools import RepositoryTools
 from local_ai_hub.rag import RAGStore
+from local_ai_hub.preprocess_write_actor import WriteOutcomeUnknown
 
 
 def test_card_failure_reasons_are_bounded_and_redacted():
@@ -449,6 +450,28 @@ def test_registered_project_runs_to_completion_after_pause_and_reopen(tmp_path, 
         assert failed["status"] == "error" and failed["paused"] == 1
         assert prep._next_cpu_project(rebalance=False) is None
         assert prep.resume(str(root))["success"]
+        prep._record_project_step_failure(str(root), WriteOutcomeUnknown("private write"), 0.1)
+        public = prep.status(str(root))["projects"][0]
+        assert public["paused"] and public["error_code"] == "write_outcome_unknown"
+        assert public["recovery_action"] == "inspect_unknown_outcome"
+        assert prep._next_cpu_project(rebalance=False) is None
+        assert prep.resume(str(root))["success"]
+        # If even the pause cannot be persisted, admission stays closed until
+        # an explicit resume successfully records a fresh inventory request.
+        with monkeypatch.context() as patch:
+            def unavailable_write(*args, **kwargs):
+                raise OSError("fixture storage unavailable")
+            patch.setattr(prep, "_set_project", unavailable_write)
+            patch.setattr(prep, "_wait_after_state_write_failure", lambda *args: None)
+            prep._record_project_step_failure(str(root), WriteOutcomeUnknown("private write"), 0.1)
+        current = dict(prep._project_row(str(root)))
+        public = prep.status(str(root))["projects"][0]
+        assert public["paused"] and public["error_code"] == "write_outcome_unknown"
+        assert public["recovery_action"] == "inspect_unknown_outcome"
+        assert prep._next_cpu_project(rebalance=False) is None
+        assert prep._run_project_step(current) is None
+        assert prep.resume(str(root))["success"]
+        assert str(root) not in prep._unconfirmed_writes
         def finish():
             phases = []
             for _ in range(100):

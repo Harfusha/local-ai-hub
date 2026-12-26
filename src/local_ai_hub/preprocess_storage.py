@@ -220,6 +220,8 @@ class PreprocessStorageMixin:
             return None
         root = str(row.get("root", ""))
         with self._step_locks_guard:
+            if root in getattr(self, "_unconfirmed_writes", ()):
+                return None
             lock = self._step_locks.setdefault(root, services_module.threading.Lock())
             acquired = lock.acquire(blocking=False)
         if not acquired:
@@ -620,8 +622,13 @@ class PreprocessStorageMixin:
                             "next_check_at=0,updated_at=? WHERE root=?",
                             (services_module.time.time(), root),
                         )
-                con.execute("UPDATE projects SET status=CASE WHEN paused=1 THEN 'paused' ELSE 'queued' END "
-                            "WHERE status='running'")
+                # A running checkpoint at process startup may have committed
+                # work before its acknowledgement was lost. Require inspection
+                # and explicit resume rather than replaying that checkpoint.
+                con.execute("UPDATE projects SET status='error',paused=1,"
+                            "last_error='checkpoint_outcome_unknown',retry_after=0,next_check_at=0 "
+                            "WHERE status='running' AND paused=0")
+                con.execute("UPDATE projects SET status='paused' WHERE status='running' AND paused=1")
                 self._rebalance_processing_slots(con)
                 con.commit()
         except (services_module.sqlite3.Error, OSError, RuntimeError) as exc:

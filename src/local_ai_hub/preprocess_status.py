@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 import json
 import errno
 from itertools import islice
@@ -13,6 +13,7 @@ import time
 from typing import Any, Callable, Iterator
 
 from .preprocess_card_store import ENRICHABLE_DETERMINISTIC_MODELS, ENRICHABLE_MODEL_PLACEHOLDERS
+from .preprocess_write_actor import BatchRolledBackError, WriteOutcomeUnknown
 from .process_utils import canonical_root
 
 logger = logging.getLogger(__name__)
@@ -31,8 +32,11 @@ def _preprocess_error_code(error: Exception) -> str | None:
     explicit = _safe_error_class(getattr(error, "error_code", None))
     if explicit:
         return explicit
-    if isinstance(error, sqlite3.Error):
-        code = getattr(error, "sqlite_errorcode", None)
+    if isinstance(error, WriteOutcomeUnknown):
+        return "write_outcome_unknown"
+    if isinstance(error, (sqlite3.Error, BatchRolledBackError)):
+        code = (error.cause_sqlite_code if isinstance(error, BatchRolledBackError)
+                else getattr(error, "sqlite_errorcode", None))
         if type(code) is int:
             return {
                 sqlite3.SQLITE_FULL: "storage_full",
@@ -970,6 +974,9 @@ def _derive_preprocess_status(
         phases = getattr(preprocessor, "PHASES", ())
         total_phases = len(phases)
 
+        guard = getattr(preprocessor, "_step_locks_guard", None)
+        with guard if guard is not None else nullcontext():
+            unconfirmed_writes = frozenset(getattr(preprocessor, "_unconfirmed_writes", ()))
         for row in rows:
             git_common_dir, is_worktree = _project_git_identity(str(row["root"]))
             status_str = str(row["status"] or "queued")
@@ -1266,7 +1273,8 @@ def _derive_preprocess_status(
             has_error = bool(row["last_error"]) and status_str in {"error", "waiting"}
             error_class = _safe_error_class(stored_error_class) if has_error else None
             error_code = ((row["last_error"] if row["last_error"] in {
-                               "project_cleanup_pending", "code_index_budget_limited", "project_root_missing"
+                               "project_cleanup_pending", "code_index_budget_limited", "project_root_missing",
+                               "checkpoint_outcome_unknown"
                            }
                            else _safe_error_class(stored_error_code)) if has_error else None)
             if inventory_incomplete:
@@ -1301,6 +1309,15 @@ def _derive_preprocess_status(
                 phase_index, phase_pct, overall_progress = 1, 0.0, 0.0
                 waiting_reason = active_detail = "Worktree folder contains only metadata; checkout is unavailable"
                 is_paused_row, is_waiting_row = bool(row["paused"]), False
+                speed_str, eta_str = "idle", "—"
+            elif str(row["root"]) in unconfirmed_writes:
+                # The durable pause may itself have failed. Report the live
+                # admission fence rather than presenting the old row as runnable.
+                status_str = "error"
+                is_paused_row, is_waiting_row = True, False
+                error_code = "write_outcome_unknown"
+                error_class = "WriteOutcomeUnknown"
+                waiting_reason = active_detail = "Index write outcome is unconfirmed"
                 speed_str, eta_str = "idle", "—"
 
             # Root availability and metadata-only worktree checks can replace
