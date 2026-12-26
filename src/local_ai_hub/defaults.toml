@@ -110,6 +110,7 @@ allow_hf_downloads = false
 # These are baseline model IDs, not the effective routing for every machine.
 # [hardware].profile="auto" overlays the detected profile; explicit profile
 # and model overrides take precedence. See hardware.py for the role maps.
+primary = "" # Optional foreground model shared across task strategies.
 background_code = ""
 draft_code = ""
 fast_code = ""
@@ -164,36 +165,14 @@ allow_images = false
 mode = "auto" # off | auto (external only) | on (managed llama.cpp)
 # Bound foreground model preparation so a stalled provider cannot pin requests for minutes.
 model_load_timeout_seconds = 60
-managed_model_filename = "hub-qwen-15.gguf"
+managed_model_filename = "hub-managed.gguf"
 fallback_to_ollama = true
 # Opt-in only for an exclusively managed pinned CUDA vision router. The native
 # process must prove explicit loads before resident-only vision can dispatch.
 explicit_model_loads = false
 
-[llama_cpp.models."qwen2.5-coder:1.5b"]
-url = "http://127.0.0.1:12438"
-served_model = "hub-qwen-15"
-context_length = 32768
-
-[llama_cpp.models."qwen2.5-coder:0.5b"]
-url = "http://127.0.0.1:12438"
-served_model = "hub-qwen-05"
-context_length = 16384
-
-[llama_cpp.models."qwen2.5-coder:3b"]
-url = "http://127.0.0.1:12438"
-served_model = "hub-qwen-3"
-context_length = 32768
-
-[llama_cpp.models."qwen2.5-coder:7b"]
-url = "http://127.0.0.1:12438"
-served_model = "hub-qwen-7"
-context_length = 32768
-
-[llama_cpp.models."qwen3-vl:4b"]
-url = "http://127.0.0.1:12438"
-served_model = "hub-qwen-vl"
-context_length = 8192
+[llama_cpp.models]
+# Managed routes must be explicitly configured for the selected hardware profile.
 
 [openvino]
 # Optional Intel NPU/iGPU acceleration for retrieval. The integrated hardware
@@ -224,7 +203,7 @@ context_reserve_tokens = 2048
 thinking = false
 
 [model_execution.fast]
-# Fast/simple tier (1.5B). Hardware profiles reduce context pressure on smaller hosts.
+# Fast task strategy. Hardware profiles adjust context pressure, not model identity.
 context_tokens = 32768
 large_context_tokens = 32768
 max_context_tokens = 32768
@@ -237,7 +216,7 @@ thinking = true
 reasoning_effort = "medium"
 
 [model_execution.smart]
-# Complex 3B, hard 7B, and optional extreme 9B reasoning tiers. Qwen supports up to 32k here.
+# Higher-reasoning task strategy; context and reasoning depth stay independent of model identity.
 context_tokens = 32768
 large_context_tokens = 32768
 max_context_tokens = 32768
@@ -292,8 +271,8 @@ heavy_min_score = 3
 # Reviews need stronger evidence before spending smart-tier latency.
 review_heavy_min_score = 5
 max_fast_context_chars = 90000
-# Reuse a quality-equivalent resident Qwen instead of swapping fast <-> smart unnecessarily.
-prefer_resident_model = true
+# Residency may substitute a different model only when explicitly enabled.
+prefer_resident_model = false
 resident_fast_margin = 0
 # Keep the configured reasoning role authoritative. Resident fallback is opt-in.
 reasoning_resident_fallback = false
@@ -861,6 +840,8 @@ scheduler_wait_timeout_seconds = 900
 singleflight_wait_timeout_seconds = 300
 model_fallback_enabled = true
 max_model_fallbacks = 1
+# Explicit model ID to ordered compatible model IDs. Empty disables implicit substitutions.
+model_fallbacks = {}
 serve_stale_on_error = true
 stale_generation_ttl_seconds = 2592000
 stale_generation_max_entries = 20000

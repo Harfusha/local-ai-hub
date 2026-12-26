@@ -402,7 +402,7 @@ def validate_config(data: dict[str, Any]) -> None:
                 raise ConfigError("llama_cpp.managed_model_sha256 must be a lowercase SHA-256 digest")
         _number(llama_cpp, "model_load_timeout_seconds", minimum=1, maximum=3600)
         _number(llama_cpp, "startup_timeout_seconds", minimum=1, maximum=3600)
-        model_filename = str(llama_cpp.get("managed_model_filename", "hub-qwen-15.gguf")).strip()
+        model_filename = str(llama_cpp.get("managed_model_filename", "hub-managed.gguf")).strip()
         if not model_filename or Path(model_filename).name != model_filename or not model_filename.lower().endswith(".gguf"):
             raise ConfigError("llama_cpp.managed_model_filename must be a .gguf filename inside the managed model directory")
         models = llama_cpp.get("models", {})
@@ -549,6 +549,23 @@ def validate_config(data: dict[str, Any]) -> None:
                 type(cpu_share) not in {int, float} or not 0 <= cpu_share <= 1
             ):
                 raise ConfigError(f"llama_cpp.models.{model}.moe_cache_cpu_share must be between 0 and 1")
+            if type(cpu_share) in {int, float} and cpu_share > 0:
+                cache_mib = entry.get("moe_cache_mib")
+                cpu_experts = entry.get("n_cpu_moe")
+                cache_enabled = (
+                    type(cache_mib) is int and cache_mib > 0
+                    or cache_mib is None and entry.get("moe_cache_fit") is True
+                )
+                cpu_experts_enabled = (
+                    type(cpu_experts) is int and cpu_experts > 0
+                    or cpu_experts is None and entry.get("moe_cache_fit") is True
+                )
+                if not cache_enabled or not cpu_experts_enabled:
+                    raise ConfigError(
+                        f"llama_cpp.models.{model}.moe_cache_cpu_share requires an enabled GPU MoE cache "
+                        "and CPU experts; set positive moe_cache_mib and n_cpu_moe, or leave those values "
+                        "unset with moe_cache_fit = true"
+                    )
             if (entry.get("moe_cache_fit") is True or cpu_share is not None) and (
                 mode != "on" or backend != "cuda"
             ):
@@ -915,14 +932,16 @@ def load_config(
                         # User/runtime overrides win per role. Drop native
                         # artifacts that no selected role or advisory worker uses.
                         selected = deep_merge(native.get("models", {}), configured.get("models", {}))
-                        if "context_relevance_model" not in configured.get("models", {}):
+                        if ("context_relevance_model" not in configured.get("models", {})
+                                and "fast_code" in configured.get("models", {})):
                             native["models"]["context_relevance_model"] = selected.get("fast_code", "")
                             selected["context_relevance_model"] = native["models"]["context_relevance_model"]
                         primary = selected.get("primary")
                         if isinstance(primary, str) and primary and primary == primary.strip() and "\x00" not in primary:
                             for role in ("fast_code", "heavy_code", "reasoning", "general"):
-                                selected[role] = primary
-                            if selected.get("opencode"):
+                                if not configured.get("models", {}).get(role):
+                                    selected[role] = primary
+                            if selected.get("opencode") and not configured.get("models", {}).get("opencode"):
                                 selected["opencode"] = primary
                         used = {value for value in selected.values() if isinstance(value, str) and value}
                         profiles = native.get("ollama_subagents", {}).get("profiles", {})
@@ -982,15 +1001,24 @@ def load_config(
             for key in pin_keys - applicable_pins:
                 effective_models.pop(key, None)
     validate_config(data)
-    # An explicit primary model supplies foreground text identities. Task
-    # strategy remains independent; vision, background and auxiliary models
-    # retain their configured routes.
+    # Primary supplies foreground defaults. Explicit per-role choices win.
     primary = data.get("models", {}).get("primary", "")
     if primary:
+        explicit_roles = deep_merge(user, runtime).get("models", {})
         for role in ("fast_code", "heavy_code", "reasoning", "general"):
-            data["models"][role] = primary
-        if data["models"].get("opencode"):
+            if not explicit_roles.get(role):
+                data["models"][role] = primary
+        if data["models"].get("opencode") and not explicit_roles.get("opencode"):
             data["models"]["opencode"] = primary
+    else:
+        # Publish a primary identity only when the effective foreground routes
+        # agree. Explicitly distinct routes must remain distinct.
+        models = data.get("models", {})
+        candidate = models.get("fast_code", "")
+        if (isinstance(candidate, str) and candidate and candidate == candidate.strip() and "\0" not in candidate
+                and all(models.get(role) == candidate for role in ("general", "heavy_code", "reasoning"))
+                and models.get("opencode", "") in ("", candidate)):
+            models["primary"] = candidate
     # Separate explicit operator budget limits from shipped defaults for measured fixed native contexts.
     data["_explicit_execution_budget_limits"] = sorted({key for layer in (user, runtime)
         if isinstance(layer.get("execution_budget", {}), dict)

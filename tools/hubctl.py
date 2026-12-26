@@ -1655,7 +1655,7 @@ def main() -> int:
             llama_state = "Online" if online else "Offline"
             mode = str(llama_status.get("mode", "") or "")
             suffix = f"; device: {mode}" if provider == "llama.cpp (managed)" and mode else ""
-            print(f"Backend:      {provider} {llama_state} ({len(llama_models)} models online{suffix})")
+            print(f"Backend:      {provider} {llama_state} ({len(llama_models)} model routes online{suffix})")
         if provider != "ollama":
             print(f"Ollama:       {'Enabled' if ollama_enabled else 'Disabled by policy'}")
         print(model_inventory_line)

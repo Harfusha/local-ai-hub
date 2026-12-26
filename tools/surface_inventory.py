@@ -912,7 +912,12 @@ def _client_http_method(call: ast.Call) -> str:
     direct_methods = {"get": "GET", "post": "POST", "put": "PUT", "patch": "PATCH", "delete": "DELETE"}
     if simple_name in direct_methods:
         return direct_methods[simple_name]
-    if simple_name in {"_request", "request"}:
+    # HubClient.request is a high-level wrapper whose transport method is
+    # always POST. Keep the lower-level _request method dynamic: it accepts
+    # an explicit HTTP method as its first argument.
+    if simple_name == "request":
+        return "POST"
+    if simple_name == "_request":
         method_node = call.args[0] if call.args else next(
             (item.value for item in call.keywords if item.arg == "method"), None
         )

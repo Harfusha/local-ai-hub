@@ -20,6 +20,14 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
     if not isinstance(args, dict):
         raise ValueError("args must be an object")
 
+    if op == "preprocess_vector_coverage":
+        if set(args) != {"root"}:
+            raise ValueError("Select one explicit project root.")
+        root = bridge.explicit_root(args.get("root"))
+        return bridge.checked_post(control, "/api/preprocess", {
+            "action": "status", "root": root, "include_vector_coverage": True,
+        })
+
     if op == "architecture_graph":
         from tools.desktop_dispatch_observability import checked_get
         from urllib.parse import urlencode

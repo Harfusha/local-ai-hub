@@ -23,6 +23,36 @@ else:
 
 
 CHECKS = {
+    "ollama_native_identity": (
+        "tests/test_ollama_execution_identity.py",
+        "tests/unit/test_http_ollama_compat.py",
+        "tests/unit/test_ollama_transport_deadline.py",
+        "tests/test_proxy_execution_admission.py",
+    ),
+    "all_projects_wire": (
+        "tests/test_registered_catalog_wire.py",
+        "tests/test_registered_operations_wire.py",
+        "tests/test_registered_operation_real_store.py",
+        "tests/unit/test_registered_plan_catalog.py",
+    ),
+    "projection_watch": (
+        "tests/test_iocp_file_watcher.py",
+        "tests/test_cold_task_reads.py::test_projection_watch_does_not_cache_before_first_arm",
+        "tests/test_cold_task_reads.py::test_projection_watch_caches_warm_inventory_and_invalidates_direct_edit",
+        "tests/test_cold_task_reads.py::test_projection_watch_rescans_if_direct_edit_arrives_during_generation_scan",
+        "tests/test_cold_task_reads.py::test_scoped_task_pages_reuse_warm_projection_generation",
+    ),
+    "business_record_pages": ("tests/test_business_logic_record_pages.py", "tests/test_business_page_dependencies.py"),
+    "registered_lifecycle": ("tests/test_preprocess_registered_lifecycle.py",
+                             "tests/test_preprocess_deleted_source_lifecycle.py",
+                             "tests/test_preprocess_retry_projection.py",
+                             "tests/test_preprocess_slot_checkout_hint.py",
+                             "tests/unit/test_preprocess_checkout_slots.py",
+                             "tests/test_preprocess_watch_admission.py",
+                             "tests/unit/test_preprocess_lifecycle_isolated.py::test_watch_events_during_admission_pause_are_reconciled"),
+    "business_flow_review": ("tests/test_business_logic_acceptance.py", "tests/test_business_logic_query_projection.py"),
+    "registered_wire": ("tests/test_registered_catalog_wire.py", "tests/test_registered_operations_wire.py",
+                        "tests/test_registered_inventory_budget.py"),
     "business_links": (
         "tests/test_business_logic_python_graph.py", "tests/test_business_logic_sql_graph.py",
         "tests/test_business_logic_js_graph.py", "tests/test_business_logic_csharp_graph.py",
