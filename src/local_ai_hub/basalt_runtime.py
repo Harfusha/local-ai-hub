@@ -109,8 +109,10 @@ def validate_plan(plan: dict[str, Any], cfg: BasaltConfig, physical_available: i
             ram = min(ram, cfg.resident_budget_gib * GIB)
         ram += sum(_nonnegative(host, key) for key in ('pinned', 'ple', 'pageable'))
         available = min(physical_available, _nonnegative(host, 'available'))
-        if ram > cfg.ram_cap_bytes or available - ram < cfg.ram_reserve_mib * MIB:
-            raise RuntimeError('Basalt RAM budget/reserve exceeded')
+        if ram > cfg.ram_cap_bytes:
+            raise RuntimeError('Basalt RAM cap exceeded')
+        if available - ram < cfg.ram_reserve_mib * MIB:
+            raise RuntimeError('Basalt RAM reserve low')
     except (KeyError, TypeError, IndexError) as exc:
         raise RuntimeError('Invalid Basalt native plan') from exc
 
@@ -130,6 +132,8 @@ _PREPARATION_REASONS = {
     "Basalt native KV mode unsupported": "native_kv_unsupported",
     "Basalt VRAM budget/reserve exceeded": "native_plan_vram_budget_exceeded",
     "Basalt RAM budget/reserve exceeded": "native_plan_ram_budget_exceeded",
+    "Basalt RAM cap exceeded": "native_plan_ram_cap_exceeded",
+    "Basalt RAM reserve low": "native_plan_ram_reserve_low",
     "Basalt launcher exited before identity capture": "launcher_exited",
     "Basalt native readiness identity mismatch": "native_identity_mismatch",
     "Basalt native image capability unverified": "native_image_capability_unverified",
