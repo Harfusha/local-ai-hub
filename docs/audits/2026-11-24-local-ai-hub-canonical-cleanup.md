@@ -700,3 +700,25 @@ The NVIDIA probe also had a third `nvidia-smi` query that omitted
 `compute_cap` specifically for legacy drivers. Removed that compatibility
 query; discovery now stops when both canonical queries fail. A focused test
 asserts that no third query runs.
+
+## 2026-12-26 provider snapshot reproducibility refresh
+
+The earlier open finding that provider snapshots lacked a tracked source
+profile is superseded on the current dirty `master` candidate. The snapshot
+sync derives provider content from tracked `defaults.toml` and generator/skill
+sources; it does not read user `config.toml`. Current read-only
+`python -B tools/sync_provider_docs.py --check` reports 67 files checked and
+0 stale. Current focused
+`python -B -m pytest -q tests/test_provider_plugin_bundles.py::test_provider_skill_snapshots_keep_active_laya_and_live_schema_authority`
+passes 1 test in 2.02 seconds.
+
+Candidate inputs at verification:
+
+- `defaults.toml`: `DCF531E7527DA592A94027433CACF88C6B9B99B7A634E1FD975C417590663C87`
+- `src/local_ai_hub/generator.py`: `2CE37EDA72F0DF7E598BF4F3CE5FCE439435C3668426EDBFD7EEB29FF6ADB881`
+- `tools/sync_provider_docs.py`: `C437454A1222195C0AF8B4663C3C29645B5026CCBFCB11AFF2AF2AF4EF368B26`
+- `tests/test_provider_plugin_bundles.py`: `DD053742A993DA1C0691C0C5FFE8B259EB8D88BBBAA9730C43B77823CFA1D0D6`
+
+This closes source snapshot reproducibility and active Laya/live-schema
+content coverage only. It does not establish real provider application
+acceptance, installed-wheel identity, model availability, or inference.

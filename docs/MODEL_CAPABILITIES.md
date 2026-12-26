@@ -127,60 +127,35 @@ for pinned artifacts and [configuration](CONFIGURATION.md) for overrides.
 
 ## Effective model routing
 
-`models.primary` selects the foreground generative model across task strategies. Without it, `ModelRouter` resolves configured role fallbacks. Vision, background and draft routes remain separate where configured. Hardware profiles supply candidates, and request admission checks actual placement and available resources. A configured name does not prove installation, quality or throughput. Explicit overrides remain authoritative.
+`models.primary` supplies the default foreground generative model across task strategies. Explicit role choices take precedence. Without a primary, `ModelRouter` uses the requested role or the single unambiguous configured foreground identity. It leaves missing roles unconfigured when several different identities remain. Vision, background and draft routes remain separate where configured. Hardware profiles supply candidates, and request admission checks actual placement and available resources. A configured name does not prove installation, quality or throughput.
+
+Runtime fallback to a different foreground model requires an explicit entry in
+`resilience.model_fallbacks`, mapping the requested model ID to an ordered list
+of compatible model IDs. The default is empty. `max_model_fallbacks` bounds the
+number of alternatives. Task role names do not establish compatibility.
 
 The tables and measurements below describe earlier profile targets. Use the effective configuration and `hardware.profile_overrides` for current candidates. Do not infer a live model from a historical table.
 
-## Historical profile routing targets
+## Hardware profile candidates
 
-| Profile | `background_code` | `fast_code` | `heavy_code` | `reasoning` | `general` | `vision` |
-| --- | --- | --- | --- | --- | --- | --- |
-| `cpu` | — | — | — | — | — | — |
-| `integrated` | — | — | — | — | — | — |
-| `low` | — | — | — | — | — | — |
-| `balanced` | `qwen3.5:4b-q4_K_M` | `qwen3.5:4b-q4_K_M` | `qwen3.5:4b-q4_K_M` | — | `qwen3.5:4b-q4_K_M` | — |
-| `medium` | `qwen3.5:9b-q4_K_M` | `qwen3.5:9b-q4_K_M` | `qwen3.5:9b-q4_K_M` | `qwen3.5:9b-q4_K_M` | `qwen3.5:9b-q4_K_M` | `qwen3.5:9b-q4_K_M` |
-| `high` | `gemma4:12b-it-q4_K_M` | `gemma4:12b-it-q4_K_M` | `gemma4:12b-it-q4_K_M` | `gemma4:12b-it-q4_K_M` | `gemma4:12b-it-q4_K_M` | `qwen3.5:9b-q4_K_M` |
-| `max` | `gemma4:12b-it-q4_K_M` | `gemma4:12b-it-q4_K_M` | `gemma4:12b-it-q4_K_M` | `gemma4:12b-it-q4_K_M` | `gemma4:12b-it-q4_K_M` | `qwen3.5:9b-q4_K_M` |
+The authoritative portable and native candidate selection lives in
+`hardware.profile_overrides`, `native_text_profile` and
+`native_only_text_profile`. Profiles describe hardware capacity. Task
+strategies control context, reasoning and scheduling independently of the
+selected model identity. Explicit operator and project choices take precedence.
 
-These are conservative portable defaults from `hardware.PROFILE_OVERRIDES`
-before physical inventory and provider selection. Empty roles are intentionally
-unconfigured: CPU and integrated are auxiliary-only by default, with no
-foreground text, vision or OpenCode model. Low below 4 GiB dedicated VRAM is
-also auxiliary-only; at 4–<6 GiB a compatible explicitly configured provider may
-use bounded Qwen3.5 2B Q4 (at least 8 GiB RAM) or 4B Q4 (at least 5 GiB VRAM and
-12 GiB RAM), not heavy reasoning or code-generation actions. Balanced uses one
-bounded model (4B, or 9B if at least 9 GiB dedicated VRAM and 16 GiB RAM are
-detected). A manually selected workstation profile without adequate GPU does not
-pull workstation weights. These are capacity projections, not measured CPU/iGPU
-latency. With no matching configured provider, the foreground model actions are
-not enabled merely because a profile lists a candidate.
+CPU and integrated profiles do not select a foreground model by default.
+Other profiles may select a portable candidate according to observed hardware.
+On supported Windows NVIDIA hosts, native profiles can register a primary
+MiniCPM or smaller Qwen candidate and, where capacity permits, an additional
+explicitly selectable route. A registered route does not establish that its
+weights are installed or that it has passed a quality or throughput comparison.
+Check the effective configuration and actual runtime placement before making
+performance claims. No profile implicitly downloads a model.
 
-For a compatible Windows x64 NVIDIA host using automatic mixed native CUDA
-and Ollama routing, the existing pinned native installer selects:
-- Medium 10–<12 GiB: MiniCPM5 IQ3 with 16k Q4 KV; no standalone OpenCode.
-- Medium 12–<15 GiB, at least 16 GiB RAM: MiniCPM5 Q4 (32k) and Gemma 12B Q4
-  for harder advisory reasoning; no standalone OpenCode.
-- High ≥15 GiB with at least 24 GiB RAM: measured MiniCPM5 Q4 and Qwen3.8 27B
-  IQ3 (64k Q4 KV for Qwen, 128k route cap for MiniCPM). Qwen owns the hardest
-  reasoning and OpenCode, MiniCPM handles ordinary/advisory work.
-- Max ≥24 GiB with at least 24 GiB RAM: the exact Qwen3.8 27B UD-Q4_K_M
-  GGUF (15.43 GiB weights) is a conservative capacity projection at 64k Q4 KV;
-  20–<24 GiB retains IQ3. No claim is made that Q4 is fully resident or faster
-  until runtime admission and measurement confirm it.
-
-Other provider/platform combinations use compatible portable Qwen/Gemma tags,
-rather than pretending a managed Windows CUDA GGUF alias is pullable everywhere.
-Max may select the official Ollama Qwen3.8 27B Q4 tag on sufficiently large
-dedicated or Apple unified memory; its projector and context need additional
-space. Vision remains a separately declared Qwen3.5 9B route when enabled.
-Only actual healthy provider routes and available resources permit dispatch.
-Explicit model/provider overrides retain precedence per role. One model is
-scheduled resident at a time; no automatic Vulkan. The trained Harfusha BGE-small
-code embedding and expanded Laya checkpoint retain their pinned identities. The
-current reranker is the stock BAAI BGE v2 M3 replacement; preprocessing uses the
-selected stock Gemma E2B or Qwen3.5 4B artifact, not retired trained preprocessing
-weights. These auxiliary roles are independent of foreground provider selection.
+The trained embedding and configured reranker remain independent of foreground
+selection. Preprocessing has its own configured route. Changing a foreground
+model does not replace these artifacts.
 
 For delegation, reasoning and review, an explicit configured model takes
 precedence over the project's `model_profile`, even if the selected tag
@@ -248,43 +223,57 @@ never mixed; lexical retrieval remains available when the runtime is unavailable
 
 The 2026-12-23 device-routing decision separates accelerator roles from the text capability ceiling. Preserve the current embedding and Laya identities until paired evidence supports a change. Stock BGE v2 M3 is the configured reranker replacement; verify the stock route on each host before retiring any degraded trained local copy. Preprocessing is selected independently per hardware. Retrieval prefers a usable, compatible NPU, then an explicitly identified iGPU, then other supported providers/CPU. Preprocessing and Laya prefer an explicitly identified iGPU; do not treat an unpinned GPU alias, an unsupported runtime or a CPU fallback as proof of iGPU use. Dedicated GPU or CPU fallback is reported honestly, and unsupported Vulkan is not automatically enabled. These preferences do not qualify a previously unverified runtime.
 
-| Effective profile | Dedicated VRAM | Proposed text models | Default capability ceiling |
-| --- | --- | --- | --- |
-| `cpu` | None | No foreground model by default; optional explicit bounded model | Deterministic/indexed tools and auxiliary processing; no general local reasoning or autonomous coding by default |
-| `integrated` | Shared RAM, not dedicated VRAM | Auxiliary preprocessing candidate only by default; no foreground LLM | Deterministic/indexed tools, NPU/iGPU retrieval/preprocessing/Laya, no general coding by default |
-| `low` | <6 GiB | <4 GiB auxiliary-only; 4–<6 GiB bounded Qwen 2B or 4B Q4 only on actual fit | Limited simple tasks only when supported; no complex reasoning/delegation/scaffolding or autonomous work |
-| `balanced` | 6–<10 GiB | Qwen 3.5 4B or 9B Q4 if genuinely resident with context/reserve | Simple + bounded medium assistance; no autonomous complex coding |
-| `medium` | 10–<15 GiB | MiniCPM5 15B Q4/IQ3 according to actual fit; Gemma 12B Q4 alternative for role-specific needs | Fast + Smart advisory work, scoped code proposals; no default Max autonomous route |
-| `high` | 15–<20 GiB | MiniCPM5 15B Q4 + Qwen 3.8 27B IQ3 (reference RTX 5070 Ti measured) | Fast/Smart/Max, complex and standalone coding as permitted by the caller |
-| `max` | ≥20 GiB | Qwen 27B Q4 or a larger compatible MoE only when it fits with the intended context and measured quality | Full capable action set subject to the actual model/runtime/resource limits |
+| Profile | Hardware description | Selection policy |
+| --- | --- | --- |
+| `cpu`, `integrated` | CPU or shared system memory | Preserve deterministic and auxiliary routes. Foreground inference requires a configured suitable provider. Shared memory uses the host budget. |
+| `low`, `balanced` | Smaller dedicated GPU budgets | Select a supported candidate for available resources. Context and actual provider admission determine execution. |
+| `medium`, `high`, `max` | Larger dedicated GPU budgets | Select one primary foreground candidate. Task strategy controls context and reasoning independently of model identity. |
 
-Apple unified-memory thresholds remain separate; do not treat shared RAM as dedicated VRAM. All profiles retain deterministic project introspection, lexical/RAG retrieval and specialized preprocessing/Laya where the actual provider is usable. The model proposals for unmeasured hardware are estimates, not measured performance claims. On the reference Intel Core Ultra 155H iGPU, Qwen3.5 4B/9B prepared 3/10 and 2/10, direct difficult tasks 0/6 for Qwen3.5 4B and Qwen3-VL4B; Gemma E4B QAT direct 3/10 (one hard task), 16.46 tok/s and 6.16 GiB peak RAM. These do not support general Smart/Max routing there. On RTX 5070 Ti, Qwen3.8 IQ3 own preparation 5/6 complex tasks; MiniCPM Q4 normal Caveman 3/6 and much faster; Qwen Q4 partial offload was much slower. Do not equate model architecture or number of parameters with capability.
+Profiles are hardware recommendations. They do not prove installed weights,
+quality, current free memory or provider readiness. Explicit routes and
+specialized vision, preprocessing, embedding and reranking models remain
+independent. Dedicated GPU memory, shared RAM and commit headroom must not be
+treated as interchangeable. On a constrained request, report resource
+adjustments and preserve the requested modality and output contract.
 
-The effective `CAPABILITY_REGISTRY`, `FeatureSet.operation_enabled` and operation/schema generation share the minimum tiers below. Low-VRAM bounded assistance is available only if a selected text role has a configured provider route. A stale unrelated native mapping does not enable semantic actions. CPU/integrated and auxiliary-only Low profiles retain deterministic, retrieval, preprocessing, Laya and independent tools, but no general model actions by default. Per-request evaluation receipts are not access gates; runtime provider admission, context and resource availability are separate.
+Historical reference measurements do not qualify a new model or host.
+On the reference Intel Core Ultra 155H iGPU, Qwen3.5 4B/9B preparation
+scored 3/10 and 2/10. Direct difficult tasks scored 0/6 for Qwen3.5 4B
+and Qwen3-VL4B. Gemma E4B QAT scored 3/10, with 16.46 tok/s and 6.16 GiB
+peak RAM. On RTX 5070 Ti, Qwen3.8 IQ3 preparation scored 5/6 complex tasks
+and MiniCPM Q4 normal Caveman 3/6. These results do not establish a
+universal model ranking or a new default.
+
+The effective capability registry and operation availability share feature
+settings and configured provider routes. Actual request admission checks
+resources and permissions. Evaluation receipts are not a general access gate.
 
 ### Native-only CUDA installer candidate
 
-`native_only_text_profile` plans exact registered Windows x64 NVIDIA assets without activating them, downloading weights or starting inference. CPU, integrated and Low (<6 GiB) remain without a default native foreground route until a smaller artifact/fit is proven. Balanced uses Qwen3.5 4B Q4; Medium proposes MiniCPM5 IQ3 or Q4 depending on capacity; High and Max propose MiniCPM5 Q4 ordinary plus Qwen3.8 27B IQ3 for reasoning/OpenCode on sufficient hardware. Max Q4 and native vision require separately registered/verified artifacts and fit. Other hardware remains on explicitly supported existing providers. Basalt's compatible-hardware detection does not qualify or install a model; existing explicitly configured providers and user roles are not replaced by this planner. A separate registered Basalt Windows x64 v0.11.0 STQ3 reference candidate is now visible in an eligible fresh opt-in review, unselected and unprovisioned. It pins the exact 28.51 GB community STQ3 model revision and official runtime archive digest; current native CUDA remains the selected fallback until on-device guarded acceptance. Other published STQ tiers are theoretical and not automatically selected; Linux/Arm platform prerequisites are diagnostic only. The reference uses 10 GB decimal owned physical RAM (9536 MiB rounded down), 6 GiB host floor, 2 GiB free VRAM floor and resident budget4 GiB, not a 10 GiB physical cap. Native setup must verify required driver/OS/cuBLAS and the frozen private Python environment, never auto-install drivers or treat file presence as model qualification.
+`native_only_text_profile` plans exact registered Windows x64 NVIDIA assets without activating them, downloading weights or starting inference. CPU, integrated and Low (<6 GiB) remain without a default native foreground route until a smaller artifact/fit is proven. Balanced uses Qwen3.5 4B Q4; Medium proposes MiniCPM5 IQ3 or Q4 depending on capacity; High and Max propose MiniCPM5 Q4 as the primary foreground identity. An alternate registered Qwen route can be selected explicitly where supported. Max Q4 and native vision require separately registered/verified artifacts and fit. Other hardware remains on explicitly supported existing providers. Basalt's compatible-hardware detection does not qualify or install a model; existing explicitly configured providers and user roles are not replaced by this planner. A separate registered Basalt Windows x64 v0.11.0 STQ3 reference candidate is now visible in an eligible fresh opt-in review, unselected and unprovisioned. It pins the exact 28.51 GB community STQ3 model revision and official runtime archive digest; current native CUDA remains the selected fallback until on-device guarded acceptance. Other published STQ tiers are theoretical and not automatically selected; Linux/Arm platform prerequisites are diagnostic only. The reference uses 10 GB decimal owned physical RAM (9536 MiB rounded down), 6 GiB host floor, 2 GiB free VRAM floor and resident budget4 GiB, not a 10 GiB physical cap. Native setup must verify required driver/OS/cuBLAS and the frozen private Python environment, never auto-install drivers or treat file presence as model qualification.
 
 An explicitly selected `llama_cpp.lazy_load_models = true` native-only configuration requires managed CUDA, selected logical models with exact individual filenames/digests, `allow_cpu_fallback = false`, disabled Ollama and no Ollama fallback. Setup provisions/verifies files only when model downloads are authorized; with downloads disabled it verifies cached assets or reports them missing. The supervisor never eagerly starts this policy. The scheduler owns first-request router startup and verifies exclusive CUDA residency and fresh post-unload admission before model load. Requests do not fetch missing assets. A successful provisioning receipt lets the unloaded model appear in the installed listing without hashing the whole artifact during status; changed/missing file identity invalidates that listing. Model loaded state remains separately observed. Candidate recommendations are theoretical outside the measured reference. Only a fresh installer with explicit local-model provisioning opt-in and no existing config, provider/model or conflicting tuning selects the plan into its reviewed temporary configuration. Existing installations and generate-only runs are unchanged. The Windows review lists exact candidate artifact names and sizes, not a legacy pinned model, and successful lazy setup reports provisioned-on-demand separately from runtime admission. No configuration change or download is performed by inspection alone.
 
 ## Capability profiles
 
-These are effective hardware policy minimums for configured operations, not measured performance or physical model qualification. A compatible configured model route is also required for local model actions.
+The operation registry in `src/local_ai_hub/operation_contracts.py` is
+authoritative for profile minima and feature gates. Hardware profile alone
+does not establish model capability or readiness. The current registry uses
+the CPU minimum for the following operations.
 
-| Capability | Minimum profile | Additional gate |
-| --- | --- | --- |
-| Repository search summaries | `balanced` | Per-call `summarize_results=true`; advisory local inference uses normal request/context budgets. Exact search rows remain authoritative; evaluation receipts do not gate access. |
-| Local bounded exploration and review (`explore`, `review`) | `balanced` | Advisory only, configured local model. |
-| Local complex text actions (`delegate`, `reason`, `second_opinion`, `continue`, `batch`) | `medium` | Advisory only, configured local model and normal request/context budgets. |
-| Repository diff review | `balanced` | Available with local task inference, repository scope and cancellation. |
-| Repository delegation and `solve` | `medium` | Available with local task inference; results advisory. |
-| Vision | `balanced` | Tasks and `features.vision` enabled. Native providers must map the named model; Basalt must enable image input. Each request verifies actual capability and resources. |
-| Code-generation proposals (`complete_code`, `scaffold`, `speculative_draft`) | `medium` | Available with local task inference. Evaluation is informational; generated code is returned as an unvalidated proposal and is never applied by this action. |
-| Speculative lint | `cpu` | Runs local commands only when `speculative_lint.enabled=true`; command scope and runtime limits remain enforced. |
-| Local automation | `cpu` | `[automation].enabled=true`; the broker checks the configured target, owned session and each requested operation. Model evaluation does not authorize or block a direct operation. |
-| RAG reranking | `cpu` | RAG and reranker are enabled; installed runtime/provider availability is checked when used. |
-| Bounded work `submit` / `continue` | `high` | Bounded-work opt-in and enabled executor. File scope remains explicit; only listed commands can run, and an empty command list runs no shell. Model evaluation and manual permissions objects are not required. |
+| Capability | Additional conditions |
+| --- | --- |
+| Repository search summaries | Explicit `summarize_results=true`; exact search rows remain authoritative. |
+| Text assistance, review, reasoning, delegation and code proposals | Tasks enabled and a configured local route. Normal request budgets apply. Proposals do not apply changes. |
+| Vision and transcription | Corresponding feature and supported local provider. |
+| Speculative lint | Explicit feature enablement, command scope and runtime limits. |
+| Local automation | Explicit enablement and authorized target, session and operation. |
+| RAG reranking | RAG and reranker enabled; provider checked when used. |
+| Bounded work submission | Bounded-work opt-in, enabled executor and explicit file/command scope. |
+
+Model evaluation is informative and does not authorize or block ordinary
+advisory operations. Runtime admission still enforces permissions, supported
+modalities and available resources.
 
 Grouped code-generation status lists the configured actions in
 `eligible_actions`. Availability reflects feature settings. Provider readiness
@@ -313,20 +302,19 @@ the status degraded.
 
 ## Model scope and bounded execution
 
-The prompt capability map describes intended work: the 0.5B tier handles extraction,
-classification and compression; the 1.5B Qwen2.5-Coder tier is preprocessing-only;
-the declared foreground 3B model handles bounded review/test plans; declared 7B
-and larger code/reasoning models handle broader advisory analysis. Declared
-vision models handle image observations.
+Task strategy controls the execution budget independently of the selected model.
+The prompt capability map describes intended advisory work for explicitly listed
+identities. It does not select a model or establish its quality. Vision requires
+a route that supports image input.
 No role replaces security decisions, final verification or authorized mutation.
 A candidate outside the map does not acquire capability from its parameter count.
 
 Capability lookup recognizes exact catalog identities and explicitly listed
 quantization aliases while preserving the requested model identity. An unknown
-model has no declared task capabilities; a name containing `7b`, `14b` or `vl`,
-or assignment to a vision role, does not grant them. The pinned `prep-v3` and
-`prep-v4` models are intended for preprocessing. This map describes intended
-use, not measured quality, installation status or provider readiness.
+model has no declared task capabilities. A name containing `7b`, `14b` or `vl`,
+or assignment to a vision role, does not establish capabilities. Preprocessing
+uses its separately configured route. The map describes intended use, not measured
+quality, installation status or provider readiness.
 
 The tool-aware loop in [tool_agent.py](../src/local_ai_hub/tool_agent.py) caps a
 run at three model steps and six tool calls, with lower configured limits still

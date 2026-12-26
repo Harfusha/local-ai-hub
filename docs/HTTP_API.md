@@ -550,3 +550,32 @@ task's limits preserves its status and owner; resume is a separate action.
 ### Generated tests for a diff
 
 POST /api/repo/generate_tests_for_diff accepts root, diff and path. When a diff spans languages, test_skeleton contains separate fenced blocks and test_code_format is fenced_multiple_languages. Review the generated tests before running them. No generated code is executed by this endpoint.
+
+## Registered operation inventory
+
+`GET /api/operations/inventory` accepts `kind`, `offset`, `limit` and the
+applicable filters. Continue using `next_offset` and pass the previous
+`scope.revision` as `scope_revision` to detect changes to the authorized
+registration scope. A changed scope returns 409 with `operation_scope_changed`;
+restart at offset zero. The revision does not freeze individual operations.
+Check `scope.partial` and `total_complete` before treating counts as complete.
+`scope.unavailable_count` counts roots that could not be verified. Such roots
+keep `total` unknown. Explicit allowlist denials are counted separately.
+
+MCP `local_ai_coord` action `operations_inventory` accepts the same revision
+as `state_revision`. The parameter is optional for single-page callers.
+
+When `scope.partitioned` is true, sorting and `known_total` apply to the
+observed registration range only. Finish item pages using the same
+`scope_offset=scope.offset`, `scope_end=scope.end`,
+`registry_revision=scope.registry_revision` and `scope_revision=scope.revision`.
+Then start the next range at `scope.next_offset` with the registry revision,
+resetting the item offset to zero and omitting the previous range and scope
+revision. A null next scope offset means no further observed range. MCP uses
+the same fields and `state_revision` for the scope revision. If the registry
+changes, restart from zero. A partitioned result does not establish a global
+sort or total.
+
+### Scoped stored-vector coverage
+
+POST /api/preprocess with {"action":"status","root":"<absolute project root>","include_vector_coverage":true} to measure stored vector and empty-vector chunk counts for the selected project workspace. Ordinary status does not scan vector payloads. The result reports rag_vector_coverage_state and nullable rag_vector_chunks / rag_empty_vector_chunks. Stored vector presence does not establish model identity or successful live retrieval.

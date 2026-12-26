@@ -448,3 +448,5 @@ Image-only review findings include `bbox_source: "model_estimate"` when a
 bounding box is supplied. Coordinate bounds are validated against the image
 dimensions. The model's localization still requires visual confirmation.
 DOM-grounded findings without a box have `bbox_source: null`.
+
+For an explicit, potentially expensive stored-vector count for the workspace of one registered project, call local_ai_repo with action=preprocess_status, mode=vector_coverage and the absolute root. Ordinary status leaves vector coverage unmeasured. These counts do not verify live retrieval.

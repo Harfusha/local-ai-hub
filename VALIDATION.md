@@ -1636,3 +1636,248 @@ Four package modules ran for 116.50s. 19 passed, 3 subtests passed. The T19 whee
 - Read-only GPU reservation status `req_71679121a54d` identified an active embedding reservation owned by the live Hub process. No reservation was released.
 
 - A second restart after the parser installation returned `restarted`, and `/ready` was true. Startup fingerprint `cf5e9dbb6d655f7dc944b73b21882280ba8762ac0c2d8090d59104633a140c7f` differed from the later worktree `f088a4648badc8f90a103e650a453faf287a62bed4fcef2ad0ee80a5f8389e68` as shared source continued changing. Indexing was queued and content readiness remained false. Further restarts would interrupt indexing.
+
+## Global operation navigation and desktop deployment
+
+- Live desktop exposed an initial-load defect for global operations with no project selected. Manual Refresh returned 346 actual async jobs, with the partial-scope warning and Open project controls visible.
+- The navigation guard now starts global operation, plan and task inventories without a selected repository. Focused rootless navigation tests passed (2). The global desktop tests passed 28 and registered operation/plan catalog tests passed 26.
+- Live `/api/operations/inventory` returned 50 of 347 async-job rows, with 61 registered roots and partial scope. Counts changed during live use.
+- Release build completed and installed SHA-256 `fe5993e192086f453033f8bc6957de940e0263ec19621741f92255d7a918a41b` matched the build. Previous executable retained as `bin/desktop/8.2.1/local-ai-hub-desktop.exe.previous-20261226015945.exe`.
+- The new desktop started and displayed Hub online. Automatic navigation was verified by focused tests; the computer-use helper reported an active request during the final live click, so automatic loading in the installed UI remains unconfirmed.
+
+## Installed navigation acceptance
+
+- On the installed `fe5993e1…` desktop, searched for Async jobs and opened it without a selected project. The list loaded automatically with 343 jobs and an explicit incomplete-scope notice. Open project selected the owning Hub checkout.
+- Returned to All projects, opened Plans and observed 57 plans across the first 20 of 61 registered projects. Open plan execution selected the owning DRD-OS project and displayed an execution snapshot. Restored All projects afterward.
+- These live checks establish the tested navigation paths. They do not establish completeness of the partial inventories or acceptance of every desktop view.
+
+## Index error guidance and resume
+
+- Global inventory reported two projects with `rag_outcome_unknown` (filamentApp and jellyfin-web-subtitle-build). The stored message requires inspection before resuming. No uncertain embedding work was retried.
+- Added localized project-row guidance for unconfirmed and incomplete embedding results. The focused Rust test passed. A release build installed with SHA-256 `74160160c6be95e36000356d33b4105e2d405afbf613a7f97e750cb33c8bf954`, matching the build. Previous executable retained as `bin/desktop/8.2.1/local-ai-hub-desktop.exe.previous-20261226021526.exe`.
+- Explicitly resumed the Hub checkout without force refresh. The API accepted the request. Later status showed waiting for a preprocessing slot in the RAG phase, 3,623/3,885 files indexed and 3,835 pending card enrichments. No completion claim.
+- Current registered plan/operation and native parser tests passed 30 cases. Backend readiness was true. The installed backend fingerprint remains different from the changing source tree.
+
+## Installed runtime verification
+
+- The installed desktop process ran from the expected versioned path. The Hub status command reported online, with managed Ollama and llama.cpp and three online models.
+- The backend restart returned ready. The source fingerprint subsequently changed in the shared checkout, so exact source-to-running parity remains unverified.
+- Targeted generated-assets, prompt-contract, HTTP lifecycle/rate-limit and benchmark search-mode checks passed 62 cases, with one symlink case skipped. The new index guidance passed its focused Rust test. Interactive inspection of the guidance was obstructed by a Windows picker overlay.
+- The resumed index remains incomplete. Projects with an unconfirmed embedding outcome were left untouched pending inspection.
+
+## Keyboard navigation to index inventory
+
+- Activated the installed desktop and used Ctrl+K, entered Index inventory and pressed Enter. The loading state changed to Inventory loaded, and rows for filamentApp and jellyfin-web-subtitle-build were present.
+- The accessibility tree exposed only a truncated portion of the inventory. This verifies keyboard navigation and loading, not the new per-row error explanation. Pointer clicks remained intercepted by PickerHost.
+
+## Backend deployment parity and index recovery
+
+- A controlled restart completed successfully. The running /ready endpoint reported ready=true and runtime source SHA-256 24e4afed5a1487da658d6585954425799e10a3eb99449cab91b4eeeb69259503, equal to the independently computed package fingerprint immediately afterward.
+- The Hub checkout resume request returned success. The subsequent project response reported running in the RAG phase, 7/3,885 synchronized file references, content_ready=false and no error code. This is a new post-restart observation, not proof of completion. Earlier counts described a different observed state.
+- Keyboard navigation to Index inventory succeeded in the installed desktop. Pointer clicks remained intercepted by PickerHost.
+
+## Repeated RAG invalidation risk
+
+- Read-only inspection of the live legacy RAG database found an existing index fingerprint that differs from the effective configuration fingerprint.
+- In source, rag_storage sets index_reset on mismatch, while initialization preserves the old fingerprint with INSERT OR IGNORE. The preprocessing startup path consumes index_reset and invalidates legacy synchronization markers. A persistent mismatch can therefore trigger the same invalidation on later starts.
+- The post-restart Hub project reported 7 synchronized references out of 3,885. This is consistent with the risk, but does not establish that every previous reference was invalidated or that the active project uses the legacy route.
+- No further restart or metadata mutation was performed. A durable, crash-safe acknowledgement of the invalidation generation needs verification against the selected workspace route before changing startup behavior.
+
+- Follow-up read-only registry inspection confirmed the Hub root is registered and the structural_rag_routes table is absent. The router's documented source fallback for an absent table is the legacy route. The startup invalidation path therefore applies to this registry when index_reset is set. No database rows were changed during inspection.
+
+## RAG synchronization generation repair
+
+- The preprocessing registry now records the effective legacy synchronization generation in the same SQLite transaction as invalidation. Repeated starts with the same target preserve rebuilt markers. A changed target invalidates again, including a return to the original configuration.
+- Managed structural routes are excluded from legacy invalidation. Failed transactions do not acknowledge the generation and startup fails closed.
+- The focused generation and embedding reset tests passed 13/13. Adjacent lifecycle and resume inventory tests passed 3/3.
+- The controlled backend restart succeeded. /ready was true and the runtime source fingerprint matched the checkout. The live registry contained the 64-character legacy generation marker. The Hub resume request succeeded. Full indexing completion remains unverified.
+
+## Live generation persistence after a later restart
+
+- Supervisor log recorded a subsequent external stop/start at 02:27. Read-only inspection afterward found the legacy generation marker and 7 synchronized Hub references, the same count measured before that restart. This supports preservation across that restart.
+- /ready returned true. The running source fingerprint differed from the current changing checkout at this later observation. No additional restart was issued.
+- Focused dispatch and operational-mode HTTP tests passed 21/21. RAG incremental I/O tests passed 4/4.
+
+## Global index inventory latency repair
+
+- The live global inventory exceeded a 10-second request timeout. The RAG database was approximately 21.8 GB. Exact chunk counts were being computed across all workspaces for the global view.
+- Global status now defers exact RAG coverage to the selected-project view and explicitly reports `rag_coverage_deferred`. Registry-based file synchronization progress remains available. Route identities are read in two batched snapshots around statistics collection, preserving the change fence.
+- Focused status and route batch tests passed 33/33. Existing router and structural-route tests passed 16/16. A separate test checks two registry connections for 500 workspace identities and rejects changed routes.
+- The virtual environment lost its Python launchers and had missing dependencies. Restored Python 3.13 launchers and reinstalled the editable project with dev and AST-index extras. No model weights were downloaded by this operation. `uv pip check` then passed for 163 packages.
+- After the controlled restart, /ready was true and the source fingerprint matched. The actual global inventory returned 61 projects in 1.71 seconds, with coverage deferred and Hub synchronization at 127/3,885 files. The index was queued at the observation. Completion remains unverified.
+
+## Desktop reconnect and installed navigation
+
+- After a backend restart the installed desktop showed Hub online alongside a stale Request failed panel. The desktop now invalidates cached inventory reads on an offline-to-online probe and refreshes the eligible current inventory once.
+- The focused release Rust test passed 1/1. The first release link failed with LNK1104 on an existing build output. Preserved that output under a previous filename and the subsequent release build succeeded with three warnings.
+- Installed SHA-256 b3ae3b9f5245ba3c1b00a6f6fc96a835b6b7f4ebacc2a5742b110fa95f0ef1a0. Previous executable retained as bin/desktop/8.2.1/local-ai-hub-desktop.exe.previous-20261226030750.exe.
+- The new desktop started and displayed Hub online. Ctrl+K → Index inventory moved from Loading to a populated list containing the Hub project. Automatic reconnect after a real outage was verified by the focused unit test only. No additional outage was induced for interactive acceptance.
+
+## Generated output registration guard
+
+- The project selector exposed registered test output under the Hub's artifacts/build tree. Automatic tool-agent registration now ignores generated installation subdirectories, including artifacts/build, desktop/target, bin/desktop, .venv and state. Explicit registrations and unrelated repositories are unchanged.
+- The focused guard and synchronization-generation tests passed 4/4. The backend restarted successfully, /ready was true, the source fingerprint matched, and the Hub resume request succeeded.
+- Existing registrations were not deleted or paused. Their cleanup remains a separate decision.
+
+## Workspace index navigation
+
+- The workspace inventory previously displayed Unknown when the API did not report an index status. It now displays Not reported. Registered, available roots offer Open project index in Details, using the existing project transition and draft protection.
+- The focused release test passed. The release build succeeded with three warnings. Installed SHA-256 06f30e51fd566db853466a5e8b0ee216916126cd0fc0d167bbb1bfef0b40b973. Previous executable retained as bin/desktop/8.2.1/local-ai-hub-desktop.exe.previous-20261226032831.exe.
+- The installed desktop opened Index inventory and exposed the new Not reported labels. Windows Security for an unrelated application intercepted the Details click. The interactive Open project index transition remains unverified.
+
+
+### Inventory recovery from a GPU-bound phase
+
+- A pending inventory request can now enter the CPU index lane from a non-CPU phase. The existing per-project lock and CPU admission remain in force. The inventory completion generation is still advanced only by the inventory scan.
+- Focused validation: `pytest tests/test_preprocessing_enrichment.py::test_pending_inventory_redirects_under_cpu_admission tests/test_preprocess_active_priority.py -q -n 0` — 17 passed.
+- After controlled Hub restart, `/ready` returned ready and resume succeeded. The workspace inventory request and completion generations both reached 1. RAG synchronization may still wait for GPU admission; full index completion was not established.
+
+Final live check found 3,965 file references, zero pending hashes and 2 synchronized RAG references. The project was waiting on `gpu_gate_busy`; the desktop process was responding.
+
+
+### RAG identity retry recursion
+
+A live Python stack capture showed repeated `index_paths_step` frames at the identity retry. The retry now honors the observed space override even when a reindex target exists, and stops if identity changes again. The publication path retains its existing target update and mixed-space checks. Two focused tests passed, including a persisted old target and re-embedding of reused chunks into the new space. The Hub was restarted and `/ready` returned true. A subsequent stack capture showed a bounded model request instead of the repeated retry frames. Full RAG synchronization remains unverified.
+
+
+### Backend package installation correction
+
+A second live stack still showed the old retry. Python imported the installed wheel from `.venv/Lib/site-packages`, whose source differed from the checkout. Earlier restarts had therefore not deployed the checkout changes. Built `build/hub-recovery-20261226034630/local_ai_hub-8.2.1-py3-none-any.whl`, compared all packaged Python sources to the checkout with zero mismatches, stopped the Hub, installed the wheel without changing dependencies, and started it. The prior wheel remains in its original build directory for rollback. Installed `rag_maintenance.py` matched the source, `/ready` returned true and resume succeeded. Full RAG synchronization is still pending.
+
+After the wheel installation, the live MCP `local_ai_status` returned success, Hub online, Ollama online and nominal GPU pressure. Capability availability is configuration/readiness evidence, not inference proof. The project moved from inventory into hashing with request/completion generation 2/2. The native window remains covered by an unrelated Windows Firewall prompt, so the interactive project navigation is still unverified.
+
+
+### Clean backend startup and schema compatibility
+
+The first clean wheel exposed a startup rejection of the two swarm inventory indexes. Added their exact existing definitions to the schema classifier. Two isolated schema tests passed and the stopped database schema classified successfully without modification. A new clean wheel from `build/hub-clean-20261226035559179839/wheel/` was installed and the Hub started. `/ready` returned true and its fingerprint matched the installed package. The project advanced to `code_index`, with zero pending hashes and inventory generation 3/3. The installed snapshot matched the checkout at installation time. Subsequent concurrent edits to `rag_search_helpers.py` changed the checkout, so the running snapshot is now behind that file. Full RAG completion is still unverified.
+
+### Installed desktop, backend and live index verification
+
+- Installed backend wheel: `build/hub-update-20261226041901/local_ai_hub-8.2.1-py3-none-any.whl`. The service restarted and `/ready` returned true. This is a clean snapshot. Concurrent checkout edits after packaging are not included.
+- Focused backend checks passed 45 Ollama/preprocessing/RAG tests, 7 restricted plan-board tests, 1 registered-catalog wire test and 8 scoped FTS tests.
+- Desktop release built successfully with three warnings. The installed executable SHA-256 is `3bf7932b6a75924fddc33e8e7cf2c3900c925c24a1b6b47ceed6912babcea152`. Previous executable retained as `bin/desktop/8.2.1/local-ai-hub-desktop.exe.previous-20261226041552.exe`. The focused project-card test passed 1/1.
+- Live native UI: Ctrl+L, type the exact Hub path, Tab, Enter selected the Hub. Ctrl+K opened Client integrations. Keyboard focus on Client status and Enter showed running, then completed with `Generic MCP Client · advisory · Client instructions are integrated.` The result appeared on the same page. This was keyboard verification. A pointer click was intercepted by a Windows Security overlay, so pointer interaction remains unverified.
+- Live project status after restart reported 3,989 files, 3,989 hashed, 3,989 deterministic, 3,987 code-indexed and 3,623 RAG-indexed. The subsequent observation showed lexical indexing at 3,584/3,989, queued for worker execution. `content_ready=false`. Full indexing completion remains unverified. These are point-in-time counters.
+
+### Final backend refresh and project resume
+
+- A later source comparison found nine changed backend modules. The focused Ollama identity, listing-deadline, resident-inventory and compatibility checks initially failed one outdated mock. Updated the mock to provide the native backend and digest identity. All 75 checks then passed.
+- Built a clean wheel at `C:/Users/Adam/AppData/Local/Temp/local-ai-hub-release-aph1i5s8/wheel-final/local_ai_hub-8.2.1-py3-none-any.whl`. Its 678 packaged Python files matched the checkout at verification. Stopped the Hub, installed without dependency changes, then started it. `/ready` returned true.
+- Explicitly resumed the Hub project through `preprocess_resume`, request `req_4801a991aabe`. The action returned success and queued the project. Its last observed phase was lexical, 3,584/3,989 files. Background scheduling was enabled and not paused. Full completion remains unverified.
+- Checkout files differing from the installed package at the subsequent check: 0 (). The running installation is a point-in-time snapshot.
+
+### Final desktop refresh
+
+- Rebuilt the release desktop offline. Build succeeded with three warnings in 5m 34s. Installed executable SHA-256 `fc27b32731497c4eaf05865e94becf674331a6cdae97a64b7f7d05c922a41f38`. Previous executable retained as `bin/desktop/8.2.1/local-ai-hub-desktop.exe.previous-20261226043514.exe`. The new process responded and displayed Hub online.
+- The new desktop opened Index inventory via the command palette. Keyboard activation opened a workspace detail showing its path, phase and Open project index control. Pointer interaction remains blocked by the unrelated Windows Security overlay.
+- After the restart and build, the Hub project advanced to code indexing. The latest observation was 3,997/3,997 hashed and 3,987/3,997 code-indexed, with `content_ready=false`. The service still returned `/ready=true`. Complete indexing remains unverified.
+
+### Workspace path search repair
+
+- Index inventory search now submits on Enter. A full registered project path previously returned no matches because RAG searches workspace IDs. The HTTP handler now resolves an exact registered path when the workspace-name search has no matches.
+- The focused HTTP paging and path-search tests passed 22/22. Installed a clean wheel from `C:/Users/Adam/AppData/Local/Temp/local-ai-hub-release-4va8q3l0/wheel/` after checking 678 Python files against the checkout. The previous wheel remains available.
+- Installed the rebuilt desktop, SHA-256 `9dc48f4dedca98e522a948dc96cca6c27914a7bfbfd9045460d8f8f0f68ddd53`. Previous executable retained as `bin/desktop/8.2.1/local-ai-hub-desktop.exe.previous-20261226044329.exe`. Release build succeeded with three warnings.
+- The live HTTP query for the full Hub path returned one correct workspace. The installed UI showed the same path and one result. Keyboard Enter was exercised. Pointer interaction remains unverified due to the Windows Security overlay.
+- After the last restart, `/ready` was true. The latest index snapshot showed lexical 3,701/3,999, queued, `content_ready=false`. Full indexing completion remains unverified.
+
+### Latest backend snapshot
+
+- A subsequent source change tightened foreground index freshness checks. Six focused tests passed. Installed a clean wheel from `C:/Users/Adam/AppData/Local/Temp/local-ai-hub-release-aizethfz/wheel/` after comparing all 678 packaged Python files to the checkout.
+- The service started and `/ready` returned true. The Hub index was queued in the lexical phase at 3,701/3,999 files. Full completion remains unverified. The desktop was responding at the last process check.
+
+### Work orders and latest installed snapshot
+
+- Live Work orders returned zero rows. The installed SQLite work-order store contained zero rows. The new desktop showed Known total 0, 62 registered, 56 authorized, 6 excluded and 0 unchecked. Scope remains partial.
+- The real-store inventory, work-order execution/handoff, rollback and HTTP command tests passed 16/16 in isolated fixtures. Model responses were simulated in the work-order execution tests.
+- A focused backend cohort initially passed 140 and failed 2 outdated expectations. Updated the Laya status fields and unknown-outcome recovery expectation. Both failed cases then passed. Nine foreground index freshness checks also passed.
+- Installed backend wheel from `C:/Users/Adam/AppData/Local/Temp/local-ai-hub-release-vkbzh3u9/wheel/` after verifying 678 packaged Python files against the checkout. The service started and `/ready` returned true.
+- Desktop release built successfully with three warnings. Installed SHA-256 `aefa5ea68256707b177ebe040ffce58592303798655d76d1619437d59b3dc501`. Previous executable retained as `bin/desktop/8.2.1/local-ai-hub-desktop.exe.previous-20261226050637.exe`. The updated Work orders page displayed the scope counts in the native accessibility tree.
+- The Hub project was resumed with request `req_122b735d6dc9`. Before the latest restart it reached 3,937/4,002 lexical files. Full content readiness was not established.
+
+### Native interface route verification
+
+- The native fixture action sweep passed across 73 routes, with 1,260 button, event and request responses and zero unconfirmed actions. The sweep harness now accounts for scrolling and replayed parent controls.
+- Live read-only checks covered 73 routes, 72 technical panels, 72 searches and 66 snapshots. Instruction compression has a dedicated panel. Workspace controls passed on 12 routes and selection workflows on 8 routes.
+- Native fixture visual review passed with 14 screenshots covering seven sections in wide and compact layouts. Contact sheet and selected screenshots are in the ignored desktop/target/ui-review/20261226 directory. The live Windows pointer remained obstructed by a separate security dialog. Keyboard and accessibility checks remain the interactive evidence.
+
+### Final local installation and index recovery
+
+- Focused backend selection: 399 passed. Additional business-record, proxy, route and MoE replan checks: 73 passed. The native incomplete-inventory warning test passed.
+- Installed the clean backend wheel from C:/Users/Adam/AppData/Local/Temp/local-ai-hub-release-8dt8pxp6/wheel/ after comparing 678 packaged Python files with the checkout. The previous wheel remains in its temporary release directory.
+- Backend restart succeeded and /ready returned true, version 8.2.1, runtime source SHA-256 9b4f5d583a68c75e3d94ec9e7b1aab3a57a9a477ec0849a268c3f348ea365f7f.
+- Desktop release built successfully with three warnings and was installed. SHA-256 9a9b82717acfe03a86da12ab98084c92294147856d5a7688341b1006ab52b55f. Previous executable retained as bin/desktop/8.2.1/local-ai-hub-desktop.exe.previous-20261226061035.exe. The installed process responded.
+- Resume succeeded, request 9c210ba44e14469897605a89166ac757. At submission the Hub had 4,033 files and 4,033 hashes, 4,033 code-index entries, 4,025 deterministic entries and 3,997 lexical entries. Content readiness was false and 3,506 file cards awaited enrichment. These counts are a snapshot. Full index completion is unverified.
+
+### Index inventory latency repair and final verification
+
+- The live route sweep found Index inventory timing out. The underlying RAG database was approximately 22 GB. Workspace listing now uses committed per-file chunk counts and falls back to exact chunk queries for unknown counts. Structural and legacy listings are paged before expensive statistics are collected.
+- The focused RAG paging/router tests passed 28/28, including known, zero and unknown counts. A read-only query on the actual database returned 42 workspaces in 6.19 seconds. The installed HTTP endpoint returned 42/42 in 4.31 seconds.
+- The subsequent live native route sweep passed all 73 routes, 72 technical panels, 72 searches and 66 snapshots. Instruction compression uses its dedicated editor. The latest focused backend contract selection passed 152/152.
+- The final wheel is C:/Users/Adam/AppData/Local/Temp/local-ai-hub-release-0xuo58ds/wheel/local_ai_hub-8.2.1-py3-none-any.whl. All 679 Python files matched at packaging, with no missing source files. /ready returned true with runtime source SHA-256 490577d87666481e9f5acf9f018fb1f2c438f98da7305f53444aafdcbee6f4c7.
+- Index resume succeeded, request 3a4e63a6a43f4f7ab4b5e7497c2fc1e2. At submission 4,036 files were hashed, 4,035 code-indexed, 4,025 deterministic and 3,964 lexical. Content readiness was false. Full completion remains unverified.
+- Three backend files changed in the shared checkout after packaging: registered_project_snapshot.py, registered_plan_catalog.py and operation_contracts.py. These later edits are outside the installed snapshot.
+
+### Registry continuation and ongoing indexing
+
+- The installed backend now uses the wheel at C:/Users/Adam/AppData/Local/Temp/local-ai-hub-release-wf1oe160/wheel/. All 679 Python sources matched at packaging. Runtime source SHA-256 b8009ac2a4e9e1d82b0104a90ca7c0c1dc738527b4214e889aa7bcdab9e3ef58. Readiness returned true.
+- Registry and plan catalog tests passed 35/35, followed by 66/66 focused catalog and prompt checks. Live plan catalog returned a complete registry snapshot of 62 registrations and a successful continuation. Operation inventory returned HTTP 200.
+- Index resume succeeded, request faf29468481d493792c34165fe9eae21. A later observation showed 4,039 hashes, 4,037 code-indexed files and 3,499 pending file-card enrichments. The project was running in code_index. Content readiness remains false.
+- The compact preprocessing cohort passed 257 checks and had one spare-slot selection failure. All 11 cases of the selection test passed on immediate isolated rerun. No claim of a fully green cohort is made.
+- The read-only card audit found 95 validated cached cards and historical current-pipeline failures including 73 compact source/schema failures and 3 unknown outcomes. No unknown outcome was replayed. The GPU preprocessing service had zero new batches since restart at the observation.
+- The checkout continues to change during verification. The installed snapshot predates later edits to repo_plan/storage.py, operation_contracts.py, registered_plan_catalog.py and prompt_contracts.py. Further restarts would interrupt the active index job.
+
+### Workspace watcher repair
+
+- Fixed watcher exclusions to evaluate paths relative to the registered workspace. The Hub root named .local-ai-hub previously matched its own ignored directory name, suppressing source changes.
+- Three watcher tests passed. An installed-module callback test dispatched a source modification under a .local-ai-hub root and retained exclusions for its internal metadata.
+- Installed C:/Users/Adam/AppData/Local/Temp/local-ai-hub-release-3yaeu2gu/wheel/local_ai_hub-8.2.1-py3-none-any.whl after verifying all 679 Python sources. Runtime source SHA-256 511bd451a05bac487bca72a2e00fe21dbe4ac6842a82e89fb6075980f83d4d3f. /ready returned true.
+- Resume succeeded, request e6bff75aeb2343bbbf6c38a1c33674a9. Content readiness remained false. The callback test did not verify native filesystem event delivery.
+
+### Native watcher verification and fallback
+
+- Installed watcher delivered a real Windows filesystem change in a temporary .local-ai-hub workspace. Internal metadata was ignored. This extends the earlier callback-only check.
+- Aligned the Windows IOCP fallback with the same relative exclusions. Five watcher tests passed, including native delivery and fallback filtering.
+- Installed wheel C:/Users/Adam/AppData/Local/Temp/local-ai-hub-release-_sc6iwcx/wheel/ after checking 679 Python sources. Runtime source SHA-256 647a1f508ae14e70d72b5096a869bc858de0bcdbc91094e9ae7e617a01a742e2. /ready returned true.
+- Resume succeeded, request 408be50c1f594af3a8178235308cc79c. At submission 4,040 files had hashes. Content readiness was false.
+
+### Rename handling
+
+- Watchdog now reconciles both old and new paths on file moves, applying exclusions independently. Six watcher tests passed.
+- A real rename under the installed watcher delivered created and deleted events in a temporary Hub-named workspace.
+- Installed C:/Users/Adam/AppData/Local/Temp/local-ai-hub-release-aymrpcx6/wheel/ after checking 679 Python sources. Runtime source SHA-256 901a244881dc2f438f818a7a6198ec48467a7ab79bfe516e67090f7a1dcd6291. /ready returned true.
+- Resume succeeded, request 69c8bae68cc344b78966995730770757. At submission 4,040 files had hashes. Content readiness was false.
+- A read-only process stack sample showed the CPU preprocessing worker hashing a file and the GPU worker waiting. It does not establish completion or the identity of the worker's current project.
+
+### Production watcher integration check
+
+- The running preprocessor uses the handler in preprocess_scheduler.py, separate from the standalone preprocess_watchdog.py helper. The helper repairs alone do not prove production event delivery.
+- A new isolated integration test registered a project with the real ProjectPreprocessor, renamed its source directory and confirmed that file_refs contained the new path and removed the old path. The test passed in 3.43 seconds.
+- A process stack sample showed a CPU worker actively hashing and the GPU worker waiting. The Hub content-ready contract is still unproven.
+
+### Desktop release and live status
+
+- Eight native selection workflows passed against the running backend. The Czech and English operation-state label test passed.
+- Native fixture review passed for four global views and locales. Screenshots are in `desktop/target/ui-review/20261226-global/` (ignored build output). The Czech operations screenshot was visually inspected.
+- Built and installed desktop 8.2.1, SHA-256 `2f78571dd77a1db2e915b5d540450523f1316665112cd522ab6c2fa62785ea6b`. Installed process responded. Previous executable retained as `local-ai-hub-desktop.exe.previous-20261226065510.exe`.
+- Backend remained running. `/ready` returned true with runtime source SHA-256 `901a244881dc2f438f818a7a6198ec48467a7ab79bfe516e67090f7a1dcd6291`. Root indexing reported 4,041 hashed files, 3,944 lexical files and `content_ready=false`. Full indexing completion remains unverified.
+
+### Updated backend and resumed index
+
+- Rebuilt wheel from checkout and compared packaged Python files with source. No mismatches at build verification. Installed with no dependency changes after confirmed Hub shutdown.
+- `/ready` returned true for 8.2.1, runtime source SHA-256 `e35564908eb7f35e40f2eb70dd52aa53e95ac8ef29b77d568e4d8c3ca3729524`. Resume returned success.
+- Subsequent status reported running, hash phase, 2,816/4,044 files hashed, no error code, `content_ready=false`. Indexing is still in progress.
+- Nine focused preprocessing and production watcher tests passed. Eight native selection workflows passed against the updated backend. Desktop release and native fixture checks are recorded above.
+- Five minutes after resume, all 4,045 files had hashes. Lexical indexing was queued at 3,997/4,045 with no error code. `content_ready=false` remained. No further restart was performed.
+
+### Follow-up on indexing admission
+
+- Root reached RAG after hashing: 4,066/4,067 hashes, 3,626 RAG-indexed files. At observation the root waited for a preprocessing slot, with no error code.
+- Read-only database inspection showed 6 queued, 3 running and 36 waiting unpaused projects. Six waiting rows reported embedding GPU admission timeouts. Paused rows with unconfirmed outcomes were left untouched.
+- A live process stack showed a sentence-transformer embedding call executing and the RAG worker waiting on shared computation. The GPU lease belonged to that live Hub process. No lease was released and no service was restarted. Full root content readiness remains unverified.
+### RAG progress follow-up
+
+- Root remained running in RAG with no error. Synced references advanced from 564/4,071 to 779/4,071 in this observation window. The intermediate plateau was an active sentence-transformer batch. Process memory rose above 10 GiB of GPU use during inference, then fell after the batch completed. The next RAG step had started.
+- Full completion remains pending. Observed counts may grow as file inventory changes.
+- The root resumed RAG after `source_changed_before_publish`; the recorded changed files were outside this validation edit. A targeted resume returned success and elevated the root's scheduling priority. At follow-up it was running at 841/4,071 RAG-synced files, with no error code. Hashes were 4,045/4,071. Full content readiness is pending.
+- Continued sampling the active RAG phase. The root advanced 841 to 904 synchronized files in about two minutes, with no error code. It remains at `content_ready=false`; 4,044 of 4,071 files were hashed at the latest observation.
+- Root reached 966/4,071 RAG-synced files, up from 904 after the next batch; no error. Installed Hub reports embedding active_device=cpu, torch CUDA available, and scheduler background_allowed=false in `active` operating mode. CPU fallback is currently handling background embeddings. Exclusive preprocessing mode was not enabled because it resumes every registered project, including paused roots. Index remains incomplete.

@@ -562,6 +562,27 @@
         "action_literals": []
       }
     },
+    "GET /api/coord/plan-catalog": {
+      "decision": "retain",
+      "role": "agent",
+      "reason": "Read-only bounded plan metadata for authorized registered projects.",
+      "response_policy": "Preserve project scope, partial coverage, registry and directory revisions, and continuation or change errors. Do not expose task bodies.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_server.py",
+        "handler": "do_GET",
+        "literal_response_fields": [
+          "error",
+          "error_code",
+          "retryable",
+          "success",
+          "terminal"
+        ],
+        "response_producers": [
+          "local:catalog"
+        ],
+        "action_literals": []
+      }
+    },
     "GET /api/coord/worktrees": {
       "decision": "retain",
       "role": "agent",
@@ -1046,9 +1067,38 @@
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "_handle_admin_get",
-        "literal_response_fields": [],
+        "literal_response_fields": [
+          "error_code",
+          "success"
+        ],
         "response_producers": [
+          "resident_general_route",
+          "resident_vision_route",
           "self._resident_model_snapshot"
+        ],
+        "action_literals": []
+      }
+    },
+    "GET /api/operations/inventory": {
+      "decision": "retain",
+      "role": "agent",
+      "reason": "Read-only bounded operation summaries for authorized registered projects.",
+      "response_policy": "Preserve scope completeness, pagination and restart cursor, timeout, state and error availability. Exclude raw task payloads and private results.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_server.py",
+        "handler": "_handle_get_registered_operations",
+        "literal_response_fields": [
+          "error",
+          "error_code",
+          "restart_offset",
+          "retryable",
+          "success",
+          "terminal",
+          "timed_out"
+        ],
+        "response_producers": [
+          "local:result",
+          "read_registered_operation_inventory"
         ],
         "action_literals": []
       }
@@ -1102,7 +1152,7 @@
       "decision": "retain",
       "role": "readiness_or_control",
       "reason": "Readiness, installed capabilities/model inventory or authenticated operator configuration/control; needed with diagnostics disabled.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
+      "response_policy": "Preserve acquire outcome, lease identity, errors, retry and pre-start state (`operation_not_started`); filter internal observations outside enabled operator diagnostics.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "do_GET",
@@ -1147,11 +1197,13 @@
           "error_code",
           "limit",
           "offset",
+          "retryable",
           "success",
           "total",
           "workspaces"
         ],
         "response_producers": [
+          "local:response",
           "self._handle_get_rag_workspaces"
         ],
         "action_literals": []
@@ -1268,7 +1320,7 @@
       "decision": "retain",
       "role": "agent",
       "reason": "Repository source/navigation/analysis/change evidence backing agent work. Code diagnostics describe user code errors, not Hub diagnostic logging.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
+      "response_policy": "Preserve delivery, timeout/cancellation, event identity and caller-authored payload, including `operation_not_started`; do not infer operation success from HTTP transport status. Filter internal observations outside enabled operator diagnostics.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "do_GET",
@@ -2327,6 +2379,28 @@
         ]
       }
     },
+    "MCP local_ai_coord.operations_inventory": {
+      "decision": "retain",
+      "role": "agent",
+      "reason": "Read-only registered-project operation discovery for coordinated work.",
+      "response_policy": "Preserve scope completeness, pagination, state and error availability. Exclude raw task payloads and private results.",
+      "source_contract": {
+        "source": "src/local_ai_hub/operation_contracts.py",
+        "selector": "action",
+        "output_schema_fields": [
+          "cancel_reason",
+          "cancel_requested",
+          "cancelled",
+          "degraded",
+          "error",
+          "evidence_ids",
+          "retryable",
+          "stale",
+          "success",
+          "terminal"
+        ]
+      }
+    },
     "MCP local_ai_coord.plan_archive": {
       "decision": "retain",
       "role": "agent",
@@ -2376,6 +2450,28 @@
       "role": "agent",
       "reason": "Scoped durable task/memory/verification/lease/board/event coordination; these are agent working state and safety controls, not operator profiling.",
       "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
+      "source_contract": {
+        "source": "src/local_ai_hub/operation_contracts.py",
+        "selector": "action",
+        "output_schema_fields": [
+          "cancel_reason",
+          "cancel_requested",
+          "cancelled",
+          "degraded",
+          "error",
+          "evidence_ids",
+          "retryable",
+          "stale",
+          "success",
+          "terminal"
+        ]
+      }
+    },
+    "MCP local_ai_coord.plan_catalog": {
+      "decision": "retain",
+      "role": "agent",
+      "reason": "Read-only registered-project plan discovery for coordinated work.",
+      "response_policy": "Preserve plan metadata, scope, revision-bound continuation and errors. Do not expose task bodies.",
       "source_contract": {
         "source": "src/local_ai_hub/operation_contracts.py",
         "selector": "action",
@@ -6666,11 +6762,8 @@
           "terminal"
         ],
         "response_producers": [
-          "APP.artifacts.get",
-          "APP.artifacts.get_binary",
-          "APP.artifacts.get_binary_metadata",
-          "APP.artifacts.get_slices",
           "diagnostics_disabled_response",
+          "local:result",
           "self._handle_post_artifact_get"
         ],
         "action_literals": []
@@ -6812,7 +6905,10 @@
         "handler": "post_benchmark_run_1",
         "literal_response_fields": [
           "error",
-          "success"
+          "operation_not_started",
+          "retryable",
+          "success",
+          "terminal"
         ],
         "response_producers": [
           "local:res"
@@ -6999,7 +7095,10 @@
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_chat_1",
         "literal_response_fields": [
-          "error"
+          "error",
+          "retryable",
+          "success",
+          "terminal"
         ],
         "response_producers": [
           "APP.services.embed",
@@ -7020,6 +7119,7 @@
         "literal_response_fields": [
           "error",
           "error_code",
+          "operation_not_started",
           "retryable",
           "success",
           "terminal"
@@ -7574,11 +7674,17 @@
       "decision": "retain",
       "role": "agent",
       "reason": "Scoped task/memory/verification/event/board/lease coordination backing MCP and desktop. Caller-owned records and actionable lifecycle state must survive projection.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
+      "response_policy": "Preserve acquire outcome, lease identity, errors, retry and pre-start state (`operation_not_started`); filter internal observations outside enabled operator diagnostics.",
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_coord_semaphore_acquire_1",
-        "literal_response_fields": [],
+        "literal_response_fields": [
+          "error",
+          "operation_not_started",
+          "retryable",
+          "success",
+          "terminal"
+        ],
         "response_producers": [
           "APP.services.semaphore_acquire"
         ],
@@ -7649,11 +7755,17 @@
       "decision": "retain",
       "role": "agent",
       "reason": "Scoped task/memory/verification/event/board/lease coordination backing MCP and desktop. Caller-owned records and actionable lifecycle state must survive projection.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
+      "response_policy": "Preserve delivery, timeout/cancellation, event identity and caller-authored payload, including `operation_not_started`; do not infer operation success from HTTP transport status. Filter internal observations outside enabled operator diagnostics.",
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_coord_wait_for_event_1",
-        "literal_response_fields": [],
+        "literal_response_fields": [
+          "error",
+          "operation_not_started",
+          "retryable",
+          "success",
+          "terminal"
+        ],
         "response_producers": [
           "APP.services.wait_for_event"
         ],
@@ -7907,7 +8019,10 @@
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_chat_1",
         "literal_response_fields": [
-          "error"
+          "error",
+          "retryable",
+          "success",
+          "terminal"
         ],
         "response_producers": [
           "APP.services.embed",
@@ -7971,7 +8086,10 @@
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_chat_1",
         "literal_response_fields": [
-          "error"
+          "error",
+          "retryable",
+          "success",
+          "terminal"
         ],
         "response_producers": [
           "APP.services.embed",
@@ -8367,15 +8485,17 @@
         "handler": "post_models_manage_1",
         "literal_response_fields": [
           "count",
-          "degraded",
           "deleted",
           "error",
+          "error_code",
           "models",
+          "operation_not_started",
           "outcome_unknown",
           "pulled",
           "retryable",
           "running_status_available",
-          "success"
+          "success",
+          "terminal"
         ],
         "response_producers": [
           "response_holder.get",
@@ -8413,11 +8533,20 @@
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_preprocess_1",
-        "literal_response_fields": [],
-        "response_producers": [
-          "APP.services.preprocess"
+        "literal_response_fields": [
+          "error_code",
+          "success"
         ],
-        "action_literals": []
+        "response_producers": [
+          "APP.services.preprocess",
+          "local:result"
+        ],
+        "action_literals": [
+          "admission_hold_status",
+          "hold_admissions",
+          "recheck_all",
+          "release_admissions"
+        ]
       }
     },
     "POST /api/project/config": {
@@ -9881,7 +10010,8 @@
         "handler": "post_symbol_callgraph_1",
         "literal_response_fields": [],
         "response_producers": [
-          "APP.services.symbol_callgraph"
+          "APP.services.symbol_callgraph",
+          "local:result"
         ],
         "action_literals": []
       }

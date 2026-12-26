@@ -68,7 +68,7 @@ Batch repository replacement: `local_ai_repo(action="batch_replace", edits=[...]
 Selection guide: `local_ai_repo` for bounded repository facts and checks (including `review_diff` and `security_audit`), `local_ai_task` for exposed bounded local actions (see tier-available actions above), `local_ai_work` for scoped bounded work with exact paths and optional command allowlists, `local_ai_rag` only after cheaper indexed evidence, `local_ai_artifact` for exact slices, `local_ai_coord` for leases/memos and Agent OS task, memory, context, and verification workflows.
 
 Local model policy: Follow the active hardware profile and user overrides; see `docs/MODEL_CAPABILITIES.md` for foreground targets. Do not silently change the preprocessing provider. Agent manifests do not prove runtime support. Model pulls are opt-in; reuse known availability and check the backend when availability is uncertain. Configured routes do not prove availability, quality or performance.
-Model routes above are resolved from active config. Keep hard and extreme reasoning as distinct tiers; see `docs/MODEL_CAPABILITIES.md` for the full matrix.
+Model routes above are resolved from active config. Task strategy controls reasoning and context independently of model identity; see `docs/MODEL_CAPABILITIES.md` for the current routes.
 ## Evidence and tool results
 
 - `response_budget.returned_tokens` measures the serialized response envelope; obey active and explicit limits independently of the context-content budget.

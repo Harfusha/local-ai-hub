@@ -6,17 +6,21 @@ coverage.
 
 ## Snapshot
 
-- Checkout: `master`, HEAD `8649e5b7`, observed 2026-12-21 14:03 +01:00.
-- The worktree was already heavily modified: 1,058 modified paths and 433
-  untracked paths. All checks ran against that live worktree, not a clean
-  release candidate. Follow-up desktop source and regression-test changes are
-  recorded below; no installation or service restart was performed.
+- Current checkout: `master`, HEAD `bcfd59b78063c9cdbdf6056e6a3cb92fb2907dc4`, observed 2026-12-26 14:20 UTC;
+  359 tracked modified paths, 0 staged paths and 170 untracked paths. Live
+  `git_status` counts matched native Git at LAH-267; its path listing was
+  truncated. The worktree is not a clean release candidate.
+- Historical checks below retain their own recorded revisions and times. The
+  original 2026-12-21 snapshot was HEAD `8649e5b7` with 1,058 modified and 433
+  untracked paths; do not treat those results as current-HEAD acceptance unless
+  a later section explicitly re-ran the check.
+- Current Hub status at LAH-265: 8.2.1 online, Ollama online, no active model,
+  GPU admission available and nominal VRAM pressure. This is status evidence,
+  not model readiness or inference proof.
 - Python: 3.13.2.
-- One Hub status snapshot reported Hub 8.2.1, active model
-  `qwen2.5-coder:3b`, GPU admission available, and nominal VRAM pressure.
-  Successful `local_ai_task` replies named both `mimo-v2.6:9b-q4_K_M` and
-  `qwen2.5-coder:3b` on separate calls. Model routing varies by call; actual
-  device placement and source/install provenance remain unverified.
+- Historical model replies and status snapshots below varied by call. Actual
+  device placement, output quality and source/install provenance remain
+  unverified unless explicitly covered by later runtime evidence.
 
 ## Completed checks
 
@@ -228,17 +232,22 @@ coverage of every action enum or user workflow.
 
 ## Still unverified
 
-- Complete inventory and practical coverage for every Hub action and user
-  workflow, including RAG, preprocess, artifacts, coordination, work
-  orchestration, diagnostics, provider installation/update, and recovery paths.
-- Model routing consistency, actual GPU/NPU placement, quality across semantic
-  task types, and async outcome recovery under real failure conditions.
-- Release candidate, installed wheel/service provenance, desktop packaged
-  binary, and host symlink acceptance. The full suite ran but failed as
-  described above.
-- Historical cancelled replay and corrupt stored-result leads now have current
-  focused evidence. Other async recovery states and the remaining Hub feature
-  inventory are still open.
+- Complete action-to-workflow inventory and practical coverage remain open.
+  Current interactive proof covers selected status, deterministic route, and
+  project-picker paths; it does not cover every RAG, preprocessing, artifact,
+  coordination, orchestration, diagnostics, setup/update, or recovery flow.
+- The runtime overlay names MiniCPM5 and the local Ollama catalog contains the
+  tag, but the running Hub's effective config, actual selected model at
+  dispatch, inference quality, and GPU/NPU placement remain unverified. Current
+  VRAM pressure is unknown, so no live model request was sent.
+- Source CI/release contracts bind artifacts to a candidate revision, but
+  hosted CI receipts, packaged desktop provenance, installed wheel/service
+  adoption, rollback, and host symlink acceptance remain unverified. Earlier
+  full-suite failures are recorded in the historical entries above.
+- Selected fixtures cover cancellation/corrupt-result handling, work-order
+  unknown-outcome fencing, and proof-digest reuse. Worker crash recovery,
+  cross-process fencing loss, external side effects, and complete durable-result
+  recovery still need distinct evidence.
 
 ## Next steps
 
@@ -2202,6 +2211,8 @@ The observed desktop process used `bin/desktop/8.2.1/local-ai-hub-desktop.exe`. 
 
 Source review found that `read_after_navigation` returned at the repository requirement before calling the global operation refresh. It now routes Async jobs, Work orders and Agent swarms through the same rootless refresh as Plans. A regression test was added to the desktop test module. An isolated Rust harness compiled the actual navigation method with stubbed dependencies and passed 1/1 across all three operations, Plans, a repository-only view and pending-read suppression. Rust parsing and scoped diff checks passed. The full desktop regression test was not run because another serial Cargo build was active. Installed UI behavior after this source fix remains unverified.
 
+LAH-080 follow-up. The actual desktop regression test subsequently passed 1/1 in the offline, locked, serial release build. Command `cargo test --manifest-path desktop/Cargo.toml --release --offline --locked -j 1 rootless_operation_navigation_dispatches_inventory -- --nocapture` finished with exit code 0 after 10m 34s. Five warnings were reported, including existing deprecated egui IDs and an unused `mut`. This is a headless source test. Installed UI remains unverified.
+
 ## Real swarm store contract (LAH-081)
 
 An isolated test created a swarm through the actual coordinator in a temporary SQLite database, then read the registered inventory with its real `CODING` state filter. The returned identity and state matched, and the private goal was absent. `tests/test_registered_operation_real_store.py` passed 1/1. Repository authorization was stubbed for the temporary root. No live swarm or agent execution was started.
@@ -2217,3 +2228,1295 @@ The actual async manager created a temporary database with execution disabled. S
 ## Installed telemetry report (LAH-084)
 
 One read-only GET to `/api/telemetry/report?days=1&scope=window&error_limit=1&flush=0` returned HTTP 200 in 0.87 seconds. The report identified a one-day window and included summary, decision-grade, queue, route, privacy and runtime snapshot fields. No event contents were retained. This verifies response availability and shape only. Metric accuracy, completeness and installed source identity remain unverified. No flush or reset was requested.
+
+## CLI generation and conflict protection (LAH-085)
+
+The actual `python -B -m local_ai_hub --generate --output-dir <temporary-directory>` command succeeded. Seven generated JSON schemas matched the execution manifest generation ID. A separate temporary run modified the generated policy and invoked the command again. It exited 1 and preserved the edited policy. Both runs used disposable directories, with no installed client profile activation. This verifies CLI generation and conflict protection on this host, not provider reload or live MCP discovery.
+
+LAH-085 follow-up. The CLI now reports expected generation failures on stderr with exit code 1 instead of a traceback. Three focused error-path tests passed. A real temporary CLI generation and conflict run confirmed the message, exit code and preservation of the edited file.
+
+## Unowned generated targets (LAH-086)
+
+The publisher previously checked newly managed paths only for certain plugin/skill assets. A pre-existing unowned `generated/` file could be replaced. Newly managed `generated/` targets now reject differing existing content. Regression cases cover both first publication and a later generation. The focused publisher and CLI tests passed 16/16, with one additional symlink test skipped because symlink creation was unavailable. No installed files were changed.
+
+LAH-086 integration correction. The clean-profile roundtrip initially failed because packaged plugin files were treated as unowned conflicts. The added unconditional check is now restricted to `generated/`; plugin and skill checks retain their existing portable-baseline behavior. The clean-profile, publisher and CLI tests passed together, 17 passed and one symlink test skipped. The earlier statement about all newly managed targets is superseded by this narrower behavior.
+
+## Configured MCP stdio catalog (LAH-087)
+
+An SDK client initialized a separate source MCP process using the current host configuration and protocol `2025-06-18`. `tools/list` returned seven tools, exactly matching the enabled feature catalog. The child guarded daemon startup against unexpected calls. No MCP tools were invoked. This proves source stdio discovery for this configuration, not the installed host plugin transport or successful tool execution.
+
+## MCP to installed HTTP inventory (LAH-088)
+
+An SDK client called source `local_ai_coord` once with `operations_inventory`, `kind=work_orders`, `limit=1`, `offset=0`. The source MCP client had autostart disabled. The response was successful, with zero items and `partial=true`. This verifies the source stdio-to-installed-HTTP route for the observed authorized scope. It does not verify the installed host plugin connection, excluded roots or nonempty live work orders. No mutation or retry occurred.
+
+## MCP to installed plan catalog (LAH-089)
+
+A separate SDK call to source `local_ai_coord` used `plan_catalog`, offset 0, with daemon autostart disabled. It returned success, `scope=all_projects`, `partial=true`, and continuation offsets 19 and 25. No plan content was retained. This verifies the first MCP-to-installed-HTTP page. Full MCP continuation and excluded roots remain unverified.
+
+## Smaller plan catalog pages (LAH-090)
+
+An attempted installed MCP traversal stopped on the first response marked `truncated`; no incomplete cursor was followed. Source now accepts optional MCP `plan_catalog.limit` in 1..32, forwarded as HTTP `page_size`. It bounds both roots per page and plans per root, while retaining the existing default when omitted. Continue with the same limit and returned registry/directory revisions. The isolated catalog, client and HTTP/desktop/MCP suite passed 13/13. The wire test also passed with two-plan pages and a 4096-token budget. Installed HTTP does not yet have verified support for the new parameter, and full live traversal remains open.
+
+LAH-090 follow-up. The isolated HTTP/MCP wire fixture now traverses every two-plan page to the end cursor. All 26 fixture plan IDs appeared exactly once with the same registry revision and no truncated responses. The expanded wire test passed 1/1 in 13.47 seconds. This is source integration evidence only.
+
+## Windows model verification and routing (LAH-091)
+
+With hardware probing and capability evidence disabled, the merged local configuration selected MiniCPM Q4 for fast, draft, background and context relevance, Basalt STQ3 for heavy, reasoning, general and OpenCode, and Qwen 9B NVFP4 for vision. Source router calls selected the corresponding configured roles. This does not prove availability of the Basalt pack or live inference.
+
+On Windows, the actual managed-runtime verification method was exercised against two small temporary files. A–B–A returned true three times with exactly two SHA-256 computations. Replacing A rejected its old digest and accepted the new digest after rehashing. No real weights were read. With AdamPC identity and mocked dispatch, implicit, role-alias and explicit retired 3B benchmark selections all returned terminal, non-retryable, not-started results with zero scheduler or runtime calls. Installed service behavior remains unverified.
+
+## Installed desktop observation (LAH-092)
+
+At 01:27 UTC on 26 December, the existing Local AI Hub 8.2.1 desktop window showed Projects with a request failure and Hub offline indicator. Its accessibility tree also reported a running operation, so the two observations may reflect different moments. The screenshot showed an unrelated Windows security prompt over the window. No prompt was dismissed, no refresh or restart was triggered, and no UI mutation was made. This observation does not establish a persistent outage or the cause of the failed request.
+
+## Model provisioning consent (LAH-093)
+
+Non-lazy managed runtime startup previously called provisioning with runtime downloads enabled, which also permitted catalog model downloads. Provisioning now requires a separate explicit model-download flag. Setup passes it only when `features.pull_models_during_setup` is true, including mixed and lazy profiles. Runtime startup does not pass it. The focused real-provision fixture and setup routing tests passed 8/8. They used synthetic files and mocked download or startup boundaries. No weights, runtime binaries or services were downloaded or started.
+
+## Preprocessing fixture reconciliation (LAH-094)
+
+The enrichment and failed-card-resume tests initially returned 163 passed and 54 failed. Test fixtures were updated for source-quoted model claims, real project directories, scheduler admission, current CPU diagnostic fields and configured synthesis. The final serial run of `tests/test_preprocessing_enrichment.py` and `tests/test_preprocess_resume_failed_cards.py` passed 217/217 in 95.87 seconds. This is isolated source evidence using synthetic providers and temporary stores. It does not qualify live model quality or installed preprocessing.
+
+The separate T08 async admission lifecycle fixture lacked an enabled text route. With an explicit synthetic primary and task capability, `tests/test_t08_async_admission_lifecycle.py` passed 3/3. No live async job was submitted.
+
+## Compression error over MCP (LAH-095)
+
+The stdio test initially received an unadvertised-action error because its temporary config had no usable text provider. The fixture now explicitly selects a synthetic primary and enables its provider. The previously failing argument-validation case passed 1/1 over a real source MCP stdio process. No inference was dispatched.
+
+## Basalt file presence (LAH-096)
+
+Read-only Windows file existence checks confirmed the configured Basalt executable exists and the exact configured STQ3 pack does not. The same directory contains an STQ4 pack. No file was hashed, loaded, moved or substituted. Presence does not establish executable or model identity. STQ3 inference remains blocked until its exact artifact is available and verified.
+
+## HTTP lexical file routing without a model (LAH-097)
+
+A real loopback HTTP server with a temporary project and no selector model returned the exact numbered source line and its evidence range. It reported the missing selector without invoking inference. The focused HTTP test passed 1/1. This covers source HTTP integration, not the installed service.
+
+LAH-097 follow-up. The same test also called the source MCP repository route through an autostart-disabled Hub client to the loopback server. The MCP response contained the matching source line. The combined test passed 1/1. This uses in-process MCP dispatch and real HTTP, with no installed host plugin or model execution.
+
+## Registered source-index retrieval (LAH-098)
+
+The read-only `tools/audit_preprocess_retrieval.py` opens the live preprocessing database with SQLite `mode=ro` and runs the source lexical retrieval method against published index rows. The local per-root witness is in ignored `build/audits/local-hub-lexical-witness.json`. Its focused synthetic test passed 1/1.
+
+At this snapshot 62 registrations were examined. 29 returned lexical matches, 26 were metadata-only or unknown, 6 had missing or unknown directories, and 1 had no published source. The 29 were 4 paused, 6 queued, 3 running and 16 waiting. This is a source-index witness, not proof of completed indexing, semantic RAG, live HTTP retrieval or current scheduler ownership. No work was resumed or modified.
+
+## RAG lexical retrieval (LAH-099)
+
+`tools/audit_rag_retrieval.py` uses the source RAG FTS search with read-only SQLite connections and an exact owned path. It does not invoke embeddings or reranking. The local witness is `build/audits/local-hub-rag-lexical-witness.json`. Its isolated test passed 1/1.
+
+Of 62 registrations, 14 returned owned RAG chunks, 15 exceeded the bounded query budget, 1 had no suitable query term, 26 were metadata-only or unknown and 6 were missing or unknown. The successful roots were 3 paused, 2 queued, 1 running and 8 waiting. Timed-out queries remain unconfirmed. This does not prove semantic retrieval or complete indexing.
+
+## Scoped RAG FTS query (LAH-100)
+
+The source scoped query now uses the maintained FTS rowid map when its version is present. Older databases retain the original query. The map restricts candidates by workspace and literal path before matching. An isolated SQLite test passed 1/1 with 5,000 unrelated rows, matching legacy results and fewer SQLite VM progress steps. The test also checks a literal percent sign in a path.
+
+The 15 previously timed-out live queries were not repeated. Installed service performance and behavior remain unverified until the source change is deployed through the coordinated workflow.
+
+The first related regression run returned 46 passed and 5 failed. Its literal-path fixture inserted FTS rows directly without maintaining the rowid map. The fixture now uses the production insertion helper. The combined scoped, literal-path, migration, FTS status and deadline checks then passed 52/52. This remains source-level verification.
+
+The synthetic comparison was extended to 5,000 unrelated paths in the same workspace as well. Both workspace cases passed 2/2. VM steps do not measure all FTS internal work or wall time.
+
+## Native fallback and endpoint accounting (LAH-101)
+
+Three focused checks passed for generated fallback policy, terminal unsupported-tool results and deduplicated MCP/HTTP accounting. This verifies source contracts and the isolated endpoint harness. A real external agent continuing with its native tools after Hub transport failure remains unverified.
+
+## Visible installed desktop (LAH-102)
+
+Read-only observation of the open Local AI Hub Projects window showed Hub online, Projects running and visible indexing progress for Home and MutagenApp. The screenshot showed 26% and 25% overall respectively. An unrelated Windows Security firewall prompt for Software Inc obscured the window. No permission was granted and no navigation was attempted. This proves visible status rendering at that moment, with interactive navigation still unverified.
+
+## Generated tests and retired models (LAH-103)
+
+Test generation now checks the configured model before calling generation. A synthetic AdamPC regression confirms no generation call occurs for the retired model. The focused regression and generated-test contracts passed 13/13. No model was loaded or downloaded.
+
+## Context advisory retirement (LAH-104)
+
+Adaptive relevance and semantic critic now reject a retired configured model before dispatch. The first targeted run found nine failures caused by retired model names in unrelated context fixtures. Those fixtures now use a synthetic model name. The context contract and new no-dispatch regression passed 48/48. No backend was contacted.
+
+The local review path also rejects a retired configured reasoning model before accessing its backend. Its isolated regression passed 1/1 with a synthetic review request. No Laya service or model was invoked.
+
+## Card failure categories (LAH-105)
+
+The read-only card audit now classifies known stored errors without exposing free-form error text. Its isolated test passed 1/1. A live read-only run found 73 terminal and 14 failed current-pipeline rows with the combined source-or-schema error, one terminal row without a citable complete line, and three unknown outcomes. It validated 95 cached cards. The combined historical error cannot distinguish source validation from schema validation. No retries or model work were initiated.
+
+## Installed AST outline and root boundary (LAH-106)
+
+An autostart-disabled client sent two scoped read-only requests to the installed Hub. The outline of `src/local_ai_hub/rag_search_helpers.py` succeeded and contained `fts_query_terms`. A request for `../outside.py` returned `success=false` and `file is outside project root`. This verifies the installed outline and root-boundary behavior for these inputs only. No model was invoked.
+
+Separate installed requests for the same file returned a successful symbol overview containing `fts_query_terms` and a successful diagnostics response. The diagnostics count was not retained, so this does not establish a clean file. No model was invoked.
+
+## Diagnostic parser bounds (LAH-107)
+
+Source review found that JSON diagnostics bypassed the file-size guard and unsupported languages were reported clean without a parser. JSON now uses a bounded byte read that preserves Unicode characters. Unsupported languages return skipped with unknown cleanliness. Two focused tests passed, covering oversized Python and JSON, valid and invalid JSON, Unicode and an unsupported file. The installed service was not updated.
+
+## Scoped reference freshness (LAH-108)
+
+Installed symbol lookup returned one `fts_query_terms` declaration. A scoped reference lookup for `_literal_scope_path_params` in `rag_search.py` returned zero. Read-only index metadata and a source hash comparison showed that the file had changed since indexing; the source contained three occurrences. Occurrences alone do not prove semantic references.
+
+The source scoped reference path now rejects missing or stale file metadata, checks the file stat again after the query, and bypasses the response cache for scoped requests. It does not schedule indexing. Focused freshness, path filtering, compact graph and fallback tests passed 11/11 after updating a synthetic fixture to provide file metadata. The installed service still has the old behavior. Stat equality does not prove content equality if timestamps and size are preserved.
+
+## Scoped symbol freshness (LAH-109)
+
+Scoped symbol lookup and file overview now share the freshness check with references. Exact files are checked against the indexed SHA-256 using a bounded read, including when size and timestamp match. Scoped responses bypass the symbol and service caches. Directory searches still cover indexed entries only and do not verify every descendant. Tests including a same-size, restored-timestamp edit and archive/path contracts passed 18/18. The installed service was not updated.
+
+## Offline client transport (LAH-110)
+
+A real loopback connection to a reserved, non-listening port failed before dispatch with `request_not_sent=true`, `outcome_unknown=false`, `terminal=true` and `retryable=false`. The test then performed an independently authorized local file read. Autostart was disabled. The related test run initially found an obsolete expectation that an uncertain semantic POST would replay. The corrected test asserts no replay and an unknown outcome. All 20 focused checks passed. This is a client/consumer harness, with no external agent interaction.
+
+## Code-index freshness sample (LAH-111)
+
+`tools/audit_code_index_freshness.py` opens the project and code-index databases read-only and hashes one bounded indexed file per eligible root. Its isolated test passed 1/1. The live snapshot covered 62 registrations. Thirteen sampled hashes matched, 17 roots had no indexed file, and 32 directories were unavailable or metadata-only. The per-root witness is in ignored `build/audits/local-hub-code-index-freshness.json`. One matching file does not establish complete or fresh indexing for a project. No index jobs were started.
+
+Joining the saved witnesses by root found that the 17 without code-index files were 11 waiting, 4 paused and 2 queued. Sixteen had source lexical matches and eight had RAG matches in the earlier snapshots. These are different observation times and different indexes. The isolated reference-freshness test also verifies explicit reindexing after a stale edit restores two current references. Both tests in that file passed. No live reindex was requested.
+
+## HTTP freshness lifecycle (LAH-113)
+
+An isolated real HTTP server indexed a temporary file, returned references and overview, then rejected stale reference, overview and symbol requests after an edit. Explicit reindexing restored two references. The first run exposed an HTTP 500 for stale data. The source now returns HTTP 409 for stale index data and 400 for an outside-root path. The HTTP integration test passed 1/1 after the fix. No installed service was changed.
+
+The same integration test now checks both GET and POST reference routes before the edit, while stale, and after reindexing. Both routes returned the expected results, including HTTP 409 for stale data. The extended test passed 1/1.
+
+## Git status and literal paths (LAH-114)
+
+Installed Hub Git status returned 129 modified and 27 untracked entries, matching a contemporaneous native Git count. A bounded diff for one file succeeded with `truncated=true`. Source review found the line-based status parser could misreport renamed or quoted paths. It now uses NUL-delimited Git output, preserves literal paths and exposes rename source and destination. A real temporary Git repository verified a Unicode rename, modified file and untracked dotfile. Fifteen focused parser and status tests passed. The installed service was not updated.
+
+The repository-tools status path now also includes both sides of a staged rename in changed and staged paths, while preserving the explicit rename relation. The same real Git fixture verified both status projections. Copy sources are not treated as changed.
+
+## Retired benchmark HTTP boundary (LAH-116)
+
+An isolated HTTP server with detailed telemetry enabled in its temporary configuration rejected the retired AdamPC model with HTTP 409 and a terminal, not-started result. The injected runtime and scheduler received no calls. The focused HTTP test passed 1/1. This does not verify installed routing or model quality.
+
+## Registered catalog HTTP and MCP (LAH-117)
+
+A temporary registered project, plan file and SQLite operation stores were read through the real loopback HTTP client and MCP tool dispatcher. Plan, async jobs, work orders and swarms returned the expected records. Private task and operation content and the unregistered swarm were absent. The focused integration test passed 1/1. Desktop interaction and installed deployment were not tested by this fixture.
+
+The same fixture requested a one-root page, changed the registry epoch and verified that continuation returned `catalog_changed` through MCP. The extended test passed 1/1 using a separate source MCP process over SDK stdio and the isolated HTTP server. Hub autostart was disabled in the child. Installed host integration was not tested.
+
+## Startup prewarm retirement (LAH-118)
+
+The automatic startup selector now rejects the retired AdamPC model before any backend readiness check or scheduling. It leaves independent reranker prewarm available. Four focused selector checks passed, including explicit startup names, a configured role and another host. No live startup or inference was performed.
+
+## Effective workstation configuration (LAH-119)
+
+Read the default client configuration with hardware probing and capability evidence disabled. The effective high-profile roles select MiniCPM for fast/draft/context relevance, Basalt STQ3 for heavy/general/reasoning/OpenCode, and Qwen 9B NVFP4 for vision. Preprocessing selects Qwen 3.5 4B Q4. The three configured llama.cpp GGUF paths resolved to existing files under `C:/AI/models/`. The configured Basalt executable exists, while its per-model STQ3 pack path does not. This checks file presence only, not hashes, actual process configuration or inference readiness. No model was loaded or replaced.
+
+## Work cancellation uncertainty (LAH-121)
+
+An isolated HTTP test cancelled a bounded handoff with an unknown outcome and reconciliation requirements. The immediate cancellation response now includes the unknown outcome and unresolved barrier and rollback states. The persisted receipt and changed-file list remain intact. The test passed 1/1. No live work order was cancelled.
+
+## Source surface audit (LAH-122)
+
+The source audit reported seven changed response contracts and four unclassified Plan/Operations entries. The affected source fields were reviewed and the four new routes received scoped response policies. The audit now passes with zero errors. This is static contract evidence, not proof that every endpoint executes successfully.
+
+## Background hold replay (LAH-123)
+
+An isolated HTTP test initially returned an active hold receipt after the hold had been released. Replay now checks the current owner and remaining time. A stale receipt returns 409 without acquiring a new hold or affecting a newer owner. The extended HTTP test passed 1/1 and the focused hold cohort passed 2/2. No installed background hold was changed.
+
+The extended fixture also covers expiry and simulated non-loopback listener rejection. Both cases passed 2/2. The listener rejects non-loopback connections before HTTP dispatch. No separate authorization bypass was observed.
+
+## Desktop observation and vision preset identity (LAH-124)
+
+The installed native desktop showed Index inventory with 43 workspaces and a Hub offline indicator. The view finder exposed Plans, Plan board, Execution routes and Observability. Navigation to Observability could not be completed because an unrelated Windows Security firewall prompt covered the window. No permission was granted. This observation does not establish current Hub connectivity or the behavior of the modified desktop source.
+
+The managed vision preset previously reread and hashed the preset during each identity check. The source now hashes it when written and compares its native file identity on subsequent checks. Inventory attestation also reuses the process verification cache until the preset changes. Focused tests confirm reuse without hashing and rejection or renewed verification after modification. The vision token and supervisor attestation cohorts passed 65/65. No installed model or service was changed.
+
+## Scoped RAG index access (LAH-125)
+
+The saved RAG witness contains 14 retrieved roots, 15 timeouts, one missing query term, 26 metadata-only or unknown roots and six missing or unknown directories. Read-only inspection of the installed SQLite query plan showed the mapped search visiting the workspace index without a path range. The source now bounds that index scan while retaining the original literal path predicate and SQLite ASCII case behavior. The updated plan uses workspace and path bounds. Synthetic tests compare results against the legacy query and measure fewer SQLite steps for a same-workspace fixture. The focused RAG cohort passed 24/24. The 15 live timeouts were not replayed, and the change is not deployed. Their individual causes remain unconfirmed.
+
+## Source search against installed RAG data (LAH-126)
+
+The changed source was exercised read-only against the installed database for the 15 previously unconfirmed roots. The first matched in 42 ms. The initial range optimization matched 11 of the remaining 14. After splitting the range into disjoint ASCII prefix bounds, 12 of those 14 matched and two still timed out. The final query plan used workspace and path index bounds. The focused RAG cohort passed 30/30. The two remaining cases contain many mapped rows and need further investigation. This is source code reading live data, not installed service verification. Per-root results for the 14 are in ignored `build/audits/local-hub-scoped-rag-source-witness.json`. No indexing or inference ran.
+
+## Restricted preprocessing and gaming dispatch (LAH-127)
+
+Two stale preprocessing test fixtures were corrected for the current inventory-generation schema and CPU fallback policy. Four focused scheduler and worker checks passed. A separate MCP dispatch test passed in both gaming and preprocessing modes. Lexical search reached the mocked HTTP transport once per mode, while RAG and summarization were rejected before dispatch. The two MCP cases passed. This verifies source dispatch with a simulated transport, not installed host behavior.
+
+## Short and Unicode RAG witness terms (LAH-128)
+
+The read-only RAG witness previously required a long ASCII word. It now falls back to Unicode words and supports an exact registered-root filter. Three fixture cases passed, including Czech and Japanese text. A targeted source read against the previously skipped root returned one matching path. That project was paused; no work was resumed. Across the earlier witness and targeted source checks, 28 of 30 eligible roots have a matching scoped lexical RAG result. Two timed out. The 26 metadata-only or unknown roots and six missing or unknown directories remain excluded. Semantic retrieval and installed service behavior are not established by this check.
+
+## Basalt pack inventory (LAH-129)
+
+Read-only file metadata inspection confirmed that the STQ3 proof exists but its referenced pack does not. The referenced executable exists. A complete traversal of the canonical model store inspected 4,916 regular files in 755 directories, with no skipped entries, and found no STQ3 `.basalt` file. A separate traversal of the active Basalt benchmark directory inspected 14,935 files with no skipped entries and also found none. No weights were read or hashed. STQ4 remains unqualified as a substitute. File names and presence alone do not prove model identity.
+
+## Scoped FTS rowid range (LAH-130)
+
+The two remaining scoped lexical RAG witnesses timed out when FTS was probed separately for each mapped row. Source now materializes the exact authorized scope and uses its rowid range for one FTS search, then joins back to the scoped rows. The two targeted source reads against the installed database each returned three matching chunks. Combined witnesses now cover 30 of 30 eligible roots. Twenty-six metadata-only or unknown roots and six missing or unknown directories remain excluded. The focused RAG and audit cohort passed 33/33; the scoped-map tests also passed 8/8 after adding a foreign row inside the interval. This does not verify semantic retrieval or installed service adoption. No live data changed.
+
+## Registered RAG coverage inventory (LAH-131)
+
+The installed index inventory showed 43 workspace rows and did not report index status or verification time. Its view lists RAG workspaces, which is a different population from registered projects. The read-only audit now checks persisted chunk presence for every registered workspace without reading chunk contents. The current snapshot contained 62 registrations, 36 with chunks and 26 without. None had a complete preprocessing status at observation time. Chunk presence does not prove complete indexing or semantic retrieval. The focused fixture passed 1/1. Per-root metadata is in ignored `build/audits/local-hub-registered-rag-coverage.json`. A Windows Security dialog still blocked interactive navigation to Observability.
+
+## Recorded preprocessing in index inventory (LAH-132)
+
+Source HTTP inventory now attaches the registered project's recorded preprocessing status, phase and update timestamp. The desktop source displays this separately from RAG index status when that status is absent, and shows the phase in Details. Unknown registrations receive no invented status. The HTTP handler fixture passed 19/19. The desktop status formatter passed an isolated Rust compilation and check. A full desktop build and installed UI verification remain pending while other Cargo builds run. No deployment occurred.
+
+LAH-133 additionally exercised the real loopback HTTP handler and Python desktop bridge together. The registered row retained the recorded preprocessing fields, while unregistered rows had none. The focused integration test passed 1/1. The fixture skipped the unrelated readiness probe; no installed desktop binary was exercised. Rustfmt parsed the full modified desktop source successfully without writing it.
+
+## Ambiguous workspace registration (LAH-134)
+
+The registry schema permits multiple roots to share a workspace ID. Source inventory now reports such a workspace as unknown and omits the root and preprocessing status rather than choosing an arbitrary project. A read-only check found zero duplicate groups in the current installed registry. The synthetic duplicate regression and HTTP inventory cohort passed 21/21. No live registry was modified.
+
+## Recorded preprocessing blockers (LAH-135)
+
+The registered coverage audit now also records pause, error-detail presence, pending inventory generation and scheduled retry flags without exposing error text. A new read-only snapshot had 62 registrations: five running, 43 waiting, four paused, four queued and six error. Ten had the pause flag. All six error-status rows lacked stored error detail. No pending inventory generations or future retry timestamps were observed. These persisted fields do not establish live scheduler ownership or authorize resuming work. The focused fixture passed 1/1; the ignored per-root witness was refreshed.
+
+## Cleanup failure diagnostics (LAH-136)
+
+Source review found that failed project purge could leave a paused error without a recorded reason. The cleanup-pending transition now stores a stable reason and reports inspect_cleanup_pending instead of suggesting a preprocessing resume. The isolated purge rollback and recovery-action checks passed 8/8. This does not establish that the six existing recorded errors came from cleanup. No live purge or deployment was performed.
+
+LAH-136 follow-up: source status integration now verifies the cleanup code and recovery action. Desktop Projects maps the action to English and Czech guidance. Two focused integration tests passed; Rustfmt parsed both changed Rust files. Native rendering remains unverified.
+
+## Catalog identity on managed presets (LAH-137)
+
+Read-only inspection of the merged local configuration found two selected catalog GGUF routes without explicit digests. Preset generation now binds an exact catalog logical name and filename to the pinned SHA-256, rejects conflicting digests, and reuses the process verification cache. Custom filenames retain their explicit policy. A synthetic preset test verified one hash across repeated writes and rejection after replacement. Three focused checks passed. The local configuration resolved all three selected routes to digests without reading model contents. Actual weight verification and inference were not run.
+
+## Native artifact change identity (LAH-138)
+
+Native execution evidence now includes the filesystem change identity when caching hashes. A same-size rewrite with restored modification time invalidates the digest on Windows. Concurrent observations of the same artifact share the read, and final CPU identity checks recheck the model and executable change identities. The native identity cohort passed 39/39, including real temporary-file rewriting and concurrent hashing. No installed model or inference was used.
+
+## Laya device policy versus local configuration (LAH-139)
+
+The isolated selector and NPU fallback checks passed 4/4. The merged local configuration, read without hardware probing, explicitly sets laya.runtime.cpu_only=true and has no configured OpenVINO NPU graph. A newly constructed lifecycle reports cpu_only, no loaded device and NOT_VERIFIED. Thus the local overlay does not exercise the requested NPU/GPU/iGPU preference. This is configuration evidence, not a live installed-session observation. Enabling accelerator preference requires an operator-reviewed runtime override and, for NPU, a verified graph and shape qualification. No local override, weights or running service was changed.
+
+## Installed desktop accessibility observation (LAH-140)
+
+The installed Local AI Hub 8.2.1 window was open. Its accessibility tree visibly contained the Client integrations view, Hub online, a completed client-status check and Generic MCP Client / advisory / instructions integrated. This is a rendered UI observation of the existing state, without a new status request. Clicking Diagnostics was blocked because PickerHost occupied the target point. Screenshot capture failed with 0x80070057. Interactive navigation and the new source changes remain unverified in the installed binary. No OS permission prompt was accepted.
+
+## Basalt route discovery (LAH-141)
+
+Multi-route provider construction now shares one hardware snapshot instead of probing separately for each model. Synthetic tests passed 2/2 and preserve the missing-pack blocker without disabling other routes. A read-only check of the actual merged configuration found the STQ3 pack absent and its configured executable and Python paths present. Presence does not prove runtime compatibility or model identity. No hardware probe, load, download or substitution was performed for this observation.
+
+## Plan catalog unknown continuation mismatch (LAH-142)
+
+A synthetic real catalog build with an unavailable workspace returns state=unavailable, partial=true, has_more_plans=null and an empty plans list. The desktop source validator currently requires has_more_plans to be boolean for every row, so one unavailable row would reject the entire page. The new isolated wire-shape test passed 1/1 after closing its fixture database. The shared desktop catalog owner should accept null only for unavailable/unknown rows with partial=true and no plans, and test the actual wire shape before integration. Shared desktop code was left untouched while its owner builds.
+
+LAH-142 follow-up: the clean committed desktop file now accepts null continuation only for partial unavailable/unknown rows. A Rust regression also rejects null for loaded rows and nonpartial unknown rows. Rustfmt parsed the source; native compilation and rendering of this change remain pending the coordinated build. No deployment occurred.
+
+LAH-142 native verification: compiled the exact desktop catalog validator with rustc and cached serde_json in an isolated temporary harness. A real synthetic Python catalog response for an unavailable workspace was passed into the compiled Rust validator. It accepted the partial null continuation and rejected a nonpartial version. 1/1 passed. Full desktop build and installed UI remain unverified.
+
+## Desktop catalog wire verification (LAH-143)
+
+python -B -m tools.check_desktop_catalog_wire compiles the exact Rust validators with an existing cached serde_json and feeds them real synthetic Python responses. The check passed for an unavailable plan project, async jobs, swarms, and both pages of 51 work orders. Wrong offsets are rejected. The harness does not run Cargo, render the full desktop, contact the installed Hub, or prove deployment. The initial pagination fixture had a column-count error, corrected before the successful run.
+
+LAH-143 follow-up: the reusable wire check now also builds three actual synthetic plan files, validates both pages through the Rust parser, verifies three distinct IDs, and confirms a directory change returns 409. The check passed.
+
+## Catalog cursor recovery (LAH-144)
+
+Desktop now resets incomplete, negative or out-of-range pagination cursors to the first page before refresh. Backend limits are 4096 for both offsets. The isolated Rust wire check passed with valid and invalid cursor cases and existing synthetic backend pages. Rustfmt parsed the source. Full desktop build and installed UI remain unverified.
+
+
+## Loopback transport evidence (LAH-145)
+
+The real HTTP client was exercised against a reserved non-listening loopback port and an isolated socket server that reads a command then closes without replying. Both tests passed. Refusal proves no dispatch; loss after receipt preserves an unknown outcome and does not replay the command. No installed Hub or native agent was contacted. This verifies transport evidence, not the host's eventual fallback decision.
+
+## Registered index inventory refresh (LAH-146)
+
+Read-only SQLite audit at 04:41 local time checked all 62 registered rows. 36 have persisted RAG chunks and 26 do not. This includes unavailable roots and metadata-only aliases, so chunk presence does not establish usable coverage. Stored statuses were 6 running, 43 waiting, 3 queued, 4 paused, 6 error. Ten rows have the paused flag, ten have error detail, and no inventory generation was pending. No query errors occurred. The per-root witness is in ignored build/hub-verification/rag-coverage-20261226-044107.json. No jobs were resumed or indexed. None of the stored statuses was complete, so the content-ready contract is not proven. The earlier retrieval witnesses remain separate evidence.
+
+## Paused errors without diagnostic evidence (LAH-147)
+
+The read-only inventory found six paused error rows without stored error detail or code. Status projection previously suggested Resume for these rows. Source now recommends inspecting the unknown outcome first when a paused error has no code. Known failures retain their existing recovery action. Twelve focused tests passed. No persisted rows were modified and no jobs were resumed. Installed UI adoption remains unverified.
+
+## OpenCode response audit (LAH-148)
+
+The source-bound agent-surface audit initially failed for POST /api/chat/completions. The retired-model rejection now includes operation_not_started, missing from the reviewed source contract. Updated only that field in the audit. The full source inventory audit then passed with no errors. This verifies contract inventory, not live inference or installed OpenCode behavior.
+
+## Targeted lexical witness (LAH-149)
+
+Added exact-root filtering to the read-only published-source audit. Its synthetic test passed, including an unregistered root. Rechecked only the one root without published source in LAH-098. It was running in the files phase and still had no published source. No indexing was resumed. The other 29 earlier retrieval witnesses were not repeated and are not current completion evidence.
+
+## Installed desktop navigation (LAH-150)
+
+Windows UI Automation observed the responding Local AI Hub desktop process 43928, started 04:43:31, from bin/desktop/8.2.1. Expanded Work and navigated to Plans using the controls' Toggle pattern. The page showed Plans across projects and Loading plans, then Catalog unavailable or scope not confirmed and Request failed while the desktop indicated Hub offline. Returned to Index inventory, confirmed its selected toggle. This proves installed navigation and the failure presentation only. The catalog did not load, and the executable was not matched to the current source revision. No service restart or data mutation was performed.
+
+LAH-150 follow-up: A new listener process 4932 appeared on 127.0.0.1:11435 without action from this agent. With Hub online, the installed Plans page displayed 20 projects checked, 62 registered and 57 plans on that page, plus Next plans. Returned to Index inventory. A later navigation was still loading when returned, so pagination was not verified. No source-to-binary identity or full catalog coverage was established.
+
+## Installed plan pagination (LAH-151)
+
+Windows UI Automation traversed the installed Plans page to the absence of a next-page control. Five pages displayed checked-project counts 20, 14, 13, 6, 5 and plan counts 57, 18, 0, 26, 20, with 62 registered throughout. Both plan and project continuation controls were followed where offered. Returned to Index inventory. UI text exposed 77 distinct plan IDs and 56 root labels, but IDs can be shared across projects and accessibility may omit offscreen content. This does not prove complete per-root identity coverage or the current source revision. An initial automation attempt mistook a stale error label for a new failure; the corrected run waited for the new page.
+
+## Installed operations and partial scope (LAH-152)
+
+Installed UI navigation loaded Work orders (total 0, incomplete), Async jobs (total 334, incomplete), and Agent swarms (total 0, incomplete). Returned to Index inventory. The source now labels partial totals as known counts and displays registered, authorized, excluded and unchecked project counts when supplied. This prevents a partial zero being mistaken for a global total. Added a headless Rust rendering regression. Rustfmt parsed the change, but the full desktop build and new rendering test remain pending the coordinated build. The installed UI does not contain this source change by demonstrated identity.
+
+## Installed async-job drill-down (LAH-153)
+
+Opened a read-only detail from the global Async jobs view through the installed UI. The selected project scope changed, and the single identifier immediately preceding Open details was visible in the destination UI. No discard prompt appeared. Returned to All projects and Index inventory. No job control was invoked. This verifies selection and navigation, not completion of the job or the status request payload. The first restore attempt used an unsupported accessibility pattern; selecting the All projects toggle restored the scope.
+
+## Effective local model policy (LAH-154)
+
+Loaded the current merged configuration with hardware probing and capability evidence disabled. Profile is configured high. fast_code, background_code and context_relevance_model select MiniCPM5 Q4. general, heavy_code, reasoning and opencode select Basalt Qwen4 STQ3. Vision selects Qwen3.5 9B NVFP4 vision, preprocessing selects Qwen3.5 4B Q4. None of the foreground selections is retired on this host. ModelExecutionPolicy.profile resolved fast/background/smart/opencode/vision strategies as requested. The background profile reported context 8192 and parallelism 4; foreground profiles reported 16384 except vision 8192. These are policy outputs, not observed runtime allocations.
+
+The configured Basalt executable, Python and identity-proof files exist. The STQ3 pack does not. Laya runtime configuration remains cpu_only=true. No hardware probe, model hashing, download or inference was performed. Actual backend availability, quality and installed-service adoption remain unverified.
+
+## Installed model configuration views (LAH-155)
+
+Installed UI navigation to Routing & configuration showed both MiniCPM5 and Basalt model text. Execution routes also opened without the observed unavailable/error labels, but did not expose either model name in accessible text at the observation point. Returned to Index inventory. No model load or inference was initiated. UI text presence does not establish backend placement or inference. The initial attempt used the internal view name; the installed navigation label is Routing & configuration.
+
+## Installed desktop artifact identity (LAH-156)
+
+One SHA-256 comparison matched desktop/target/release/local-ai-hub-desktop.exe to the installed bin/desktop/8.2.1 executable. Both were 20,307,968 bytes and SHA-256 9DC48F4DEDCA98E522A948DC96CCA6C27914A7BFBFD9045460D8F8F0F68DDD53. The running process started after the installed file's recorded modification time. This establishes equality of the two files, not a source revision attestation. The current global_operations.rs was modified after that binary, so the LAH-152 source change is not included in this artifact. No binary was replaced or restarted.
+
+LAH-152 follow-up: tools/check_desktop_operations_render.py compiles the exact current operations renderer with cached egui and serde_json, using a minimal Desktop adapter and no Cargo. The headless check passed 1/1 for partial zero, registered/authorized/excluded counts, and incomplete status. It exposed an incorrect egui test API in the newly added source regression, which was corrected to use the project's run_ui_frame helper. Full desktop integration and installed rendering of this change remain unverified.
+
+## Artifact MCP and missing-resource status (LAH-157)
+
+The live MCP artifact list returned current IDs (req_af232d845f79). A text get of a listed vision-output artifact succeeded (req_153affa80b32). The older image ID returned artifact not found or expired with status_code 500, terminal=true and retryable=false (req_567c1c10fb4e). Source HTTP handling now returns 404 with terminal=true and retryable=false for missing or expired text, binary, binary metadata and multi-slice reads. Four new handler tests use a real temporary ArtifactStore. Fourteen focused tests passed. No live service was updated; the old ID's expiration time and cause were not independently established.
+
+LAH-157 follow-up: A temporary real loopback HTTP server, the production artifact handler, HubClient and MCP tool dispatcher passed a full round trip. A stored text artifact returned its exact text; a missing ID returned status 404, terminal=true and retryable=false through MCP. The server and client were closed. Test: tests/unit/test_artifact_http_mcp_roundtrip.py, 1/1 passed. The first fixture used the wrong APP injection point and was corrected before the successful run.
+
+## MCP source continuation (LAH-158)
+
+Live local_ai_artifact source read two consecutive 300-character slices of desktop/src/global_operations.rs with the same file SHA-256. The continuation used offset 300 and returned next_offset 600. A deliberately incorrect expected_file_sha256 was rejected with terminal=true, retryable=false and source revision changed. The first request used max_chars=160 and was rejected by the source action's 512-character minimum; the corrected request succeeded. No file was changed for the negative test.
+
+## MCP RAG workspace pagination (LAH-159)
+
+Live local_ai_rag list returned three workspaces at offset 0 (req_3bf68cfe348d) and three at offset 3 (req_1fde007243b6), with no repeated workspace IDs across the two pages. Both reported total 42. The response exposes total, offset and limit rather than next_offset. This is workspace inventory, not the 62 registered-project count or proof of semantic retrieval. No indexing or inference was initiated.
+
+## Transcription fixture and resource gate (LAH-160)
+
+The configured CPU transcription path has Whisper and ffmpeg installed, downloads disabled, and an existing base.pt through a junction to C:/AI/models/whisper. Created a synthetic English speech WAV with Windows Speech in C:/AI/benchmarks/local-hub-verification/transcription-7b620fe865a14fc3b5806bd8424c07f3/speech.wav. Expected phrase is “The local hub test number is forty two.” CPU load was 97% with concurrent Cargo builds and 8.9 GiB free RAM, so transcription inference was deferred. Fixture creation does not prove transcription quality.
+
+LAH-160 follow-up: CPU remained at 100% with 5.9 GiB free and four Cargo/rustc processes. A live MCP transcription request for a deliberately nonexistent WAV returned audio_not_found but status 500 (req_69ce01784fd2). Source now returns HTTP 404, terminal=true, retryable=false and operation_not_started=true for this preflight failure. The focused service regression passed 1/1. No Whisper inference ran. Installed behavior and actual transcription quality remain unverified.
+
+LAH-160 HTTP/MCP follow-up: `test_missing_transcription_survives_http_and_mcp` passed 1/1 against an isolated loopback server and real MCP client. Both paths returned 404 for the missing WAV. This verifies source behavior only.
+
+LAH-160 actual inference: The checkout's LocalAIServices.transcribe, AffinityScheduler and owned Whisper worker decoded the synthetic speech fixture using the existing canonical base checkpoint on CPU. The 3.045 s clip returned “The local hub test number is 42.” with success=true and complete=true in 9.19 s. The service used a server-owned request budget, max_tokens=64 and one CPU thread. Downloads were disabled. This is one isolated source/runtime sample; it does not prove installed Hub adoption, live MCP decoding or broader speech accuracy.
+
+LAH-160 live MCP follow-up: The installed transcribe action decoded the same 3.045 s WAV as “The local hub test number is 42.” with success=true and complete=true (req_4d88b615efc0). An initial call rejected max_tokens as an invalid MCP argument before dispatch; the corrected call succeeded. This proves one live transcription, not deployment of the source HTTP 404 fix or general accuracy.
+
+## Live vision shape fixture (LAH-161)
+
+Created a 512 by 256 white PNG containing a red square on the left and blue circle on the right in C:/AI/benchmarks/local-hub-verification/vision-shapes-20261226.png. Live MCP vision, cloud fallback disabled, returned success and the correct description with model qwen3.5:9b-nvfp4-vision (req_8db3f1167a67). Raw output artifact art_775408137e9d24e414ea3357. It also suggested accessibility checks without DOM evidence. GPU was idle with 13556 MiB free before dispatch. One image does not establish general accuracy or prove physical placement.
+
+Source follow-up: The default prompt always emphasized frontend review. For requests without frontend evidence or a custom schema, it now asks for visible description in the summary and avoids unsolicited checks or inferred runtime/accessibility properties. Existing review instructions remain available. Two new prompt tests and one existing custom-schema test passed. No second inference or deployment was performed to validate this prompt change.
+
+## Cached card identity audit (LAH-162)
+
+Ran the committed read-only audit against state/preprocess.sqlite3 with config.toml at 2026-12-26 04:14 UTC. Current pipeline 4643fec8449968996d8869eb670c57757a477bb23e43b535d6825d87aef635af validated 95 reusable cached cards, 68 attributed to Basalt and 27 to Qwen. Current claims also contained 74 terminal failures, 14 failed, 3 outcome_unknown and 1 pending. Of terminal failures, 73 were compact source/schema and one lacked a citable complete line. These are stored historical identities, not evidence that the Basalt pack is currently available. No retries, inference or database writes were requested. The next fast-code GPU test was deferred with vision resident and only 3.2 GiB physical RAM free.
+
+## Real transport failure boundaries (LAH-163)
+
+Two focused tests passed in tests/unit/test_native_fallback_loopback.py. A reserved non-listening loopback port produced terminal, non-retryable request_not_sent. A temporary HTTP server accepted and read a command then disconnected; the client reported outcome_unknown and did not resend it. Both fixtures used auto_start=false and closed their resources. This verifies client transport classification, not a particular external agent's native fallback.
+
+## Registered catalog wire integration (LAH-164)
+
+Ran tests/test_registered_catalog_wire.py against the current shared checkout, 1/1 passed in 13.58 s. The isolated server and desktop bridge returned 26 distinct plans across two fixture roots. MCP followed bounded plan pages to the end and matched the desktop result; work-order metadata matched across HTTP, desktop bridge and MCP without exposing the private fixture text. This is source integration evidence for the fixture. The shared files remain dirty, and installed adoption, all production roots and other operations kinds are not established by this test.
+
+## Live operations inventory (LAH-165)
+
+Live local_ai_coord operations_inventory returned work_orders total 0 (req_a047dc52d3c4), async_jobs total 332 (req_1d701e3686f4), and swarms total 0 (req_db4e92a318ad). Each reported 62 registered, 56 authorized, 6 excluded, 0 unchecked and partial=true. The async page at offset 1 returned a distinct job (req_3d597b586430) with the same scope revision. Zero applies only to authorized scope. No job control was invoked.
+
+## Live Plan MCP pagination (LAH-166)
+
+The first limit=32 request was truncated under the 4096-token response cap. Narrowed to limit=8 without increasing the cap. Following distinct root and plan cursors reached the end in 17 pages with 121 unique root/plan pairs and zero duplicates. Registry revision 5ccb6c84e16bfad0942f851b2755f3fe221b12e9b8a7e40c472f069ae1fed158 remained stable. Six unavailable rows were reported across pages. This verifies traversal of the returned scope, including its limitations. It does not establish access to unavailable projects.
+
+## Live async inventory pagination (LAH-167)
+
+Followed operations_inventory async_jobs at limit=16 through 21 pages to the end cursor. Observed 332 unique root/job pairs, zero duplicates, and total 332 on every page. The scope revision remained 7128d9e3019831766044c366614e9c1fc327a7b5dbc2179fbb266ca72a3b9d6b. Scope was partial with 56 authorized and 6 excluded of 62 registered. The scope revision does not freeze job rows, so this is a successful traversal, not proof of an atomic job snapshot. No jobs were controlled.
+
+Live filter checks returned only expired rows for state=expired with ascending creation sort (req_a99bbab5956a), zero queued rows for state=queued (req_0627f9bcbc06), and terminal HTTP-equivalent 400 for an invalid state (req_4889391db9bd). Scope remained partial.
+
+## Live code completion (LAH-168)
+
+With the GPU idle and 12.1 GiB RAM available, one live complete_code request for a Python addition expression selected minicpm5:15b-a2.5b-q4-k-m but returned model_output_truncated, stop_reason=length, status 422 (req_565ef2c37dc5). An earlier call with an unsupported language argument was rejected before dispatch. Source policy now disables thinking by default for complete_code even when the fast tier enables it, preserving explicit overrides. Thirty focused policy/completion tests passed. Hidden reasoning as the cause of the installed failure is unproven; the source fix has not been deployed or verified by inference.
+
+## Import identity correction and source rerun (LAH-169)
+
+The earlier standalone LAH-160 run imported the installed site-packages copy. With PYTHONPATH explicitly set to the checkout's src directory, the actual source service and scheduler decoded the same fixture in 5.41 s with the expected text. The earlier live MCP result remains valid. LAH-162's audit was also repeated with source imports and returned the same counts.
+
+With the merged configuration, a source-import policy check produced think=false for complete_code and think=true for fast_code. Read-only installed telemetry for req_565ef2c37dc5 confirms the 422 and model identity, but its zero token counters do not establish whether hidden reasoning caused truncation. No second live completion was sent.
+
+## Completion transport contract (LAH-170)
+
+The source service, generation owner and model policy sent the selected MiniCPM model with think=false to a controlled backend, even with fast-tier thinking enabled. The backend returned a valid insertion. tests/test_minicpm_completion_transport.py passed 1/1. This verifies the outgoing payload and response handling; the backend was simulated and actual model quality after the change remains unverified.
+
+## Low-profile capacity boundary (LAH-171)
+
+A source-only matrix across seven hardware profiles and four synthetic RAM/VRAM combinations found that low selected no foreground model at or above 6 GiB dedicated VRAM. The low profile now keeps its bounded Qwen 2B/4B choice when at least 4 GiB VRAM and 8 GiB RAM are present. Four new boundary cases and 14 existing preprocessing-topology cases passed. No hardware probe, model download or inference was performed.
+
+## Short classification (LAH-172)
+
+Live assist classify selected MiniCPM but returned model_output_truncated, status 422, stop_reason=length (req_185c0c9e4170). Source policy now disables default thinking for bounded classify output up to 256 tokens, preserving explicit overrides. A controlled backend received think=false and returned a valid label and source span. Four focused completion/classification tests passed. Hidden reasoning is a plausible contributor, not a proven cause. No deployment or second live classification was performed.
+
+LAH-172 policy follow-up: Explicit reasoning effort remains honored for complete_code and classify. Six focused policy and controlled-transport tests passed.
+
+## Missing Basalt pack in live routing (LAH-173)
+
+Two distinct live reason requests, one explicitly selecting STQ3 and one using the default route, returned basalt_model_pack_missing, status 409, operation_not_started=true and retry_count=0 (req_615847cdf6a1, req_056bc5d8bf28). The configured STQ3 pack path was absent. No replacement model was selected or downloaded. This verifies rejection, not successful Basalt inference.
+
+## Basalt switch identity (LAH-174)
+
+Two synthetic packs were qualified once, then observed in alternating order six times. The test forbade file opens, full hash verification and pack metadata reads during observation. Replacing one pack invalidated its identity while the other remained valid. tests/unit/test_basalt_switch_identity.py passed 1/1. This covers the identity observation function, not physical GPU switching or the missing STQ3 pack.
+
+## Native fallback execution (LAH-175)
+
+With source imports and a temporary broker state directory, node --version was classified unknown and returned native_fallback_allowed=true, request_not_sent=true, terminal=true and retryable=false. An independently authorized native subprocess returned exit 0 with a version string. No Hub execution or policy change occurred. This verifies the source broker contract and local native command, not installed MCP routing.
+
+## Retired model pull admission (LAH-176)
+
+Source review found that the administrative pull route could still contact Ollama for a retired AdamPC model. The route now rejects it before opening the provider request, using the existing host-specific retirement policy. Five focused tests passed, including a provider-not-called assertion. This source fix has not been deployed; no model was downloaded or removed.
+
+## Retired pull HTTP and effective roles (LAH-177)
+
+The isolated HTTP server returned 409 for POST /api/models/manage with action=pull on AdamPC. The provider was not contacted. Two focused HTTP/unit tests passed after correcting the test to expect the server's 409 status. Source config loading without hardware probing selected no retired model in the models role values; preprocessing selected qwen3.5:4b-q4_K_M and context relevance selected MiniCPM. This is source configuration evidence, not proof of installed runtime routing.
+
+## Compact card failure reporting (LAH-178)
+
+New source records distinguish compact expansion failure from rejection of an expanded card by schema validation. Status projection and the read-only audit recognize both categories without exposing raw output. One real isolated worker regression and two category checks passed. Historical combined errors remain ambiguous and were not rewritten. No live preprocessing, model changes or queue retries occurred.
+
+## Desktop failure labels and capture limitation (LAH-179)
+
+The installed Local AI Hub window was enumerated. Monitor capture failed twice with 0x80070057, including after activation, and accessibility returned no text. No current visual UI claim can be made. Source desktop projection and Czech catalog now cover both LAH-178 categories. A source cross-check matched both backend categories, English labels and Czech translations. Rust regression assertions were added; cargo/rustc were already active, so no additional build was started. Installed UI and compiled Rust verification remain open.
+
+## Retryable failure visibility (LAH-180)
+
+Project status previously fetched failure reasons only for terminal or unknown outcomes, omitting retryable failed cards. Source projection now includes failed cards while retaining pipeline/model filters and redaction. Four focused tests passed, including a real temporary preprocessing database and project status readback. No live queue or database was changed. Desktop rendering of new categories still requires the pending native build.
+
+## Hardware route matrix (LAH-181)
+
+Twenty-eight source-only cases crossed all seven profile presets with CPU, Intel integrated, AMD discrete and NVIDIA discrete inventories. Tests verified role resolution, retired-model exclusion, bounded scheduler parallelism and non-cascaded preprocessing configuration. CPU/integrated-only routes do not advertise foreground text by default; discrete-capable presets resolve a single foreground identity. All 28 passed. Synthetic inventory does not establish provider installation, quality or physical placement. No model was loaded.
+
+## Restricted HTTP lexical search (LAH-182)
+
+A real isolated HTTP test found that preprocessing mode rejected search before reading the bounded body, unlike gaming mode. The early gate now defers body-dependent read policies to the existing post-parse gate, including scoped plan and agent reads. The test passed in both modes with a real source file and lexical result, while RAG search was blocked before dispatch. Maintenance and degraded state still fail closed. No installed service was changed.
+
+## Restricted scoped plan HTTP (LAH-183)
+
+A real isolated HTTP server read a temporary plan board and execution preview in both gaming and preprocessing modes. Free-text board queries were rejected with 423. One focused test passed. This covers the body-dependent gate fix in LAH-182; the installed service was not updated.
+
+## Restricted database reads (LAH-184)
+
+An isolated HTTP fixture verified that database diagnostics are denied by default. After enabling detailed telemetry only in that fixture, SELECT succeeded in gaming and preprocessing, DELETE and multi-statement input were rejected, and the fixture row remained unchanged. One focused test passed. No production telemetry setting or database was changed.
+
+## Restricted Agent OS reads (LAH-185)
+
+A real isolated HTTP fixture verified task listing, incident inventory and empty-query global memory lookup in both gaming and preprocessing modes. Task creation was rejected with 423. One focused test passed. This does not establish access to production memory or other actions.
+
+## Context delivery modes over HTTP (LAH-186)
+
+An isolated HTTP server indexed a real temporary Python file. Default and explicit adaptive requests returned its source excerpt and evidence path without model generation. Fast returned its deterministic-only degraded result with an adaptive continuation for this query. The retired full mode returned terminal 400. One focused test passed. RAG and optional external backends were disabled in the fixture; live semantic quality remains unverified.
+
+## Explicit retired benchmark over HTTP (LAH-187)
+
+The isolated HTTP regression `tests/test_http_retired_benchmark.py` passed 1/1. An explicit registry-qualified retired 3B model on simulated AdamPC returned 409 without calling the runtime or scheduler. This verifies the source route, not the installed service or a new inference run.
+
+## Desktop preprocessing status wire (LAH-188)
+
+An isolated real HTTP server, temporary preprocessing database and the actual HubClient/desktop bridge returned the selected project’s unknown outcome and `inspect_unknown_outcome` guidance. Raw error text was absent. `tests/test_desktop_preprocess_status_wire.py` passed 1/1. The fixture explicitly permits its temporary root; normal registration ignores ephemeral directories. This covers the Python bridge, not rendered Rust UI or installed production.
+
+## Installed runtime identity (LAH-189)
+
+Read-only inspection on 26 December found the service process chain started at 05:09 local and desktop PID 46452 at 05:06 from `bin/desktop/8.2.1/local-ai-hub-desktop.exe`. The service source selector resolves to `.venv/Lib/site-packages`. Comparing current checkout with that package after newline normalization found different `http_server.py`, `http_routes_post.py`, `preprocess_status.py`, `benchmark.py` and `router.py`; `model_retirement.py` matched. Source digests and installed digests respectively were 6a56c19ec787/f130fb6ccd21, 00cacdd135bb/401b2eb1cbbf, a385178c207d/e72150a3e93f, 1c12d62de0f3/93c7982ec99a, f0fd50de5939/e55b8c7b5f19 and 6b04e193fdeb/6b04e193fdeb. These are abbreviated SHA-256 values of source text with CRLF normalized to LF. Files on disk do not prove which modules the running process has loaded. No restart or installation was performed.
+
+## Compiled desktop focused checks (LAH-190)
+
+A single offline release-profile build with one Cargo job completed. The compiled test executable passed the card failure localization test (1/1), global Plan scope tests (6/6), Operations tests (4/4) and global task tests (7/7). These include headless rendering and exact-owner navigation checks. Seven compiler warnings remain in other modules. The checks cover the compiled shared checkout at build time; they do not prove installed desktop behavior, physical display capture or production deployment. No full suite or installation ran.
+
+## Conditional desktop controls (LAH-191)
+
+The compiled `conditional_controls` ignored test passed with its 67 isolated pointer/confirmation cases. A subprocess captured the complete stdout and stderr after the direct console observation ended before the summary. Exit code 0 and the test summary confirmed completion. The fixture intercepts bridge requests and checks their expected payloads. Native file chooser interaction and the installed window remain unverified.
+
+## Desktop knowledge round trip (LAH-192)
+
+The compiled Rust test `business_observation_review_through_python_bridge` passed 1/1 using the checkout virtual environment. It created a temporary project, read its catalog, previewed and applied a business observation through the actual Python bridge, then read the saved record back into the desktop editor. The temporary project was removed by the fixture. This is a local isolated round trip and does not establish installed UI or production behavior.
+
+## Native section rendering (LAH-193)
+
+The compiled `native_section_visual_review` test passed 1/1 with the native eframe renderer. It captured 14 screenshots for seven fixture sections at wide and compact sizes. PNG copies are in `C:/AI/benchmarks/local-hub-verification/native-sections-8850659389da/`. Projects compact, Work compact and Diagnostics wide were visually inspected. This was a separate fixture window with synthetic data; it does not verify the installed window or live Hub data.
+
+## Native workflow detail views (LAH-194)
+
+The isolated native `native_visual_review` test passed 1/1 and captured six views. Plan board and incident detail screenshots were inspected. PNG copies are under `C:/AI/benchmarks/local-hub-verification/native-workflows-7665f8eb18e7/`. The board uses a selected fixture project; this does not prove the all-project catalog or installed UI.
+
+## Effective local routing (LAH-195)
+
+Loaded the current checkout configuration without hardware probing or inference. Actual router classification selected MiniCPM5 Q4 for fast code and Basalt STQ3 for heavy code, heavy reasoning and general. Draft resolves to MiniCPM5, vision to Qwen 9B NVFP4 and preprocessing to Qwen 3.5 4B Q4. None of the classified routes was the retired 3B model. The configured Basalt executable and identity proof exist, while the STQ3 pack is absent. File existence does not qualify execution. No model was downloaded or switched.
+
+## Browser and vision HTTP acceptance (LAH-196)
+
+Focused loopback tests exposed four failing vision assertions because the test fixtures stubbed vision but omitted the provider capability declaration. The fixtures now explicitly enable the stubbed provider locally. Browser capture/origin, stage/commit/abandon, tokenless origin, PNG/WebP upload and animated WebP rejection passed (6/6). No provider was started or installed. This verifies HTTP admission and bridge behavior with a stub, not browser extension capture or real inference.
+
+## Capability and device inventory (LAH-197)
+
+The current checkout configuration advertised vision and speculative draft through the shared capability registry. Enabled tool action counts were status 1, repo 86, task 33, RAG 7, coordination 77, artifact 4 and work 6. These are declarations, not execution receipts. Read-only hardware detection selected high on Windows and reported an RTX 5070 Ti with 16,303 MiB, plus two virtual monitors. No physical NPU was reported by this pass; OpenVINO runtime enumeration was intentionally skipped. Actual model placement and alternate-device fallback remain unproven by inventory.
+
+## Browser capture rollback (LAH-198)
+
+Four focused tests passed for SQLite commit failure, cancellation during a batch, abandonment during an in-flight commit and expiry during an in-flight commit. The tests use temporary storage or a controlled capture stub and verify rollback or cancellation. Live extension behavior remains outside this check.
+
+## Registered Plan and Operations wire recheck (LAH-199)
+
+After the shared wire fixture changed, both current tests passed (2/2). Real loopback HTTP, desktop bridge subprocesses and MCP returned matching registered-project pages. The plan fixture covered 26 unique plans and fenced continuation; Operations covered async jobs, work orders and swarms across two registered roots, excluding the unregistered root and private payloads. This is isolated source integration. The compiled UI checks in LAH-190 and native fixture screenshots do not prove an installed all-project rollout.
+
+## Native global views (LAH-200)
+
+Added the opt-in `global_visual_review::native_global_views` fixture test. The compiled test passed 1/1 and rendered all-project Plans and Async jobs in a separate native window. Both screenshots were visually inspected and show two distinct project owners. PNGs are in `C:/AI/benchmarks/local-hub-verification/native-global-89c5fcd383c5/`. This fixture uses English and intercepted transport; live installed UI and Czech global rendering remain unverified. LAH-199 covers the source wire path.
+
+## Operations partial scope and language (LAH-201)
+
+The desktop rejected a valid partial inventory because the current API returns `total: null` and `known_total` when the registered scope is incomplete. The page validator and displayed count now accept the known count only with explicit incomplete scope and total status. Pagination remains checked against the known count. Operations state labels now use the selected English/Czech locale, preserving unknown state strings.
+
+Two focused tests passed in an isolated offline Rust harness using the extracted source functions and real serde_json. Evidence harness: `C:/AI/benchmarks/local-hub-verification/operations-contract-3mfnlzlg/`. This does not compile the whole desktop or prove native rendering. Full desktop integration and Czech screenshot review remain pending. No installation or restart was performed.
+
+## Operations Python-to-Rust wire check (LAH-202)
+
+The actual checkout inventory reader generated 12 synthetic SQLite pages covering async jobs, work orders and swarms, with complete and incomplete registry snapshots and offsets 0 and 50. The extracted desktop validator accepted every page and agreed on row counts and known totals. Each kind crossed the 50-row boundary. Fixture roots were absolute Windows paths. The authorization and registry inputs were controlled; no live store or jobs were modified. Reproduction script and results are in `C:/AI/benchmarks/local-hub-verification/operations-contract-3mfnlzlg/wire-check.py` and `wire-results.json`. This is a source contract check, not a compiled desktop or installed UI test.
+
+## Compiled Operations and native Czech views (LAH-203)
+
+The focused release desktop test binary passed all five `global_operations` tests, including the corrected partial page and rendered known count. The locale test passed 1/1. The native global views fixture passed 1/1 and captured four English/Czech Plan and Async jobs screenshots. The Czech screenshots were visually inspected and show the translated headings, actions and Běží/Hotovo states. PNGs are in `C:/AI/benchmarks/local-hub-verification/native-global-3fb796db9a10/`. Seven existing desktop warnings were emitted. This uses synthetic project data and a separate native window; installed UI, live traffic and deployment remain unverified. No service restart or installation was performed.
+
+## Basalt repeated metadata hashing (LAH-204)
+
+The provider previously recomputed SHA-256 over the same execution proof on every resident identity check. It now reuses the digest for identical canonical proof content under a lock. Static renderer metadata hashes are memoized by exact canonical JSON with a bounded process-local cache. Changed content is hashed and checked against the existing binding and pins. File identity checks and full weight verification rules remain unchanged.
+
+Two new regression tests verify six repeated resident checks and six renderer checks, then changed input rejection. The related serial suite passed 49/49 and Ruff passed. This uses synthetic proof data; no real weight was read, no model switched and no runtime was deployed. The bounded metadata cache can evict old entries after 256 distinct values.
+
+## Model admission in retained results (LAH-205)
+
+A real isolated scheduler and generation service returned a confirmed not-started missing-pack failure with the expected error code and admission reason, with zero inference dispatches. Retained desktop results now translate a small allowlist of confirmed model admission failures. Unknown outcomes take precedence and arbitrary backend text is never shown. The compiled desktop regression passed 1/1 in English and Czech.
+
+The focused Python fallback and admission checks passed 14/14. Two stale fixture assumptions were corrected to declare the explicit fallback mapping and accept the current circuit-breaker epoch argument. Ruff passed. Seven existing desktop compiler warnings remain. No actual model was loaded or installed; installed UI remains unverified.
+
+LAH-205 follow-up: the complete focused fallback and local availability files now pass 96/96 together. Retired-host candidates are explicitly expected to remain undispatched; repetition tests now provide the required model-to-model mapping. Ruff passed.
+
+## Live general-role diagnosis (LAH-206)
+
+At the current listener on 127.0.0.1:11435, one GET of /api/capabilities returned 200 in 0.076 s. Classify, extract and summarize were grey with zero evidence routes; embedding retrieval and reranking were grey with zero evidence routes despite operational availability. This is capability metadata, not proof of quality or execution. One GET of /api/models/resident?role=general returned 200 in 0.213 s, configured basalt:qwen4-35b-a3b-stq3, eligible false, reason identity_unverified. The configured pack is absent on disk. A sanitized snapshot is in C:/AI/benchmarks/local-hub-verification/live-capabilities-20261226.json.
+
+Source now reports an exact allowlisted missing-file reason before attempting identity or residency checks. Three tests exercise actual filesystem blockers without loading a model. Related HTTP and resident scheduler tests passed 73/73; Ruff passed. The installed listener still returned the older reason. No model was loaded or installed.
+
+Read-only source comparison found installed package files matching current http_server, http_routes_post, preprocess_status, router, service_generation and registered_operation_inventory. benchmark, basalt_provider and basalt_identity differed. The installed desktop file matched the current release file by SHA-256 prefix 2f78571dd77a. These on-disk comparisons do not prove the running process loaded the same code. No restart or deployment was performed.
+
+LAH-206 live vision follow-up: one GET of /api/models/resident?role=vision returned 200 in 0.38 s. The configured Qwen 9B NVFP4 vision role had tasks and resident-only dispatch enabled, but explicit_load_policy_unavailable, eligible false and no verified resident model. This does not establish failure of ordinary non-resident vision inference. No image or model was submitted.
+
+## Installed Home accessibility and vision policy (LAH-207)
+
+The installed Local AI Hub window exposed a real Home accessibility tree. After activation it reported connection checked, no current work, zero active/running/queued, no loaded main model, no current-period savings and no current-session telemetry samples. It also showed 627 unknown-outcome requests. These are displayed values, not independent proof of scheduler state. The earlier capture displayed an unrelated Windows security overlay. Requests navigation was blocked twice by that non-target overlay; no security prompt was acted on. The sanitized observation is in C:/AI/benchmarks/local-hub-verification/live-home-accessibility-20261226.json. Installed Requests and Operations navigation remain unverified in this pass.
+
+The checkout's effective configuration has explicit_model_loads false, no lazy_load_models selection, managed_with_ollama true and Ollama enabled. An in-memory attempt to enable only the strict flag failed validation because the pinned lazy managed CUDA vision route is required. No configuration was written. Source now distinguishes disabled explicit policy from missing resident dispatch in the read-only vision projection. Focused vision/general tests passed 41/41 and Ruff passed. This does not enable strict vision or verify a loaded vision model.
+
+## Cached patterns across Home and Performance (LAH-208)
+
+Home and Performance & health share the recent-pattern renderer. Cached status snapshots were not consistently marked as last reported in the Performance renderer. The shared renderer now warns for `snapshot_cached` as well. A compiled release desktop test rendered the actual egui accessibility tree with fresh, cached, stale, unavailable and degraded fixtures and passed 1/1. Seven existing compiler warnings remain. This is a source-built fixture, not installed UI navigation or proof of live telemetry values. Cached snapshots can still be within the backend cache TTL; the warning conservatively asks for refresh before acting. No deployment or restart.
+
+## Benchmark input boundary (LAH-209)
+
+Malformed `num_tokens` previously raised during HTTP conversion. The route now returns HTTP 400 with a confirmed not-started result before calling the benchmark runner. Four malformed inputs and the existing retired-model HTTP test passed through a real isolated loopback server (5/5). The runner was mocked and never dispatched inference. Ruff passed. Installed service unchanged.
+
+## Benchmark response status (LAH-210)
+
+The benchmark HTTP route previously returned 200 for runner failures. It now uses the shared operation-result status mapping. Invalid context and missing model return 400 before dispatch, missing runtime returns 503, and retired benchmark identity carries 409. Unknown outcomes retain their response metadata. Isolated HTTP and benchmark retirement checks passed 24/24; Ruff passed. No live inference or installation.
+
+LAH-210 client follow-up: the real HubClient over isolated loopback received HTTP 400 for invalid context, with operation_not_started and no outcome_unknown. Focused test 1/1 and Ruff passed.
+
+## Effective route inventory (LAH-211)
+
+`tools/audit_model_routes.py` reads effective config without hardware probes, evaluates the real router for four foreground tasks and checks configured Basalt file presence. Current fast code selected MiniCPM, review/general/reasoning selected Basalt STQ3, OpenCode selected STQ3, and preprocessing selected Qwen 4B. The STQ3 pack is missing while its proof file exists. No hashes, provider startup, inference or quality checks occurred. JSON: `C:/AI/benchmarks/local-hub-verification/model-routes-20261226.json`. Synthetic audit regression 1/1 and Ruff passed.
+
+## Installed Home navigation retry (LAH-212)
+
+Installed Home accessibility reported main model `gemma4:12b-it-q4_K_M`, 0 active/running/queued, 627 unknown outcomes and unavailable recent patterns. A separate GET `/api/ps` returned 200 with an empty model list. These are different views at different times; they do not prove a dispatch or a contradiction between providers. Performance navigation failed because its accessibility click was outside the window. Scrolling did not make it clickable; the view finder was covered by PickerHost.exe. No security prompt was bypassed. Installed Performance navigation remains unverified. Sanitized observation: `C:/AI/benchmarks/local-hub-verification/live-residency-home-20261226.json`.
+
+## Native fallback over real loopback (LAH-213)
+
+Two integration tests used real sockets with auto-start disabled. A reserved non-listening port produced a confirmed unsent request, terminal/non-retryable evidence, followed by an independently authorized local file read. A server that received the command body and dropped the response produced unknown outcome and exactly one submission. No Hub process or command was executed. Tests 2/2 and Ruff passed. This checks transport evidence, not the behavior of every external agent host.
+
+## Persisted project index snapshot (LAH-214)
+
+Read-only SQLite inspection covered 62 registrations. 36 workspaces had at least one RAG chunk, 26 had none. Persisted project statuses were 4 running, 42 waiting, 5 queued, 4 paused, 7 error; 11 rows had the paused flag. Six waiting RAG rows contained GPU admission errors. These are stored states, not proof of currently running work or GPU ownership. Chunk presence does not prove complete coverage. Per-project snapshot: `C:/AI/benchmarks/local-hub-verification/index-presence-20261226.json`. No jobs resumed or reservations changed.
+
+## Live Ollama compatibility identity (LAH-215)
+
+One GET `/api/tags` returned 503 with 16 rows and `complete=false`; three rows lacked identity. One POST `/api/show` for a returned verified-name row returned 200, with the same digest and details present. This proves one installed metadata path at that instant. It does not prove model execution or alias rebinding. No inference was submitted. Snapshot: `C:/AI/benchmarks/local-hub-verification/live-tags-show-20261226.json`.
+
+LAH-215 vision follow-up: live `/api/show` for `qwen3.5:9b-nvfp4-vision` returned 200 with metadata, `digest=null` and `identity_available=false` in 0.432 s. This does not verify the weight identity or inference. Snapshot: `C:/AI/benchmarks/local-hub-verification/live-vision-show-20261226.json`.
+
+## Isolated deletion and watcher recovery (LAH-216)
+
+Two current targeted tests passed. The real temporary preprocessing pipeline indexed a source, removed its references and retrieval results after deletion, and indexed the recreated source without retaining the old result. A controlled watcher event during admission pause requested reconciliation. Embeddings and the watcher observer were fixtures. No live project was changed and no model was loaded.
+
+LAH-216 CPU worker follow-up: the real temporary CPU scheduler and filesystem watcher passed pause/reopen, edit, rename, delete and offline recreation in 19.85 s. The first run exposed a test race between separately committed code-index pruning and file-reference cleanup. The test now waits for both durable stores before asserting completion. No GPU or installed project was used.
+
+LAH-216 RAG follow-up: the isolated durable-step test with RAG enabled passed 1/1 in 18.42 s. It covered pause/reopen, indexing, search, update and deletion across the temporary code, deterministic and RAG stores. Workers were disabled for this test and embeddings were synthetic. The actual CPU worker and watcher are covered separately above.
+
+LAH-216 worker/RAG integration: the real temporary CPU scheduler and filesystem watcher passed the pause/reopen, edit, rename, delete and offline recreation scenario with RAG enabled (1/1, 26.29 s). The embedding provider was synthetic and the GPU worker disabled. Lexical retrieval and removal were checked against the temporary RAG store. The separate no-RAG durable-step variant also passed 1/1. No live models or projects were changed.
+
+## Current hash lifetime recheck (LAH-217)
+
+After runtime source changes, three focused tests passed. Two small GGUF fixtures were alternated without repeated hashing; a fresh cache and a same-size, restored-mtime replacement forced verification. Basalt proof metadata reuse and changed-input rejection also passed. Ruff passed. This is synthetic filesystem evidence, not a real large-weight startup measurement.
+
+## Preprocessing status through desktop bridge (LAH-218)
+
+The real isolated HTTP server, HubClient and desktop bridge now verify unknown outcome guidance, measured hash progress and ETA, and a waiting state with no ETA. The test seeds a temporary database and synthetic timing samples. It passed 1/1; Ruff passed. This does not prove live ETA progression or rendered desktop behavior.
+
+## Preprocessing asset inventory (LAH-219)
+
+Extended `tools/audit_model_routes.py` to check the registered preprocessing role graph against local roots. It reports whether all required files share a size-matching root. Size matches do not verify hashes or device qualification. Two focused tests and Ruff passed. On this checkout the configured Qwen3.5 4B Q4 file matched size in the preprocessing and research roots; the configured Basalt STQ3 pack was absent. No files were downloaded, moved or loaded. Hardware probing was disabled for the audit.
+LAH-219 follow-up: Windows file IDs and `samefile` confirmed the two Qwen3.5 paths refer to one file with two hard links. The audit now groups filesystem identities; three focused tests and Ruff passed. This does not verify the weight digest.
+## Benchmark default and audit source identity (LAH-220)
+
+The audit now loads and checks the checkout source explicitly. Previously its CLI could import the older site-packages installation; earlier CLI routing evidence is superseded by this source-bound run. The effective source configuration has no primary override, so the benchmark default is MiniCPM fast_code. Explicit general and OpenCode roles resolve to Basalt STQ3, whose pack is absent. Four focused tests and Ruff passed. No benchmark was dispatched. This does not establish installed routing.
+## Checkout-bound desktop subprocesses (LAH-221)
+
+The desktop launcher normally selects the managed installation. Two all-project wire tests previously launched that selector in subprocesses, so their bridge evidence could refer to the installed package. The test-only launcher now selects checkout source and asserts the client module path. Registered catalog and operations passed 2/2 on this path. Business logic export passed 1/1 on the same path. Ruff passed. Other desktop subprocess tests retain their existing behavior; installed native UI remains unverified.
+## Desktop HTTP checkout acceptance (LAH-222)
+
+Three offline desktop HTTP/IPC scenarios now run against checkout source. Work-order scope and bridge roundtrip/reset passed. Ollama management initially failed because the expected resident projection omitted four runner-memory fields. The fixture was corrected against the source contract; the focused rerun passed. Ruff passed. The managed supervisor lifecycle test was left unchanged and not run. Ollama was a local fixture, not a live model backend.
+## MCP stdio registered inventory (LAH-223)
+
+The registered catalog test now starts an actual checkout-bound MCP stdio server with autostart disabled. A protocol session initialized and called plan_catalog and operations_inventory against the isolated HTTP fixture. Both matched the in-process projections. Focused test 1/1 and Ruff passed. This proves local protocol integration, not installed agent configuration or production UI.
+## Installed desktop accessibility witness (LAH-224)
+
+The installed 8.2.1 desktop exposed Index inventory through Windows accessibility. It displayed 1–42 of 42 workspaces, reported root availability, recorded preprocessing states and file/chunk counts. This is a visible accessibility snapshot, not proof that the stored states are current. A safe close of the project selector was rejected because the point was over PickerHost.exe. Navigation to Plan/Operations and Performance remains unverified. No system prompt was bypassed, and no service was restarted.
+## Installed index inventory scope (LAH-225)
+
+Paired read-only GETs of `/api/rag/workspaces?limit=100&offset=0` and `/api/preprocess/projects` returned 42 inventory rows and 62 registered projects. Root comparison found 36 shared, 26 registered-only, and 0 inventory-only rows with a reported root. The remaining 6 inventory rows lacked a root. The installed UI's 42 count matches the RAG endpoint, which lists indexed workspaces; it does not enumerate every registered project. The project registry is needed to inspect the other 26. The two requests were sequential, so concurrent changes can affect the comparison. No refresh, reindex or resume was requested.
+## Alternative preprocessing candidate inventory (LAH-226)
+
+`tools.audit_model_routes --preprocessing-model gemma4:e2b-it-qat-q4_0` found a size-matching E2B file under the local research small-profile root. The configured Qwen route was unchanged. This checks one candidate file only, with no cascade, hash, device qualification or inference. Five audit tests and Ruff passed. CPU/iGPU performance and quality on this machine remain unmeasured.
+## Live MCP Git status (LAH-227)
+
+The connected `local_ai_repo` returned successful `git_status`, request `req_b5852bbf0534`, on master. It reported 312 modified, 135 untracked and 0 staged, matching a native `git status --porcelain=v1 --untracked-files=all` count. The MCP response was truncated to sample paths; counts were complete. This verifies the live read action only. No Git mutation or model inference occurred.
+## Live MCP scoped diff (LAH-228)
+
+Connected `git_diff` for one test file returned request `req_34ba565fdc13`, working-tree comparison, one changed file and 2 insertions/2 deletions. Native `git diff --numstat` agreed. The `diff` field had reduced context; `raw_diff` retained the full visible hunk. The response reported `truncated=false` for the overall response. Use `raw_diff` when exact patch context matters. No Git write occurred.
+## Live MCP context routing (LAH-229)
+
+Connected `local_ai_task` action `route` accepted a short synthetic three-line input and returned success, routed=true, a source-line evidence range and local_selector_used=false. Request `req_4251aabb55c5`. This verifies the live deterministic route only; it does not establish model-selector quality or inference. No retry or model load was requested.
+## Disabled auxiliary public routes (LAH-230)
+
+After commit `3e647595`, four focused public-route cases exercised empty, null, whitespace and NUL-bearing auxiliary model settings. Embedding and reranking returned explicit unavailable results before provider loading. Temporary state only; no weights or live settings changed. Ruff passed. This does not measure embedding or reranking quality.
+## Index inventory navigation (LAH-231)
+
+The desktop Index inventory now explains its RAG-only scope and offers Open Projects for the full registered list, including projects without a RAG index. English and Czech accessibility labels and the Projects destination passed a focused compiled test (1/1). Seven existing warnings in other desktop files remain. Installed UI was not rebuilt or deployed; the live overlay still prevents navigation acceptance.
+LAH-231 follow-up: a compiled egui pointer-event test clicked Open Projects and verified the Projects view and selected repository were preserved. 1/1 passed. This is source UI interaction evidence, not installed desktop acceptance.
+## Remaining live acceptance after navigation fix (LAH-232)
+
+Installed desktop activation succeeded, but closing the project selector was rejected again because PickerHost.exe covered the target. No system prompt was bypassed. A point-in-time resource check reported RTX 5070 Ti 9083 MiB free, 1% GPU utilization, and 4.4 GiB free system RAM. This did not establish sufficient capacity for the configured large or vision routes. No inference or model loading was requested. The source navigation fix and compiled interaction test in LAH-231 remain undeployed. Installed acceptance requires the operator to clear the overlay and coordinate any rollout.
+## Native preprocessing context recheck (LAH-233)
+
+On the current checkout after bcfd59b7, python -B -m pytest -n 0 -q --tb=short tests/test_native_preprocessing_context.py passed 4/4. The tests cover the context bounds and CUDA preset construction with mocked hardware and artifacts. No GPU runtime or model was started; integrated-device placement and actual memory consumption remain unverified.
+
+LAH-233 follow-up: added two isolated iGPU preset cases for 4096 and 65536 configured tokens. The complete focused file passed 6/6. Ruff passed via the repository virtual environment; system Python has no Ruff. Hardware and model execution remain untested.
+
+## Qualified iGPU context preservation (LAH-234)
+
+The Meteor Lake E2B profile requests 16k for production cards, but the isolated native iGPU preset previously capped all routes at 8k. The qualified E2B branch now preserves up to 16k; other iGPU and CUDA presets retain the 8k cap. Actual allocation admission remains required. Focused preset tests passed 9/9 and Ruff passed. Device allocation, throughput and installed behavior were not measured.
+
+LAH-234 integration follow-up: a synthetic Windows Meteor Lake inventory now passes the real hardware matcher, profile selection and native iGPU preset construction together. The focused file passed 10/10; Ruff passed. Artifact presence is mocked, so this is not device or installed-runtime proof.
+
+LAH-234 native preset follow-up: the real preset writer generated a temporary hub.models.ini with ctx-size 16384, f16 KV and flash-attn off from the synthetic Meteor Lake profile. The 1/1 integration case passed. A tiny synthetic GGUF file was used; no runner was launched.
+
+## Multilingual source guard and live plan (LAH-235)
+
+Live MCP plan_board_view for task_features returned complete, request req_d50bba5c023f, revision c35a529f7b6dabb52466d0cd310c625cce0cf52294b0b1c9558268bdcc8373d4. Its done state still lists independent labels, multilingual holdouts and runtime qualification as open. Live status reported Hub 8.2.1 online, no active model and unknown VRAM pressure; capability states were grey and the response truncated. No inference was requested.
+
+Four synthetic English, Czech and German source-guard cases passed, including Unicode identifiers, source-digest mismatch and comments. Ruff passed. These manually constructed cases test exact source evidence only; they are not independent semantic labels or multilingual quality qualification.
+
+## Desktop archive receipt acceptance (LAH-236)
+
+After the shared Rust build slot became available, cargo test --manifest-path desktop/Cargo.toml --locked --offline -j 1 views::archive_results::tests -- --nocapture passed 19/19 against the current source checkout. The set covers rendered receipts, incomplete imports, redacted errors, transfer progress, cancellation labeling, one-time diagnostics password display, and returning to actions without repeating a transfer. Seven existing warnings in other desktop files remain. Installed desktop behavior and live archive operations were not exercised.
+
+## Current RAG workspace inventory read (LAH-237)
+
+One live `local_ai_rag(action="list", limit=10, offset=0)` request returned total 42 and `truncated=true`, request `req_5b32c0e203dd`. Its visible sample showed `.local-ai-hub` (202,989 chunks, 3,628 files, preprocessing phase `rag` status `running`), plugin 8.2.1 (phase `serena_optional`, status `waiting`), and DRD-OS (135,405 chunks, 2,233 files, phase `rag` status `running`). These are point-in-time stored/UI fields; the truncated page does not establish full inventory or active worker execution. No index, search, resume or inference was requested.
+
+## Retired benchmark and pull route regression (LAH-238)
+
+On AdamPC, focused default and explicit evaluation selection passed 10/10 tests. Direct retired-model pull and benchmark endpoint protections plus route identity passed 5/5 additional tests. Explicit `qwen2.5-coder:3b` evaluation is rejected before dispatch, and default selection skips the retired identity. These are source-bound tests, not requests to the running installation. No model pull or inference was issued.
+
+## RAG list pagination recheck (LAH-239)
+
+Three live `local_ai_rag(action="list", limit=1)` pages at offsets 0, 1 and 2 returned one distinct workspace each, total 42, without truncation. Requests `req_7bd2f99acb60`, `req_90fd083010a7` and `req_ccc3f5776eef`. The first workspace reported 202,989 chunks in the preceding limit-10 sample and 200,973 in the later page-1 sample, with files changing 3,628 to 3,629. Inventory is mutable during observation; page traversal proves bounded paging only, not a consistent snapshot or active preprocessing. No index/search/resume/inference.
+
+## Live generic MCP client capability response (LAH-240)
+
+Connected `local_ai_coord(action="client_status")` returned success. The current client is `generic_mcp`, adapter `5.0-pragmatic`, stdio surface, AGENTS.md instruction target, integrated instructions, advisory support. It declares no goal system, reasoning-token, shadow-event or token-tracking support and no hooks. This verifies the current metadata response only, not host-side enforcement or every client integration. No mutations.
+
+## Live cross-project plan catalog (LAH-241)
+
+Connected `local_ai_coord(action="plan_catalog", limit=1, offset=0)` returned success, metadata-only, registry snapshot complete with 62 registered rows, 0 invalid and 0 unknown. The response was partial at the project page boundary and returned one project (DRD-OS) with one active plan. `next_root_offset=1`; request `req_34821c8bdcd7`. This verifies the live first page and registry metadata, not every project's readable plan state or full pagination. No plan changed.
+
+## Plan catalog continuation and revision fence (LAH-242)
+
+Continuation at offset 1 first returned terminal 400 because it omitted the required registry revision. Supplying the exact `state_revision` from LAH-241 returned the next project successfully, with the same revision, complete 62-row registration snapshot, and next offset 2. Request `req_c7f3084466aa`. This verifies the live continuation fence and one page. No plan changed; the catalog remains partial across 62 projects.
+
+## Plan catalog nested continuation under concurrent change (LAH-243)
+
+Offset 2 with the LAH-242 registry revision returned Immich and MutagenApp. MutagenApp exposed further plans with `next_plan_offset=3` and plan revision `b2260f881b31cd522796d89752648084202cb8b8ed88d8a4214ebadc40705497`. A continuation using both exact revision fences returned terminal 409 `catalog_changed` (`req_177567e0b749`, restart offset 0). The directory changed during paging, so the server failed closed instead of mixing snapshots. No retry or plan mutation. Full nested continuation remains unverified under stable state.
+
+## Live asynchronous operation inventory (LAH-244)
+
+`operations_inventory(kind="async_jobs", limit=2, offset=0)` returned success, 323 known jobs, complete total, and a partial two-item page. Registry snapshot covered 62 roots, 56 authorized and 6 excluded, with 0 invalid/unchecked. First rows were expired review_diff jobs. Continuation using returned state and registry revisions was rejected terminal 400 because the live action schema does not advertise those revision arguments, despite the checkout source contract requiring/accepting them. No second request or operation mutation. First page only; the reported historical job states are not live workload status. Request `req_cf56fbe1c1af`.
+
+## Live work order and swarm inventories (LAH-245)
+
+`operations_inventory` returned success for `work_orders` and `swarms`, each with complete known total 0 and no rows. Both report `complete=false` because the registered operation scope is partial: 62 roots, 56 authorized, 6 excluded. Thus zero means no known entries in the authorized checked scope, not global absence. Requests `req_c01e4ae3976b` and `req_1df0d80eb7d8`. No mutation.
+
+## Source operations inventory continuation contract (LAH-246)
+
+Focused checkout tests `tests/test_registered_operations_wire.py`, `tests/test_registered_catalog_wire.py`, and `tests/test_registered_operation_inventory.py` passed 25/25. The source contract validates state and registry revisions, exercises HTTP/MCP continuation and changed-scope rejection, and bounds per-page results. This does not resolve LAH-244's live schema mismatch; source tests run against checkout and the installed Hub remains unchanged.
+
+## Live artifact metadata list (LAH-247)
+
+Connected `local_ai_artifact(action="list")` returned four `vision-output` metadata rows, with artifact IDs, timestamps and sizes, request `req_2222a14e248a`. The route accepts no offset or `max_chars`; an initial call with `max_chars` returned terminal 400 and argument help, then a corrected call succeeded. Listing proves only the returned metadata sample; artifact contents were not fetched or exposed.
+
+## Plan catalog root continuation recheck (LAH-248)
+
+Using the unchanged registry revision, root offset 3 returned MutagenApp successfully (request `req_0c8638ff2991`). The project plan revision remained `b2260f...` but its `next_plan_offset` was 2 here, while it had been 3 at offset 2 in LAH-243. This is live plan-directory mutation during paging; the root page is valid but nested continuation cursor is not stable. The earlier stale nested cursor was correctly rejected with `catalog_changed`. No retry or writes.
+
+## Live asynchronous job state filter (LAH-249)
+
+`operations_inventory(kind="async_jobs", inventory_filters={"state":"running"}, limit=2)` returned success and known total 0 in the authorized checked scope, request `req_8fd5bad1c64a`. The scope still excludes 6 of 62 registrations and reports `complete=false`; this is not proof of no running jobs across excluded repositories or other runtime views. Filter acceptance and empty result verified, no jobs changed.
+
+## Live exact source slice pagination (LAH-250)
+
+Connected `local_ai_artifact(action="source")` read `src/local_ai_hub/model_retirement.py` lines 29–42 in four 200-character slices. The same SHA-256 `4a238a225bd9a362c79b771c0fa4b145b1d3b2f2b3d4a91452a9dea38c43897f` was required and returned on each continuation. The final response had `next_offset=null` but still `complete=false` and `partial=true`, although requested lines were covered. This verifies hash-fenced bounded slicing and exposes a completion-flag limitation. No source was changed by MCP.
+
+
+LAH-250 interpretation correction: checkout `slice_source_document` defines `complete` as `not truncated`, and `truncated` is true for every nonzero offset. Therefore a final continuation can have `next_offset=null` and `complete=false` by design. Null `next_offset` shows the requested slice interval is exhausted. This is a conservative per-response flag, not evidence that bytes were missing; no source defect established.
+
+
+LAH-250 source contract checks: `tests/unit/test_source_slice_mcp_contract.py` and `tests/test_mcp_repo_source_range.py` passed 27 tests, with one Windows symlink permission skip. They cover slice offsets, continuation digest fence, selected range exhaustion and MCP projection. The `complete=false` continuation behavior matches the source contract. Host symlink acceptance remains untested.
+
+## Live one-day evaluation report (LAH-251)
+
+Connected `local_ai_task(action="evaluation_report", evaluation_days=1)` returned success, request `req_0ccee380dd78`. Window contained 67,437 events and 11 inference events, but 0 matched tasks and 0 records in either cohort. Gate correctly returned hold, `insufficient_matched_tasks`. Response explicitly marked detail incomplete and truncated because decision-grade lists were omitted at the requested budget. Generated timestamp matched current UTC at observation. This verifies aggregate reporting and fail-closed gate behavior only; it provides no task-quality estimate. No inference was submitted.
+
+
+LAH-251 follow-up: a second one-day report at a 2,600-token response budget remained truncated with the same omitted decision-grade lists, request `req_9728982641a2`, despite the compact aggregate being small. The endpoint exposes only `days` in this action and the server applies its own event/list cap. Aggregate gate remains `hold`, 0 matched tasks. Larger MCP envelope does not restore omitted decision rows; report is valid only as aggregate evidence.
+
+## Current audit plan status (LAH-252)
+
+Live `plan_board_view` for `task_audits` returned `in_progress`, request `req_afec381f31d9`, revision `608f732001ba7233cd272490f46f13617ed5d8be7f7005f65262851d7ddc84c5`. Its prior next action still says the desktop receipt test awaits a Cargo slot, but LAH-236 has since passed 19/19. Remaining blocker text still names missing STQ3 and unverified installed UI/live retrieval. This is stale task guidance; no plan edit was made because current plan ownership/revision is shared and the blocker list needs owner reconciliation.
+
+## Audit plan stale next-action correction (LAH-253)
+
+The revision-fenced MCP edit updated only `task_audits.next_action` and `blocker`, preserving task criteria and scope. Mutation succeeded with new file revision `6e20f19f2606a69f5926d26916d8ccfa016aa0cb4dd7561b544d90e033396fc8`. A follow-up live `plan_board_view` confirmed 19/19 desktop receipt source tests recorded as passed and retained open installed UI, STQ3, runtime, inference and excluded-scope gaps (`req_59162d31aaab`). No task completion state changed.
+
+## Live model catalog and single-process hash verification (LAH-254)
+
+Read-only `local_ai_status` returned Hub 8.2.1 online, Ollama online, no active model, GPU admission available, nominal VRAM pressure and fresh VRAM telemetry (request `req_c246869746be`). Local Ollama `/api/version` returned 0.40.16; `/api/tags` listed the installed catalog and did not include Basalt STQ3. Effective `config.runtime.toml` still routes `heavy_code`, `general`, `reasoning`, `opencode` and preprocessing warm-up to `basalt:qwen4-35b-a3b-stq3`, with pack path `C:\AI\models\research\basalt-20261224\Qwen4-35B-A3B-STQ-3.000bpw-16GB.basalt`; direct existence check returned `STQ3_MISSING`. No download, model load or inference was performed. Configured route is therefore unavailable in this installation; fallback and actual role behavior remain unverified here.
+
+Focused source test `python -m pytest -q tests/unit/test_model_hash_switch_lifecycle.py` passed 1/1. It counts local model hash calls across two-model switching, verifies a fresh process cache rechecks, and replaces bytes while restoring mtime to confirm changed content cannot reuse old proof. This is checkout-level synthetic file evidence, not proof of installed runtime behavior or hashes for real model weights.
+
+## Live artifact get and section-slice continuation (LAH-255)
+
+Connected `local_ai_artifact(action="list")` returned four current `vision-output` metadata entries (request `req_0b2aa177709f`). Read-only `get` of `art_775408137e9d24e414ea3357` returned its 544-character JSON text with `complete=true`, request `req_4cba1989285d`. A `slice` of section `json:summary` at offset 0/max_chars 100 returned `next_offset=100`, `truncated=true`, `complete=false`; continuation at offset 100 returned the remaining 9 characters, `next_offset=null`, `truncated=false`, `complete=true` (requests `req_276122806c9f` and `req_294d4b6d4793`). This verifies live metadata, exact artifact retrieval, section selection and continuation. Artifact content was an existing vision summary; no model inference, artifact creation, image-quality validation or provenance validation was performed.
+
+## Native fallback transport boundaries (LAH-256)
+
+Focused source tests `python -m pytest -q tests/test_native_fallback_loopback.py tests/unit/test_native_fallback_transport.py` passed 11/11. Loopback and transport fixtures cover refused connections with proof that no request was sent, terminal unsent requests, read-only fallback authorization, and lost/ambiguous responses that must not trigger host replay. This verifies client and MCP transport policy in checkout code; it does not simulate a real Hub outage or prove installed client behavior.
+
+## Unconfigured and retired model route guards (LAH-257)
+
+Focused source tests `python -m pytest -q tests/test_unconfigured_model_routes.py` passed 6/6. They confirm missing role configuration stays empty instead of inventing retired weights, configured primary remains explicit, benchmark routing rejects unsupported kinds, managed llama.cpp refuses implicit aliases, and distinct role models are not substituted for unrelated roles. Synthetic configuration only: no Ollama request, model download, weight load, inference, or installed runtime route was exercised.
+
+## Model route audit assertion correction (LAH-258)
+
+The first run of `python -m pytest -q tests/test_audit_model_routes.py` exposed one false failure: its fixture config explicitly set `fast_code="fast"`, but the assertion required every foreground task, including `code`, to select primary `foreground`. Direct fixture output confirmed the router correctly selected `fast` for code and primary `foreground` for review/general/reasoning. Corrected the test expectation in `tests/test_audit_model_routes.py`; rerun passed 6/6. No router implementation changed. This validates only synthetic route classification/config/file-presence audit, not provider availability, model weights, inference or runtime quality.
+
+## Synthetic hardware-profile route matrix (LAH-259)
+
+Focused source test `python -m pytest -q tests/unit/test_profile_route_matrix.py` passed 28/28 across configured profiles and synthetic CPU, Intel iGPU, AMD dGPU and NVIDIA dGPU capacity inputs. It verifies no retired model is selected on AdamPC, no foreground model roles on CPU/integrated cases, shared foreground route on qualifying discrete-GPU cases, single-model parallelism, and configured non-cascade preprocessing. Inputs are synthetic; this does not verify actual hardware qualification, live cheap-feature availability, model files, inference or measured performance.
+
+## Indexed reference fallback behavior (LAH-260)
+
+Focused source integration tests `python -m pytest -q tests/test_audit_reference_fallback_contract.py` passed 7/7. A real temporary CodeIndex with three Python files found callers across two modules without returning the definition as a reference. Additional cases preserve partial coverage and backend outcome metadata, reject malformed backend shapes, and expose SQLite failures as degraded errors. This is local temporary-index behavior, not a live Serena outage or evidence that an external host follows fallback instructions.
+
+## Live code index paging and stale-source slice reconciliation (LAH-261)
+
+Connected `local_ai_repo(action="code_index", query="model_for_role", limit=1)` returned `ModelRouter.model_for_role` at `src/local_ai_hub/router.py:95–113`, `total_matches=6295`, `has_more=true`, and `stale=true`, with `unknown_paths=["src/local_ai_hub/router.py"]` and `coverage.complete=false` (request `req_87e3395c1c3f`). Offset 1 returned a distinct candidate in `desktop/src/views/models.rs` and advanced to offset 2 (request `req_8e3e78b2f7ec`). Direct `local_ai_artifact(action="source")` for router.py lines 95–113 succeeded and returned SHA-256 `75bddde0006811a584e060b6ea675b6105edb55e8c6cb8ced0b739f7eb14e6a1`; the indexed symbol matches current source. This validates one candidate and page continuation only. The index remains marked stale/incomplete, returned candidates include weak token matches, and no global symbol-inventory completeness is established. No repository data was changed.
+
+A live lexical `local_ai_repo(action="search", query="model_for_role", limit=1)` returned 0 rows with `coverage_complete=false` and `truncated=true` (request `req_12cf67d42030`). This does not establish symbol absence; direct source and code_index evidence are stronger for this exact symbol.
+
+## Restricted-mode lexical route without model invocation (LAH-262)
+
+Focused source integration test `python -m pytest -q tests/test_restricted_lossless_route.py` passed 3/3. Temporary gaming and preprocessing mode fixtures preserved lexical evidence for `/api/route` while the model generator was set to fail if invoked; the loopback HTTP route also returned the expected context and shut down cleanly. This proves the source-level cheap lexical fallback across those fixture modes. It does not establish current installed-mode behavior, live UI interaction or preprocessing worker/model activity.
+
+## Client startup and retry transport evidence (LAH-263)
+
+Focused source tests `python -m pytest -q tests/test_client_startup_transport_fallback.py` passed 15/15. Mocked transport covers GET retry evidence, startup retry cancellation, warming-health responses, mutating POST retry only after proven pre-send refusal, and no replay after possible send or lost response. Startup and network behavior were isolated behind mocks; no Hub process was started and no live service was contacted.
+
+## Client startup ownership and recovery (LAH-264)
+
+Focused source tests `python -m pytest -q tests/test_client_startup_resilience.py` passed 6/6 using temporary lock/state paths. Cases cover stale timestamps while an owner is alive, recovery after owner exit, failed metadata writes, retry cooldown, deadline exhaustion and spawn failure cleanup. No current Hub process, startup marker or service state was modified; installed startup behavior remains unverified.
+
+## Live Hub readiness recheck (LAH-265)
+
+Connected `local_ai_status` returned success, Hub/Ollama online, version 8.2.1, no active model, no degraded flag, GPU admission available, nominal VRAM pressure and fresh telemetry (request `req_86ed6de46cd2`). Capability entries report `available=true` with `state=grey`; this proves the live status response only, not provider/model qualification, successful inference or quality. No model was loaded or inference submitted.
+
+## Live llama.cpp route inventory and on-disk files (LAH-266)
+
+Read-only GET `/health` on configured `127.0.0.1:12438` returned 200/`{"status":"ok"}`. GET `/v1/models` returned five runtime records: vision `high-qwen35-nvfp4-vision`, MiniCPM `hub-minicpm5-15b`, Qwen 27B `hub-qwen38-27b`, and two OOM-specific aliases. Every record reported `status.value="unloaded"`. Extracting each runtime's exact `--model`/`--mmproj` arguments and checking only `Test-Path` found the configured GGUF and vision projector files present under `C:/AI/models/local-ai-hub/trained/preprocessing/llama.cpp/`. This proves server liveness, declared route inventory and file presence only; no weight contents/hash, Hub role binding, model load, inference or quality was tested. The separate configured Basalt STQ3 pack remains absent (LAH-254). No runtime state was changed.
+
+## Live repository status MCP parity (LAH-267)
+
+Connected `local_ai_repo(action="git_status")` returned success for this root on `master`, `conflict_count=0`, `status_complete=true`, `modified_count=344`, `staged_count=0`, `untracked_count=167`, `truncated=true` (request `req_d1674f1f8dd7`). Native `git status --porcelain=v1 --untracked-files=all` independently returned matching counts: 511 total rows, 344 tracked modified, 0 staged and 167 untracked. This verifies live status counts and branch for the current snapshot; returned path detail is truncated and no Git state was changed.
+
+## Native operator UI is the only supported UI (LAH-268)
+
+CUA read of Local AI Hub window `34872920` again returned `window is minimized`; no accessibility tree or screenshot was available, so no UI action or visual acceptance was performed. Current README states the default HTTP endpoint is `http://127.0.0.1:11435` and the operator UI is the native desktop, not an HTTP dashboard; `docs/OPERATIONS.md` repeats that the root HTTP route is not an operator dashboard. A browser-based dashboard cannot substitute for the blocked native UI walkthrough. UI behavior remains NOT VERIFIED pending a restored window.
+
+## Live HTTP health and readiness (LAH-269)
+
+Direct read-only GETs to the documented Hub HTTP listener `127.0.0.1:11435` returned 200 for `/health` (`hub_online=true`, version/installed_version 8.2.1) and `/ready` (`ready=true`, reason `ready`, retryable=false). The readiness response also exposed install ID `3813bd128cc147f5ba2d295fcd4bcc44` and runtime source fingerprint `e35564908eb7f35e40f2eb70dd52aa53e95ac8ef29b77d568e4d8c3ca3729524`. This confirms the live installed HTTP service and readiness response only; it does not prove model route availability, inference, UI behavior or source-checkout parity. No state was changed.
+
+## Live `/api/models` catalog (LAH-270)
+
+Direct read-only GET `127.0.0.1:11435/api/models` returned an OpenAI-style `{object:"list", data:[...]}` response with 16 IDs (request `e6997092740b4249bd7819da7b1ec6d5`). The catalog included `minicpm5:15b-a2.5b-q4-k-m`, `qwen3.8:27b-iq3-s` and `qwen3.5:9b-nvfp4-vision`; it did not include `basalt:qwen4-35b-a3b-stq3`. This verifies live catalog projection and these listed IDs only. It does not expose per-role binding, qualification, loaded state or inference quality; Basalt uses a separate provider route and its configured pack is absent per LAH-254. No model was loaded or state changed.
+
+## CLI dispatch contracts (LAH-272)
+
+Focused source tests `python -m pytest -q tests/test_hubctl_dispatch_acceptance.py` passed 27/27. They cover command parsing/dispatch for status/start/stop/restart/watch, service-status reads, execution and plan transport errors, JSON argument errors, and rejection of retired dashboard/legacy commands. Lifecycle calls, clean and generation/install paths are mocked; this does not prove service lifecycle, file cleanup, install, or real CLI-to-Hub behavior.
+
+## Live `hubctl status` route-vs-residency interpretation (LAH-273)
+
+Actual read-only `python tools/hubctl.py status` returned Hub 8.2.1 online, PID 24824, mode `active`, provider `ollama + llama.cpp (managed)` online with 3 online model routes, 16 installed models and an NVIDIA RTX 5070 Ti. `status --json` returned `active_model=null`, `llama_online=true`, `online_models=["minicpm5:15b-a2.5b-q4-k-m","qwen3.8:27b-iq3-s","qwen3.5:9b-nvfp4-vision"]`, `llama_mode="CUDA0"`. Immediate read-only `GET 127.0.0.1:12438/v1/models` listed five aliases, all `status.value="unloaded"`. Therefore CLI “models online” proves managed route/server availability, not resident loaded weights or inference. No model was loaded or service state changed.
+
+## `hubctl status` online-route wording correction (LAH-274)
+
+LAH-273 showed actual managed routes reported online while `active_model=null` and all llama.cpp `/v1/models` records were unloaded. Source inspection confirmed `online_models` comes from `LlamaCppRouter.available_models()`, which checks hardware policy, server health and served aliases, not resident weights. Updated `tools/hubctl.py` wording from `N models online` to `N model routes online` and added a regression. The regression failed before the change, then passed 1/1; complete `tests/test_hubctl_dispatch_acceptance.py` passed 28/28. Running the modified checkout CLI against the live Hub now prints `3 model routes online` while still showing installed inventory separately. No Hub process or model state changed. The installed service/other copied CLI surfaces were not updated or restarted; this is source CLI behavior only.
+
+## Live doctor diagnostics and CLI path (LAH-275)
+
+At 2026-12-26 10:08 UTC, read-only `GET http://127.0.0.1:11435/api/doctor` returned `success=true` and five checks, all `OK`: Ollama (16 installed models), managed llama.cpp (server online, CUDA0), NVIDIA RTX 5070 Ti, 23 active SQLite databases, and preprocessor (62 tracked projects). Running the modified checkout's `python tools/hubctl.py doctor` against the same live service rendered all five checks as `[OK]`. GPU telemetry varied between the two adjacent reads (2,080 MiB then 1,666 MiB in use), so those values are snapshots, not a stable capacity result. This verifies the live doctor endpoint and CLI presentation only; it does not prove STQ3 availability, model-role routing, resident weights, inference quality, installed CLI parity, native UI behavior, or production workload health. No service state or model state was changed.
+
+## Live root-scoped preprocessing status (LAH-276)
+
+On 2026-12-26, one read-only GET to `http://127.0.0.1:11435/api/preprocess/status?root=<checkout>` returned success and request ID `58f8c402daf8445c92393e6ff2d76e82`. The selected checkout appeared as one project with `status="running"` and `phase="rag"`. The response also exposed separate `phases`, `queue_summary`, and `activity_snapshot` sections. This confirms a non-empty live preprocessing status and root-scoped API response; it does not prove scheduler-wide queue totals, current stage progress/ETA, desktop rendering, or model activity. The live scheduler `/api/live` view remains outside this check because its prior timeout/degraded state cannot establish zero work. No preprocessing action or model inference was issued.
+
+## Preprocessing API-to-desktop source crosswalk (LAH-277)
+
+At HEAD `bcfd59b7`, source inspection confirms the desktop Projects inventory requests `/preprocessing/projects`; `records::project_state` maps the live `running` value to running, and the project view uses reported phase, only renders a numeric progress value when `phase_progress_measured=true`, and displays missing `eta_str` as `Not reported`. Existing `tests/test_desktop_preprocess_status_wire.py` exercises a temporary live HTTP Hub and real temporary preprocessing store through the desktop bridge: measured hash counts/speed/ETA, transition to waiting with unknown ETA, and redaction of private error text. The previously recorded isolated suite result was 21/21; it was not rerun. Combined with LAH-276, this verifies the wire-to-source path and current API state, but not pixels/accessibility in the installed native window, which remains minimized and NOT VERIFIED.
+
+## Shared plan revision moved during read (LAH-278)
+
+The live plan board returned `task_audits=in_progress` at plan file revision `db81077b7d5e7b5d1bb7a69e69dd428859b2bfdf9b9d97539f3c81f75c8400ea` (request `req_d3d8e723da17`). A bounded source read then returned file SHA `b76dbd978cd4ee1848c6db3b03d04b9121f20049bc935e128f1101f16e94d1b8`; continuation at offset 4096 explicitly failed with `source revision changed; restart pagination`. A fresh source read returned `4955c420b76a829ca5c1f5c797607a5975b6f340b5dd4c366dec3f2106195e3d`. No plan mutation was attempted against the changing snapshot. Re-read the current board/source revision before any future task edit; this is evidence of a shared-plan update during inspection, not proof of its owner or final contents.
+
+## Audit task update after fresh revision (LAH-279)
+
+After LAH-278, a fresh `plan_board_view` returned stable revision `4955c420b76a829ca5c1f5c797607a5975b6f340b5dd4c366dec3f2106195e3d` (`req_14eeb0365826`) at HEAD `bcfd59b7`. `plan_task_edit` then succeeded with a revision-fenced partial `task_data.next_action` update only (`req_9960f08eddc0`). A new board read (`req_990867318232`) confirmed `task_audits` remains `in_progress` at HEAD `bcfd59b7`; paged source read at the new plan revision `9c8706da3c084edfd3bc574de20c58576fd860b8149a9c466b6253a034e3bfa9` confirmed appended LAH-275–277 evidence and retained NOT_VERIFIED UI/inference/STQ3 limits. LAH-278 remains accurate for the earlier stale snapshot; the plan was edited only after refreshing its revision.
+
+## Basalt provisioning opt-in boundary (LAH-280)
+
+Current config inspection found `models.allow_hf_downloads=true`, while the configured STQ3 pack path still does not exist. Source references show this flag is consumed by Hugging Face embedding/reranker paths; Laya has a separate `allow_laya_downloads` gate. `provision_basalt_reference` requires its own `requested=True`, and `rg` found no production call site (definition plus unit-test calls only). Focused test `python -B -m pytest -q tests/unit/test_basalt_provision.py::test_no_optin_or_incompatible_or_offline_missing_does_not_create_target` passed 1/1: absent explicit opt-in, incompatible candidate, or disabled downloads with missing artifacts fail before network calls or target directory creation. This is source-level opt-in proof in temporary fixtures; it does not prove all providers never download under other routes or qualify STQ3 for inference. No real model provisioning or download was attempted.
+
+## HF download opt-in coverage (LAH-281)
+
+Focused `python -B -m pytest -q tests/test_hf_model_download_opt_in.py` passed 40/40. This fixture suite covers boolean configuration validation, default-off policy, local-cache loading, independent Laya opt-in, pinned distribution registration, size-limited streams, and total download deadlines. Its provider/network adapters are mocked or replaced with in-memory streams; no model was downloaded. Combined with LAH-280, the current `allow_hf_downloads=true` config can authorize Hugging Face model paths but does not invoke Basalt provisioning or supply the missing STQ3 pack. This remains source/fixture evidence, not live inference or installed provider qualification.
+
+## Current plan blocker and parallel evidence reconciliation (LAH-282)
+
+At current plan revision `fb95ab56adadc4e0dd64d19fc169cc0b090223ba36a7838d39c7d1e350499d71`, the task board had incorporated new concurrent-owner evidence: security/inventory 58/58, role/task strategy 32/32, and MoE capability/headroom/request-boundary contracts 17/17. Its blocker still incorrectly said Unity Editor was active. A revision-fenced partial edit changed only `task_audits.blocker` (`req_e4d6b9d03664`), preserving `next_action`; the fresh board (`req_dabd0250fb1b`, new revision `28e9521700d4d636e8b06306f6065c9aa7891f8c654696b9c4dae0fd3f00d022`) confirms task remains `in_progress` and blocker now records inference as NOT_VERIFIED, UI minimized, missing STQ3, scheduler status uncertainty, and the next resource/window check. The current CUA inventory had Unity Editor not running. No concurrent-owner `next_action` text was replaced.
+
+## OpenCode plugin inventory and MCP ambiguity (LAH-283)
+
+OpenCode CLI `v2.2.5` is installed at the LocalAIHub distribution path. `python -B tools/verify_agent_handshake.py` classifies OpenCode as `HUB_ROUTE_CONFIGURED` (plugin in user `opencode.json`), but that is explicitly configuration evidence only; it also skips live Hub and MCP probes by default. `opencode plugin list` reports `local-ai-hub.mcp` and `local-ai-hub.goal` as local plugins, and the user config has both local Hub plugin entries and `mcp.servers.local-ai-hub`. However, both `opencode mcp list` and `opencode mcp list --standalone` returned `No MCP servers configured`. A background `opencode serve --service` process was present. This does not yet prove the native plugin route is broken, because OpenCode plugin MCP and standalone MCP listings may differ; no model request or user-visible tool invocation was made. Preserve as NOT_VERIFIED pending a bounded client-side tool call.
+
+## OpenCode managed launcher diagnostics (LAH-284)
+
+Read-only `python -B tools/opencode_local.py --diagnostics` returned `launcher.status="blocked_pending_runtime_acceptance"`; `configured`, `connected`, `installed`, `trusted`, and `user_visible_tools` were all `NOT_VERIFIED`. Blockers explicitly include missing AppContainer/named-pipe tool round-trip, live Hub MCP invocation, context/KV capacity, model quality, outbound denial, cleanup and task receipts. No launcher was started or configuration changed. This confirms the public diagnostics path and its fail-closed output only; it does not qualify the launcher.
+
+## OpenCode config-to-runtime follow-up (LAH-285)
+
+Read-only follow-up on LAH-283: the resolved user profile is `C:/Users/Adam/.config/opencode/opencode.json` (neither `XDG_CONFIG_HOME` nor `OPENCODE_HOME` is set). It contains `mcp.servers.local-ai-hub` plus `plugins` entries for the Hub MCP and goal plugins. `opencode plugin list` confirms both local plugin packages; `opencode mcp list` and `opencode mcp list --standalone` still report no MCP servers. The background `opencode serve --service` process is running. Therefore profile files and plugin inventory do not prove the plugin server connected or that tools are visible. The repo's `verify_agent_handshake.py --probe-mcp` starts a bundled MCP subprocess whose `HubClient` uses `auto_start=True`; I did not run it because that can start a Hub process, outside this read-only check. No OpenCode config or service was changed. Next live acceptance needs an already-running authorized client session and bounded tool invocation, after the measurement window/resource check; the current mismatch remains unresolved rather than labeled a product defect.
+
+## Codex and Claude generated plugin caches (LAH-286)
+
+The live configuration report marked Codex and Claude `STALE_PLUGIN_CACHE`. Direct read-only checks show source Hub version 8.2.1 has a valid generated capability marker and all source payload bytes verify, while the Codex and Claude cache manifests also say 8.2.1 but `verified_plugin_generation` reports `capability marker or generated payload is missing or invalid`. This is a content/cache completeness failure, not a version mismatch. Refreshing those user-profile plugin caches would write outside the checkout and affect external coding-agent configuration; no refresh or host reload was performed. Runtime connection and tool invocation remain NOT_VERIFIED until an authorized refresh/reconnect path is available.
+
+## Current readiness recheck and plan synchronization (LAH-287)
+
+At approximately 10:34 UTC on 26 Dec, CUA inventory still showed the Local AI Hub desktop process, but `getApp({windowId:34872920})` returned `window is minimized`; no visible UI state was available. Both listed Unity Editor installations reported `isRunning=false`. Native process/resource snapshot showed one active DRD Cargo test tree, 12.4 GiB free system RAM, and RTX 5070 Ti at 1% GPU utilization / 1,474 MiB used. No inference was started before the approved 12:48 CET window. The revision-fenced task blocker update succeeded (`req_ffce169e7623`); fresh board read (`req_ec53e6389589`, revision `09ba94b09b7f14a5ace06691e8cb2cf554dbdd165d07dee610dbe8ff7c547f7b`) confirms `task_audits` remains `in_progress` and preserves the other owner's `next_action` text.
+
+## STQ3 and installed-provider inventory recheck (LAH-288)
+
+At 2026-12-26 10:41 UTC, the read-only `tools/audit_model_routes.py` audit reported configured role mappings, no retired model aliases in those roles, and STQ3 file presence. A focused `Path.is_file()`/size check confirmed `config.runtime.toml` points to `C:/AI/models/research/basalt-20261224/Qwen4-35B-A3B-STQ-3.000bpw-16GB.basalt` (28,511,192,485 bytes); the configured Basalt v0.11.0 executable (265,534,976 bytes), private Python executable (254,832 bytes), and identity proof JSON (5,719 bytes) also exist. This file appeared after the 10:34 UTC readiness snapshot (mtime 10:36 UTC). The audit explicitly returns `identity_verified=false` and `runtime_verified=false`; no 28.5 GB hash, model load, inference, or GPU measurement was performed, so pack identity and functional qualification remain NOT VERIFIED.
+
+One read-only `ollama list` showed the installed catalog includes MiniCPM5 15B Q4 and several older Qwen/Gemma models, but did not list configured `qwen3.5:9b-nvfp4-vision` or `qwen3.5:4b-q4_K_M` tags. The route audit separately found size-matching preprocessing assets under two canonical/ research roots without verifying file identity. This is an Ollama catalog observation only; it does not prove those routed models unavailable from other providers or validate their route. No provider, cache, model, service, or configuration was changed.
+
+## Native desktop UI access attempt (LAH-289)
+
+At 2026-12-26 10:42 UTC, one scoped `local_ai_task(action="automation", task_id="task_audits")` attempt for the existing Local AI Hub window returned terminal HTTP 503 `backend_unavailable`, `retryable=false`: `automation backend could not start (PermissionError): application is not configured` (`req_491bbd125d49`). Read-only CUA inventory confirms the existing desktop process/window ID 34872920; binding it reports `window is minimized`. The available CUA API documentation exposes no restore/activate method, and launching another process was not attempted. The native window's actual rendered UI remains NOT VERIFIED; no service, window, or configuration was changed.
+
+## Live Hub Ollama inventory projection (LAH-290)
+
+A single read-only `GET http://127.0.0.1:11435/api/models/manage` at 2026-12-26 10:43 UTC returned HTTP 200 and `success=true` with 14 installed Ollama model records. The list includes the MiniCPM5 15B Q4 route target, but not the configured Qwen3.5 9B NVFP4 vision alias or the configured Qwen3.5 4B preprocessing tag. This endpoint confirms the Hub can retrieve the current Ollama catalog; it is not evidence that missing aliases cannot be served by another provider, and it does not prove inference or quality. No model was loaded or changed by this request.
+
+## STQ3 verified-file receipt cross-check (LAH-291)
+
+At 2026-12-26 10:44 UTC, the small local identity proof `state/models/basalt/identities/qwen4-stq3-v011.json` recorded `runtime_version=0.11.0`, a pack receipt timestamped 10:44:12 UTC, and the expected pack digest equal to the registered `STQ3_REFERENCE.sha256`. Calling the existing `valid_basalt_file_receipt` on the proof's pack and engine receipts returned `True` for both, which confirms current filesystem identity still matches the previously verified receipts without rereading or hashing the large artifacts. This closes the missing-pack and current-file-identity blocker for the registered artifact. It does not establish a successful managed load, live served alias, GPU placement, or inference quality. The generic `audit_model_routes.py` still reports `identity_verified=false` by design and therefore does not surface this receipt evidence; its result must not be read as proof that the receipt failed. No model or runtime was loaded or changed.
+
+## Codex and Claude cache refresh attempts (LAH-292)
+
+At 2026-12-26 10:54 UTC, the project-owned scoped refresh helpers were run separately for the already enabled user-scope Codex and Claude Hub plugins, using the current checkout as the local marketplace. The Codex helper ran `codex plugin add local-ai-hub@local-ai-hub --json` and returned `ok=false`, `Codex plugin refresh failed; inspect Codex CLI output`; a subsequent read-only cache verifier still returned `STALE_PLUGIN_CACHE`. The host's read-only `codex plugin list --json` completed with exit code 0 but returned a large inventory that was truncated in this transcript, so it is not used as per-plugin proof. The Claude helper ran `claude plugin update local-ai-hub@local-ai-hub --scope user`; the CLI completed, but post-update verification returned `STALE_PLUGIN_CACHE`. `claude plugin list` still reports the user plugin enabled at 8.2.1, while its registered install path has no plugin manifest, capability marker, or generated directory. The offline handshake check after both attempts still marks Codex and Claude stale. No manual cache copy, plugin uninstall, service restart, or change to other plugins/settings was made. Cache activation remains blocked on host CLI refresh behavior; reinstalling/unregistering either enabled plugin would require a separately agreed exact action.
+
+### LAH-292 path-shape clarification
+
+The Claude plugin manifest is correctly nested at `<cache-root>/.claude-plugin/plugin.json`; the earlier sentence saying its registered path lacked a plugin manifest was imprecise. The post-refresh cache root does contain that manifest and a `skills` directory, but lacks the required top-level `capability-generation.json` marker and `generated` payload directory. The Codex cache has its top-level `plugin.json` and `skills` directory, but also lacks the required capability marker and generated payload directory. The stale-cache result remains valid; only the manifest-path description is corrected here.
+
+## Current work and plugin registration snapshot (LAH-293)
+
+At 2026-12-26 10:58 UTC, HEAD remained `bcfd59b7` on `master`; the shared worktree remains heavily modified and untouched except for this ledger. A focused read-only `codex plugin list --json` query confirms `local-ai-hub@local-ai-hub` is installed and enabled at 8.2.1 from the current local marketplace path, while the independent cache verifier still reports its generated payload incomplete. Resource snapshot: one DRD Cargo/rustc tree active, 5.8 GiB free system RAM, RTX 5070 Ti at 4% utilization / 2,091 MiB used; Ollama and llama-server remain running. This is below the available-resource bar for a new large-model inference, so no STQ3 load was started before the approved 11:48 UTC window. The newer shared-plan UI observation at 10:51 UTC supersedes the earlier minimized-window observation; it is recorded there and was not repeated here.
+
+## Provider cache refresh regression suite (LAH-294)
+
+After the live Codex/Claude refresh attempts, ran `python -B -m pytest -q tests/test_provider_generation_cache.py`: 14 passed in 2.71 s. This verifies the isolated source behavior for cache refresh result handling and preserving unrelated settings. It does not repair or qualify the live host caches; `verify_agent_handshake.py` still reports both as stale.
+
+## Claude plugin component inventory (LAH-295)
+
+At 2026-12-26 11:00 UTC, read-only `claude plugin details local-ai-hub@local-ai-hub` reported enabled plugin version 8.2.1, three skills, two hooks, and one `local-ai` MCP server. This verifies the host's plugin metadata/component inventory only; it does not prove that the copied capability payload is current or that a live MCP handshake succeeds. The separate cache verifier still reports stale, and no handshake probe was run because the bundled server may auto-start the Hub.
+
+## Live general-role resident projection (LAH-296)
+
+At 2026-12-26 11:03 UTC, one read-only `GET /api/models/resident?role=general` returned `success=true`: the configured model is `basalt:qwen4-35b-a3b-stq3`, text-model tasks are enabled, and resident-only dispatch is supported. The projection returned `eligible=false`, `reason=resident_unavailable`, and `model=null`. Per the projection source, this is a bounded resident observation and never load permission; `resident_unavailable` may cover unavailable inventory as well as a non-resident route, so it is not interpreted as a measured zero. No model was started.
+
+## Live vision-role capability gate (LAH-297)
+
+At 2026-12-26 11:05 UTC, one read-only `GET /api/models/resident?role=vision` reported configured `qwen3.5:9b-nvfp4-vision`, vision tasks enabled, resident dispatch available, but `eligible=false`, `explicit_load_generation_verified=false`, `resident_model_verified=false`, and `reason=explicit_load_policy_unavailable`. A separate read-only `GET /api/config` confirmed live `llama_cpp.explicit_model_loads=false`. The current checkout emits `explicit_load_policy_disabled` for this config and contains no literal `explicit_load_policy_unavailable`; this is evidence the installed runtime's reason label differs from current source, not a basis to claim the model itself is missing. No config change or vision load was performed. Enabling explicit loads would change the active capability/load policy and was not authorized here.
+
+## Vision capability-gate source regression (LAH-298)
+
+Ran `python -B -m pytest -q tests/test_resident_vision_capability.py`: 5 passed in 2.67 s. The suite verifies the checkout's exact explicit-load capability gate, including disabled policy and conservative dispatch. It does not activate the live vision route; the installed runtime still has `explicit_model_loads=false` and the live role projection is ineligible.
+
+## Resource-aware wait before MoE window (LAH-299)
+
+At 2026-12-26 11:08 UTC, the same observed DRD Cargo test tree (PID 30092 with child 42652) remained active. Free system RAM was 4.7 GiB and RTX 5070 Ti utilization was 5% with 6,218 MiB in use. No STQ3 load was started. The scheduled 11:48 UTC window had not yet begun; recheck resources and the process tree at that time rather than infer readiness from the earlier 12.8 GiB snapshot.
+
+## Fresh installed desktop UI observation (LAH-300)
+
+At 2026-12-26 11:12 UTC, CUA bound to the existing Local AI Hub desktop window and captured the actual Projects page. The accessibility tree showed Hub online, the index-inventory response received, `Workspaces 1–42 of 42`, and `42/42 matching on this page`; the page also says verification time is not reported. The selected project remained DRD-OS; `.local-ai-hub` appeared as an available workspace with recorded preprocessing queued (3,704 files / 154,984 chunks). The screenshot was overlaid by a Windows Firewall prompt for `warning36.exe`, Publisher `Unknown`, asking access on public and private networks. No button was pressed and no firewall choice was made. This confirms installed 8.2.1 UI rendering and displayed inventory values, not the dirty source build, data freshness beyond the page's displayed state, or interaction through the obscured dialog.
+
+## Live preprocessing row and desktop label cross-check (LAH-301)
+
+At 2026-12-26 11:16 UTC, a fresh root-scoped read-only `GET /api/preprocess/status` for this checkout returned request ID `451f97cf560a43dc85fc52f77c686648`, one project, `status=waiting`, `phase=rag`, `phase_progress_measured=true`, and `eta_str=—`. The visible installed UI row for the same root showed “Recorded preprocessing · Queued,” which is consistent with the API's waiting state; the page-level verification time remained “not reported.” This cross-check confirms the status label, not a live ETA or a displayed numeric phase-progress value.
+
+## Resource recheck while another build runs (LAH-302)
+
+At 2026-12-26 11:18 UTC, the DRD Cargo/rustc tree remained active, a second llama-server process was present, free system RAM was 5.3 GiB, and the GPU showed 2,111 MiB used. No STQ3 load was started. This supersedes the briefly higher free-RAM snapshot at 11:16 and reinforces that available capacity is changing under concurrent work.
+
+## Installed-service source identity (LAH-303)
+
+The fresh shared plan board read at 2026-12-26 11:19 UTC (`req_fdbc7bf2c334`, current plan revision `edeb606fe1971d0f8968ee628c6cf27b4ca3732a6e96cbfe4670f062a6f8a0ef`) now records the live/source mismatch as proven: loopback 11436 is owned by the service, whose Python child imports the non-editable `.venv` wheel 8.2.1 from `direct_url.json`, rather than the dirty source checkout. This explains why the live vision reason `explicit_load_policy_unavailable` does not match the current checkout's strings; no source restart or deployment was performed.
+
+## Continued resource gate (LAH-304)
+
+At 2026-12-26 11:27 UTC, the same DRD Cargo build (PID 10452, child 6084) remained active. GPU utilization rose to 33% with 6,198 MiB in use; free RAM was 6.8 GiB. This differs materially from the 11:26 snapshot, so the proposed STQ3 load remains deferred until the scheduled window and a fresh low-load check.
+
+## Vision artifact identity and managed-server residency (LAH-305)
+
+At 2026-12-26 11:31 UTC, the configured vision GGUF and mmproj were both present at their `C:/AI/models/local-ai-hub/trained/preprocessing/llama.cpp/` paths. Each also appeared under the Hub state model directory, but `Path.samefile()` returned true for each pair, confirming those state paths reference the same physical files rather than duplicate weight copies. One narrowed read-only `GET http://127.0.0.1:12438/v1/models` returned HTTP 200 with five records, all explicitly `status=unloaded`; `high-qwen35-nvfp4-vision` was among them at context 8192. This distinguishes installed/registered files from current residency. No hash, move, load, or inference was performed.
+
+## Active build progress check (LAH-306)
+
+At 2026-12-26 11:34 UTC, DRD Cargo PID 31228 and rustc child PID 55548 remained present. The rustc process had accumulated about 300 seconds of user CPU time since its 11:28 UTC start, so the build was actively progressing rather than idle. GPU was at 1% / 2,081 MiB used and free RAM was 6.1 GiB. No model was loaded.
+
+## Build remains active under memory pressure (LAH-307)
+
+At 2026-12-26 11:36 UTC, the same DRD Cargo/rustc process tree was still progressing; rustc user CPU rose from about 300 s to about 363 s. Free RAM fell from 6.1 GiB to 3.4 GiB, while GPU utilization was 9% / 2,137 MiB. This makes an STQ3 load unsafe regardless of the upcoming window until a new snapshot shows sufficient free memory and competing work has ended.
+
+## Active GPU workload before measurement window (LAH-308)
+
+At 2026-12-26 11:38 UTC, Cargo PID 31228 and child PID 51108 remained active. GPU memory had risen to 11,033 MiB / 16,303 MiB with 0% instantaneous utilization; free RAM was 5.1 GiB. Two additional llama-server processes were present beyond the managed baseline. No model load was attempted. This demonstrates that an instantaneous 0% utilization sample does not mean the GPU is available.
+
+## Ollama active residency before measurement (LAH-309)
+
+At 2026-12-26 11:43 UTC, read-only `ollama ps` showed `gemma4:12b-it-q4_K_M` actively resident on 100% GPU with an automatic unload timer about 22 seconds away. The DRD Cargo/Rust build also remained active and GPU memory was 9,295 MiB used. No attempt was made to unload, compete with, or alter that workload; STQ3 inference remains deferred until the scheduled window and a fresh availability check.
+
+## Measurement window opened but resource gate failed (LAH-310)
+
+At 2026-12-26 11:49 UTC, the authorized measurement window had begun, but the same DRD Cargo/rustc tree remained active and system free RAM had fallen to 2.0 GiB. GPU utilization was 0% with about 2,103 MiB used and Ollama reported no resident models. The low host memory, not GPU utilization, prevents a safe STQ3 load. The build was left untouched and no inference was sent.
+
+## Resource gate still closed inside the window (LAH-311)
+
+At 2026-12-26 11:51 UTC, DRD Cargo PID 64580 and child 6436 remained active with a new rustc child; free RAM had fallen from 6.4 to 5.1 GiB. GPU was 5% / 2,513 MiB and `ollama ps` was empty. No STQ3 inference was launched because the host-memory gate was below its documented floor and the build remained in progress.
+
+## New Rust workload during the measurement window (LAH-312)
+
+At 2026-12-26 11:53 UTC, the previous Cargo tree had exited but a new DRD Cargo/rustc tree (PIDs 36636, 55056, 26884) had started. Free RAM was 8.5 GiB, GPU 2,228 MiB used / 1% utilization, and Ollama showed no resident model. The host briefly had more headroom, but active compilation remained; no inference was started.
+
+## Competing inference inside the measurement window (LAH-313)
+
+At 2026-12-26 11:54 UTC, the new DRD Cargo build remained active and Ollama had again loaded `gemma4:12b-it-q4_K_M` on 100% GPU (automatic unload about 23 seconds away). Total GPU memory use was 10,490 MiB; free RAM 7.3 GiB. No STQ3 load was started or model switched while another inference was resident.
+
+## GPU pressure with no Ollama model listed (LAH-314)
+
+At 2026-12-26 11:58 UTC, Cargo PID 36636 and child 55056 still existed; no rustc child was visible in this sample. `ollama ps` was empty, yet GPU use rose to 5,775 MiB at 20% utilization and free RAM fell to 3.8 GiB. This confirms that an empty Ollama process list alone does not establish a safe GPU/host admission window. No inference was attempted.
+
+## Ollama model reloaded while waiting (LAH-315)
+
+At 2026-12-26 11:59 UTC, a fresh `ollama ps` showed `gemma4:12b-it-q4_K_M` loaded again at 100% GPU for the next 16 seconds; total GPU use was 10,446 MiB. This followed an empty `ollama ps` result roughly one minute earlier. The rapid reload confirms the quiet sample was transient. No competing model was unloaded or replaced.
+
+## Competing inference persisted during recheck (LAH-316)
+
+At 2026-12-26 12:00 UTC, the same Cargo process tree remained active, `ollama ps` still showed `gemma4:12b-it-q4_K_M` on 100% GPU, total GPU use was 10,518 MiB, and free RAM was 4.8 GiB. This confirms sustained competing workload beyond its short unload countdown; no STQ3 attempt was made.
+
+## Routing regression expectations and targeted fallback verification (LAH-317)
+
+At 2026-12-26 12:03 UTC, focused source tests initially reported 55 passed and 2 failed across `test_model_fallback_scope.py`, `test_native_fallback_loopback.py`, `test_model_routing.py`, and `test_project_model_profile_routes.py`. Inspection showed both failures were stale assertions: reasoning routes now preserve the configured `reasoning` model at both fast and heavy depth, and a code route preserves the configured `fast_code` identity while still reporting detected heavy complexity. These contracts match `router.py` and `docs/MODEL_CAPABILITIES.md`; no production routing change was warranted. Updated only the two stale assertions to check both identity and complexity.
+
+The same focused command then passed 57/57 in 3.83 seconds. Evidence is source/unit-test only. It does not prove installed 8.2.1 runtime routing, provider availability, model quality, or hardware placement.
+
+## Measurement gate and active shared workloads (LAH-318)
+
+At 2026-12-26 12:03 UTC, the existing DRD Cargo/rustc work and two `llama-server.exe` processes were still present. Free system RAM was 5.4 GiB; GPU memory used was 5,735 MiB (0% instantaneous utilization). No model load or inference was attempted. The sample confirms remaining headroom is shared and does not establish a safe STQ3 load window; live scheduler `/live` remains previously observed degraded/timeout and is not interpreted as zero.
+
+## Overlapping preprocessing move reconciliation (LAH-319)
+
+At 2026-12-26 12:07 UTC, ran the exact currently open isolated regression tests/unit/test_preprocess_lifecycle_isolated.py::test_overlapping_directory_moves_during_inventory_reconcile_latest_tree; result: 1 passed in 4.04 seconds. Two concurrent directory-move events arrived while inventory was paused; after reconciliation the latest tree was indexed, original/intermediate paths were absent, and both inventory generations completed. This closes that source/test acceptance point for this checkout. It remains an isolated synthetic test, not a live installed-service or production filesystem-watcher run.
+
+## Model-role, unavailable-route, and generated native-fallback policy (LAH-320)
+
+At 2026-12-26 12:07 UTC, focused role/unavailable-route/startup-fallback tests first reported 51 passed and 1 failure. The failure expected retired native_fallback_allowed=true/false and “unknown command” wording in the generated skill, while the current documented contract says: use authorized native tools directly when no Hub action exists; after an advertised action, fallback requires terminal and non-retryable evidence; do not replay uncertain operations. Updated that stale test to assert the current contract; did not alter the concurrently dirty generator source. Rerun passed 52/52 in 2.49 seconds.
+
+This confirms source-generated policy text and route unit behavior only. It does not repair the previously observed installed Claude/Codex cache mismatch or prove runtime plugin handshake; the installed service remains a separate 8.2.1 wheel.
+
+## Explicit benchmark model selection and identity (LAH-321)
+
+At 2026-12-26 12:09 UTC, ran `test_benchmark_route_identity.py`, `test_benchmark_argument_contract.py`, `test_benchmark_default_identity.py`, and `test_http_benchmark_input.py`: 26 passed in 61.93 seconds. This checks source-level explicit model/route identity and benchmark request contracts with test fixtures. It does not execute a benchmark against the installed provider or prove model availability/quality; no model was loaded by this check.
+
+## Shared plan update conflicts (LAH-322)
+
+At 2026-12-26 12:09 UTC, `plan_board_view` read `task_audits` at revision `e9f8e3e9119befc3ed71fedbcc9e5328e4a67970b1d9cc0c7a7c5a8b0474441a`. `plan_task_edit` was rejected with terminal 409 revision conflict; a fresh board read showed concurrent blocker changes and revision `fcf552504a020effc584c253930add37124e7052148ed9c13b67ecd227a49352`. A second edit using that fresh revision was also rejected because current revision had already advanced to `659abdf1e3e868b42a041280668bd62ad6041ecdb54ec01ad8339d0e86d5d51e`. No plan mutation was applied by these calls. Stopped to preserve concurrent owner updates; this artifact contains the added evidence until the plan owner can merge it.
+
+## Desktop preprocessing pending-hash transitions (LAH-323)
+
+At 2026-12-26 12:13 UTC, `tests/test_desktop_pending_hash_phase.py` passed 3/3 in 2.29 seconds. Fixtures cover returning to hash phase when unhashed references remain, avoiding rehash of empty unreadable rows, and resuming file-card work only after hashing. This is isolated source evidence; the installed desktop previously showed the project queued in RAG, without numeric progress or ETA, so the hash-phase transition was not observed live.
+
+## Desktop benchmark source and MCP protocol check (LAH-324)
+
+At 2026-12-26 12:18 UTC, the first targeted desktop benchmark run reported 34 passed and 6 failed. Those failures came from tests invoking actions with only a diagnostics fixture, while their dispatch cases need an explicitly enabled task route. Adding the existing configured-task fixture plus detailed diagnostics reduced the result to 39 passed and 1 failed. The remaining protocol test receives terminal 400 `invalid action 'benchmark' ... choose from 15 registered actions`; direct handler tests and hardware benchmark dispatch pass, but MCP protocol availability for the full benchmark action remains unresolved in this fixture/runtime configuration. No production code was changed. Do not infer this failure as a runtime regression or an intended feature removal until the active MCP schema is independently checked.
+
+## One terminal installed benchmark response and post-call pressure (LAH-325)
+
+At 2026-12-26 12:19 UTC, a manual MCP protocol smoke unintentionally reached the installed Hub because its client call was not mocked. Request `req_21ea105a20a6` was accepted (`job_id=4`) and made one `minicpm5:15b-a2.5b-q4-k-m` call. It ended terminal HTTP 422 `model_output_truncated` / `local model output reached its token limit`, elapsed 4,752.2 ms, `retryable=false`, and `retry_count=0`; no retry was sent. At 12:20 UTC, read-only host sampling showed 0.5 GiB free RAM, 15,607 MiB GPU use / 2% instantaneous utilization, active Cargo/rustc and multiple llama-server processes; `ollama ps` was empty. These measurements do not identify which runner owns the GPU allocation or prove model residency. No process, service, model, or reservation was stopped or changed. Further live inference remains unsafe.
+
+## Benchmark token-limit cause and ownership boundary (LAH-326)
+
+Source inspection after LAH-325 found `ServiceDelegationMixin.benchmark` calls `_generate` with `max_tokens=8` for the fixed prompt `Reply exactly: OK` (`src/local_ai_hub/service_delegation.py`, `benchmark`). The live MiniCPM call failed at that limit. This is a strong, testable cause, but not proof that 8 tokens alone caused the truncation because the runner may emit reasoning before final text. `service_delegation.py` already has unrelated dirty edits by another owner; left it untouched. Next safe fix requires coordination with that owner or a disjoint owner-approved source path, then focused mocked regression and later safe runtime verification.
+
+## MCP benchmark action gate and desktop benchmark regressions (LAH-327)
+
+At 2026-12-26 12:25 UTC, source inspection confirmed the module-level MCP TaskAction/registered schema is built at server import; changing FEATURES in a later test fixture does not republish that schema. Direct benchmark dispatch and hardware benchmark tests separately use an enabled task-route fixture. Updated the protocol test to assert the unregistered benchmark action is refused with terminal, non-retryable error and no HTTP dispatch. Full targeted desktop benchmark result/model-comparison/MCP-dispatch files then passed 40/40 with pytest -n 0 in 5.22 seconds. This proves current source fixture behavior; installed MCP action availability remains unverified.
+
+## Post-benchmark read-only model-registry snapshot (LAH-328)
+
+At 2026-12-26 12:26 UTC, one read-only GET to http://127.0.0.1:12438/v1/models returned data; the first complete row shown was high-qwen35-nvfp4-vision with status=unloaded. The tool truncated the full registry payload, so no claim is made about remaining rows. Concurrent host snapshot: 14.0 GiB free RAM, GPU 4,120 MiB used / 0% utilization, Cargo/rustc active. This snapshot follows the terminal benchmark response; it does not prove which process held the benchmark model or permit another inference while the build remains active.
+
+## Truncation error projection and asynchronous status mapping (LAH-329)
+
+At 2026-12-26 12:27 UTC, ran tests/test_async_job_http_status_mapping.py and tests/test_mcp_budget_wire_accounting.py with xdist disabled: 44 passed in 8.06 seconds. Fixture checks preserve model-output truncation as non-retryable HTTP 422 and keep the bounded MCP error/status fields. This confirms error transport for the observed failure, not successful generation or recovery from the model's eight-token output ceiling.
+
+## Windows IOCP delivery and preprocessing integration (LAH-330)
+
+At 2026-12-26 12:30 UTC, `test_iocp_watcher_live_file_events` and `test_real_watcher_queues_and_reindexes_changed_source` passed 2/2 in 6.69 seconds. Both use temporary directories; the preprocessing integration disables LLM card synthesis and verifies changed source reindexing after a real filesystem event. Four additional IOCP safety cases, including simulated lost-completion invalidation/rearm and unexpected worker exit, passed 5/5 in 0.54 seconds. This closes basic OS event delivery for isolated source tests. Actual kernel overflow remains unreproduced; installed-wheel watcher acceptance remains unverified.
+
+## Canonical plan update conflict after watcher evidence (LAH-331)
+
+At 2026-12-26 12:30 UTC, attempted to update only the existing `task_audits.blocker` via `plan_task_edit` using board revision `795a999713ecdbb82988bca6db499021cd820bff6a980a6aa77d786ef5820812`. The action returned terminal HTTP 409; current revision had already advanced to `e019d11deb6d81f5a5becc5417c2619e2e5691bb186b2512b4d9d8de329fa30d`. No mutation applied. Preserved the evidence here; no second edit attempted.
+
+## Desktop window observation mismatch (LAH-332)
+
+At 2026-12-26 12:29 UTC, CUA selected the native Local AI Hub window by its reported window ID, but accessibility state was unavailable and the screenshot showed Chrome with a Windows Security prompt for `warning36.exe` (Publisher `Unknown`). No dialog button was pressed. The selected Hub window's current rendered screen was not captured; current live UI navigation is therefore unverified.
+
+## Host-specific model route audit fixture (LAH-333)
+
+At 2026-12-26 12:31 UTC, tests/test_audit_model_routes.py passed 6/6 in 1.14 seconds. The isolated route audit checks exact configured Basalt asset presence, primary-to-benchmark selection, configured role projection, AdamPC retired-primary suppression, preprocessing asset identity groups, and candidate inventory without changing active config. This is source/temporary-file evidence; it does not inspect the installed provider's effective config or load any model.
+
+## Installed Hub brief status after benchmark (LAH-334)
+
+At 2026-12-26 12:31 UTC, one `local_ai_status(detail="brief")` read returned request `req_b42291c8c802`: Hub 8.2.1 online, Ollama online, `active_model=null`, `degraded=false`, `hardware_profile=high`, `gpu_admission_state=available`, `vram_pressure=nominal`, fresh telemetry, and MCP accounting queue depth 0. Listed capabilities were available with evaluation state `grey`; this is not model-quality or actual model-load proof. No inference was requested. This newer status differs from the earlier transient host sample; no second status call or scheduler `/live` retry was made.
+
+## Live deterministic route action (LAH-335)
+
+At 2026-12-26 12:32 UTC, a live MCP `local_ai_task(action="route")` call with non-empty synthetic context returned `success=true`, `routed=true`, `mode=heavy_code`, `local_selector_used=false`, and one evidence range covering lines 1–3 for query “Find the request validation step.” Request `req_7dddc191e5d3`. A preceding call with query only and empty context returned `success=true`, `routed=false`, no evidence (`req_4df42d3064ae`); route needs input text to select from. This verifies the actual installed deterministic route path without inference. It does not expose a concrete selected model ID or prove model generation/routing quality.
+
+## Installed read-only doctor endpoint (LAH-336)
+
+At 2026-12-26 12:36 UTC, one GET to the installed loopback service `http://127.0.0.1:11435/api/doctor` returned `success=true`: Ollama online with 17 installed models; managed llama.cpp online on `CUDA0`; NVIDIA GeForce RTX 5070 Ti at 1,478 / 16,303 MiB VRAM and 40.88°C; 23 active SQLite databases; preprocessor enabled with 62 tracked projects. Source inspection confirms this GET calls diagnostics and reads provider, GPU and database state; no inference or mutation is requested. This is live installed-service evidence for doctor/provider readiness, not proof that each listed model loads, that model quality is acceptable, or that desktop UI flows render correctly.
+
+## Installed model-list endpoint (LAH-337)
+
+At 2026-12-26 12:36 UTC, one GET to the installed loopback `http://127.0.0.1:11435/api/models` returned 17 entries, all marked installed: 13 Ollama entries, 3 llama.cpp entries (`minicpm5:15b-a2.5b-q4-k-m`, `qwen3.8:27b-iq3-s`, `qwen3.5:9b-nvfp4-vision`), and the Basalt alias `basalt:qwen4-35b-a3b-stq3`. The list includes older `qwen2.5-coder` tags; inventory presence alone does not prove active routing or safe removal. This is live inventory evidence, not proof of load, inference, quality, or that every configured role resolves to its preferred target.
+
+## Native desktop inventory screen (LAH-338)
+
+At 2026-12-26 12:36 UTC, Computer Use accessibility inspection read the existing `Local AI Hub` window from installed `bin/desktop/8.2.1/local-ai-hub-desktop.exe`. The visible page was `Projects → Index inventory`, Hub Online, with 42 workspaces and 42/42 matching; the current checkout row showed root Available, `Recorded preprocessing · Queued`, 3,763 files and 152,836 chunks. Other visible rows included Missing roots and `Needs attention`; the page stated “Verification time is not reported for this page.” The project-picker overlay stated it showed the last loaded list and required Refresh Projects for current data. This proves the installed desktop rendered an accessible inventory view and live-looking index records. It does not prove freshness, refresh interaction, navigation across other sections, or preprocessing progress; the available CUA surface exposed no click method, so no UI action was sent.
+
+## Benchmark probe truncation fix (LAH-339)
+
+The installed benchmark probe had failed terminally with HTTP 422 `model_output_truncated` on a MiniCPM5 call. Source used `max_tokens=8` for `Reply exactly: OK`; raised that probe limit to 32. Focused source test cohort passed 12/12: benchmark MCP dispatch/HTTP paths and pre-provider review context-budget behavior. The broad two-file run had 117 passes and one stale-fixture failure (`ModelExecutionPolicy.tier_for` no longer exists); removed that obsolete monkeypatch. The first narrow rerun exposed that the protocol refusal test treated MCP telemetry accounting POST as benchmark dispatch; narrowed its assertion to forbid only `/api/benchmark`. The final narrow rerun passed 12/12 in 24.30 seconds. No post-fix live model request was sent, so the 32-token change is source-tested but its recovery of the installed MiniCPM runtime failure remains unverified.
+
+## Direct Hub hardware-probe contract mismatch (LAH-340)
+
+At 2026-12-26 12:52 UTC, fresh `local_ai_status` request `req_83755d73e6ee` reported Hub/Ollama online, `active_model=null`, GPU admission available, nominal VRAM pressure and fresh telemetry. One bounded `local_ai_task(action="hardware_benchmark")` probe targeted installed MiniCPM5 with prompt `Reply exactly: OK`, 32 output tokens, 4096 context tokens, one-model-call budget, zero retries and 45-second timeout. It returned terminal HTTP 409 `execution_contract_mismatch` / “An evaluation cannot change its reserved payload or provider,” `operation_not_started=true`, `retryable=false`, request `req_dff3708c13d9`, job ID 5. The same envelope reports budget usage `model_calls=1`, `physical_calls=1`, `output_tokens=32`, creating an unresolved contradiction with `operation_not_started=true`; no generated text was returned. One result lookup for known job 5 ended terminal HTTP 500 `MCP tool invocation failed`. No inference was retried. Current `execution_admission.py` has another owner's dirty hunks around qualification transport and was left untouched. Live 32-token probe outcome, generated text, and exact reason for the transport identity mismatch remain unknown; inspect and coordinate the existing ownership before any repair or another runtime attempt.
+
+## Hardware benchmark and native admission fixtures (LAH-341)
+
+At 2026-12-26 12:52 UTC, `python -m pytest -q -n 0 tests/test_benchmark_suite.py -k hardware_benchmark` passed 5/5 in 0.96 seconds, and `python -m pytest -q -n 0 tests/test_native_transport_admission.py` passed 19/19 in 0.93 seconds. These are isolated source fixtures for benchmark scheduling, admission failures, exact reserved native evaluation and transport rules. They do not cover the installed MCP-to-llama.cpp provider identity mismatch from LAH-340, so no live benchmark recovery is claimed.
+
+## Live preprocessing error contradicts stale desktop inventory (LAH-342)
+
+At 2026-12-26 12:59:04 UTC, one read-only GET to `/api/preprocess/status?root=C:\Users\Adam\.local-ai-hub` returned request `9bb8de3738064ed6bad251be0a47cf38`. The installed service reported this project `status=error`, `phase=rag`, `paused=true`, `error_class=_NonRetryablePreprocessingError`, `error_code=embedding_backend_failed`; no active or reserved project slots. It had 2,934 of 4,071 RAG file references synced, 3,777 chunked/indexed files and `content_ready=false`. This supersedes the earlier visible inventory row saying `Recorded preprocessing · Queued`: that desktop screen explicitly showed last-loaded project data and no verification time. No `preprocess_resume` or search was sent. The underlying embedding failure and selected preprocessing provider remain unresolved; current model-list inventory does not include configured `qwen3.5:4b-q4_K_M`, but this alone does not establish which provider/path the running preprocessor uses.
+
+## Preprocessing model route inventory mismatch (LAH-343)
+
+Read-only inspection at 2026-12-26 13:00 UTC found the configured preprocessing model `qwen3.5:4b-q4_K_M` has a canonical weight file at `C:\AI\models\local-ai-hub\preprocessing\Qwen3.5-4B-Q4_K_M.gguf`. The installed `/api/models` inventory contains no 4B entry, and the active `state/runtime/llama.cpp-b13584-cuda/hub.models.ini` aliases only MiniCPM5 15B, Qwen3.8 27B and Qwen3.5 9B vision; installed `config.runtime.toml` also lists only those three managed logicals. The weight exists, but no currently observed served alias/provider route exposes it. The live `embedding_backend_failed` at the RAG phase may be independent of this generation-model route mismatch. No model was pulled, loaded, routed or substituted; actual preprocessing model dispatch and quality remain unverified.
+
+## Shared provider-pinning patch still unverified (LAH-344)
+
+At 2026-12-26 13:01 UTC, current shared source inspection found `qualification_boundary` changed its default provider from `ollama` to `None`; `admit_transport` now checks exact endpoint, payload identity and budget, then pins the first actual provider for subsequent admissions. This appears aligned with LAH-340's observed configured llama.cpp provider mismatch while preserving same-provider pinning. Files are concurrent Core WIP; this audit did not edit them. No targeted test result or installed live confirmation for this shared patch was available at inspection time, so the 409 repair remains unverified.
+
+## Refreshed desktop inventory observation and picker input boundary (LAH-345)
+
+At 2026-12-26 13:04 UTC, a fresh accessibility observation of the existing installed desktop showed the current checkout row as `Recorded preprocessing · Needs attention`, 3,777 files and 148,932 chunks. These counts match the prior installed preprocessing snapshot (`rag_indexed_files=3777`, `rag_chunks=148932`), replacing the earlier visible stale `Queued` row. The page still says its verification time is not reported, and the project-picker overlay says it holds the last loaded project list; this proves currently displayed data coherence, not a user-triggered refresh path. Attempting to dismiss the picker via the displayed Close window control twice hit `PickerHost.exe` instead of the Hub target, even after reselecting and activating the single returned Hub window and refreshing state. No project selection or data mutation occurred; stopped after one refreshed retry. User-driven desktop navigation remains unverified.
+
+## Corrected STQ3 pack availability (LAH-346)
+
+At 2026-12-26 13:10 UTC, a read-only `Test-Path`/file metadata check confirmed that the exact file configured by `config.runtime.toml` exists: `C:\AI\models\research\basalt-20261224\Qwen4-35B-A3B-STQ-3.000bpw-16GB.basalt`, 28,511,192,485 bytes (26.55 GiB). This corrects the earlier LAH-048/066 statements that the configured pack was absent; those observations are stale or were wrong. No download is needed and none was performed. File presence and size do not prove digest/identity qualification, successful Basalt load, inference quality or runtime readiness; those remain separate checks.
+
+## Read-only effective route and model-file audit (LAH-347)
+
+At 2026-12-26 13:10 UTC, `.venv\Scripts\python.exe tools\audit_model_routes.py --config config.toml` completed in under one second. Source/configuration evidence selects MiniCPM5 for fast code, draft, background and context relevance; Basalt STQ3 for heavy code, OpenCode, general and reasoning; Qwen3.5 9B NVFP4 for vision; and Basalt as the default evaluation model. The script reported the STQ3 pack, Basalt executable, Python and identity-proof files present, but explicitly reports `identity_verified=false` and `runtime_verified=false`; it does not hash or load model files. The configured Qwen3.5 4B preprocessing role has size-matching files under both canonical and research roots; the script groups them under the same file identity, consistent with one underlying file identity rather than two independent copies. This source/config audit does not supersede installed runtime inventory: live `/api/models` still exposed no 4B alias, and preprocessing dispatch plus embedding health remain unverified. No model was loaded, downloaded or changed.
+
+## Preprocessing source-cluster suite completed by Core owner (LAH-348)
+
+At 2026-12-26 13:14 UTC, the existing Core-owner process completed `python -B -m pytest -n 0 -q --tb=short tests/test_preprocessing_overhaul.py tests/test_preprocessing_enrichment.py tests/test_preprocess_deterministic_cards.py tests/test_preprocessing_activity_mode.py`: **277 passed** in 106.24 seconds, exit code 0. This is serialized source-fixture evidence for those four files. The Core owner also reported a separate MoE replan/direct-I/O cohort at 23/23, but this turn did not receive its exact command/output, so it is not counted as independently confirmed here. Neither result exercises the installed service or resolves the live `.local-ai-hub` `embedding_backend_failed` state; no preprocessing resume or model inference was performed by this audit.
+
+## Current installed llama.cpp preset omits preprocessing 4B (LAH-349)
+
+At 2026-12-26 13:16 UTC, a read-only process snapshot found the only running `llama-server.exe` (PID 43840) using `state/runtime/llama.cpp-b13584-cuda/hub.models.ini`. Reading every section header from that exact preset showed MiniCPM5 15B, two OOM-recovery aliases, Qwen3.8 27B and Qwen3.5 9B vision; it has no Qwen3.5 4B preprocessing entry. Combined with the earlier read-only Ollama inventory that contained no 4B tag, this confirms no currently observed served alias for the configured preprocessing 4B, despite its weight file being present. It does not prove which provider the paused preprocessor last attempted or that adding an alias alone would repair `embedding_backend_failed`. No config, service, model or inference was changed.
+
+## Current Basalt pack and engine identity receipts (LAH-350)
+
+At 2026-12-26 13:20 UTC, invoked the source's stat-only `valid_basalt_file_receipt` on the actual STQ3 pack and configured Basalt executable using the existing `basalt-execution-proof/1` sidecar. Both receipts matched their present file identities. The sidecar's pack and engine SHA-256 values matched the registered STQ3 and Basalt v0.11.0 pins, and the proof runtime version matched v0.11.0. Then instantiated `BasaltProvider` with the exact current route and a non-starting runtime stub: `native_admission_valid()` returned true and `model_digest()` returned a digest. This exercises the real source identity gate against current real file metadata without rehashing either large artifact. It validates cached, stat-bound identity evidence; it does not demonstrate process startup, CUDA placement, physical qualification, inference quality or the scheduler's live admission. This refines LAH-347's deliberately conservative inventory-only `identity_verified=false` result. No weight was read or hashed, no model was loaded, and no service changed.
+
+## Native fallback transport loopback regression (LAH-351)
+
+At 2026-12-26 13:23 UTC, ran `.venv\Scripts\python.exe -B -m pytest -q -n 0 --tb=short tests/unit/test_native_fallback_loopback.py`: **2 passed** in 2.58 seconds. A refused local connection is classified as terminal and not sent; a fake loopback server that accepts one command request and disconnects leaves its outcome unknown and non-retryable. This exercises the current source `HubClient` over real loopback sockets, not an installed agent's direct native-tool fallback or MCP plugin handshake. No real command, remote host or production request was sent.
+
+## Project and hardware profile route matrix (LAH-352)
+
+At 2026-12-26 13:29 UTC, ran `.venv\Scripts\python.exe -B -m pytest -q -n 0 --tb=short tests/test_project_model_profile_routes.py tests/unit/test_profile_route_matrix.py`: **33 passed** in 1.40 seconds. Synthetic cases cover project profile parsing, default shared-role remapping versus preserving a custom explicit identity, and profile route selection across observed GPU/RAM capacity fixtures. This is source-level deterministic policy evidence only; it does not measure model quality or prove the workstation's live provider route. No inference or hardware mutation occurred.
+
+## Basalt role-switch hash reuse regression (LAH-353)
+
+At 2026-12-26 13:30 UTC, ran `.venv\Scripts\python.exe -B -m pytest -q -n 0 --tb=short tests/unit/test_basalt_switch_identity.py`: **1 passed** in 1.35 seconds. The temporary-file test alternates two Basalt roles three times while forbidding artifact reopen, metadata parsing and rehashing; it then replaces one fixture and verifies that only that role's receipt becomes invalid. This proves the source cache contract on synthetic files, not hashing cost or exact execution behavior for production weights.
+
+## Benchmark reservation count versus actual inference attempts (LAH-354)
+
+At 2026-12-26 13:32 UTC, read-only source tracing explained LAH-340's apparent contradiction: `ExecutionBudget.reserve()` increments `physical_calls` durably before provider handoff, so a later predispatch provider-identity rejection can report `operation_not_started=true` and a consumed reservation count of one. However, the installed `hardware_benchmark` path calls `explicit_evaluation_request()`, which invokes `runtime.request_stream()` without the `on_request_attempt` callback used by `telemetry_attempts.inference_attempt_callback`. Thus the budget field is not evidence that inference ran, and this action currently lacks its own actual-attempt signal. I asked the Core owner to fix the telemetry contract and add rejection-versus-adapter-reached regression coverage; no overlapping source was changed here. The exact live 409 remains unreplayed, and actual benchmark attempt telemetry remains unverified.
+
+## Resident Ollama alias execution identity (LAH-355)
+
+At 2026-12-26 13:38 UTC, ran `.venv\Scripts\python.exe -B -m pytest -q -n 0 --tb=short tests/test_ollama_execution_identity.py`: **32 passed** in 2.44 seconds. The source fixtures cover exact resident alias digest/context matching, stale digest and rebind rejection, optional `/show` digest handling, malformed context/options and backend-placement evidence. This verifies deterministic source policy, not a live Ollama `ps`/`show` response, resident alias or inference. Subsequent comparison found `ollama.py` and this test file have exactly the SHA-256 values already recorded for candidate `bcfd59b7…`; the 32/32 run was therefore redundant confirmation, not evidence of a changed candidate. No provider request was sent; do not repeat this suite unless those exact candidate files change.
+
+## Security audit coverage and truthful completion status (LAH-356)
+
+During the Core owner’s 2026-12-26 recheck (exact execution time was not preserved in the handoff), the current candidate passed **25/25** across `tests/unit/test_security_audit_scoped_php.py`, `tests/unit/test_security_audit_scoped_sources.py` and `tests/unit/test_security_audit_truthfulness.py`. Synthetic fixtures cover a requested-root PHP/source inventory, bounded scanning and the resulting coverage/clean projection; unsupported, unreadable, skipped or changed inputs must keep `scan_complete` false. This is owner-reported source-test evidence, not a run performed in this turn. It does not verify a real Clinic tree, patient data, installed Hub runtime or production audit. No files or services were changed for this check.
+
+## Installed desktop project-picker filter and freshness boundary (LAH-357)
+
+At 2026-12-26 13:44:14 UTC, inspected the already-running executable under `C:/Users/Adam/.local-ai-hub/bin/desktop/8.2.1/local-ai-hub-desktop.exe` through its native accessibility tree. The Index inventory page showed 42/42 workspace rows and explicitly said “Verification time is not reported for this page.” The registered-project picker said it was showing the last loaded list and directed users to refresh projects for current data. Typing `.local-ai-hub` into the picker produced eight matching buttons, including the main checkout and separately named artifact/worktree roots; clearing the query restored the unfiltered 42-item list. This is a real installed UI interaction and demonstrates that picker substring filtering works, while also confirming that its displayed preprocessing/index statuses are recorded and may be stale. Counts for active preprocessing rows changed between observations while the page remained open, reinforcing that this screen is not a synchronized live-state proof. I did not select a project, invoke Refresh, start or cancel work, or change configuration. No production inference or model routing was exercised.
+
+## Core-owner MoE and generated-instruction revalidation (LAH-358)
+
+At 2026-12-26 13:52:59 UTC, reconciled the latest Core-owner handoff with the maintained [Core integration record](C:/Users/Adam/.codex/visualizations/2026/12/13/01a26f76-059c-7603-8559-5d8b2a0e439d/Core00-integrace.md). That record now labels the current recheck 2026-12-26 and gives exact test nodes for the previously malformed placement follow-up. Core reports serial source/fixture evidence of **38/38** across `tests/test_moe_request_replan.py`, `tests/test_moe_cache_headroom_platform.py`, and `tests/test_scheduler_scoped_resources.py`; **12/12** selected config/preset/capability/cache-headroom cases in `tests/test_llama_cpp_runtime.py`; and **3/3** runner-placement/unknown-placement/refit cases. It also reports both provider/operator snapshot checks exit 0 with 67 provider files and no stale copies. The repo-wide whitespace pass reported tracked `git diff --check` success plus 170 untracked files without whitespace errors; only two trailing blank lines were removed, and the staged index was reported empty. These are owner-run candidate/source checks, not reruns by this audit. They do not prove runner startup, live placement, model load, inference, installed snapshot adoption, or production behavior. Core is continuing a separate static HTTP/MCP surface audit; no result from that active work is counted here.
+## Ollama-compatible metadata-to-chat loopback result (LAH-359)
+
+At 2026-12-26 14:08:27 UTC, incorporated the Core owner’s current serial result from `tests/unit/test_show_metadata_truth.py`, `tests/unit/test_show_deadline_no_dispatch.py`, and `tests/unit/test_http_ollama_compat.py`: **59/59 passed**. The local-loopback case exercises GET `/api/tags`, GET `/api/ps`, POST `/api/show`, and POST `/api/chat` through the registered HTTP handlers and verifies terminal assistant content, selected model and token counts. The completed chat response comes from a synthetic proxy service; this is business-level source/loopback evidence, not provider dispatch, model inference, an actual DrD client session, or installed Hub adoption. The Core owner also reports the five route/loopback authorization fixtures passed 5/5, preserving loopback-only access and rejecting retired token configuration. I did not repeat these tests or send a live request.
+
+## Reachability analyzer dynamic-module uncertainty (LAH-360)
+
+At 2026-12-26 14:15:05 UTC, rechecked the current `master` candidate at commit `bcfd59b78063c9cdbdf6056e6a3cb92fb2907dc4`. `src/local_ai_hub/deterministic_search.py` SHA-256 is `0D324A5FC328DD7E93B184EF5020D6CE9C2CD64EE8B44A2FDE5E455E39500F5B`; `tests/unit/test_reachability_analysis.py` is `102AE646AAC7B33E87A194FA9EF70EEED2A286E202B43918BB6DC021FAD93BF0`. Both paths remain dirty on `master`; their scoped `git diff --check` passes. The UI owner reports `python -B -m pytest -q -n 0 tests/unit/test_reachability_analysis.py`: **16 passed** in 0.79 seconds after adding a regression for reassigned top-level import names. Unique top-level string/integer constants can resolve static import arguments; reassigned or computed names remain unresolved, and module returns remain `complete=false` when later dispatch is not proven. This is targeted fixture evidence only, not complete call-graph coverage or installed runtime/UI adoption. The owner’s plan refresh remains blocked by gaming mode (`terminal=false`, `retryable=true`); no further retry or native plan edit was made. This current test hash/result is recorded here but is not yet attached to the existing plan task, which remains `in_progress`.
+## Live Hub inference readiness remains capacity-unknown (LAH-361)
+
+At 2026-12-26 14:16:51 UTC, made one read-only `local_ai_status(detail="brief")` call because live inference was the next possible end-to-end check. Request `req_770bb37d0b29` returned HTTP 200: Hub v8.2.1 online, Ollama online, no active model, hardware profile `high`, GPU admission `available`, but `vram_pressure=unknown`; VRAM telemetry is unavailable/stale with `error=sample_pending` and sampling in progress. This does not establish free GPU memory or a safe model load. I sent no inference request and changed no service state. Live model routing/inference remains NOT_VERIFIED until current resource telemetry is available and a bounded request can be safely admitted.
+
+## Installed desktop project-picker substring check (LAH-362)
+
+At 2026-12-26 14:21 UTC, inspected the already-open picker in the installed `8.2.1` desktop executable. Typing `hub` showed 12 matching project buttons from the 42-item loaded list; clearing the filter restored all 42. The picker continued to say it was showing the last loaded list and required Refresh Projects for current data. During the interaction the Operations badge briefly showed `Check service — running`, then returned to `Hub connection checked.` after clearing; this temporal change does not establish that typing caused the check or that index statuses were refreshed. The empty filter was restored. A close-button click could not be completed because the floating `PickerHost.exe` window intercepted the target; no project was selected and no refresh or work action was invoked. This confirms installed UI filtering only, not current project/index state or backend freshness.
+
+## Core-owner recovery, release-binding and diagnostics gates (LAH-363)
+
+At 2026-12-26 14:27 UTC, incorporated current Core-owner source evidence from [Core integration record](C:/Users/Adam/.codex/visualizations/2026/12/13/01a26f76-059c-7603-8559-5d8b2a0e439d/Core00-integrace.md). The persisted file-card recovery path is a one-time rehabilitation for known-unstarted jobs; active leases and `outcome_unknown` remain fenced. A synthetic SQLite fixture had omitted `attempts`, causing five initial failures; the fixture was corrected and `tests/test_preprocess_legacy_qualification_retry.py` plus `tests/test_preprocess_deferral.py` passed **27/27** serially in 1.45 s. Only the test fixture changed; live preprocessing and user data were not exercised.
+
+The release workflow now binds checkout, wheel receipt, Windows setup and disposable acceptance to the same `GITHUB_SHA`; targeted CI/release contract fixtures passed **9/9**, then strengthened `test_release_workflow_contracts` passed **1/1**. This is source/fixture evidence for revision substitution protection, not hosted CI or installed release acceptance. Separately, operator-controlled detailed diagnostics tests passed **10/10**: MCP caller fields cannot enable sensitive debug projection, while ordinary result/error fields remain. This is source projection evidence, not a real MCP client session. Exact candidate hashes and command details are in the linked Core record.
+
+## Configured context relevance model in local Ollama catalog (LAH-364)
+
+At 2026-12-26 14:30 UTC, read-only inspection found the repository runtime overlay `config.runtime.toml` selects `minicpm5:15b-a2.5b-q4-k-m` for context relevance. One `ollama list` call showed that exact tag present locally at 9.1 GB and did not show the retired `qwen2.5-coder:3b` tag. No model was loaded or downloaded. This proves local catalog availability and retired-tag absence only; it does not prove the running Hub loaded this overlay, selected that route, or completed inference. Basalt STQ3 is a separate provider route, so the Ollama catalog does not establish its pack availability.
+
+## Work-order continuation fence for unknown mutation results (LAH-365)
+
+At 2026-12-26 14:32 UTC, incorporated the Core-owner result from `tests/test_work_orchestrator.py::test_bounded_work_order_continuation_rejects_unknown_outcome_without_mutation`: **1/1 passed** serially in 1.85 s. The synthetic workspace/SQLite case proves that continuation rejects an unknown mutation outcome; normal continuation also requires a known `needs_agent` handoff, released barrier, clear rollback state and no primary-review requirement. Recovery does not replay a work step without a fresh attempt fence. No source change was needed. This is a focused fixture, not proof for every worker crash, process recovery, external side effect or live work completion.
+
+## Basalt proof and renderer digest reuse fixtures (LAH-366)
+
+At 2026-12-26 14:32 UTC, ran `.venv\Scripts\python.exe -B -m pytest -q -n 0 --tb=short tests/unit/test_basalt_proof_digest_cache.py`: **2 passed** in 1.00 s. One synthetic provider fixture makes six resident identity checks, expects one proof hash, then detects and rejects changed proof with one additional hash and no repeat work. The renderer fixture makes six identical digest queries with two underlying hashes, then checks changed renderer input and rejects the mismatch after rehashing. Test-file SHA-256: `2EABE1E0C96A93B711811B3A79B04DF59EFEE78AC52CE4C4E2379BF7AC248E29`. This verifies cache/rejection logic in fixtures only, not a live Basalt runner, model load or production weight swap.
+
+## HubClient ambiguous POST retry classification (LAH-367)
+
+At 2026-12-26 14:38 UTC, incorporated Core-owner serial evidence from `tests/test_client_transport.py`: **3/3** targeted cases passed. Unclassified mutating POST is not replayed after an ambiguous response loss; async submit replay requires stable body `request_id`; missing receipt after a possible send yields `outcome_unknown` and disables retry. Current source SHA-256: `src/local_ai_hub/client.py` `F61CC4AC426E0E50730304CE49EF2BD89CC4B97955500D67DEBD0DF2F4C9DCEE`; test SHA-256: `54FE6A815C6DB6B5B883023A5B1591ADD635A20C06416E420F91562C8488297F`. Both were already dirty; no source edit was made. Synthetic transport/manager fixtures only, not live dispatch or installed HTTP/MCP behavior. The peer-owned async status-mapping slice remains separate and unverified here.
+
+## Canonical instruction and provider-snapshot consistency (LAH-368)
+
+At 2026-12-26 14:40 UTC, incorporated Core-owner check-only results: `python -B tools/sync_provider_docs.py --check` checked **67 files, 0 stale**; `python -B tools/sync_prompt_policies.py --check` found canonical/generated prompt-policy blocks consistent; `python -B tools/check_docs.py` found **139 maintained Markdown files, 0 errors**. No source or snapshot changed. This proves checkout consistency, not adoption by installed external agents. Exact candidate and check-tool hashes are recorded in the linked Core integration record.
+
+## Native fallback transport over loopback (LAH-369)
+
+The focused serial run of `tests/unit/test_native_fallback_loopback.py` passed **2/2** in 3.69 s. A reserved non-listening loopback port proves connection refusal before dispatch. A temporary HTTP server accepts one POST and drops the response, which remains `outcome_unknown` with retry disabled. The fixture closes its server and joins its worker. This checks transport classification on loopback; actual native fallback execution and installed Hub recovery remain unverified. No production service was contacted.
+
+## Native fallback authorization projection (LAH-370)
+
+The serial run of `tests/unit/test_native_fallback_transport.py` passed **9/9** in 15.73 s. Fixtures cover passive monitoring, proven unsent requests, ambiguous POST and MCP projection of transport evidence. The test for a separately authorized native read reads a temporary file directly. Host workflow execution and installed fallback remain unverified. No source was changed.
+
+## Command broker fallback classification (LAH-371)
+
+Two targeted cases in `tests/test_command_unblocked.py` passed in 1.55 s. The command broker permits independent native consideration for a well-formed unknown command, while a blocked known mutation sets `native_fallback_allowed=false`. Both calls remain policy blocked. This checks broker classification using temporary fixtures. Actual host execution and independent permission remain outside the test.
+
+## Current public surface inventory (LAH-372)
+
+`python -B tools/surface_inventory.py --check-source` completed successfully with **680 coverage rows** and no source drift. The earlier LAH inventory recorded 673 rows. This count includes multiple surface types and does not establish 680 executed workflows. The source check does not evaluate assertion coverage or installed behavior. Reconcile the current rows against the evidence ledger before claiming complete functional coverage.
+
+## Current asserted-test linkage (LAH-373)
+
+Computed `coverage_rows(_findings(collect_inventory(Path.cwd())))` in memory. Of **680** rows, **324** link an asserted behavior test and **356** have no asserted operation test linked. Unlinked rows comprise 142 HTTP POST, 50 HTTP GET, 48 client methods, 45 client targets, 44 repository MCP actions, 8 coordination actions, 8 task actions, 8 CLI operations, 2 feature gates and 1 status action. These are static linkage counts. An unlinked row may have separate evidence in this ledger, and a linked assertion may cover only one branch. No generated report was written.
+
+## Learning candidate lifecycle fixtures (LAH-374)
+
+`python -B -m pytest -q -n 0 --tb=short tests/test_agent_learning.py` passed **26/26** in 3.82 s. Fixtures cover approval receipt validation, promotion stages, idempotent transitions, rollback and bounded SLO windows. This exercises the learning store using temporary data. MCP dispatch, real approval and production promotion remain unverified by this run.
+
+## Learning transport wiring (LAH-375)
+
+`tests/test_agent_state_transport.py::test_mcp_actions_dispatch_and_compact` and `::test_http_agent_state_routes` passed **2/2** in 11.28 s. The MCP fixture verifies candidate create, advance and promote payloads reach the learning endpoint. The HTTP fixture verifies the learning store is enabled in the temporary application. The MCP dispatch uses a mock and a synthetic approval receipt. Signature verification and actual promotion through an installed client remain outside this transport check.
+
+## Combined historical failure cohorts (LAH-376)
+
+Serial execution of `tests/unit/test_model_lifecycle_idle_boundary.py`, `tests/unit/test_mcp_canonical_semantic_context_responses.py` and `tests/test_router.py` together passed **89/89** in 4.39 s. This adds a combined-order check to the earlier isolated passes. It does not reproduce the preceding full-suite environment or prove the full suite passes. No models were loaded and no production code changed.
+
+## Automation broker and adapter fixtures (LAH-377)
+
+`python -B -m pytest -n 0 -q --tb=short tests/test_automation_broker.py tests/test_automation_adapters.py` passed **65/65** in 1.21 s. These fixtures cover request validation, session policy and adapter behavior. They provide source-level evidence for the broker and adapters. Actual browser or native application automation and network isolation require separate runtime evidence.
+
+## RAG ingestion and retrieval cohort (LAH-378)
+
+Serial pytest on `tests/test_mcp_rag_ingest_contract.py`, `tests/test_t11_rag_ingestion_contract.py`, `tests/test_rag_structural_retrieval.py` and `tests/test_rag_search_deadlines.py` completed with **116 passed, 2 skipped** in 43.57 s. The two skipped cases require `T11_REAL_OLLAMA=1` for isolated live Ollama verification. The run exercises fixture ingestion, retrieval and deadline contracts. Live embedding/reranking quality and installed RAG dispatch remain unverified. No model was loaded.
+
+## Live Hub capacity check (LAH-379)
+
+One brief status request, `req_7298aebdc358`, returned Hub 8.2.1 online, Ollama online, no active model, profile `high`, GPU admission available and process accounting queue depth zero. VRAM pressure remains `unknown` with `sample_pending`, stale telemetry and sampling in progress. Capability states are `grey`. This status does not establish available memory, model quality or successful dispatch. No inference was submitted.
+
+## Installer preflight and recovery (LAH-380)
+
+Serial pytest on `tests/test_installer_runtime_roundtrip.py`, `tests/test_setup_preflight.py`, `tests/test_installer_recovery.py` and `tests/test_setup_state_recovery.py` completed with **96 passed, 1 skipped** in 19.83 s. Temporary layouts exercise preflight boundaries, runtime rollback and state recovery. The symlink ancestor case was skipped because symlink creation was unavailable. No installed service was updated or restarted. Actual Windows installation and rollback remain unverified.
+
+## Live work-order inventory scope (LAH-381)
+
+One live `operations_inventory` request with `kind=work_orders`, `limit=1`, `offset=0` returned success, zero items, `total_complete=true` for the authorized scope, and `scope.partial=true`. Request `req_26c78cb1a7f7` reports 62 registered roots, 56 authorized and 6 excluded, none unchecked. Zero applies to authorized roots only. No work order was started or modified. An earlier request without required `kind` returned terminal 400; the corrected request supplied the required argument.
+
+## Artifact transaction, isolation and expiry (LAH-382)
+
+Serial pytest on `tests/test_artifact_batch_transaction.py`, `tests/test_artifact_tenant_isolation.py`, `tests/test_artifact_ttl_listing.py` and `tests/unit/test_artifact_missing_http_status.py` passed **10/10** in 4.44 s. Temporary storage fixtures cover batch transactions, tenant isolation, expiry listing and missing-artifact HTTP status. Installed storage retention over time remains unverified.

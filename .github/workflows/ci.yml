@@ -774,9 +774,14 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Authenticode signing failed.' }
             $signature = Get-AuthenticodeSignature -FilePath $binary
             if ($signature.Status -ne 'Valid') { throw "Authenticode status is $($signature.Status)." }
+            $fixture = Join-Path $env:RUNNER_TEMP 'wizard-test/response.json'
+            $smokeReceipt = Join-Path $env:RUNNER_TEMP 'wizard-test/signed-smoke.txt'
+            $smoke = Start-Process -FilePath $binary -ArgumentList @('--smoke', ('"{0}"' -f $fixture), ('"{0}"' -f $smokeReceipt)) -WindowStyle Hidden -PassThru -Wait
+            if ($smoke.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $smokeReceipt)) { throw 'Signed setup rendering smoke failed.' }
             @{
               format = 1
               status = 'Valid'
+              signed_render_smoke = 'passed'
               signer = $signature.SignerCertificate.Subject
               revision = $env:GITHUB_SHA
               sha256 = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()

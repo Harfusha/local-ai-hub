@@ -1,5 +1,322 @@
 # Development status and next work
 
+## Practical acceptance scope — continued verification
+
+The native goal remains active. Its objective cannot be edited through the
+available goal API, so this section records the expanded acceptance scope.
+Work on the existing master checkout and preserve other owners' changes.
+
+| Area | Verified evidence | Remaining acceptance |
+|---|---|---|
+| Desktop | LAH-199-203 and LAH-221-223 cover isolated HTTP, checkout-bound bridge, rendering fixtures and MCP stdio. LAH-224 observed installed Index inventory. | Installed Plan/Operations and Performance navigation remain blocked by PickerHost. Capture actual visible state after the operator clears the overlay. |
+| Preprocessing | Reuse the 21/21 isolated checks. LAH-216 and LAH-218 cover worker/RAG lifecycle and phase/ETA through the bridge using fixtures. LAH-225 compared 42 RAG rows with 62 registered projects. | Verify live per-project completion and measured ETA. Unknown outcomes and paused jobs remain untouched. |
+| Routing | LAH-209-213 and LAH-219-220 cover benchmark rejection, fallback, configured roles and local file presence. LAH-230 checks disabled auxiliary public routes. | STQ3 pack absent; STQ4 unqualified. Live inference, alias rebinding and alternate hardware quality remain unproven. Preserve selected auxiliary weights. |
+| Identity | LAH-217 covers hash reuse and changed small files. LAH-219 confirmed two paths are hard links. | Real large-weight startup and replacement timing remain unmeasured. |
+| Restricted modes | LAH-182-186 cover isolated cheap reads. LAH-227-229 verify live MCP Git status, scoped diff and deterministic route. | Installed restricted-mode UI and real model-assisted routes remain unverified. |
+| Delivery | Source and installed identity differ. The checkout has concurrent changes. | Coordinate an authorized rollout and installed acceptance before claiming production success. No automatic deployment, restart or model pull. |
+
+Detailed evidence and limitations are in [Practical function verification](PRACTICAL_FUNCTION_VERIFICATION.md).
+
+## Business flow review checkpoint — 26 December
+
+Acceptance extraction now scores cited process steps, entry and conditional transitions individually, rejecting malformed flows. Real source-state and duplicate-reference regressions passed. `business_flow_review` tests passed, but candidate verification exited 1 because shared files changed. Earlier fixture failures exposed invalid pause/resume simulation and missing hash/model setup; fixtures now follow the current lifecycle. Independent semantic review remains unverified. Plan edit `req_25cad0381db1` and readback `req_81242a0d68d1` confirmed revision `681a8f83eb9391199a07d2a0c11fc1ca4b0a8703000fe9a749f4404f4c95c06e`.
+
+## Stable registered wire candidate — 26 December
+
+The second `registered_wire` candidate check passed with zero changed paths, SHA-256 `67339eeabfbd9ae79c52f33c837c26648c69dd0cf1da97b7d13261c3bfefe946`. This binds the two focused wire tests to that local Git-visible snapshot only. Subsequent plan and documentation updates change the candidate. Installed UI and production scope remain unverified. Plan edit `req_c286157a906a` and readback `req_89a6c3e41272` confirmed revision `d94dae0fa122a80c50371c333866aa047c407eb65583ab66fa99803fe883613c`.
+
+## Registered wire candidate check — 26 December
+
+`python -B -m tools.candidate_check --check registered_wire` passed both wire tests, but exited 1 because the candidate changed from `46a75efb00eebaff4721a62b9612aea4a395dd8148e320f4432869f1345e03dc` to `83387e294c1c1687b62b994ea77ff0f9c99652b5ea2654e04df4e45537c7668f`. The changed path was `tests/test_model_policy_prompt_budget.py`. No stable-candidate acceptance is claimed. Plan edit `req_221bc3144a8d` and readback `req_68082295d552` confirmed revision `18ae9bd22ea0e62217a1162195323cbecc1afb0e7f5048ba6c9a6df4c2944d9b`.
+
+## Registered operation wire coverage — 26 December
+
+The isolated HTTP, desktop bridge and MCP test now covers paginated async jobs, work orders and swarms across two registered roots, excluding an unregistered root and private payloads. `tests/test_registered_operations_wire.py` passed 1/1. This complements LAH-164 source catalog coverage and LAH-165–167 live read-only traversal. Installed native UI remains unverified. Plan edit `req_c2f42089bf08` and readback `req_ed4b7e48232c` confirmed revision `8a552eee58e02f699940f04c847c1acc62b58eac4291ca3034542cb770383562`.
+
+## Current acceptance summary — 26 December
+
+| Requirement | Evidence and remaining work |
+|---|---|
+| Plan and Operations across projects | Source HTTP/desktop/MCP fixture passed (LAH-164). Live MCP traversed 121 plans and 332 async jobs (LAH-165–167). Six of 62 projects are excluded or unavailable. Installed UI does not establish adoption of the current source. Verify the coordinated full build and authorized scope after an approved rollout. |
+| Model routing and fallback | Live reasoning rejects missing STQ3 before dispatch (LAH-173). STQ4 remains unqualified. Live vision and transcription succeeded on single fixtures (LAH-160–161). MiniCPM completion and classification hit output limits (LAH-168, 172); source policy and controlled transport tests pass. Verify actual output after an approved rollout. |
+| Model identity and hardware profiles | Synthetic alternating Basalt receipt checks avoid file rehashing and reject changed weights (LAH-174). Low-profile capacity boundary fixed and tested (LAH-171). Source administrative pull now rejects retired AdamPC models before network access (LAH-176). Actual alternative hardware and STQ3 execution remain unverified. |
+| Preprocessing and recovery | Read-only cache audit validated 95 current cards and identified 74 terminal failures, 14 failed, 3 unknown and 1 pending (LAH-162, 169). These counts do not prove all-project completion. Do not retry unknown outcomes or alter fine-tuned roles. |
+| Native fallback and restricted modes | Real loopback refusal/disconnect tests passed (LAH-163). Source broker rejection followed by native node version execution succeeded (LAH-175). Isolated HTTP exposed and fixed premature preprocessing-mode rejection of lexical search; lexical succeeds and RAG is blocked in both restricted modes (LAH-182). Installed external-client acceptance remains separate. |
+
+Detailed evidence and limits are in [Practical function verification](PRACTICAL_FUNCTION_VERIFICATION.md). Shared dirty work remains owned by its authors. No deployment, restart, model substitution or full-suite build is authorized by this summary.
+
+## Scoped resume checkpoint — 26 December
+
+Scoped resume preserves an already-running phase and its scheduling timestamps. Paused projects still resume into inventory when appropriate. Focused lifecycle tests passed 8/8. Plan edit `req_5c238cb2152f` and readback `req_b4281cfff627` confirmed revision `ebb1858b0c0dd284899c307e227732c93508847a806bc73798abd2f701137ef0`.
+
+## Snapshot invalidation — 26 December
+
+Changed plan snapshots now return no proof rows or next action. Restricted responses report their actual external verification budgets. Focused Python tests passed 30/30, including external revision changes. Plan edit `req_e66700a47c18` and readback `req_4afee92d6478` confirmed revision `376e1f041e8ddf35b6ceaba746e855db23f1b0c4008bb19252cc960ada19328a`. Native warning awaits a serialized build.
+
+## Current acceptance scope — 26 December
+
+The native goal remains active. Its objective text cannot be edited through the goal API. The existing `task_audits` plan task carries the expanded next action. Plan edit `req_04e4738eaada` and readback `req_5ae6abcee471` confirmed revision `38628e5ec4cce947aa1a5de53b8591f37986cfab811111164d971204e70de6fb`.
+
+Prioritize All projects navigation, pagination, failure recovery and the full preprocessing lifecycle across backend, desktop and MCP. Retain cheap restricted-mode capabilities and explicit native fallback. Keep fresh digest/context alias checks, retired-model exclusion and STQ3 identity admission. The historical Dot/Miguel snapshot is not current runtime evidence. Shared Plan+Operations changes require coordinated whole-patch integration. Do not substitute STQ4 for missing STQ3 or change fine-tuned embeddings/reranking. Separate source, isolated tests, native UI and installed runtime evidence. No deployment or restart authorized here.
+
+## Bounded cross-plan verification — 26 December
+
+Restricted pages now verify bounded external dependencies and leave unresolved or over-budget obligations unchecked. Global actionability remains unavailable for partial pages. Focused Python tests passed 30/30, including budget exhaustion. Native warning remains source-only pending a serialized build. Plan edit `req_5342e38f2512` and readback confirmed revision `e62f11e0a5fa22d168a798e1406349572333fe718dd129b269723b1198f596a9`.
+
+## Restricted page verification — 26 December
+
+Large bound plans verify at most 64 attempts per page. Structural continuation identity fences plan, binding and repository changes; page receipts are sampled anew. Cross-plan proofs and graph actionability remain unchecked. Focused Python tests passed 30/30. Native warning is source-only. Plan edit `req_e8aeb3b1ef0c` and readback confirmed revision `015bc96c5d7b11ed67341c4968f38c8cc0d69879a9afcdc75de9feabe94a9bc1`.
+
+## Restricted execution cost — 26 December
+
+Unbound previews and over-budget rejections skip repository fingerprinting. Focused plan execution tests passed 24/24. Large bound and cross-plan incremental verification remains open. Plan edit `req_b456cf2fcda5` and readback confirmed revision `f735ae51628c73806e7e24cc811f76c9b44898574819b61ae051f71989ba5498`.
+
+## Native catalog and guidance verification — 26 December
+
+The failed catalog refresh and localized preprocessing guidance tests passed 1/1 each. Five existing `retrieval_review` warnings remain. Installed interactive UI is unverified. Plan edit `req_46f06863aea2` and readback confirmed revision `7de4b31122f3b53845ed07443d93188e8d3434011b5ab2d8a621da9cdfb54a84`.
+
+## Plan catalog refresh recovery — 26 December
+
+Failed or invalid catalog responses retain the previous page with a stale warning and no pagination. Rust syntax parsed; native regression awaits validation. Plan edit `req_217c02dd7921` and readback confirmed revision `bac8a1091b0139e5c3d4ee19151ed58799a4b5007b7e9a52718f57fcac266ced`.
+
+## Light preprocessing projection — 26 December
+
+Light live status preserves the project route error used by native recovery guidance. Focused projection test passed 1/1; native guidance test remains pending. Plan edit `req_92cf0f886fe3` and readback confirmed revision `fa75d05325457195b1f38b3bffdc579d78c54f7eb9e68500095ae1319f896649`.
+
+## Project preprocessing guidance — 26 December
+
+Waiting project rows carry a bounded route error and native Projects shows localized recovery guidance. The isolated status test passed 1/1; native guidance validation awaits a Cargo slot. Plan edit `req_090b97e84955` and readback confirmed revision `5ccde8b4ede3d2139333f3d6a3e0cea4364455f719732b3317a2d93b0ead4a7b`.
+
+## Native task regressions — 26 December
+
+Current-source `global_tasks::tests::` passed 6/6, including window navigation and failed-refresh preservation. Five existing `retrieval_review` warnings remain. Installed interactive UI is unverified. Plan edit `req_66d998e6ac9e` and readback confirmed revision `d6e92bc3f7f3c21ce9d78054d6934fd26dee4fda5fc42f89edbf772c7b935fd8`.
+
+## Waiting guidance verification — 26 December
+
+The isolated status and waiting guidance regressions passed 2/2. Plan edit `req_b0be7d717284` and readback confirmed revision `72143d795fb48cbc33433c6d3e3f78e0b5292839d7cc8547b59339fbacea2a5e`.
+
+## Preprocessing route diagnostics — 26 December
+
+Status exposes a bounded registered CPU route error and actionable diagnostic for waiting model work. Focused status regression passed 1/1; native task tests remain pending. Plan edit `req_98e9316295b8` and readback confirmed revision `f09b809dafb32e2787af9acdffe02603fd05efaa74dcfd54b5fe5addab43cd40`.
+
+## All-project refresh recovery — 26 December
+
+Failed inventory refresh retains previous task results and their filter identity, marks them stale and blocks pagination until refresh succeeds. Two native regressions are added; syntax parsed, Cargo validation remains pending. Plan edit `req_262c7f21ea22` and readback confirmed revision `e81b532c86ac3d9d4e688f89d3658788ad5d3a44e33e29e2ebeb060e75cbf0db`.
+
+## All-project task windows — 26 December
+
+Task browsing now advances past the 250-row memory window and supports previous pages. Rust syntax parsed, but the new regression awaits a Cargo slot. Plan edit `req_ffc7c7d80273` and board readback confirmed revision `750a4a631dc663a6c8019ab8a9560c76d36d9e4115d6db5ace01f74f59f963cb`.
+
+## Preprocessing GPU recovery — 26 December
+
+Eligible GPU configuration is restored alongside the CPU route after local artifact provisioning. Two synthetic recovery regressions passed 2/2; no provider was started. Plan edit `req_7f80eaf7d1e0` and board readback confirmed revision `76205fc0bf9741106aa1d4b5301df36268a71546ef38cd14bc058d46626892fa`.
+
+## Preprocessing route recovery — 26 December
+
+The isolated CPU route rechecks missing registered artifacts at a bounded interval and rebuilds its provider configuration without starting it. Synthetic missing-to-present regression passed 1/1. Plan edit `req_8f0c559f197a` and board readback confirmed revision `3275218cc9e80f9682cfea4507348efc9c04a4422bfd9c959ff08d0a8e2fd5aa`. Live inference remains unverified.
+
+## Registered preprocessing CPU admission — 26 December
+
+Missing registered CPU routes now reject before provider startup and expose a bounded status reason. The focused synthetic test passed 1/1; native inference remains unverified. Plan edit `req_26dba8a3fb6c` and board readback confirmed revision `a16e92e3dc8b43277429bc5790382af6b622e5ccf59ff9329e2abcb7b421afa3`.
+
+## Retired model runtime boundary — 26 December
+
+Internal chat and generation dispatch now reject retired AdamPC models before provider access. Empty unload remains available. Focused retirement, preparation and dispatch checks passed 28/28. Plan edit `req_a4a707ac3933` and readback `req_430da5088408` confirmed revision `b8669357a134d0d5c0ebc918fa6a539bb25c5941260a45cd4f3915c07666ce4b`. The earlier STQ3 plan update was reconciled by `req_bba50b45f560` and `req_11d36cf4980a`.
+
+STQ3 plan reconciliation completed after the transport outage. Edit `req_bba50b45f560` and readback `req_11d36cf4980a` confirmed revision `0423047635d328b966e0cda76a39bd296cd3be340d5d43369b9309d8a1c68630`.
+
+## STQ3 native identity admission — 26 December
+
+Read-only file metadata confirmed the configured STQ3 pack is absent. STQ4 exists under a different filename and was not substituted. STQ3 admission now checks the pinned pack, engine and runtime identity before eviction or startup. Focused Basalt tests passed 61/61, followed by 34/34 including rejection before eviction. Plan edit `req_d855443a6954` was not sent due to transport failure. Reconcile `task_audits` via the plan API when available. No weights were downloaded or loaded.
+
+## Unknown Ollama identity — 26 December
+
+Preparation stops before unloading when requested or resident digest/context evidence is unavailable. Focused checks passed 30/30, including no-unload regressions. Plan edit `req_8cf12b4a7603` and readback `req_0dc5d37842db` confirmed revision `7e5da4df5a6161eea287987db4e7b7c948d3a43989d45492a2ff3c8f7ac19def`.
+
+## Ordinary Ollama preparation — 26 December
+
+Ordinary preparation now verifies warm aliases and post-load residency using fresh requested digest and exact context. Placement checks remain enforced. A stale same-name runner requires confirmed unload. Focused preparation, Basalt and retirement checks passed 27/27, followed by preparation 10/10 including stale rejection. Plan edit `req_0e7894c6070d` and readback `req_5ec1608eacef` confirmed revision `9f11605723b7172e97e086e35555500218b6afda8bc01cdf4a976f638ad28fa5`. Live inference remains unverified.
+
+## Ollama warm alias preparation — 26 December
+
+Fallback preparation and dispatch now reuse a resident alias only when its digest matches the freshly requested tag digest and its context equals the requested context. Focused tests passed 74, plus 2 subtests. A broader attempted run stopped at an unrelated MoE test mock missing the `allow_download` keyword after 120 passes. No live inference was run. Plan edit `req_0eb8f8a4113b` and readback `req_9328b5fad8c6` confirmed revision `ef7f838c8f2a4bfd4844d5853f37351d00bc92c846b6a8f7493e10b8814bd28a`.
+
+## Large unbound execution previews — 26 December
+
+Restricted execution can project larger unbound single-plan graphs without per-task verification. Isolated HTTP verified 40 tasks and pagination. The focused run passed 7/7. Bound large and cross-plan graphs still require active mode. Restricted stability checks now use catalog hints without scanning. Plan edit `req_2c4ccb371c4e` and readback `req_dc758bcde8de` confirmed revision `b5d2273be47cce3d7285a9dd3e930ef1cc0642e2f79edbf28892a27efcc61cc6`.
+
+## Restricted execution preview — 26 December
+
+Exact execution previews now return real snapshots for bounded single-plan graphs in gaming and preprocessing. Larger graphs and cross-plan dependencies explicitly report the restricted budget. Focused tests passed 7/7, including an isolated HTTP snapshot. The native warning is source-only and uncompiled. Plan edit `req_68804471822f` and readback `req_0253a09cfbd1` confirmed revision `1fae8d3dcb84ee75f627c08f2907f0dc09c5755baeb1b426f2cf8fd1463d5dde`. Incremental evaluation of larger graphs remains open.
+
+## Restricted catalog navigation — 26 December
+
+Exact plan board pages can be opened without a task search in restricted modes. Catalog-verified alternate filenames use bounded process-local hints, with identity checked on read. A missing hint after restart requires reopening the catalog. Focused HTTP and catalog checks passed 12/12. Plan edit `req_d90cda235f9a` and readback `req_bf94964045c7` confirmed revision `89732bb91a620cd2c2a0f99d8745ca036a61f9bc5a35a768c301a8348ad45151`. Restricted execution preview and installed interactive behavior remain unverified.
+
+## All projects catalog read budget — 26 December
+
+Alternate-name index reads now count against the shared catalog budget. A page defers an index it cannot finish and resumes without losing the candidate. Focused catalog checks passed 19/19. Plan edit `req_b14b8cc4e41f` and readback `req_0b04101a3f5f` confirmed revision `df7dbc929524607f43a5b160d972105f66141c0efd118ac22647f24c4c1e8215`. Installed UI remains unverified.
+
+## Restricted missing-plan lookup — 26 December
+
+Restricted board reads resolve only the canonical plan path, preventing a missing ID from scanning all plan files. Active mode retains alternate filename resolution. Focused policy, client, HTTP and missing-plan checks passed 5/5. Plan readback `req_859a83574bd8` confirmed revision `0ca1c62d78374407fb8fbab6c898c1334fecb3bfb0a760af11c4148633815d16`. Installed behavior remains unverified.
+
+## Restricted plan board reads — 26 December
+
+Gaming and preprocessing modes allow an exact plan/task board lookup over MCP and HTTP. Unscoped board reads and task mutations remain blocked. Focused policy, client and isolated HTTP tests passed 4/4. Plan edit `req_a2e6e72af2b3` and readback `req_82fa2d535837` confirmed revision `3fbde1a986982b178c25d2aa4d2f48fbb76db5b226b57a8a0c3edda67a7b3a6e`.
+
+## Registration preserves scheduling state — 26 December
+
+Ordinary registration now preserves status, retry deadlines and original ownership. It cannot turn a dependency wait or error into a queued project. The SQLite and isolated HTTP lifecycle tests passed 2/2. Plan edit `req_233ab807aff1` and readback `req_000655f35d4a` confirmed revision `85297707a0346e2126d86d7c0e0e5bdee82b31dc66d15a23dfb43e5422868a76`.
+
+## HTTP pause lifecycle — 26 December
+
+An isolated real HTTP server passed registration of two projects, manual pause, re-registration, battery recovery, status and explicit resume, 1/1. This fixture disables workers and inference. Plan edit `req_7de8e6266e29` and readback `req_a1697b0bc1ac` confirmed revision `ba43301ae87f56fec58ea7b68b57f9e1b920c755e23a4d3e4cad02ddb06d1525`.
+
+## Global status coalescing — 26 December
+
+Concurrent global preprocessing status reads now share the cached computation. Scoped reads remain independent. Cache replacement during an in-flight read prevents publication into the new generation. An isolated eight-reader test verified one cold computation and invalidation during a read. The focused run passed 2/2 with registration coverage. After transport recovery, edit `req_b168d336df20` and readback `req_baa92255c030` confirmed revision `ca32d0d267c335d318f321f186fff87ff59357437e32b070be5c4736ac651a77`.
+
+## Automatic registration and pause — 26 December
+
+Non-forced registration preserves individual project pauses and avoids a full scheduling rebalance when no scheduling transition occurred. Worktree discovery preserves explicit registration ownership. A real SQLite fixture passed register, pause, automatic re-registration, discovery and explicit resume, 1/1. Its first run lacked a scheduler stub; the corrected run passed. The initial plan edit and readback failed at transport. The later edit is confirmed in the global status checkpoint above.
+
+## Battery recovery and project pauses — 26 December
+
+Battery suspension now gates workers globally while preserving individual project pause flags. Recovery after restart leaves manually paused projects paused. Existing pre-change battery markers retain their previous recovery behavior. Focused SQLite and battery ownership tests passed 3/3. OpenCode gateway selection passed 6/6. Plan edit `req_66b24d59e020` and readback `req_4497a1f4d245` confirmed revision `17b36f530e9e55ef226dd775a0dd98c46d122046ca919ce8d4f6183a0a5caed1`.
+
+## OpenCode retired model selection — 26 December
+
+The OpenCode gateway excludes retired AdamPC models from automatic selection and rejects explicit retired requests before inventory access. Focused auto-selection and preparation tests passed 6/6. The first run exposed a missing root in the new test fixture, which was corrected. The plan edit was subsequently confirmed by `req_4f09463eb00b` and `req_f00a39adcf98`.
+
+## Current acceptance boundaries — 26 December
+
+The original end-to-end goal remains active. The native goal API exposes status changes only, so its objective text could not be amended. The existing file-backed plan remains authoritative. Its `task_audits` is in progress, revision `cbb3e4fe26da2f5dca88f01584ef4da77cb5aeec03efd6e1e59b4c96e1274980` confirmed by board readback `req_e8adc9c553c6` after edit `req_04300c91b601`.
+
+- All projects must expose registered roots, bounded continuation, incomplete and unavailable states, and navigation to the owning project. Existing isolated HTTP/desktop bridge evidence covers two temporary projects. Installed native interaction and live coverage remain unverified.
+- Preprocessing acceptance includes inventory, pause/resume, restart recovery, edits, deletion and watcher reattachment. Isolated CPU worker and OS watcher evidence exists. Real installed model execution and resource admission remain unverified.
+- Projects recovery labels rendered in the native headless test in English and Czech, 1/1 passed. The test binary compiled with five warnings. This does not establish installed interactive UX.
+- Ollama alias acceptance requires fresh requested-model digest before and after show/ps, a matching resident digest and exact requested context. An alternative alias is permitted under those conditions. Live native origin and warm execution still require runtime evidence. Keep retired models out of implicit routes. Do not substitute STQ4 for the missing STQ3 pack without qualification.
+- Preserve cheap capabilities in restricted modes and explicit native fallback when Hub is unavailable. Keep source review, isolated tests, native rendering and production evidence separate. No installation, restart or GPU inference is authorized by this checkpoint.
+
+Read-only native Ollama metadata at `127.0.0.1:11434` returned 14 tags and an empty resident list. `show` reported MiniCPM5 Q4_K_M with a template. The configured preprocessing tag returned 404 on this origin. This does not invalidate the separate managed CPU artifact or prove warm execution. No model was loaded.
+
+Model preparation and chat/generate proxy reject the retired Qwen2.5-Coder 3B on AdamPC. Four focused unit tests and one isolated real HTTP proxy test passed without inference. An initial HTTP assertion also counted metadata access on an unrestricted mock; the corrected provider spy checks actual inference methods. The first plan edit lost transport. Readback confirmed the prior revision unchanged. Edit `req_d3dfebccf7fe` and readback `req_768554105572` confirmed revision `4a3dfd74334467151920bb86a0c9c03cd8c0cbe6191514eb8168270ec8422f01`.
+
+## Project status integration — 26 December
+
+The isolated project status regression passed 1/1 with a stored private error, confirming only its bounded category is exposed. Root and packaged defaults have identical SHA-256. Plan edit `req_d04908ace1cf` and readback `req_ea77951bea0a` confirmed revision `9543381eae65b8a49a42d38fedcceb88da06a8a8e8fd62de65c127a1dc7a0acd`.
+
+## Card failure categories — 26 December
+
+Preprocessing status reports bounded failure categories without stored error text, including unknown outcomes. SQLite redaction and terminal/retryable integration tests passed 3/3. Plan edit `req_d141a472a37a` and readback `req_dce19200eb56` confirmed revision `80bb9bed1b588ca2c0ce37ab5081e4d7c17585fe626bc44f1ea8c460b04df61a`. Native compilation and installed UI remain unverified.
+
+## Project recovery guidance — 26 December
+
+Full and light preprocessing status now expose recovery guidance without raw error messages. Native project rows localize guidance and show safe error classes. Status tests passed 30/30 and targeted projection/recovery tests 2/2. Rust parsing passed; native compilation and installed UI remain unverified. Plan edit `req_278c034b2533` and readback `req_b777d619f23d` confirmed revision `3dbbb56ba156c0e6f24a74771fed9e8ff3cfd1cb53e7af57032e534eef2a1e4f`.
+
+## Basalt route failure isolation — 26 December
+
+Namespaced Basalt identities now fail before preparation or dispatch if their native route is unavailable, including forced Ollama fallback. Focused dispatch regressions passed 10/10. Plan edit `req_663cb2e4fd14` and readback `req_1629e447bd9f` confirmed revision `aca017a8675815b6b938809988b6be12a209f76fc3f94392431617a6228417bc`. STQ3 physical qualification remains unverified.
+
+## Explicit managed model routes — 26 December
+
+Shipped llama.cpp defaults no longer map retired models or accept a built-in legacy weight digest. Managed routes require configuration. Routing tests passed 50/50 plus 37 subtests, and provisioning checks passed 3/3. Plan edit `req_b64544d068c6` and readback `req_5ec9e97ac814` confirmed revision `91a7554c1d3f895e1b0b19e16e5ad1c39ded7943ca18a523bc3845887d5efac7`. Basalt artifact and live inference remain unverified.
+
+## Watcher admission pause recovery — 26 December
+
+Mutations ignored during short admission pauses are retained for inventory reconciliation before watcher coverage is reused. Focused pause and scheduler tests passed 2/2; the real CPU watcher lifecycle passed 1/1. Plan edit `req_82ee7e24eaca` and readback `req_50315ba3e16a` confirmed revision `86bfab4c8d0b7b97489fe3e94a9ac1c1b47833f7a756485b13580ab77f7a9be6`.
+
+## Watcher reattachment reconciliation — 26 December
+
+Newly attached watches request inventory before exposing coverage, so edits made while detached are reconciled. The real CPU worker and OS watcher restart lifecycle passed 1/1. Plan edit `req_5f80e22b6d1e` and readback `req_69e26344396e` confirmed revision `d1d532528ff6823f99bf05ecdbfd0836582502bfeaa1d898338fcd4e94ccfd73`. Installed UI and GPU remain unverified.
+
+## Inventory cache regression follow-up — 26 December
+
+The focused inventory cache identity suite passed 14/14. Plan edit `req_aaaa511663cc` and readback `req_173539f61aad` confirmed revision `be993eebab23732161c2d7895cb5b629fc5a83f325f0bd13e3130db8ce54327d`. Installed UI and GPU execution remain unverified.
+
+## Full inventory cache invalidation — 26 December
+
+Full inventory requests invalidate watcher fingerprints, including lost-event recovery. Fingerprints are unavailable until reconciliation completes or while a request is pending in memory. The isolated SQLite lifecycle regression passed 1/1. Plan edit `req_0f36d7e5cd74` and readback `req_28721d5ebef1` confirmed revision `94bfe32bb7c1551b26b92bb77a28eae039c1079a2106c63c51025d6ddd0e8433`.
+
+## Concurrent directory reconciliation — 26 December
+
+Missing deterministic batch paths now request re-inventory instead of retrying indefinitely. The overlapping real watcher rename/move-out test passed 1/1; forced disappearance before batch reads passed in both RAG configurations, 2/2. Directory boundary test passed 1/1. Plan edit `req_c9266586a540` and readback `req_27ec7e41b7ad` confirmed revision `72c5799462583b8e7931b12e6106b997ce5cf196d2eb00e8d4925dff129dcc87`. Installed UI and GPU execution remain unverified.
+
+## Directory watcher reconciliation — 26 December
+
+Relevant directory creation, moves and deletion now request root inventory and invalidate watcher fingerprints. Missing-reference cleanup is keyed by completed inventory generation as well as major generation. Real OS watcher rename/move-out lifecycle passed 1/1 after waiting for each reconciliation; boundary test passed 1/1 and synthetic RAG lifecycle 2/2. Overlapping moves previously failed to complete within the fixture deadline and remain unverified. Plan edit `req_32b4a0ac40d0` and readback `req_e5a1827f86be` confirmed revision `c4026aca097a561a65001dd7d2c16331552ecc67d0a4454d4f018c48e11b7711`.
+
+## Automatic preprocessing deletion — 26 December
+
+The isolated real CPU scheduler and OS watcher now also prune a deleted file automatically. The focused lifecycle test passed 1/1, including persisted resume and automatic edit reindex. Plan edit `req_967b70608162` and readback `req_d3442457ce1c` confirmed revision `7ab9ee1bc890011c02acfb60309aed5c661660759504e678e60e9581471751f4`.
+
+## Preprocessing OS watcher validation — 26 December
+
+The isolated CPU worker and real OS watcher passed persisted resume, automatic edit reindex and explicit deletion inventory, 1/1. GPU execution was disabled. Plan edit `req_587823799400` and readback `req_3b7ed7644e84` confirmed revision `16425262e85e3686175bb57e6ea3390e0b9a8598bc1040ce823dd3a06bd9846e`.
+
+## Preprocessing CPU worker lifecycle — 26 December
+
+An isolated real CPU worker passed pause, close, reopen, resume, completion and deleted-file re-inventory, 1/1. GPU and filesystem watcher workers were disabled in the fixture. The separate manually driven RAG lifecycle uses synthetic embeddings. Plan edit `req_f7a2c4aad70e` and readback `req_11fea169dcfd` confirmed revision `f964672aef1fc018273ed7d3c03bc11fcbaccd1b2e76d628edd15d6c92801e93`.
+
+## Global operation navigation validation — 26 December
+
+The freshly compiled desktop test executable passed exact navigation and headless rendering tests, 1/1 each. Source files at execution had SHA-256 `13e34cf22824cca96033615e5213a79e11e5cddab2ef8ea2ebef2b49903f77c6` (global_operations.rs), `cb7331c51337e94541b6bc580069be08a9bc5910a049e50b28457ad9bcd89db` (shell.rs), and `eb15143fdf8043574de5db007a40064194d6fef228126faa72400a2c8ef55b84` (observability_details.rs). Test executable SHA-256 `9e25f08d283a6396d8685ba01c0087d92af797716fa3fa649495003e3765d08a`. This is scoped headless evidence. Plan edit `req_73b8259ba27f` and readback `req_5c719cda0188` confirmed revision `e51e13be0dcf52bd6b498588676a0ecc2e667cc8eac129c7c4f6318a0e6b3512`.
+
+## Swarm inventory indexes — 26 December
+
+Swarm store initialization now creates root/date indexes for scoped and global inventories. A SQLite query-plan regression passed 1/1 for both date sorts and the registered multi-root query. This establishes index selection on the fixture, not production latency. Plan edit `req_5ed2cab5471d` and readback `req_42d403df3e9d` confirmed revision `9a45dbba4542ddfcd937f5fc5e0023b01ff77d2836adb864e19e4a9fc8ea5de9`.
+
+## Global operation detail navigation — 26 December
+
+The global Operations action now carries the operation ID through the existing guarded project transition. Async jobs and work orders open the exact detail panel and request status; swarms open their selected detail. Three Rust files parse and scoped diff checks pass. The new navigation fixture has not yet been compiled or run. Plan edit `req_b65208c99324` and readback `req_aeb9e7c844db` confirmed revision `c4281f9cc626ed4042e00622375e0c82dbb104f05359bdc1fc20c8c777e4f11c`.
+
+## Preprocessing deletion lifecycle — 26 December
+
+The isolated lifecycle now removes a previously indexed file and checks code declarations, deterministic records, file references and lexical RAG results. The first run exposed a fixture worker race (1 failed, 1 passed); the fixture now drives steps without background workers. Final run passed 2/2 with synthetic embeddings. `task_audits` edit `req_9e1988e815db` and readback `req_d1fa5eb4916b` confirmed revision `476e67e0c92c87747052e9a389112762bf94941ee2d08af842911d9169d0501a`.
+
+## Managed preprocessing artifact selection — 26 December
+
+Read-only configuration resolution with hardware probing disabled selected `qwen3.5:4b-q4_K_M`, with cascade disabled. The isolated CPU lane selected `C:/AI/models/local-ai-hub/preprocessing/Qwen3.5-4B-Q4_K_M.gguf` at the registered size of 3,032,091,584 bytes, with Ollama fallback disabled. The default Ollama origin did not expose that tag. File size and source selection do not prove checksum or execution. No model was loaded. Plan edit `req_db8d65c6796b` succeeded; two readbacks failed before send, then `req_7483f24ee9e1` confirmed revision `d9c91148e78f9b3d9d2afe835f2bd04e7de296c45e43626a79be23cea963312f`.
+
+## Preprocessing symbol lifecycle — 26 December
+
+The isolated lifecycle now includes the real code index. Both RAG configurations passed 2/2; changed-file indexing adds the new declaration and removes the old one. Embeddings remain synthetic. `task_audits` mutation `req_311a46ef9572` and readback `req_ae4551b6ae2c` confirmed revision `1df046f3c6673cf76d724e8e187e7fa82d717dc26cbeeb2fcc53d1679a1b4d18`.
+
+## Preprocessing RAG lifecycle — 26 December
+
+The isolated lifecycle fixture now also exercises real SQLite RAG with synthetic embeddings. Lexical retrieval and updated RAG/deterministic hashes pass in both configurations, 2/2 tests. No real model was loaded. `task_audits` mutation `req_8b42d81cf5d3` and readback `req_59923a14f817` confirmed revision `4f1a4703516aab4b0bbbffe13d6445e17882d096726c9eacdc4238daa3057b9d`.
+
+Post-test fixture SHA-256 `afc8c05298db89839c47a2bda7bf3beb2762f2191c7a22fcbd87f198548e1798` identifies the test file only.
+
+## Isolated preprocessing lifecycle — 26 December
+
+A real SQLite and deterministic-index fixture now exercises registration, pause, reopen, resume, completion and changed-file re-inventory. The final file hash matches both stored indexes. Test 1/1 passed with RAG and model enrichment disabled. `task_audits` mutation `req_5bf5efe65f8f` and readback `req_e35a3a18dd4c` confirmed revision `81e948baea17f123d8cee8f6524b3cb29b7d391ac232970c76642a72b3bcb002`.
+
+## Preprocessing completion status — 26 December
+
+The status projection no longer treats a complete-phase checkpoint as committed completion. Paused, error, queued and running projects retain their actual status. The isolated status scaling suite passed 24/24. `task_audits` mutation `req_62c176961b58` and readback `req_3ac1bf2c4f48` confirmed revision `d34140349c18d6e639f07106a2842bd7f1f0906b577f34f6ba565be66bdf07fb`. Installed behavior remains unverified.
+
+## Alternate plan filename resolution — 26 December
+
+The global catalog now preserves uniquely resolvable alternate filenames using bounded secure reads, and rejects ambiguous IDs or canonical conflicts. Oversized or incomplete scans remain incomplete. Catalog tests passed 18/18. `task_audits` mutation `req_6e7f80815838` and readback `req_4ddd2fa36cbd` confirmed revision `b172527db63a6799035d1ae270b057736070f4d1140e3582b98ebef2347205e8`.
+
+## Global plan navigation identity — 26 December
+
+The catalog now rejects mismatched plan filenames as invalid, preventing a global row from opening a different file with the same ID on another page. Noncanonical files remain reported incomplete. Focused catalog tests passed 17/17. `task_audits` mutation `req_aaae8a8e0911` and readback `req_0773640da127` confirmed revision `3af849cfc7589160abc57a7575aa16b0c67917d7d86c7fa8497b60f09711c93e`.
+
+## Native read fallback — 26 December
+
+After bounded recovery, a non-monitor GET proven never dispatched now returns a terminal, non-retryable client result. A separately authorized native read may proceed. Monitoring retains retry semantics; ambiguous transport does not authorize fallback. Focused transport tests passed 9/9. No service was started by the tests.
+
+`task_audits` mutation `req_2b11e5ec540c` and readback `req_418a9d3237d1` confirmed revision `f1bbfc65a91f8fba52317ac33c2e6e73d5210e22dbd15ab6ffc28f1e38b90261`. Installed acceptance remains open.
+
+## Ollama identity observation fence — 26 December
+
+The requested tag is now rechecked after show, version and resident inventory, so rebinding during the inventory read cannot validate stale metadata. A different resident alias requires the same digest and explicit context. Malformed options and unnamed residents are rejected. The isolated HTTP and identity suite passed 25/25. No inference was started.
+
+`task_audits` mutation `req_7027b8a32e64` and readback `req_adacaf507d66` confirmed revision `fe62426a991fd988d71c7f0975255bbbfbb3e5f2fe753e26b08cdbceb5eed6ce`. Live execution and installed acceptance remain open.
+
 ## Preprocessing phase admission — 26 December
 
 The scheduler now atomically claims a phase only while the project remains unpaused and the selected phase still matches. A pause arriving between selection and claim prevents new work; an already claimed step may finish its checkpoint. The isolated pause and operational-mode suites passed 17/17. Adjacent scheduler and dispatch checks passed 12/12, followed by the corrected missing-root cleanup fixture 1/1. This is source and isolated SQLite evidence only.
@@ -384,6 +701,8 @@ Related authoritative design pages: [hardware defaults](HARDWARE_MODEL_DEFAULTS.
 
 ## Active goal scope — 26 December
 
+Follow-up LAH-094: the enrichment and failed-card-resume fixtures now pass 217/217. The earlier async lifecycle failure was resolved with an explicit synthetic text route, 3/3 passed. This does not resolve installed preprocessing or model-quality acceptance. See the practical verification ledger for scope.
+
 The native thread goal remains active. Its available update API changes status only, so the objective could not be edited there. This existing handoff extends the original end-to-end audit scope. The structured task index remains the existing completion plan and `task_audits`; no plan storage was edited. The plan-board MCP read returned a transport error to 127.0.0.1:11436, without terminal/retryable evidence. Its task update is pending.
 
 - Verify All projects across backend, desktop and MCP, including explicit roots, paging, scope isolation and unavailable projects. Plan and Operations must be integrated as a complete authorized route. The prepared 19-path/35-hunk proposal (manifest e7c1c5e0…e1dc) was not applied here. Verify actual integration before applying any part.
@@ -477,3 +796,971 @@ Checkout a nakonfigurovaný instalační kořen jsou oba `C:/Users/Adam/.local-a
 Automatické profily přiřazovaly reasoning a OpenCode samostatnému modelu podle role, případně je v menším profilu vypínaly. `hardware.py` nyní používá stejnou foreground identitu pro strategie včetně OpenCode. Smíšený profil ponechává alternativní trasu pro explicitní výběr; čistě nativní kandidát obsahuje jedinou váhu. Vision a fine-tuned role beze změny. `router.py` přijímá explicitní nakonfigurovaný draft/primary/OpenCode model bez požadavku na zvláštní tier.
 
 Sériově 115 testů směrování a profilů passed. Jde o zdrojovou konfiguraci a syntetické ověření. Kvalita jednotlivých strategií na stejném modelu nebyla tímto měřena. Žádné modely nebyly staženy ani spuštěny.
+
+## Architecture and workflow continuation
+
+Native goal remains active. Goal API supports status changes only, so its objective could not be edited. This section extends the canonical scope without replacing the original goal.
+
+- Verify routing against the current shared master, not the earlier Miguel snapshot. Preserve other owners' WIP and index. No deployment, service restarts, model downloads, or real user data.
+- One primary generative identity per hardware profile, with task strategy independent of identity. Preserve explicit overrides, modality and fine-tuned auxiliary roles. Verify effective benchmark dispatch and avoid implicit retired models. Missing STQ3 remains unresolved; do not substitute STQ4 without evidence.
+- All-project Plan and Operations must connect through the complete shared HTTP/MCP/desktop contract. The reported 19-path/35-hunk packet is a handoff, not integrated evidence. Reconcile against current source and owners before applying any remaining changes.
+- Preserve Dot's phase observability and cheap capabilities in restricted modes. Report unknown progress and unavailable backends honestly. Native fallback must respect actual authorization and uncertain outcomes.
+- Hardware profile and benchmark route regression suite passed 248/248 on synthetic fixtures. Hardware normalization already appears in shared HEAD 6b2b9860; updated two test files for the changed contract. No inference or installed runtime verification. Continue checking remaining source-only legacy defaults and capability routing; keep production acceptance separate.
+
+Review prompt no longer special-cases a legacy model and a Python guard pattern with a preselected correctness conclusion. All identities use the same evidence-grounded review contract. Serial prompt contract fixtures passed 67/67. No inference was run.
+
+### Ověření exportu masteru
+
+Samostatný export commitu `6b2b9860977729516585a181a0e4ba529025adeb` prošel 10 cílenými testy embeddingové brány a katalogů v izolovaném dočasném adresáři. Export nevytvořil větev ani worktree. Neověřuje živou instalaci ani změny mimo tento commit.
+
+Effective configuration now publishes models.primary when all foreground text identities agree. Divergent explicit roles remain untouched. This makes the selected identity available to consumers without inferring it from a tier. Serial configuration, router, native profile and benchmark route tests passed 240/240 on synthetic fixtures. No runtime availability or quality is inferred.
+
+Bounded assist now uses the primary text identity with an explicit fast task strategy. It no longer selects a separate reasoner solely because the hardware profile is high. Context relevance retains its explicit specialized model, otherwise uses primary. Local Laya review resolves primary before the legacy reasoning role. Serial synthetic assist tests passed 45/45, and focused relevance/reviewer tests passed 55/55. No live model or installation was used.
+
+Corrected MODEL_CAPABILITIES.md to match current CPU-minimum operation registry and single-primary foreground selection. Historical measurements remain identified as reference evidence. Generator and adoption tests passed 81/81. Provider snapshot check 67 files, zero stale.
+
+The ordinary reason endpoint now makes its requested answer directly. Removed the implicit preparation inference, extra output allowance and unused preparation helper. Explicit multi-stage pipeline work remains separate. Serial reason, request budget and routing fixtures passed 102/102.
+
+Gaming mode now permits bounded repository map/index and lexical search consistently through HTTP and MCP. Semantic/RAG searches and requested summaries remain gated because they may invoke models. Serial operational-mode tests passed 101/101.
+
+Preprocessing mode now also allows bounded read-only operations and existing job controls, matching gaming mode. New model work remains paused. Serial HTTP/MCP mode fixtures passed 103/103.
+
+Repository search transport retries now apply only to lexical searches. RAG and hybrid requests with an uncertain response are returned as unknown without replaying model work. Serial transport fixtures passed 95/95.
+
+### Preprocessing dispatch readiness
+
+Queued file-card generation rejected the very preprocessing revision that had already passed admission. `preprocess_cards.py` now checks the same revision-bound readiness at dispatch. A change to gaming or an unconfirmed revision still prevents dispatch. The existing active-mode path remains available.
+
+`tests/test_preprocess_dispatch_mode.py` exercised the queued closure with synthetic runtime and real temporary mode state, 2/2 passed. The wider preprocessing run returned 195 passed and 55 failed. Failures include outdated cheap-read expectations, a missing SQLite fixture column, and enrichment retry/evidence expectations. These require reconciliation with the preprocessing/test owners before broad acceptance. No live processing was run.
+
+### Preprocessing dispatch across providers
+
+The production service also rejected ready preprocessing before the queued handoff. Internal preprocessing now has its own tracked inference admission. `service_generation.py`, `async_jobs.py`, `operational_mode.py`, `scheduler.py` and `http_admin_modes.py` carry the same revision check through service, CPU admission and mode-transition drain. Ordinary foreground requests remain blocked in preprocessing mode. GPU release and uncertain outcomes remain protected.
+
+Serial synthetic service, CPU admission, generation policy and HTTP mode tests passed 159/159. The separate async lifecycle suite had 1 failure in 2 tests due to a submission response without a job ID; the cause remains to be reconciled. The earlier broad preprocessing run remains 55 failures out of 250. No live service or model was used.
+
+### Miguel handoff reconciliation
+
+Current checkout HEAD at this review was `d5864741`, with an empty index. The earlier `0be37650` snapshot is historical. The native goal API permits status changes only, so the existing objective could not be edited. This plan carries the additional scope.
+
+- Benchmark defaults resolve primary then fast_code. Explicit role names resolve through current configuration. The AdamPC retired 3B check covers official quantized aliases before dispatch. Catalog entries alone do not select a model. No benchmark or download was run.
+- STQ3 physical availability remains unverified here. The reported missing pack must be reconciled with the owner before changing configuration. Do not silently substitute STQ4 or delete the referenced Basalt executable.
+- The all-project Plan and Operations packet remains a handoff until its shared HTTP, MCP and desktop paths are integrated and verified together. Preserve concurrent changes and avoid partial application.
+- Preprocessing dispatch now checks the same readiness revision through service and CPU scheduling. Synthetic focused suite passed 159/159. The wider preprocessing suite returned 195/250 and the separate async lifecycle suite 1/2. The latter uses a minimal configuration without a configured model route, so capability admission rejects submission before a job ID is created. Reconcile test fixtures and remaining preprocessing failures with their owners. No production acceptance is claimed.
+
+### Scoped security audit
+
+The PHP scope and incomplete-inventory fixes were already present in commit `8016712e`. Synthetic scoped-root, ignored/unsupported, limits and failure tests passed 64/64. A further leak remained in code finding snippets, which could expose arbitrary source literals. `security_audit.py` now returns the path, line and finding title without source text. New synthetic redaction test plus scope/truthfulness tests passed 51/51. No Klinik files were opened. The installed Hub was not verified or restarted.
+
+### Preprocessing retries and initialization
+
+An untyped RAG fingerprint could be bound to SQLite as a non-string value. The preprocessor now accepts only a string fingerprint and an explicit boolean reset. The persisted generation logic remains intact. Invalid source-grounding results now stop after three confirmed attempts for the same source/model/pipeline identity. Preemption and uncertain outcomes retain their separate handling.
+
+Changed `preprocess.py`, `preprocess_card_store.py`, `preprocess_cards.py` and `tests/test_preprocess_dispatch_mode.py`. Synthetic dispatch and inventory cache tests passed 20/20. Wider serial preprocessing suite returned 219 passed, 49 failed out of 268. Selected failures show obsolete default and worker-field expectations, missing grounded evidence in fixtures, and differing scheduler expectations. Remaining failures require individual reconciliation. No live processing was run.
+
+### Work-order inventory snapshot
+
+Root-scoped work-order inventory counted rows before reading the page without a shared read transaction. Concurrent submissions could make total and rows disagree. `work_orchestrator.py` now reads both in one SQLite snapshot, matching the global inventory and swarm paths. A synthetic WAL interleaving test writes between the two reads. The focused work snapshot, registered operations and catalog wire tests passed 16/16. No live stores were opened.
+
+### Windows registered-root identity
+
+Global operation inventory rejected a registered root when canonicalization changed only Windows path casing. `registered_operation_inventory.py` now compares platform-normalized case after authorization and retains the exact stored root for database lookup. Redirected paths remain excluded. Synthetic Windows-path identity and operation/work inventory tests passed 16/16. No live registry was read.
+
+### Compression model identity
+
+CPU, integrated and low profiles silently replaced the configured primary with the legacy fast_code model in service_code_assist.py. Compression now uses the configured primary regardless of profile; explicit model and role selection remain available. Synthetic profile regression tests passed (4 cases). The related serial suite had 27 passed and 7 failed overall. Two failures expect the removed automatic fast selection and five concern MCP actions unavailable in that test environment. Those MCP failures remain to be reconciled against the active feature contract. No live model was invoked.
+
+Follow-up: services.py now prevents legacy resident-role substitution and implicit role-derived fallbacks when a primary is configured. Preprocessing draft fallback remains separate. Synthetic primary/residency/fallback regression tests passed 6/6. Explicit compression fallback remains independently configured. No runtime execution was tested.
+
+### Lexical routing without inference
+
+The lossless router previously returned the entire input before computing lexical ranges when no selector model was configured. Task discovery also hid routing when text inference was disabled. `token_router.py` now runs deterministic exact-line selection and reports unavailable requested inference separately. `features.py` exposes routing under the existing task/repository switches. Synthetic no-model, selector-cache, HTTP route and compression dispatch tests passed 19/19. The earlier MCP compression test failures came from a fixture without a configured text route; a separate configured MCP witness passed. Existing older compression tests still need their fixture and primary-selection expectations reconciled. No live inference or installation was used.
+
+LAH-095: the stdio compression error fixture now explicitly configures its synthetic primary and provider. Its previously failing case passed 1/1. LAH-096: the configured STQ3 pack is still absent on disk, while the referenced executable exists. No replacement was selected or loaded.
+
+LAH-097: a source HTTP and in-process MCP repository route returned exact source lines without a selector model. The real loopback HTTP integration test passed 1/1. Installed transport and inference remain separate.
+
+LAH-098: read-only source FTS retrieval returned matches for 29 of 62 registered roots. Another 26 were metadata-only or unknown, six were missing or unknown, and one had no published source. None of the 29 matching roots had status complete at this snapshot. The per-root witness is in ignored `build/audits/local-hub-lexical-witness.json`. The source-index check does not establish semantic RAG or full indexing. The audit helper's synthetic test passed 1/1.
+
+LAH-099: read-only source RAG FTS search returned owned chunks for 14 roots. Fifteen timed out within the bounded query budget, one had no suitable query term, 26 were metadata-only or unknown and six were missing or unknown. The per-root witness is in ignored `build/audits/local-hub-rag-lexical-witness.json`. The isolated audit test passed 1/1. No embeddings, reranking or indexing were invoked.
+
+LAH-100: scoped RAG FTS now uses the maintained rowid map when available. The isolated SQLite test passed 1/1 with equivalent results and fewer VM steps against 5,000 unrelated rows. Previously timed-out live queries were not repeated. Installed runtime performance remains unverified.
+
+LAH-101: three focused fallback-policy and endpoint-accounting checks passed. Source contracts and isolated MCP/HTTP accounting are verified. An external agent's actual native-tool continuation after Hub transport failure remains unverified.
+
+LAH-102: read-only observation of the installed Projects window showed Hub online, indexing running and visible progress for two projects. An unrelated Windows Security prompt obscured the window. No permission or navigation was performed. Interactive navigation remains unverified.
+
+### Compression capability and fixture reconciliation
+
+`features.py` now exposes compression when deterministic compression is enabled even if no text provider is configured. The service still requires a provider for input that the deterministic compressor cannot handle. This removes a false discovery denial for repetitive logs. Updated the two compression test files to use the configured text-route fixture and the primary/general selection contract. The focused compression suite passed 32/32. The earlier five MCP fixture failures and two legacy selection expectations are resolved in this suite. Synthetic only, no live model or installation.
+
+### Installed desktop and runtime — 2026-12-26
+
+Clean master d5864741 was built and installed with rollback copies. cf12efec aligns the desktop bridge with the installed package. The live service retained its installation identity, settings and autostart entries. A new installed desktop displayed live indexing, but an unrelated Windows Security dialog blocked interactive acceptance. Synthetic restore and retrieval passed with two files and two cards. CUDA embedding, reranking and MiniCPM generation passed. Basalt STQ3 remains absent and generic Qwen3.5 4B generation failed. Indexing is incomplete, with missing roots, paused unconfirmed work and persisted GPU admission waits. See LOCAL_HUB_RECOVERY_2026-12-26.md for exact evidence and rollback details.
+
+### Goal scope and acceptance — 2026-12-26
+
+Native goal remains active with its original objective. The available goal update API supports status changes only, so the detailed scope is maintained here and in LOCAL_HUB_RECOVERY_2026-12-26.md.
+
+- Remove mandatory model qualification from Core while retaining actual hardware capability, permission, privacy and resource checks. Keep low-cost functions in restricted profiles and native client fallback when Hub is unavailable.
+- Check every registered project. Record actual completed indexing and successful retrieval per accessible root. Preserve paused or unknown work until its outcome is established. Resolve missing roots by verified identity only.
+- Exercise installed desktop navigation, restore, indexing and real AI routes. Record source, isolated tests, runtime and UI evidence separately. Verify autostart after login when feasible.
+- Respect configured role routing. MiniCPM for fast/draft/background/context relevance, Qwen4 Basalt STQ3 for other foreground roles, Qwen9B NVFP4 for specialist vision, Qwen3.5 4B Q4 for preprocessing on compatible hardware. NPU then GPU then iGPU then CPU for Laya, NPU preferred for embeddings/reranking with suitable fallback. No silent STQ4 substitution or retired model pulls. Check model hashes at startup or actual same-role weight replacement.
+- Integrate only reviewed master source. Preserve existing workspace changes and data. Avoid duplicate tests and coordinate overlapping ownership. Do not deploy unknown WIP or missing packs.
+
+### Preprocessing activity and enrichment reconciliation
+
+Serial synthetic run of `test_preprocessing_activity_mode.py` and `test_preprocessing_enrichment.py` returned 245 passed, 3 failed in 105 s. The failures are the old expectation that non-heavy search is blocked in preprocessing mode, a hand-built SQLite scheduler fixture missing `inventory_request_generation`, and an old idle-first CPU fallback expectation. The current policy permits bounded non-heavy reads and CPU fallback without a global idle wait. The scheduler fixture must use the current schema. These test files are left to their existing test owner to avoid overlapping edits. No live preprocessing was started. The broader preprocessing suite still has other unresolved cases.
+
+### Benchmark load truthfulness
+
+`benchmark.py` previously classified a physical model load from a 100 ms duration threshold, and classified a zero-duration result as reuse. Neither establishes residency. The benchmark now reports a successful scheduler switch separately and leaves physical load/reuse unknown unless the matching scheduler receipt explicitly supplies a cold/warm observation. Backend durations remain measured values. Updated benchmark contract fixtures and ran 15 targeted serial tests successfully. The current scheduler does not supply `load_state`, so physical classification remains unknown on that path. No inference was run.
+
+### Disabled model execution
+
+Deterministic compression and lexical routing remain available without inference. Their semantic fallbacks now honor `features.local_models=false` at execution time. Routing includes the disabled state in its cache identity so a previously selected result cannot masquerade as an enabled selector. Synthetic regression tests passed 24/24, including explicit disabled-provider cases. No runtime was contacted.
+
+### Benchmark retirement across executors
+
+The direct benchmark rejected the retired AdamPC model, but the scheduler-driven runtime scenario did not. A shared `model_retirement.py` policy now covers both benchmark paths and fallback candidates, including the official registry prefix. Changed `benchmark.py`, `ollama_benchmark.py` and synthetic retirement tests. The broader scenario run returned 75 passed, 3 failed. Two failures use scheduler job fixtures without `task_strategy`; the third expects reclaimable VRAM to be added to a fresh free-memory budget. The scheduler owner retains those files. No inference or downloads occurred.
+
+### Retired implicit selectors
+
+Compression and lexical selector could still use a retired configured primary outside benchmarks. `model_retirement.py` now shares the host-specific identity predicate with these paths. Implicit compression rejects the retired identity, lexical routing stays deterministic, and legacy resident/fallback substitutions exclude it. Explicit compression selections remain distinct. Synthetic regression suite passed 38/38. Other direct inference entry points still need the same implicit-versus-explicit provenance check; no global runtime ban was introduced. No model was loaded or downloaded.
+
+LAH-103: test generation selected a configured model before calling generation, losing its implicit provenance. It now rejects the retired host identity before dispatch. The new regression and generated-test contract checks passed 13/13. No inference was invoked.
+
+LAH-104: context relevance and semantic critic now reject retired configured models before dispatch. Nine context fixture failures were traced to retired model names. The corrected fixtures and new no-dispatch regression passed 48/48. No backend was contacted.
+
+LAH-105: read-only card audit now reports safe categories for stored failures. The live snapshot contained 73 terminal and 14 failed combined source/schema errors, one no-citable-line terminal failure and three unknown outcomes. It validated 95 cached cards. The old combined error cannot identify which validation failed. The isolated audit test passed 1/1. No processing was resumed.
+
+LAH-106: installed Hub returned a valid AST outline for `rag_search_helpers.py` and rejected an out-of-root path. Both read-only requests used an autostart-disabled client. This verifies these two inputs without inference.
+
+LAH-107: installed symbol overview and diagnostics returned success for the selected file. Source review found unbounded JSON parsing and false clean results for unsupported languages. JSON diagnostics now use the bounded reader and unsupported languages report skipped. Two focused tests passed. The source fix is not deployed.
+
+LAH-108: installed scoped reference lookup returned zero for a changed file. Read-only metadata and SHA-256 confirmed the index was stale. Source now rejects stale or missing scoped index entries, rechecks file stat after retrieval and bypasses scoped response caching. Eleven focused tests passed after updating a synthetic fixture. No reindex was scheduled. Stat equality alone cannot detect preserved timestamps and size.
+
+LAH-109 extends the source freshness check to file symbol lookup and overview. Bounded SHA-256 verification also catches same-size edits with restored timestamps. Eighteen focused tests passed. Directory searches remain limited to indexed entries. No deployment occurred.
+
+LAH-110: a real refused loopback connection with autostart disabled produced a terminal unsent result, allowing a separately authorized native file read in the test harness. An obsolete test expected an uncertain semantic POST to replay; it now verifies no replay. Twenty focused checks passed. External agent continuation remains unverified.
+
+LAH-111: a new read-only code-index freshness audit sampled one bounded file per eligible registered root. Of 62 registrations, 13 sampled hashes matched, 17 had no indexed file and 32 were unavailable or metadata-only. The isolated test passed 1/1. This is a sample, not full index coverage. The per-root witness is in ignored `build/audits/local-hub-code-index-freshness.json`.
+
+LAH-112: joining the saved witnesses showed the 17 without code-index files were 11 waiting, 4 paused and 2 queued. Sixteen had source lexical matches and eight had RAG matches in earlier snapshots. An isolated explicit reindex restored current references after a stale edit. No live jobs were resumed.
+
+LAH-113: an isolated real HTTP lifecycle verified indexed references, stale rejection and explicit reindex recovery. The first run exposed HTTP 500 for stale data. Source now reports 409 for stale index data and 400 for outside-root paths. The integration test passed 1/1 after the fix. No deployment occurred.
+
+LAH-114: installed Git status matched native counts of 129 modified and 27 untracked entries. A bounded diff succeeded with truncation. Source Git status now parses NUL-delimited paths and reports rename endpoints. A temporary real Git repository and parser tests passed 15/15. The source fix is not deployed.
+
+LAH-115: repository-tools status now includes both sides of staged renames in changed and staged paths, with explicit rename metadata. The real Git fixture verified both status projections in the same 15/15 focused run. Copy sources are not reported as changed. Not deployed.
+
+LAH-116: an isolated HTTP benchmark request for the retired AdamPC model returned 409 with a terminal not-started result. The injected runtime and scheduler were not called. Focused HTTP test passed 1/1. Installed runtime remains unverified.
+
+LAH-117: a temporary registered project and SQLite stores passed Plan and all three Operations kinds through the real loopback HTTP client and in-process MCP tool dispatcher, excluding private content and unregistered records. Focused test passed 1/1. Desktop interaction and installed deployment remain separate checks.
+
+LAH-118: automatic startup prewarm could still select a retired AdamPC model. The startup selector now skips it before backend readiness or scheduling, preserving independent reranker prewarm. Four focused checks passed, including other-host and valid-model cases. No runtime was started.
+
+LAH-119: read-only effective default client configuration confirms the requested role mappings. Three configured GGUF paths resolve to existing canonical-store files. The Basalt executable exists, but its STQ3 pack is absent. File presence does not establish identity or runtime readiness. No models were loaded.
+
+LAH-120 strengthens LAH-117 with a separate source MCP stdio process, autostart disabled, connected to the isolated HTTP server. Plan, all three operation kinds and stale-page rejection passed 1/1. Installed host integration remains unverified.
+
+LAH-121: cancelling a bounded handoff now returns unresolved outcome, barrier and rollback indicators when present. An isolated HTTP test passed 1/1 and confirmed the receipt and workspace changes remain recorded. No live order was cancelled.
+
+LAH-122: the source surface audit initially found seven changed contracts and four unclassified Plan/Operations routes. Reviewed the changed fields and added scoped metadata policies for the new routes. `python -B tools/audit_agent_surface.py` now passes with zero errors. This verifies source inventory consistency, not live execution of every operation.
+
+LAH-123: replaying a background admission hold after release previously returned the old active receipt. The HTTP replay now checks current ownership, updates remaining time and rejects stale receipts without reacquiring. Isolated HTTP and hold tests passed. No live hold was acquired.
+
+LAH-124: installed desktop showed Index inventory and Hub offline. An unrelated firewall dialog blocked further navigation. Managed vision and inventory preset checks now reuse verified hashes with native file identity checks. Focused vision and supervisor tests passed 65/65. Installed adoption remains unverified.
+
+LAH-125: read-only SQLite plan inspection found scoped mapped RAG scanning the workspace index. Source now bounds the path index while preserving the original path predicate. Synthetic parity and RAG checks passed 24/24, with fewer SQLite steps in a same-workspace fixture. Live timeout causes and installed adoption remain unverified.
+
+LAH-126: changed source searched the live RAG database read-only for 15 previously unconfirmed roots. Thirteen matched and two still timed out. Disjoint ASCII prefix bounds reduced unrelated index scanning. The focused RAG cohort passed 30/30. Investigate the two remaining large mapped scopes without changing live data. The installed service remains unchanged.
+
+LAH-127: corrected two stale preprocessing fixtures for inventory generations and CPU fallback. Four focused checks passed. MCP dispatch tests passed for lexical reads in gaming and preprocessing, with RAG and summarization blocked before transport. Installed host behavior remains unverified.
+
+LAH-128: the read-only RAG witness now handles short Unicode words and an exact root filter. Three fixture cases passed. A previously skipped paused root returned a match without resuming work. Combined source witnesses cover 28 of 30 eligible roots; two still time out. Twenty-six metadata-only or unknown roots and six missing or unknown directories remain excluded. Semantic and installed-service verification remain open.
+
+LAH-129: read-only metadata inventory found no STQ3 `.basalt` file among 4,916 canonical-store files or 14,935 files in the active Basalt benchmark directory. The configured proof and executable exist; the referenced pack does not. No weight was hashed, loaded, moved or substituted. STQ3 provisioning and runtime acceptance remain open.
+
+LAH-130: scoped RAG now searches the materialized scope's FTS rowid range once. Both remaining timed-out source witnesses returned three matching chunks against the live database. Combined source witnesses cover 30/30 eligible roots; 32 roots remain unavailable or metadata-only. The focused cohort passed 33/33 and scoped-map checks 8/8. Semantic retrieval and installed adoption remain unverified.
+
+LAH-131: the installed Index inventory displayed 43 RAG workspaces with unreported status and verification time. An independent read-only registry audit found 62 registrations, 36 with persisted chunks and 26 without; none were marked preprocessing complete in that snapshot. The audit fixture passed 1/1. This is chunk presence, not completeness. Interactive Observability navigation remained blocked by the unrelated Windows Security dialog.
+
+LAH-132: source inventory now includes recorded preprocessing status, phase and update time for registered RAG workspaces. Desktop source labels the recorded state separately and shows the phase in Details. HTTP handler checks passed 19/19 and an isolated Rust formatter check passed. Full desktop build and installed UI acceptance remain pending; other Cargo builds were active. No deployment occurred.
+
+LAH-133: a real isolated loopback HTTP request through the Python desktop bridge preserved the recorded preprocessing fields and omitted them for unregistered workspaces. The focused test passed 1/1. Readiness was stubbed; installed desktop rendering remains unverified.
+
+LAH-134: duplicate workspace IDs now produce unknown registration without a project root or status. The installed read-only registry had zero duplicate groups. The synthetic duplicate regression and HTTP inventory cohort passed 21/21.
+
+Follow-up: `service_generation.py` now rejects the retired identity when foreground generation resolves an omitted model or an implicit route, before preparation or dispatch. Explicit route overrides and the separate preprocessing path retain their existing handling. Synthetic retirement and routing tests passed 24/24. Direct internal calls without route provenance remain treated as explicitly supplied models.
+
+### Model metadata truthfulness
+
+The Ollama-compatible show endpoint could return HTTP 200 for an empty or transport-only response. http_ollama_compat.py now requires actual model metadata and marks unverified identity explicitly unknown. Synthetic compatibility and HTTP tests passed 41/41. Installed DrD integration remains unverified. No model was loaded.
+### Resident placement validation
+
+The compatibility inventory could report impossible byte counts as observed placement. `http_ollama_compat.py` now validates positive total size, integer VRAM within the total, and matching CPU bytes when supplied. Invalid placement stays unknown while separately verified identity is preserved. Synthetic compatibility tests passed 45/45. No live runtime was queried.
+
+### Core architecture and workflow acceptance
+
+- Preserve the shared master, index and other owners' work. Native goal remains active. Goal text cannot be changed through the available goal tool, so these criteria extend this plan.
+- Routing must honor explicit role overrides and hardware capability. No implicit retired AdamPC models or downloads. Keep fine-tuned retrieval roles unchanged. Missing STQ3 is unavailable; STQ4 is not an automatic substitute.
+- All-project Plan and Operations must share one complete HTTP/MCP contract. The proposed 19-path, 35-hunk packet is not evidence of integration. Verify both operations against dirty workspace scope before declaring completion.
+- Keep bounded inexpensive operations available in restricted modes. Distinguish inventory coverage, actual attempts, cache reuse, unknown telemetry and real execution. Verify source and synthetic tests separately from installed UI and runtime.
+- Basalt worker identity is bound to the proof present at its start and the same readiness object. Replaced proofs or workers cannot inherit the old execution identity. No model or runtime was loaded for this change.
+- Remaining acceptance includes serial focused checks for routing/configuration, scoped security inventory, all-project contracts and lifecycle. Installed adoption, actual model quality and production behavior require separate authorized evidence. Coordinate shared files before edits.
+Telemetry load duration now distinguishes unknown from measured zero. Synthetic generation, telemetry and OpenCode checks passed 194/194. No runtime or installation verification.
+Canonical instruction generator no longer requires Hub audit records for routine native checks. Focused guidance tests passed 8/8. Provider snapshots await stable shared sources.
+Checkout and packaged defaults now agree, including removal of implicit legacy llama.cpp routes. Parity and focused configuration checks passed 7/7. Backend catalog contract checks passed 16/16; HTTP/desktop wire acceptance remains separately owned.
+Background inference now preserves unknown backend measurements. Focused synthetic context and result checks passed 20/20.
+
+Foreground work is no longer cancelled when a requested preprocessing transition is rejected. Both HTTP registries fence only when idle; the focused synthetic mode suite passed 68/68. Installed behavior remains unverified.
+
+The Ollama-compatible metadata adapter now rejects an expired deadline before dispatch. Synthetic metadata and deadline checks passed 14/14. No live backend was queried.
+
+Installed-model tags now share a bounded metadata deadline with the caller. Expired requests do not start inventory. Synthetic compatibility checks passed 42/42.
+
+All-project Plan and Operations now have a current-source HTTP/MCP and synthetic SQLite integration check, 45/45. Installed UI and live registry adoption remain unverified.
+
+Canonical guidance no longer requires a separate Hub signal for an unrecognized command. Instruction and publication tests passed 17, with one symlink test skipped. Six provider snapshots were regenerated; 67 files checked, zero stale.
+
+Managed llama.cpp request-time startup now forbids downloads for both eager and lazy configurations. Focused synthetic startup checks passed 4/4. Explicit setup remains separate.
+
+Healthy circuit-breaker entries can now be reclaimed at capacity. Generation outcomes carry the admission epoch so stale results cannot alter replacement entries. Focused synthetic checks passed 190/190.
+
+SQLite lock waits and busy retries now respect the parent deadline. Synthetic SQLite and HTTP boundary checks passed 39/39 after correcting two fixtures to configure their text route.
+
+Unknown CPU outcomes no longer permit idle unload. The scheduler retains the uncertain lease and clears idle ownership. Focused synthetic scheduler checks passed 45/45.
+
+Scoped PHP inventory was verified through the real deterministic scanner on three synthetic roots (3/3). HTTP/MCP route, operational mode and lexical acceptance passed serially (138/138). No clinic data or installed runtime was accessed.
+
+An audit containing only excluded links no longer reports a clean scan. Focused synthetic audit tests passed 6/6.
+
+Completed security inventories expose the eligible file count; incomplete scans retain an unknown total. Synthetic truthfulness and scoped PHP tests passed 21/21.
+
+Explicit generation deadlines below 50 ms are no longer inflated. Focused synthetic handoff and timeout checks passed 3/3.
+
+Ollama metadata deadlines are no longer inflated; late responses cannot be reported complete. Synthetic deadline and compatibility tests passed 39/39.
+
+Ollama transport respects parent deadlines and expired budgets. Focused synthetic transport and fencing tests passed 69/69 after updating the scheduler fixture.
+
+Streaming identity checks share the request deadline and cannot dispatch after expiration. Focused synthetic tests passed 72/72.
+
+Unconfigured vision no longer selects a legacy model. Feature and async tests now retain deterministic compression and lexical routing without inference. Eight focused checks passed after correcting stale expectations.
+
+Caveman CLI review now uses the configured reasoning route unless explicitly overridden. Synthetic CLI and instruction tests passed 23/23.
+
+Instruction staging no longer requires a semantic review call. Applying a rewrite still requires reviewed content and integrity checks. Synthetic CLI tests passed 24/24.
+
+Async failures no longer infer retry permission from a missing flag or request ID. Automatic replay requires explicit safe, unstarted evidence. Focused synthetic async tests passed 25/25.
+
+Async task fixtures now configure a synthetic model and explicitly mark simulated unstarted retries safe. The six previously failing cases and retry regressions passed in an 8/8 focused rerun.
+
+Stopping an owned command daemon no longer needs a general mutation grant or remaining execution budget. Explicit denials and task ownership still apply. Synthetic policy and broker tests passed 24/24.
+
+Task strategy aliases normalize to configured execution strategies. Unknown values fall back to request intent or generic. Focused synthetic policy tests passed 67/67.
+
+Compression fixtures now supply an explicit synthetic model. Six preprocessing files passed 338/339 before correcting the stale cheap-search expectation; focused mode and HTTP checks then passed 48/48. Full preprocessing acceptance remains unproven.
+### Benchmark identity parity
+
+A malformed primary identity shadowed a valid fast-code route in default hardware benchmarks. `benchmark.py` now follows foreground identity validation and skips invalid candidates without rewriting them. No model is invented. Synthetic default/retirement/route tests passed 27/27. Actual model availability and inference remain unverified.
+Additional verification: benchmark suite and default identity regressions passed 48/48 serially on synthetic fixtures. Provider snapshot check remains 67 files, 0 stale. Shared all-project catalog and operation code is still being edited in the checkout; its full integration is not certified by these checks.
+
+LAH-135: read-only registered coverage now includes pause, error-detail presence, pending inventory and retry flags. Six recorded errors lacked detail; live scheduler ownership remains unknown. Focused fixture passed 1/1.
+### Client deadline boundaries
+
+GET and POST no longer inflate explicit sub-200 ms timeouts. Zero-budget requests, async waits and event streams stop before dispatch. Stream transport time includes connection establishment; the separate server long-poll allowance remains. Synthetic deadline and SSE checks passed 11/11, client transport checks 8/8 and proxy admission checks 40/40. No live service was contacted.
+
+LAH-136: failed purge now records cleanup pending and recommends inspection. Focused rollback and recovery tests passed 8/8. Existing live errors remain unclassified.
+
+LAH-136 follow-up: added desktop cleanup guidance and Czech translation. Status and purge integration checks passed 2/2; Rust syntax parsed. Installed UI remains unverified.
+### Registered inventory permission parity
+
+The direct operations inventory endpoint now honors the coordination feature opt-out before reading registered scope or stores. It returns a terminal 403 when disabled. Synthetic MCP/HTTP catalog and real-schema store checks passed 25/25 before this change. Inventory and opt-out checks then passed 19/19. Installed UI and live adoption remain unverified. Client transport suite also passed 66/66.
+
+LAH-137: managed catalog presets now verify pinned digests even when omitted from local route settings. Synthetic preset and route checks passed 3/3. Actual weights were not hashed or loaded.
+### Generation deadline handoff
+
+The generation scheduler and interruptible/streaming backend no longer inflate short remaining budgets to 50 ms. Expired work is rejected before admission. A synthetic fixed-clock regression and focused deadline/cancellation checks passed 13/13. Shared computation retains its separate bounded physical lifetime. No inference was run.
+
+LAH-138: native artifact identity uses native change time and coalesces concurrent hashing. Focused native identity checks passed 39/39 on Windows. Installed inference remains unverified.
+
+LAH-139: Laya priority and fallback source checks passed 4/4. Local merged overlay explicitly selects CPU only and lacks an NPU graph; constructed lifecycle is NOT_VERIFIED with no loaded device. Runtime override and physical qualification remain pending coordinated deployment.
+
+LAH-140: installed desktop accessibility confirmed the existing Client integrations result. PickerHost intercepted Diagnostics navigation; screenshot capture failed 0x80070057. Interactive acceptance remains open.
+
+### Časování generování — neznámé fáze
+Scénář: cache nebo backend bez scheduler telemetrie vykazoval nulovou frontu i obsluhu, stejně jako skutečně okamžitý pokus. Příčina byla výchozí konverze chybějících hodnot na nulu. `src/local_ai_hub/service_generation.py` nyní předává pouze platné pozorované časy, včetně skutečné nuly; cache a single-flight nevykazují nový pokus. `tests/test_generation_phase_timing.py` pokrývá chybějící, neplatné a nulové hodnoty i cache. Sériově 145/145 včetně generation execution policy a deadline. Zapojení vede z výsledku scheduleru do odpovědi a existujících příznaků měření telemetry. Pouze zdroj a syntetické backendy, bez provozního měření.
+
+LAH-141: Basalt multi-route discovery shares one hardware snapshot. Focused checks passed 2/2. Actual configured STQ3 pack remains missing; executable and Python paths exist. No inference or substitution.
+
+Navazující telemetry agregace: `src/local_ai_hub/telemetry_aggregates.py` nyní počítá průměr fronty pouze z pozorovaných časů, v souhrnu i podle operace. Bez měření vrací null a nevytváří hotspot. Dříve neznámé události snižovaly průměr. Syntetická SQLite zkouška v `tests/test_telemetry_load_measurement.py` rozlišuje neznámo, nulu a 1000 ms. Sériově 39/39 telemetry, status a HTTP paging testů. Bez živé telemetrie.
+
+LAH-142: isolated catalog build confirms unavailable rows have has_more_plans=null. Desktop validator currently rejects them. Wire-shape test passed 1/1. Shared desktop owner needs to accept unknown continuation for partial nonloaded rows and verify before integration.
+
+LAH-142 follow-up: desktop source now accepts unknown continuation for partial unloaded rows, with a Rust regression. Syntax parsed; native test/build remains pending coordinated execution.
+
+### Projektové HW profily a sdílená identita
+Projektový validátor odmítal cpu/low, přestože je hardwarová politika podporuje. Role OpenCode chyběla při výběru projektového modelu, takže při sdíleném ID nebylo možné určit roli. `src/local_ai_hub/project_config.py` přijímá všechny HW profily, `src/local_ai_hub/model_policy.py` mapuje explicitní roli OpenCode a draft_code a dovoluje cpu/low při přepočtu výchozího modelu. Explicitní uživatelská volba zůstává zachována. `tests/test_project_model_profile_routes.py` ověřuje načtení konfigurace a směrování při sdíleném ID. Sériově 115/115 včetně projektové konfigurace a lifecycle policy. Jde o výběr modelu z profilové mapy, ne o důkaz fyzického zařízení. Prázdná profilová mapa model nenahrazuje.
+
+LAH-142: isolated rustc harness consumed a real synthetic backend page; 1/1 passed. Full desktop build and installed UI remain unverified.
+
+LAH-143: reusable isolated desktop wire check passed for plan and operation responses, including 51 work orders across two pages. Run python -B -m tools.check_desktop_catalog_wire with an existing debug build cache. Full UI acceptance remains open.
+
+LAH-143 follow-up: two plan pages and a directory-change rejection now pass the reusable cross-language wire check.
+
+### MoE cache při tlaku na hostitelskou paměť
+Existující request-boundary refit reagoval pouze na VRAM. `scheduler.py` nyní u vlastněné automaticky fitované CUDA trasy sleduje čerstvou RAM a na Windows commit proti rezervě skutečně naplánované cache. Při tlaku použije stejnou hranici bez aktivních požadavků a kontrolu po unloadu. `llama_cpp.py`, `ollama_models.py`, `tiered_ollama.py` a `llama_cpp_runtime.py` předávají plán a dočasný strop přes reload, aby uvolněná cache nevyvolala okamžité opětovné přidělení. Hystereze brání opakování. Sériově 22/22 a 31 subtestů prošlo v `tests/test_moe_request_replan.py` a výběru runtime testů. Syntetické ověření, bez spuštění modelu. Růst cache po zotavení za běhu není tímto řezem řízen; následující skutečné načtení znovu plánuje podle dostupných prostředků. Statické a neověřené trasy se automaticky nereloadují.
+
+LAH-144: Desktop refresh resets invalid or incomplete catalog cursors before dispatch. Backend limits 4096 verified. Isolated Rust wire check passed; full desktop build and installed UI remain unverified.
+
+Navazující růst MoE cache: `scheduler.py` dovolí request-boundary refit při obnovené RAM/commit rezervě a prostoru pro významný růst oproti skutečnému plánu. Vyžaduje dva odlišné čerstvé vzorky a 60s odstup od předchozího host refitu. `llama_cpp.py` předává i nulový plán, aby se cache mohla znovu zvětšit. Runtime znovu plánuje proti aktuální paměti při startu. Sériově 23/23 a 31 subtestů prošlo v MoE/refit runtime sadě. Bez živé inference či měření výkonu.
+
+LAH-145: Real loopback transport tests passed 2/2 for connection refusal and response loss after command receipt. No automatic replay on ambiguous outcome. Installed host fallback remains unverified.
+
+### Přesný kontrakt proxy a cache
+Strukturované a digestem vázané požadavky mohly použít sémantickou cache pro podobný text. `src/local_ai_hub/service_commands.py` nyní dovoluje pro tyto požadavky jen přesnou cache. Kontrola identity před cache a v runtime zůstává. `tests/test_proxy_execution_admission.py` ověřuje oba případy přes proxy a skutečné volání syntetického backendu. Sériově 98/98 včetně kompatibility HTTP a tiered identity. Živý DrD klient nebyl přepnut ani ověřen.
+
+LAH-146: Fresh read-only SQLite coverage of all 62 registrations found 36 with chunks and 26 without. No stored status was complete. This includes missing and metadata-only roots; chunk presence alone is insufficient. Per-root evidence is in ignored build/hub-verification/rag-coverage-20261226-044107.json. No jobs resumed.
+
+LAH-147: Six stored paused errors lack diagnostic detail. Source now recommends inspecting unknown outcomes before retry when no error code exists. Focused tests passed 12/12. No live state was changed.
+
+### MoE cache při pevném GPU placementu
+Pevné n_cpu_moe/moe_cache_mib vylučovaly i adaptaci RAM cache. `llama_cpp.py`, `ollama_models.py`, `tiered_ollama.py` a `scheduler.py` nyní oddělují oprávnění k přepočtu cache od automatického GPU fitu. Vyžadují vlastněný managed listener a skutečný plán opt-in cache. Při pevném GPU placementu samotný pokles VRAM nevyvolá reload. Post-unload admission ověřuje i čerstvou hostitelskou paměť. `tests/test_moe_request_replan.py` pokrývá vlastnictví, pevný placement a zákaz GPU refitu. Sériově 25/25, 31 subtestů. Bez živého běhu a bez změny modelů.
+
+LAH-148: Fixed the OpenCode gateway audit contract to include operation_not_started. Full source-bound agent surface audit passed. Live inference remains separate.
+
+LAH-149: Targeted read-only source FTS audit now accepts an exact root. The previously unpublished root remains without published source, currently running in files phase. Fixture passed 1/1. No jobs resumed.
+
+### Vision metadata a deadline
+CPU vision načítala tags s pevnou 1,5s lhůtou a neznámou velikost označovala za trvalé odmítnutí. `src/local_ai_hub/vision_service.py` omezuje show/tags zbývající lhůtou, nepředává vypršené či zrušené požadavky a neznámá metadata vrací jako opakovatelná. `tests/test_vision_metadata_deadline.py` pokrývá krátkou lhůtu a nulový dispatch; zastaralý textový předpoklad v `tests/test_vision_service_phases.py` upraven bez pevného modelu. Sériově 83/83 včetně CPU, orchestrací a resident kontraktu. Jen syntetické ověření.
+
+LAH-150: Installed desktop navigation to Plans and back to Index inventory verified via Windows UI Automation. Plans rendered the loading and unavailable states while Hub offline; catalog data and current-source identity remain unverified. No restart or deployment.
+
+LAH-150 follow-up: With a new Hub listener, installed Plans rendered 20 checked projects, 62 registered, 57 plans and Next plans. Actual paging remains unverified. Returned to Index inventory; no restart or deployment by this agent.
+
+### Pokrytí foreground index refresh
+`service_repository.py` dříve považoval watcher s čekajícími změnami za aktuální a ořezal Git seznam na 256 bez přiznání neúplnosti. Nyní neúplný, degradovaný nebo čekající stav nevydává za aktuální a neopakuje synchronní indexaci velkého seznamu. Existující code_query/deterministic vracejí stale/degraded bez cache. `tests/test_intelligence_refresh_coverage.py` ověřuje hranice, `tests/test_repo_cache_outcomes.py` upravuje starou syntetickou SQLite tabulku o již používané generační sloupce. Sériově 50/50. Skutečné dokončení preprocessingu neověřeno.
+
+LAH-151: Installed Plans navigation reached the end across five pages, with 57/18/0/26/20 plans displayed and 62 registered projects. Returned to Index inventory. Per-root identity completeness and source-to-binary mapping remain unverified.
+
+### Lehké lookupy v omezeném režimu
+`service_repository.py` nyní při gaming/preprocessing režimu nespouští foreground reindexaci změněných cest. Existující index lze číst s příznakem stale/degraded. V active režimu zůstává omezený inkrementální refresh. Syntetické scénáře v `tests/test_intelligence_refresh_coverage.py` a MCP/HTTP režimy prošly 29/29. Živý index nebyl změněn.
+
+### Potvrzení aktivity projektu
+`preprocess_registry.py` dříve zaznamenal debounce ještě před výsledkem SQLite zápisu. Po chybě nebo nenalezeném projektu další dotaz vracel úspěch bez zápisu. Nyní se čas potvrdí až po úspěšném zápisu, rozpracovaný touch není potvrzený a mapa má omezenou velikost. Regrese v `tests/test_repo_cache_outcomes.py`; sériově 84/84 včetně plánování preprocessingu. Pouze syntetické SQLite scénáře.
+
+LAH-152: Installed Operations views loaded with partial scope: Work orders 0, Async jobs 334, Agent swarms 0. Source now labels partial totals as known and shows scope counts. Rustfmt parsed the source; new rendering regression awaits coordinated build. No deployment.
+
+LAH-153: Installed Async jobs drill-down selected its project and displayed the matching identifier. All projects and Index inventory restored. No job control invoked; backend result contents remain unverified.
+
+### Deadline sémantického hledání
+RAG vyhledávání a následná kontrola zdrojů nyní sdílejí nejvýše zbývající čas požadavku. Vypršený požadavek nic neodesílá. Oprava v `src/local_ai_hub/service_repo_search.py`, syntetické ověření `tests/test_repo_search_parent_deadline.py` 2/2. Bez živého indexu či modelu.
+
+LAH-154: Current merged configuration and execution-policy profiles checked without hardware probes. Requested role selections match; STQ3 pack remains absent despite executable and proof presence. Laya remains configured CPU-only. No model was loaded or substituted.
+
+### Bezpečnostní audit a časový rozpočet
+Bezpečnostní inventář nyní respektuje kratší deadline požadavku. Vypršený požadavek nespustí inventář a nemůže vrátit čistý výsledek. `security_audit.py`, `tests/unit/test_security_audit_parent_deadline.py`; scoped PHP a úplnost skenu ověřeny synteticky 23/23 sériově. Žádná skutečná data nečtena.
+
+LAH-155: Installed Routing & configuration displayed MiniCPM5 and Basalt text. Execution routes opened, but model identities were not visible in accessible text. Returned to Index inventory. No inference initiated.
+
+### Rozpočet globálního katalogu plánů
+`registered_plan_catalog.py` omezuje čtení registru a plánů zbývajícím časem požadavku. Vypršený požadavek vrací 408 bez čtení registru. Syntetické testy `tests/unit/test_plan_catalog_request_deadline.py` a pokračování katalogu 8/8 sériově. Bez živé instalace.
+
+LAH-156: Installed desktop and release artifact SHA-256 match. Current global_operations.rs is newer than that artifact; LAH-152 still needs the coordinated build. Exact source revision is not attested by binary equality.
+
+### Výchozí dotaz desky plánu
+V omezeném režimu byl platný požadavek bez `query` odmítnut, přestože služba používá prázdný dotaz jako výchozí. `operational_mode.py` nyní používá stejný výchozí údaj pro HTTP, MCP i klienta. Volný text a zápisy zůstávají mimo lehkou trasu. Syntetická sada 8/8 sériově.
+
+LAH-152 follow-up: Isolated rustc/egui rendering check passed 1/1 on the exact renderer. Corrected the new full-desktop test to use run_ui_frame. Full coordinated build remains separate.
+
+### Identita před předáním modelu
+`tiered_ollama.py` ověřuje identitu vybraného poskytovatele před předáním mezi modely. Změněný alias tak nevyvolá zbytečný unload. Poskytovatel nadále kontroluje identitu při skutečném dispatchi. Syntetické testy HTTP kompatibility a tří vstupních tras 59/59 sériově. Živý DrD neověřen.
+
+### Modelové instrukce Gemini
+Vstupní instrukce Gemini stále vyžadovala oddělené modelové tiery. `plugins/gemini/local-ai-hub/GEMINI.md` nyní odděluje strategii od identity modelu. Po kontrole shody zdrojových šablon byly regenerovány capability snapshoty. `tools/sync_provider_docs.py --check` ověřil 67 souborů bez odchylek.
+
+### Oprava formátu review bez modelových tierů
+Při vadném formátu review se dříve automaticky vybíral jiný model podle pevného pořadí rolí. `service_review.py` nyní provede jedinou formátovou opravu stejným modelem. Testy `tests/test_review_diff_chunking.py` a `tests/unit/test_review_excerpt_budget.py` prošly 21/21 sériově. Bez inference.
+
+LAH-157: Live MCP list and text get passed. A missing or expired artifact was reported as 500. Source HTTP handler now returns 404 for this case in all four read modes. Focused tests passed 14/14. Installed behavior remains unchanged until coordinated deployment.
+
+LAH-157 follow-up: Real loopback HTTP plus MCP round-trip passed 1/1 for present text and missing artifact 404. No installed service was changed.
+
+### Explicitní náhradní modely
+`services.py` již neodvozuje náhradní model z pořadí rolí. Odlišný model vyžaduje explicitní mapu `resilience.model_fallbacks`; výchozí mapa je prázdná. Preprocessing má vlastní cestu. Testy fallbacku, review a vyřazených modelů prošly 46/46 sériově. Bez inference.
+
+LAH-158: Live MCP source pagination and revision fencing passed. Two consecutive slices shared the file hash; an incorrect expected hash was rejected. No mutation.
+
+LAH-159: Live MCP RAG inventory pagination passed across two distinct pages, total 42 workspaces. No model or indexing work started.
+
+### Rezidence nemění model ve výchozím nastavení
+Výchozí konfigurace již nepřepíná role podle rezidentního modelu. Hardware profily nevynucují náhradu reasoning. Explicitní volba optimalizace zůstává dostupná. `services.py`, `hardware.py`, oba `defaults.toml`; syntetické směrování 43/43 sériově. Provider snapshoty 67/67 bez odchylek.
+
+LAH-160: Synthetic 16 kHz mono speech fixture prepared. CPU transcription checkpoint exists through the canonical model junction, downloads disabled. Inference deferred at 97% CPU load with concurrent builds.
+
+### Strukturované review
+Review dříve vyžadovalo JSON schéma a následně odmítalo platný JSON bez hlavičky SUMMARY. `service_review_diff.py` nyní přijímá strukturovaný kontrakt a kontroluje základní konzistenci. Formátová obnova v `service_review.py` používá stejné schéma. Sériově 74/74 review testů včetně skutečné servisní trasy se syntetickou odpovědí. Bez inference.
+
+LAH-160 follow-up: Missing WAV was reported by live MCP as 500. Source now classifies audio_not_found as HTTP 404 before inference; focused regression passed. Actual CPU transcription deferred under 100% load.
+
+LAH-160 HTTP/MCP: Isolated real loopback roundtrip passed 1/1 for missing WAV (404). Actual transcription and installed fix remain unverified.
+
+LAH-160 runtime follow-up: Isolated source service and CPU scheduler completed real Whisper base decoding of the 3.045 s fixture in 9.19 s. Output “The local hub test number is 42.” matched the expected phrase. Downloads disabled; installed Hub and live MCP decoding remain unverified.
+
+LAH-160 live follow-up: Installed MCP transcribe returned the expected phrase and complete=true for the same clip (req_4d88b615efc0). This does not establish adoption of the source fixes.
+
+LAH-161: Live MCP vision described the synthetic red square and blue circle correctly using qwen3.5:9b-nvfp4-vision (req_8db3f1167a67). The response also included unrelated accessibility recommendations without DOM evidence. Review output semantics next.
+
+LAH-161 follow-up: Source prompt now limits unsolicited review advice for plain descriptions without frontend evidence. Custom schemas and evidence-based review retain their contracts. Three focused tests passed. Installed behavior after this change remains unverified.
+
+LAH-162: Read-only audit of current preprocessing cache validated 95 reusable cards, 68 Basalt and 27 Qwen. Current pipeline also has 74 terminal failures, 14 failed, 3 unknown and 1 pending. No retries or inference started. Fast-route live test deferred because vision remained resident and available RAM fell to 3.2 GiB.
+
+LAH-163: Real loopback transport tests passed 2/2. Connection refusal proves no dispatch; disconnect after accepting a command preserves unknown outcome and sends only once. No installed Hub or model changed.
+
+LAH-164: Current shared source passed the registered catalog HTTP, desktop bridge and MCP integration fixture. It traversed all 26 plans and compared work-order metadata across routes. Full installed adoption and all real project scopes remain unverified.
+
+LAH-165: Live MCP operations inventory returned 0 work orders, 332 async jobs and 0 swarms in the authorized scope. All three explicitly marked scope partial: 56 authorized, 6 excluded, 0 unchecked of 62 registered. Async continuation returned a distinct second job at the same scope revision.
+
+LAH-166: Live MCP Plan catalog reached the end cursor in 17 bounded pages, 121 distinct root/plan pairs and no duplicates. Registry revision stayed constant. Six unavailable rows prevent global completeness. An initial larger page was truncated; limit 8 succeeded without raising the response budget.
+
+LAH-167: Live MCP Async jobs reached the end cursor across 21 pages. All 332 root/job pairs were distinct; total and scope revision stayed stable. Six projects were excluded. Offset pagination does not establish an atomic snapshot of changing jobs.
+
+LAH-167 filters: Live expired and queued filters and invalid-state rejection also responded as expected.
+
+LAH-168: Live complete_code selected MiniCPM but returned token-limit truncation (422). Source policy now defaults to thinking off for code insertion while retaining explicit overrides. Thirty focused tests passed. The live failure's cause and installed adoption remain unverified.
+
+LAH-169: Explicit source imports confirmed merged policy resolves complete_code think=false and fast_code think=true. Installed telemetry lacks enough token detail to establish the truncation cause. Source-import Whisper rerun succeeded in 5.41 s; the earlier standalone run used the installed Python package. Source-import card audit reproduced the same counts.
+
+### Syntéza strukturovaných review
+Při sloučení více segmentů se nyní zachová JSON kontrakt, pokud jej segmenty používají. Sdílené schéma řídí jednotlivé segmenty i syntézu. `tests/unit/test_structured_review_synthesis.py` a související review testy 74/74 sériově. Prose výstup zůstává podporován pro starší výsledky.
+
+### Review bez modelové velikostní heuristiky
+`service_delegation.py` nyní volí zdrojové proti-příklady podle kódu a požadovaného formátu. Odstraněn zvláštní modelový výběr opravy guardu i limit jediného nálezu pro 3B. Statické nálezy zůstávají oddělené od odpovědi modelu. Sériově 97/97 review testů včetně jiného modelového ID. Bez inference.
+
+### Vlastní formát review
+Explicitní text nebo vlastní schéma již nedostává instrukci výchozího verdict JSON ani kontrolu jeho polí. Výsledek označuje kontrolu review struktury jako neaplikovanou. Validace explicitního schématu zůstává v generování. Sériově 97/97 syntetických testů.
+
+### Neúplný katalog operací
+Scénář: časově omezený nebo neúplný registr mohl vrátit nulu i při neověřených kořenech. Příčina byla záměna počtu v ověřené podmnožině za celkový počet. `registered_operation_inventory.py` nyní vrací `total=null` při neúplném registru nebo neověřených kořenech, `known_total` pro ověřenou podmnožinu a `total_complete` pro rozlišení. Ověřené odmítnuté kořeny zůstávají mimo autorizovaný rozsah. Změněn také `tests/test_registered_operation_inventory.py`. HTTP/MCP používají společný čteč. Sériové syntetické testy katalogu a wire tras 24/24 prošly. Živý registr ani data nebyly otevřeny. Stránkování popisuje pouze známou podmnožinu, při neúplném rozsahu nelze potvrdit konec celého katalogu.
+
+### Rozšíření cíle podle předání Dot/Miguel
+Nativní goal API umožňuje změnit stav, ne text cíle. Toto pokračování proto vede tento kanonický zdrojový přehled a Core00. Původní cíl platí dál.
+- Sjednotit routing, konfiguraci a policy; odstranit implicitní legacy fallbacky. Ověřit i explicitní benchmark výběr. Na AdamPC nepoužít ani nestahovat vyřazené modely implicitně. Zachovat vhodné cesty pro jiné HW.
+- Ověřit skutečnou identitu packu a runneru. STQ3 cesta byla v předání nedostupná, STQ4 není automatická náhrada. Basalt reference zachovat. Kontrolu identity opakovat při skutečné změně vah, ne při běžném přepnutí modelu.
+- All-project Plan+Operations integrovat pouze jako úplný koordinovaný řez po stabilizaci sdílených cest. Předaných 19 cest/35 hunků není důkaz integrace. Nepřepisovat souběžnou práci UI ani dalších vlastníků.
+- Zachovat levné dostupné funkce v restricted režimech a nativní fallback při nedostupném Hubu. Rozlišovat zdroj, izolovaný test, UI, runtime a produkci.
+- Předání uvádí 21/21 izolovaných testů observability preprocessingu. Jde o předaný důkaz, nikoli nově ověřený provoz. Výběr MiniCPM/Basalt a vision zůstává závislý na skutečné konfiguraci a schopnostech. Fine-tuned role neměnit.
+
+### OpenCode bez tiché záměny role
+OpenCode auto při chybějícím primárním modelu dříve vybral libovolnou dostupnou roli. `http_routes_post.py` nyní používá sdílený seznam explicitních modelových fallbacků. Explicitní volba modelu zůstává bez této náhrady. `tests/test_opencode_gateway.py` pokrývá odmítnutí nepovolené záměny. Sériově 51/51 gateway a priority testů prošlo. Pouze syntetická integrace, žádná inference ani instalace.
+
+### Čitelnost katalogu plánů
+Neúspěšné čtení souboru se dříve počítalo jako neplatný plán. `registered_plan_catalog.py` odděluje `unreadable_plan_count` a označí stránku za neúplnou. Chybná syntaxe zůstává samostatně v `invalid_plan_count`. HTTP/MCP sdílejí katalog. Syntetické soubory a testy pokračování/deadline/wire 23/23 sériově. Živé projekty nečteny.
+
+### Identita modelu a fyzický runner
+Task strategie dříve mohla přesměrovat model na jiný Ollama endpoint, kde stejný název mohl mít jiný digest nebo chybět. `tiered_ollama.py` nyní volí fyzického vlastníka podle explicitně nakonfigurovaného modelu sidecaru, sdílená primární identita zůstává na primárním runneru. Strategie se dále předává do přípravy a požadavku. `tests/test_tiered_model_identity.py` ověřuje identitu, metadata, dispatch a stream; související testy přípravy a handoffu prošly 75/75 sériově. Bez spuštění modelu či instalace.
+
+### Stav funkcí bez falešné nedostupnosti
+Přenosná konfigurace bez deklarace textových rolí může přijmout explicitní model Ollama. Profily, které role záměrně vyprázdnily, je tímto výchozím backendem neaktivují. Selhání dotazu na povolení rerankeru hlásí neznámou připravenost, bez změny jeho modelu. `features.py` a `tests/unit/test_capability_probe_failure.py`; 175/175 sériových testů stavů, profilů a MCP prošlo. Bez provozního dotazu.
+
+LAH-170: Source completion through the generation owner sent MiniCPM think=false to a controlled backend. One focused transport test passed. Actual model output after the change remains unverified.
+
+### Jednotný výběr foreground modelu
+Při chybějící roli dříve router vybral první jinou roli v pevném pořadí. `router.py` nyní použije primární model, konkrétní roli nebo jedinou jednoznačnou foreground identitu. Při více různých kandidátech bez příslušné role nevybere model. `benchmark.py` a OpenCode gateway používají stejný výběr. Explicitní volba zůstává samostatná. Sériově 85/85 syntetických router, benchmark a gateway testů. Bez inference.
+
+### Neznámý výsledek stahování
+Po odeslání pull požadavku mohl timeout nebo ztracená odpověď skrýt pokračující stahování. `http_admin.py` nyní vrací `outcome_unknown=true` a `retryable=false` při neověřeném výsledku. Operátor může nejprve ověřit inventář. Syntetické testy `test_operational_api_contracts_t18_candidate.py` a `test_http_models_management.py` prošly 10/10 sériově. Žádné skutečné stahování.
+
+LAH-171: Synthetic hardware matrix exposed an empty low-profile foreground route on GPUs with 6 GiB or more. Source now retains the bounded Qwen 2B/4B selection on capable GPUs. Eighteen focused tests passed. Real alternative hardware remains unverified.
+
+### Basalt discovery při menší RAM
+Pevná hranice 24 GiB host RAM dříve skryla i kandidáta pro menší kontext. `basalt_hardware.py` nyní vrací neověřeného kandidáta podle GPU a packu. Referenční kontext zůstává konzervativní. Skutečné načtení stále vyžaduje čerstvou modelovou a scheduler admission. `tests/unit/test_basalt_hardware.py` ověřuje malý host; související syntetické testy 74/74. Žádné spuštění modelu.
+
+LAH-172: Live short MiniCPM classification also reached its token limit (422). Source policy disables default thinking for classify outputs up to 256 tokens. Controlled backend transport test confirms think=false; four focused tests passed. Installed behavior after the change remains unverified.
+
+LAH-172 follow-up: Explicit reasoning effort now remains effective for bounded roles. Six focused policy and transport tests passed.
+
+### Primární model v konfiguraci
+Oba výchozí TOML nyní obsahují prázdné `models.primary`. Změna nestahuje ani nevybírá model. `docs/MODEL_CAPABILITIES.md` popisuje jednoznačný výběr bez skrytého pořadí rolí. Sériově 180/180 testů konfigurace a parity prošlo. Fine-tuned role beze změny.
+
+LAH-173: Live explicit and default reasoning both rejected missing Basalt STQ3 with 409 before inference. No fallback or retry occurred. STQ4 remains unqualified and unchanged.
+
+LAH-174: Interleaved Basalt identity observations for two synthetic weights reused receipts without reopening or hashing files. Replacing one weight invalidated only its receipt. One focused test passed.
+
+### Úplné vstupy review a deterministický režim
+`review_diff` zůstává dostupný pro AST bez textového modelu. Modelová větev bez trasy skončí před dispatch. Instrukce, kontext, cesty a fakta již nezmizí při sestavení promptu kvůli pevnému znakovému limitu. Výpočet rozpočtu rozhoduje o přijetí úplného vstupu. Změny `features.py`, `service_review.py`, `prompt_contracts.py` a cílené testy. Sériově 262 testů review a profilů a 100 testů promptu a review prošlo. Bez inference.
+
+### Studená identita nativního modelu
+Smíšený inventář a show používají ověřenou instalovanou identitu bez startu runneru. Nakonfigurovaný kontext není rezidence. Sériově 153 testů prošlo; živé propojení DrD zůstává neověřené.
+
+### Primární identita a krátká klasifikace
+Sidecar a dispatch sdílejí výběr identity. Krátká klasifikace s automaticky vypnutým thinking hlásí effort none. Sériově 104/104 cílených testů.
+
+### All-project kontrakty
+Nedostupná identita staršího plánu se vykazuje jako neověřená. Filtry stavů operací odmítají neplatné hodnoty. HTTP/MCP a syntetická úložiště: 45/45 sériově. Živé UI neověřeno.
+
+### Omezený Git status
+HTTP a MCP dovolují časově omezený read-only Git status v gaming/preprocessing režimech. Sériově 99/99 cílených testů. Ostatní Git operace beze změny.
+
+### Minimální telemetrie
+Souhrn a realtime rozlišují měřené cache/coalesced události a neznámé opakování. Sériově 40/40 cílených testů.
+
+### Počty poskytovatele
+Cache vrstva již nepředstírá důkaz volání Ollama ani ušetřeného volání. Oba údaje zůstávají neznámé. Sériově 50/50 cílených testů.
+
+### Kontext fallbacku
+Nedostatečný kontext kandidáta se ověří před rezervací modelového pokusu. Další explicitní trasa může pokračovat s úplným vstupem. Sériově 166/166 testů.
+
+### Bezpečnostní audit omezeného kořene
+Scénář: hlášený audit PHP podadresáře vykázal úplné pokrytí i při vynechaných souborech. Zdroj již podporuje přípony PHP nezávisle na RAG; nepodporované zdrojové přípony se však ztrácely mezi soubory mimo rozsah. `repo_tools_inventory.py` je nyní počítá samostatně při Git i adresářové inventuře a `security_audit.py` při jejich výskytu nevydá úplný ani čistý výsledek. Ignorované cesty, chyby a omezení zůstávají samostatné. `tests/unit/test_security_audit_scoped_sources.py` ověřuje PHP v podkořeni, nález bez zveřejnění hodnoty a nepodporovaný Java soubor. Sériově 8/8 cílených testů prošlo včetně syntetické HTTP/MCP cesty. Napojení vede přes stávající HTTP/MCP audit. Původní provozní výsledek nebyl znovu ověřen; identita instalace ani reálná data nebyly kontrolovány. Jde o omezené vzory, nikoli úplnou analýzu PHP.
+Následně ověřena i syntetická PHP/Java podcesta přes skutečný lokální HTTP/MCP adaptér. Sériově 6/6 testů. Celkový git diff --check čistý.
+
+### Identita proxy cache
+Scénář: výměna váhy pod stejným aliasem mohla vrátit výsledek starého modelu z přesné i sémantické cache. `service_commands.py` nyní váže oba klíče na digest poskytovatele, po generaci kontroluje změnu před uložením a při neznámé identitě pouze vynechá cache. Požadavek s očekávaným digestem nesmí změnit trasu klasifikátorem. `tests/unit/test_proxy_cache_artifact_identity.py` ověřuje výměnu, neznámou identitu i změnu během generace. Sériově 57/57 cílených testů, git diff --check čistý. Napojeno na proxy HTTP službu a obě cache. Pouze syntetické ověření, žádný živý model ani instalace.
+
+### MoE host paměť bez CUDA telemetrie
+Host přetížení bylo vyhodnoceno až po ověření NVIDIA GPU, takže CPU a sdílená paměť nemohly vyvolat bezpečné přepočítání cache. `scheduler.py` nyní posuzuje čerstvou RAM a Windows commit nezávisle na GPU. Nulová dostupnost je platný signál tlaku pouze pro tuto reakci, nikoli povolení nové alokace. Hystereze zůstává. `test_moe_request_replan.py` pokrývá CPU/iGPU a nulu. Pět fixture asynchronních testů v `test_resource_backpressure.py` doplněno o syntetickou modelovou trasu, aby dosáhly testovaného lifecycle. Sériově 111/111 testů, diff-check čistý. Skutečné přenačtení runneru ani GPU nebylo spuštěno.
+
+### Kanonické pokyny pro kontext
+Generátor ještě označoval adaptivní balík za výchozí a požadoval citace každého tvrzení i identifikátory důkazů. `generator.py` nyní volí adaptivní kontext jen při nedostatečných cílených podkladech; identifikátory a výřezy přenáší podle potřeby původu. Po stabilizaci zdroje regenerovány portable snapshoty sedmi poskytovatelů a jejich manifesty. `sync_provider_docs.py --check` hlásí 0/67 zastaralých, 53/53 cílených testů prošlo, diff-check čistý. Jde o zdrojové a generované pokyny, instalované klienty neověřeny.
+
+### All-project katalog při vyčerpání času
+Při vyčerpání rozpočtu před čtením prvního plánu mohl katalog přeskočit celý kořen. `registered_plan_catalog.py` nyní vrací pokračování na stejný kořen a zachovává případný kurzor plánů. Neprohlašuje nepročtený kořen za načtený. `test_registered_plan_catalog.py` pokrývá vyčerpaný čas; sériově 36/36 testů katalogu, skutečných syntetických SQLite schémat a lokální HTTP/MCP cesty prošlo. Diff-check čistý. UI a živý registr neověřeny.
+
+### CPU benchmark bez VRAM brány
+Explicitní kontext CPU trasy dříve vyžadoval GPU rozpočet. `benchmark.py` nyní rozpozná ověřenou CPU trasu, předá kontext scheduleru pro host admission a používá CPU volbu. VRAM měření je pro tuto trasu nepoužitelné, stav je výslovně `not_applicable`. Neznámá či GPU trasa zachovává vlastní kontroly. Syntetický test ověřuje předání a absenci GPU vzorkování; staré fixture používající vyřazený model nahrazeny neutrální identitou. Sériově 27/27 testů, diff-check čistý. Bez živé inference.
+
+### Identita reasoning trasy nezávislá na hloubce
+Při lehké reasoning úloze router vybíral heavy_code i při explicitně nastaveném reasoning modelu. `src/local_ai_hub/router.py` nyní volí reasoning identitu pro obě hloubky; při chybějící identitě zachovává dosavadní fallback. Hloubka zůstává samostatným údajem strategie. Napojení využívá stávající classify včetně second_opinion. `tests/test_router.py` ověřuje obě hloubky a second_opinion. Sériově 65/65 cílených router/profile testů, git diff --check čistý. Pouze zdroj a syntetické testy, bez inference či ověření instalace.
+
+### Stabilní identita code a review
+Hloubka dříve přepínala model code/review mezi fast_code a heavy_code. `router.py` nyní volí identitu podle typu úlohy, hloubku ponechává jako samostatnou strategii. Explicitní primary má nadále přednost, chybějící role má fallback. `tests/test_router.py` ověřuje obě hloubky i explicitní override. Sériově 67/67 router/profile testů, diff-check čistý. Napojení přes classify; bez živé inference.
+
+### Metadata modelu a opakování transportu
+Klient nepovažoval `/api/show` za čtení, a při ztrátě odpovědi hlásil neurčitý výsledek jako u zápisu. `client.py` nyní rozpozná tento endpoint jako metadata bez načítání modelu. `/api/chat` zůstává nereprodukovatelný. `test_client_transport.py` ověřuje klasifikaci a celý cílený transportní soubor prošel 64/64 sériově. Diff-check čistý. Jde o zdroj a syntetický transport, bez živého modelu.
+
+### Omezený SQL výpis
+`http_api_request.py` vracel nejvýše 100 řádků bez informace o dalších výsledcích. Nyní čte nejvýše jeden řádek navíc a vrací `truncated`; přesný výpis 100 řádků je odlišen od omezeného. Bez dalšího COUNT, se zachováním SQLite limitů a read-only autorizace. `test_db_query_bounds_t18.py` pokrývá obě situace. Sériově 8/8 cílených testů včetně HTTP a syntetické SQLite, diff-check čistý. Reálné databáze nečteny.
+
+### All-project registr s neplatným záznamem
+Neplatná registrace dříve znemožnila stránkování všech platných kořenů. `registered_project_snapshot.py` nyní odděluje dokončené čtení od neplatných záznamů a revize váže na viditelné kořeny. `registered_plan_catalog.py` hlásí neplatný počet a částečný výsledek, ale dovolí pokračovat. `registered_operation_inventory.py` obdobně rozlišuje vyloučené a nepročtené záznamy; při neplatné registraci nevydává celkový počet za úplný. Syntetická SQLite zkouška v `test_registered_plan_catalog.py` ověřuje dva platné kořeny a jeden neplatný včetně pokračování a scope inventáře. Sériově 38/38 cílených testů včetně HTTP/MCP prošlo, diff-check čistý. Bez živého registru a instalace.
+
+### Velký registr projektů
+Pevný limit 4096 registrací dříve znemožnil pokračování celého katalogu. `registered_project_snapshot.py` nyní čte metadata pod stávajícím časovým rozpočtem a průběžně počítá revizi. `registered_plan_catalog.py` přijímá pokračování za původním limitem. `operation_contracts.py` sjednocuje rozsah offsetu MCP s HTTP; ostatní koordinované operace si ponechávají své limity. Syntetický registr 4100 položek ověřuje pokračování od 4097 i validaci kontraktu. Sériově 46/46 širších testů a po zpřesnění schématu 24/24 cílených testů prošlo, diff-check čistý. Při překročení časového rozpočtu zůstává stav neúplný, bez živého registru.
+
+### Velký adresář plánů
+Katalog dříve počítal do limitu 4096 i nesouvisející soubory a při překročení neměl pokračování. `repo_plan/storage.py` zachovává explicitní limit pro omezené čtení, katalog používá časový rozpočet. `registered_plan_catalog.py` a `operation_contracts.py` dovolují pozdější kurzor s revizí adresáře. Syntetický adresář 4100 plánů a 4100 jiných položek ověřuje i načtení plánů od offsetu 4097. Sériově 27/27 katalogových testů, po doplnění přímého ověření 18/18 unit testů. Diff-check čistý. Při vypršení času zůstává výsledek neúplný, bez živých dat.
+
+### Izolace transportních testů a dostupnost bez kvalifikační brány
+Scénář: společný běh transportních a generačních testů selhával před dispatch kvůli falešně nedostupnému inventáři. Pozdní import Ollama zachytil dočasně nahrazený llama.cpp HTTP transport. `tests/test_native_transport_admission.py` nyní načítá modul před nahrazením. V `tests/test_execution_admission.py` upraveny dva zastaralé předpoklady o keep-alive a dostupnosti CPU advisory. Stávající admission a scheduler zachovávají bezpečné řízení paměti. Pět dotčených sad prošlo sériově 219/219 včetně syntetického HTTP. Skutečné modely ani instalace nebyly spuštěny.
+
+### Stránkování inventáře operací
+HTTP čtečka i MCP dříve zastavily pokračování po 100 000 operacích. `registered_operation_inventory.py` a `operation_contracts.py` nyní používají společný rozsah registru. Limit velikosti stránky a časový rozpočet SQLite zůstávají. `tests/test_registered_operation_inventory.py` ověřuje pokračování za starou hranicí i odmítnutí hodnoty mimo rozsah. Sériově 35/35 inventářových a katalogových testů, diff-check čistý. Velký počet řádků je v novém testu simulovaný, skutečný výkon rozsáhlého registru neověřen.
+
+### Operations – neúplný rozsah a překlady (LAH-201)
+Desktop nově přijímá dílčí seznam s `total=null` a ověřeným `known_total`, pokud API výslovně hlásí neúplný rozsah. Zobrazuje známý počet a upozornění na neúplnost. Stav operace se překládá podle jazyka, neznámé hodnoty zůstávají viditelné. Dva izolované Rust testy prošly s reálným serde_json. Celý desktop a české nativní vykreslení zatím čekají na ověření. Bez instalace a restartu.
+
+### MiniCPM textové strategie
+Příprava a transport odmítaly explicitní textový požadavek podle názvu strategie, přestože ta neurčuje schopnost runneru. `ollama_models.py` a `ollama.py` nyní oddělují strategii od identity a zachovávají kontrolu nativního runneru. `basalt_routes.py` umožňuje v pomocném výběru explicitní fast, draft, background a kontextovou relevanci; modality a nástroje zůstávají omezené. Výběrový helper sám nepromuje model do konfigurace. `tests/test_basalt_minicpm_experimental.py` ověřuje role a zachování identity. Sériově 37/37 testů včetně transportu, diff-check čistý. Bez inference a bez změny modelových vah či nasazení.
+
+### Primární model a explicitní role
+Při nastaveném primary konfigurace i router přepisovaly explicitní role, takže zvolený rychlý nebo OpenCode model nebylo možné zachovat. `config.py` nyní používá primary jako výchozí hodnotu a `router.py` respektuje konkrétní roli. Hloubka úlohy identitu nemění. `docs/MODEL_CAPABILITIES.md` popisuje pořadí. `test_config_hardware.py`, `test_router.py` a `test_model_role_selection.py` prošly sériově 245/245 včetně načtení konfigurace a výběru routeru. Diff-check čistý. Bez modelové inference a změny instalace.
+
+### Operations – propojení inventáře (LAH-202)
+Skutečný Python čteč nad syntetickou SQLite vytvořil 12 stránek pro async jobs, work orders a swarms. Rust validátor přijal všechny, včetně neúplného registru a pokračování za 50 řádků. Ověření používá vyjmuté zdrojové funkce. Celý desktop a nativní české vykreslení zůstávají neověřené. Bez změny živých dat.
+
+### Role v navazujících službách
+Po oddělení primary a explicitních rolí používaly komprese, doplňování kódu, generování testů, proxy, benchmark a sidecar stále primary před příslušnou rolí. `service_code_assist.py`, `service_commands.py`, `service_eval.py`, `token_router.py`, `tiered_ollama.py` a `ollama_subagents.py` nyní respektují konkrétní roli. Testy doplněny o platnou syntetickou konfiguraci místo vyřazeného implicitního modelu. Sériově 136/136 navazujících testů, po přidání přímé kontroly komprese 12/12. Bez inference.
+
+### Společná trasa všech projektů
+Sériově 65/65 testů HTTP/MCP, stránkování, časových rozpočtů a katalogu plánů i operací prošlo na aktuálním zdroji. Ověřena syntetická data a adaptéry, včetně neúplných výsledků. Změny sdílených tras zůstávají v pracovním stromu; skutečná adopce UI a instalace neověřena. Diff-check čistý.
+
+### Čekání na aktivaci stavu
+POSIX větev `state_lifecycle.py` čekala na zámek bez časové hranice, zatímco Windows měly 30 sekund. Obě větve nyní používají omezené čekání pouze při kolizi. Chyby souborového systému se vracejí ihned. Zámek stále chrání souběžnou aktivaci a migraci. `tests/test_state_lifecycle.py` ověřuje vypršení i trvalou chybu. Sériově 153/153 testů životního cyklu a migrací prošlo, diff-check čistý. Pouze dočasné testovací stavy, žádná aktivace instalace.
+
+### Časový rozpočet připravenosti runneru
+llama_cpp_runtime.py dříve prodlužoval krátký startup rozpočet na sekundu a mohl přijmout opožděnou odpověď. Kontrola /models, čekání i přijetí výsledku nyní sdílejí skutečný zbývající čas a respektují zrušení. tests/unit/test_llama_startup_deadline.py ověřuje krátký rozpočet a opožděné ready; se stávajícími readiness testy 4/4 a 3 subtesty prošly. Syntetický transport, bez spuštění runneru. Diff-check čistý.
+
+### Kódování bezpečnostního skenu
+Náhrada neplatných UTF-8 bajtů mohla skrýt nález a současně potvrdit úplný sken. security_audit.py nyní rozpozná BOM UTF-16/32, ostatní zdroje dekóduje striktně a NUL či neplatný obsah označí jako chybu. Neúplný sken nemá dokončenou triáž. Chybový text neobsahuje bajty ani cestu z výjimky. Syntetické PHP a neplatné kódování ověřuje tests/unit/test_security_audit_truthfulness.py. Sériově 40/40 souvisejících testů, po redakci chyby 20/20. Diff-check čistý. Bez čtení reálných dat.
+
+### Opakování generování testů
+Klient chybně považoval generování testů z diffu za čistě deterministické čtení. Po ztracené odpovědi mohl spustit druhou inference. client.py nyní tuto trasu neopakuje při neznámém odeslání. Opakování po prokázaném neodeslání zůstává možné. tests/test_client_startup_transport_fallback.py ověřuje skutečnou volbu klientské trasy se simulovanou ztrátou odpovědi. Sériově 96/96 transportních testů, diff-check čistý. Bez živé inference.
+
+### Pokyny pro samostatné pomocné modely
+Dynamický generátor instrukcí vynechával draft, kontextovou relevanci a compression fallback. generator.py nyní uvádí jejich skutečně nakonfigurované role společně s ostatními. tests/unit/test_effective_model_guidance.py ověřuje odlišné identity a sdílení. Tři cílené testy prošly, kontrola 67 snapshotů bez odchylek. Snapshoty nebylo třeba přepisovat. Diff-check čistý.
+
+### Strategie pomocných textových rolí
+Výběr strategie neznal draft a kontextovou relevanci, takže je vykazoval jako obecnou strategii. model_policy.py nyní mapuje oba na rychlou strategii nezávisle na identitě a zahrnuje pomocné role do souhrnu. Explicitní background má přednost. tests/test_model_role_selection.py a testy promptových kontraktů prošly sériově 71/71. Diff-check čistý. Bez inference.
+
+### Operations – nativní ověření (LAH-203)
+Cílený release desktop prošel 5/5 testů Operations, překlad stavů 1/1 a nativní vykreslení 1/1. Čtyři snímky EN/CS jsou v evidenci LAH-203; české Plány a Asynchronní úlohy byly vizuálně zkontrolovány. Jde o oddělené okno se syntetickými daty. Instalované UI a živý provoz zůstávají neověřené. Bez restartu a instalace.
+
+### Odstranění nepoužité kvalifikační větve
+basalt_routes.py obsahoval výběr rolí podmíněný ručně předanou množinou fyzicky kvalifikovaných ID. Volaly jej pouze testy, skutečné směrování jej nepoužívalo. Větev a její izolované testy byly odstraněny. Konfigurace tras, kontrola skutečného nativního runneru a validace nástrojů a obrázků zůstávají v basalt_provider.py a basalt_transport.py. Tím je nahrazen dřívější pomocný výběr popsaný výše. Sériově 57/57 testů konfigurace, provideru a transportu prošlo. Bez inference, diff-check čistý.
+
+### Prázdná rezidence pro Ollama kompatibilitu
+/api/ps při prázdném inventáři zbytečně dotazoval instalované modely, přestože žádnou identitu rezidenta neměl porovnat. http_ollama_compat.py nyní tento dotaz vynechá. Neúplný prázdný inventář zůstává HTTP 503. Dva syntetické scénáře ověřují nulový počet dodatečných dotazů. Sériově 76/76 testů kompatibility a metadat, diff-check čistý. Bez živého DrD nebo modelu.
+
+### Explicitní malé okno kontextu
+model_policy.py u běžného požadavku dříve bral maximum výchozího a explicitního okna. Žádost o 8K tak mohla alokovat větší KV cache. Nyní explicitní okno určuje cíl v mezích konfigurace a následného rozpočtu. Kontrola úplného vstupu zůstává. tests/test_model_policy_prompt_budget.py ověřuje CPU případ. Sériově 250/250 testů politiky a generace, diff-check čistý. Bez živé alokace.
+
+### Basalt – opakované hashe metadat (LAH-204)
+Stejný execution proof se již při každém požadavku znovu nehashuje. Digest statických metadat rendereru se ukládá podle přesného kanonického obsahu do omezené procesní cache. Změněný obsah se dál kontroluje proti původní vazbě a pinům. Dva nové testy ověřují opakování a změnu, souvisejících 49/49 testů a Ruff prošlo. Pouze syntetická data, bez inference a nasazení.
+
+### CPU rozpočet přes tiered adaptér
+TieredOllamaRuntime nepředával záruku CPU umístění ani odhad paměti vybraného fyzického runneru. Plánovač proto mohl použít GPU pravidla nebo přeskočit CPU rozpočet. tiered_ollama.py nyní deleguje oba údaje výhradně vlastníkovi konkrétní identity. Neznámá schopnost zůstává neznámá. tests/test_tiered_model_identity.py ověřuje oddělení obou providerů a předání deadline. Sériově 272/272 testů identity, CPU admission a backpressure prošlo. Diff-check čistý. Bez živé inference.
+
+### Stránkování velkého inventáře
+Pevný limit 4096 položek nahradil časový rozpočet respektující deadline požadavku. Nedostupný inventář nevyvolá opakovaný plný katalogový průchod. Syntetické testy stránkování a inventáře prošly sériově 16/16. Bez provozního ověření.
+
+### Časový rozpočet zámku artefaktu
+Čtení SQLite již neprodlužuje krátký deadline minimální sekundou čekání na zámek. Sériově 28/28 syntetických testů prošlo.
+
+### Čekání na asynchronní úlohu
+Čekání respektuje zbývající deadline volajícího. Sériově 12/12 cílených testů prošlo.
+
+### Srozumitelný důvod odmítnutí modelu (LAH-205)
+Služba přes skutečný izolovaný scheduler vrátila chybějící balík a potvrzení, že inference nezačala. Uchovaný výsledek v desktopu nyní překládá známé důvody odmítnutí, neznámý výsledek má přednost a surová chyba se nezobrazuje. Cílené Python testy 14/14, kompilovaný desktop 1/1, Ruff čistý. Opravena stará testovací konfigurace explicitního fallbacku a epochy breakeru. Bez inference či nasazení.
+
+LAH-205 doplnění: související soubory fallbacku a dostupnosti prošly celé 96/96. Testy nyní ověřují vyřazený model i při explicitním mapování. Ruff čistý.
+
+### Výchozí model evaluace
+Benchmark i eval_suite používají společný výběr primary a vynechávají vyřazenou identitu. Sériově 45/45 cílených syntetických testů prošlo.
+
+### Živá diagnóza role general (LAH-206)
+Jeden GET capabilities a jeden GET resident general uspěly. Běžící Hub hlásil STQ3 identity_unverified a eligible=false; nakonfigurovaný balík na disku chybí. Zdroj nově vrací přesný povolený důvod chybějícího souboru před kontrolou identity. Sériově 73/73 testů, Ruff čistý. Instalovaný proces stále hlásil starší důvod. Zdroj a instalace se v některých modulech liší. Žádné načtení modelu, restart ani nasazení.
+
+LAH-206 vision: živý read-only GET vrátil explicit_load_policy_unavailable pro striktní rezidentní trasu Qwen 9B. Běžnou vision inferenci tento výsledek neověřuje. Bez načtení modelu.
+
+### Instalované Home a striktní vision (LAH-207)
+Přístupnost skutečného Home přečetla stav spojení, počty a chybějící aktuální telemetrii. Requests blokovalo cizí systémové bezpečnostní okno, bez zásahu do něj. Hodnoty jsou údaje UI. Striktní vision je vypnutá a současná smíšená konfigurace nesplňuje požadavek na lazy managed CUDA. Ověření validátorem v paměti odmítlo samotné zapnutí příznaku. Zdroj rozlišuje vypnutou politiku a chybějící dispatch. 41/41 testů a Ruff prošlo. Bez změny konfigurace, inference či nasazení.
+
+### Společná trasa Plány a Operace
+Aktuální zdrojové napojení prošlo sériově 59/59 syntetických testů včetně HTTP/MCP a desktopového bridge. Širší běh režimů byl přerušen bez výsledku. Úplná shoda původního předaného manifestu a živé nasazení zůstávají neověřené.
+
+### Pokračování tabule plánů
+Tabule může pokračovat za starým vyhledávacím oknem 2048. Sdílený kontrakt a omezené čtení používají stejný rozsah. Sériově 19/19 syntetických testů prošlo.
+
+### Záporná cache worktree
+Širší preprocessing sada měla 248 úspěchů a jeden časově závislý pád. Záporný hint se nyní ověřuje znovu. Cílené testy po opravě 6/6, celá sada neopakována.
+
+### Chybějící checkout
+Worker při chybějící cestě odloží práci a zachová registraci i index. Výslovný cleanup zůstává samostatný. Sériově 22/22 cílených testů prošlo.
+
+### Primární model při implicitním dispatchi
+Router i přímá generace nyní respektují primary pro běžnou práci. Explicitní role a override zůstávají. Sériově 115 souvisejících a 7 nových syntetických testů prošlo.
+
+### Navazující foreground trasy
+Scaffold, revize draftu a benchmark respektují primary. Rychlý draft zůstává samostatný. Sériově 44/44 syntetických testů prošlo.
+
+### Výjimka po předání provideru
+Neznámá výjimka při volání provideru již nespustí náhradní inference bez důkazu neodeslání. Sériově 69 cílených testů prošlo.
+
+### Cached telemetry display (LAH-208)
+Společný renderer Home a Performance nyní označuje i cache snapshot jako poslední hlášený. Kompilovaný desktopový test přístupnostního stromu 1/1 prošel. Instalované přepínání zůstává neověřené. Bez nasazení.
+
+### Rozsah bezpečnostního auditu
+Syntetické PHP kořeny a nepodporované zdroje ověřeny. HTTP/MCP zachovává informaci o neúplném pokrytí. Cílené testy 4/4 prošly v obou sériových bězích. Živý Klinik audit ani instalace nebyly ověřeny.
+
+### Vstup benchmarku (LAH-209)
+Neplatný num_tokens nyní vrací HTTP 400 s potvrzením, že operace nezačala. Izolovaný HTTP test 5/5 a Ruff prošly. Bez inference a nasazení.
+
+### Cache tokeny poskytovatele
+Chybějící údaj a cache/coalesced odpověď již nevytvářejí naměřenou nulu. Události mají příznak měření, staré kladné hodnoty se zachovají, staré nuly zůstávají neznámé. Souhrn uvádí počet měření. Cesty: service_generation.py, telemetry.py, telemetry_events.py, telemetry_queries.py, telemetry_aggregates.py a tests/test_provider_cache_measurement.py. Sériově 29/29 a 32/32 testů prošlo. Zdrojové a syntetické ověření, bez provozního měření.
+
+### Stav HTTP benchmarku (LAH-210)
+Trasa nyní předává chybový HTTP stav runneru. Neplatný kontext vrací 400 před dispatchí. Sériově 24/24 cílených testů a Ruff čistý. Bez nasazení.
+
+LAH-210 doplnění: skutečný HubClient přes izolované HTTP zachoval 400 a potvrzení neodeslání. Test 1/1 prošel.
+
+### Basalt rezidence a identita workeru
+Projekce general dříve spojila stav loaded s digestem instalovaného packu. Po změně packu mohl starý worker vypadat jako nový. resident_model_projection.py nyní vyžaduje providerem ověřenou identitu skutečné generace a shodu digestu. Syntetický stale worker test a související HTTP/proxy testy prošly 19/19. Bez načtení modelu. Doplněn také test migrace cache metrik 2/2; historická nula zůstává neznámá.
+
+### Efektivní trasy (LAH-211)
+Opakovatelný read-only audit ověřil skutečný výběr routeru. STQ3 balík stále chybí, proof existuje. JSON v C:/AI/benchmarks/local-hub-verification/model-routes-20261226.json. Test 1/1, Ruff čistý. Bez inference či hashování vah.
+
+### Živá navigace Home (LAH-212)
+Home hlásilo Gemma a nedostupné vzory. Samostatné /api/ps vrátilo prázdný seznam. Rozsah a okamžik se liší. Performance blokovalo umístění mimo okno a PickerHost. Bez zásahu do bezpečnostního okna.
+
+### Basalt identita při rezidentním dispatchi
+Inventář nyní uvádí digest pouze při shodě důkazu s konkrétním načteným workerem. Scheduler odmítá neověřenou rezidenci, dispatch chrání nakonfigurovaný důkaz před změnou. Běžná nepřipnutá trasa dál funguje s neznámou identitou. HTTP ps ověřuje identitu přes provider. Cesty: basalt_provider.py, model_policy.py, http_ollama_compat.py, resident_model_projection.py a související syntetické testy. Sériově 164/164 vybraných testů prošlo před posledním zpřesněním ps, poté 111/111 souvisejících. Diff-check čistý. Bez živého workeru či inference.
+
+### Lokální fallback přes skutečné TCP (LAH-213)
+Odmítnuté spojení zachovalo potvrzení neodeslání. Ztracená odpověď po přijetí těla zůstala neznámá, bez opakování. Testy 2/2 a Ruff čistý. Bez spuštění Hubu.
+
+### Stav uloženého indexu (LAH-214)
+Read-only kontrola 62 registrací našla chunky u 36, bez chunků 26. Uložené stavy: 4 running, 42 waiting, 5 queued, 4 paused, 7 error. Šest čekajících RAG má chybu GPU admission. Nejde o živý scheduler ani důkaz úplnosti. Žádné úlohy neobnoveny.
+
+### Živé tags/show (LAH-215)
+Tags vrátilo 503 a 16 řádků, tři bez identity. Show pro jeden vrácený model vrátilo 200 se stejným digestem. Alias rebinding a inference neověřeny. Bez načítání modelu.
+
+### Výběr samostatného Ollama runtime
+Tiered runtime dříve odvozoval druhý model z heavy_code i bez explicitního modelu sidecaru. Nyní se druhý runtime vytvoří jen při zapnuté konfiguraci a samostatné explicitní identitě. Primární model zůstává na jediné trase pro všechny strategie. Cesty: tiered_ollama.py, app_runtime.py, tests/test_tiered_model_identity.py. Sériově 56/56 souvisejících testů prošlo. Bez spuštění serveru či modelu.
+
+LAH-215 vision doplnění: živé show vrátilo 200 a metadata, digest null, identity_available=false. Identita vah ani inference neověřeny.
+
+### Vlastnictví při předání Ollama runtime
+Automatické předání dříve považovalo nakonfigurované jméno modelu za oprávnění k unloadu. ollama.py nyní ověřuje vlastněný proces a přesnou adresu listeneru. tiered_ollama.py před změnou celého seznamu i jednotlivým unloadem ověří vlastnictví. Cizí nebo neznámý listener zůstane nedotčený a předání vrátí chybu. Syntetické testy ownership, identity a handoffu 58/58 prošly. Bez zásahu do služeb. Provozní souběh externích klientů na sdíleném listeneru tím není prokázán.
+
+### Smazání a obnova watcheru (LAH-216)
+Dva cílené testy prošly. Dočasný index odstranil smazaný zdroj a našel znovu vytvořený. Událost během pozastavení vyvolala kontrolu. Embedding a watcher byly testovací. Bez zásahu do živého indexu.
+
+LAH-216 doplnění: CPU worker a skutečný dočasný watcher prošly restartem, změnou, přesunem, smazáním i obnovou. Test nyní čeká na oba oddělené zápisy indexů; první běh odhalil závod v ověření. Bez GPU.
+
+LAH-216 RAG doplnění: 1/1 prošlo pro uložené kroky s dočasným RAG, změnou a smazáním. Kroky řízeny testem, embedding syntetický. Skutečné workery ověřeny zvlášť.
+
+### Finalizace v globálním katalogu operací
+Katalog četl uložený terminální stav práce i při čekajícím task barrier. registered_operation_inventory.py nyní promítá stejný finalizing stav jako detail work orchestrátoru, včetně filtru a řazení. tests/test_registered_work_lifecycle.py ověřuje SQL a tests/test_registered_operations_wire.py skutečné izolované HTTP/MCP. Sériově 27/27 katalogových testů, po doplnění wire případu 2/2. Bez čtení živých operací.
+
+### Přerušený katalog plánů
+Přerušené čtení adresáře nemá stabilní revizi. registered_plan_catalog.py již nevrací seřazený neúplný prefix jako stránku ani nehlásí změnu při pokračování bez důkazu. První stránka označí kořen unknown, pokračování vrací 503. Syntetické testy katalogu 27/27 prošly. Skutečná úplnost při vyčerpání času zůstává neznámá.
+
+LAH-216 worker + RAG: skutečný dočasný CPU worker a watcher s testovacími embeddingy prošly 1/1 za 26,29 s. Ověřeno hledání i odstranění z RAG. GPU worker vypnutý. Varianta uložených kroků bez RAG také 1/1.
+
+### Životnost hashů (LAH-217)
+Po změnách runtime prošly 3/3 testy střídání malých vah, nové cache a výměny souboru. Ruff čistý. Velké váhy neměřeny.
+
+### Preprocessing přes desktop bridge (LAH-218)
+Izolované HTTP a skutečný bridge zachovaly neznámý výsledek, měřený hash postup, ETA i čekání bez ETA. Test 1/1 a Ruff čistý. Časy syntetické, živé UI neověřeno.
+
+### Kontrola lokálních preprocessing vah (LAH-219)
+
+Audit kontroluje registrované soubory a společný kořen podle velikosti. Qwen3.5 4B Q4 odpovídá velikostí ve dvou kořenech, STQ3 pack chybí. Testy 2/2, Ruff čistý. Hash ani zařízení neověřeny. Žádné načtení nebo přesun vah.
+LAH-219 doplnění: oba nalezené soubory mají stejné Windows file ID, jde o dva hardlinky jedněch vah. Audit seskupuje identity. Testy 3/3, Ruff čistý. Hash vah neověřen.
+## Routing and integration acceptance — 29 December
+
+The native goal remains active. Its objective cannot be edited with the available goal API. This section extends the existing acceptance scope while retaining the original goal.
+
+Checkout observed at HEAD 421fd3f0, master, 307 tracked changed paths, empty Git index. The earlier Dot/Miguel snapshot is historical. Preserve concurrent changes and coordinate shared paths. Source state does not establish installed runtime identity.
+
+- Routing: verify effective foreground, draft, vision, preprocessing and context-relevance routes per hardware. Explicit and default benchmark selection must reject retired models on AdamPC before dispatch. Isolated benchmark route and retirement tests passed 22/22. No model was run.
+- Basalt: missing STQ3 must fail clearly; STQ4 is unqualified until independently measured. Preserve the active reference and do not infer availability from configuration. Verify artifact identity on startup or actual replacement, not every route switch.
+- Restricted modes: retain inexpensive reads, native client fallback when Hub is unavailable, and actual permission boundaries. Verify the complete all-project Plan and Operations journey through shared HTTP/MCP and desktop contracts with the owning UI work. Partial rollout is not accepted.
+- Preprocessing: retain phase, pending/completed/unknown and measured ETA semantics. Reuse existing isolated evidence unless a changed contract requires a new check. Do not start indexing.
+- Evidence: source, isolated tests, native UI and installed runtime are separate. No deployment, restart, model pull or production-data inspection is authorized. The historical 19-path patch and benchmark results are not current acceptance evidence.
+
+### Výchozí benchmark a zdroj auditu (LAH-220)
+
+CLI audit omylem načítal starý site-packages. Opraveno, cesta nyní kontrolována proti src. Zdrojový benchmark bez primary volí MiniCPM fast_code. General/OpenCode mají STQ3, pack chybí. Testy 4/4, Ruff čistý. Bez inference. Starší CLI důkazy nahrazuje tento průchod.
+### Zdroj desktop integračních testů (LAH-221)
+
+All-project testy mohly v podprocesu načíst instalaci. Testovací spouštěč nyní vynutí a ověří src. Catalog/Operations 2/2, business export 1/1, Ruff čistý. Ostatní desktop testy nezměněny. Nativní instalované UI neověřeno.
+### Desktop HTTP checkout (LAH-222)
+
+Scope a roundtrip prošly. Ollama test odhalil zastaralé očekávání čtyř runner-memory polí, opraveno, opakování prošlo. Ruff čistý. Supervisor lifecycle nezměněn ani nespouštěn. Ollama byla testovací služba.
+### MCP stdio katalog (LAH-223)
+
+Skutečný MCP podproces z checkoutu prošel inicializací a dotazy na plán i operace. Výsledky odpovídají izolovanému HTTP. Test 1/1, Ruff čistý. Instalace agentů neověřeny.
+### Instalované UI (LAH-224)
+
+Windows accessibility zobrazilo Index inventory, 42/42 workspace, dostupnost kořenů, uložené stavy a počty souborů/chunků. Zavření výběru projektu odmítl PickerHost.exe. Plan/Operations a Performance stále neověřeny. Žádné obcházení výzvy ani restart.
+### Rozsah přehledu indexů (LAH-225)
+
+Živé čtení potvrdilo 42 RAG řádků proti 62 registracím. Společných kořenů 36, pouze registrovaných 26, šest RAG řádků bez kořene. Index inventory ukazuje RAG, úplný seznam je v Projects. Dotazy postupné, stav se mohl mezitím změnit. Bez obnovy či reindexace.
+### Alternativní preprocessing (LAH-226)
+
+Audit našel E2B podle velikosti v research small-profile. Konfigurace nezměněna. Testy 5/5, Ruff čistý. Hash, výkon a kvalita na tomto stroji neověřeny.
+### Živý MCP Git status (LAH-227)
+
+`git_status` přes připojený MCP uspěl, request `req_b5852bbf0534`. Počty 312 změněných, 135 nesledovaných, 0 staged odpovídají nativnímu Gitu. Výpis cest zkrácený. Bez Git zápisu.
+### Živý MCP diff (LAH-228)
+
+`git_diff` request `req_34ba565fdc13` vrátil 1 soubor, 2 přidání a 2 odebrání. Nativní Git souhlasí. `diff` zkrátil kontext, `raw_diff` zachoval celý hunk. Bez Git zápisu.
+### Živý MCP route (LAH-229)
+
+Krátký syntetický vstup prošel, evidence řádků vrácena, `local_selector_used=false`. Request `req_4251aabb55c5`. Modelový selektor neověřen.
+### Vypnuté pomocné modely (LAH-230)
+
+Po změně `3e647595` prošly 4 veřejné případy neplatného nastavení. Embedding i reranking odmítly požadavek před načtením modelu. Ruff čistý, živé váhy nedotčeny.
+### Core pokračování po obnově
+
+Nativní goal zůstává aktivní. Jeho text nelze změnit dostupným API. Rozsah předání Dot/Miguel zůstává v této kapitole a v Core00. HEAD při kontrole 3e647595, index prázdný. Stav zdroje a instalace se může lišit.
+
+Syntetický audit vnořených PHP scope prošel 60/60. Benchmark nyní hlásí VRAM jen při jednoznačném pozorovaném placementu, jinak unknown. Sériové benchmark testy 84/84, diff-check čistý. Bez inference či zásahu do instalace. All-project HTTP/MCP má dřívější izolovaný důkaz 45/45, desktop a živá adopce vyžadují vlastní důkaz. STQ3 se automaticky nenahrazuje STQ4. Původní cíl zůstává otevřený.
+Navazující benchmark kontrola rozlišuje potvrzenou nulu a unknown. Sériově 86/86 prošlo. Bez živé inference.
+Omezené čtení alternativních názvů plánů funguje i bez předchozího katalogu. Cíleně 3/3 a širší katalog 20/20 prošlo. Kombinovaný běh měl jednu ResourceWarning subprocess při úklidu, samostatné opakování prošlo. Bez živé instalace.
+
+### Navigace přehledu indexů (LAH-231)
+
+Zdroj desktopu vysvětluje rozsah RAG a nabízí otevření Projects pro všechny registrace. Cílený kompilovaný test angličtiny, češtiny a cíle prošel 1/1. Existuje 7 varování v jiných souborech. Instalované UI nezměněno, navigace v něm neověřena.Čekání koordinace nyní používá rozpočet podle délky čekání a jednotný limit 600 s. Sériově 116/116 a HTTP 1/1 prošlo, diff-check čistý.
+SQLite release semaforu nyní zachová čekající frontu a používá atomickou transakci. Sériově 46/46 prošlo po opravě uzavírání testovacích spojení.
+Semafor po přihlášení znovu ověří dostupnost a uklidí čekajícího při chybě přihlášení. Sériově 48/48 prošlo.
+
+LAH-231 doplnění: kompilovaný klik otevřel Projects a zachoval vybraný repozitář. Test 1/1 prošel.
+### Zbývající živé ověření (LAH-232)
+
+Aktivace UI prošla, PickerHost znovu blokoval zavření výběru. GPU mělo 9083 MiB volných, RAM 4,4 GiB. Bez inference. Změna LAH-231 zůstává zdrojová. Pro instalované ověření je potřeba odstranit překryv a koordinovat nasazení.Async status čte jen metadata bez vstupního payloadu a plného dokončeného výstupu. Neplatné čekání se odmítá před čtením. Sériově 25/25 prošlo.
+
+### Deadline sdílené generace
+
+Scénář coalesced proxy čekalo na cache flight déle než zbývající deadline rodiče. service_helpers.py nyní omezuje čekání dostupným časem a původním cache limitem; vypršelý požadavek neodesílá. Napojení přes existující _generation_cache_dispatch v service_commands.py. tests/test_generation_cache_deadline.py a související timeout/cache testy sériově 15/15. Syntetický důkaz, bez živého backendu. Běžícího vlastníka sdílené práce timeout nezastavuje.
+
+### Nedostupný kořen globálních operací
+
+registered_operation_inventory.py dříve zaměňoval chybu ověření kořene za zákaz a mohl uvést úplný součet. Nyní rozlišuje explicitní root_not_allowed a nedostupné ověření. Při nedostupnosti zůstává total neznámé, cesta se nezveřejní. Napojení přes existující HTTP/MCP katalog. tests/test_registered_operation_inventory.py a navazující HTTP/MCP testy sériově 31/31. První běh odhalil dvě chyby úpravy testovacích fixture, opraveny. Pouze syntetická data, bez živé instalace.
+
+### Vstup benchmarku
+
+HTTP trasa převáděla objekty, null a booleany na model či počet tokenů. http_routes_post.py a benchmark.py nyní odmítají neplatné typy a nekladný počet před dispatch. tests/test_http_benchmark_input.py ověřuje HTTP odmítnutí bez volání runneru. Související benchmark/identity testy sériově 30/30. Pouze syntetický HTTP server, bez inference.
+
+Navazující benchmark oprava v benchmark.py zachovává timeout, neznámý výsledek a job ID i u runtime streamu a jednorázového generování. Částečný text se nevykazuje jako úspěšné měření. tests/test_benchmark_incomplete_output.py a timeout identity 21/21 syntetických testů. Rozhraní bez terminálního signálu nedokládá úplnost streamu.
+
+### Platformní rozpočet MoE RAM cache
+
+llama_cpp_runtime.py dříve vyžadoval Windows commit i na systému, kde tato metrika není použitelná. Nyní na Windows neznámý commit stále brání alokaci, jinde plán používá dostupnou fyzickou RAM a zachovává rezervu. Pole commit_required odlišuje nepoužitelnou metriku. tests/test_moe_cache_headroom_platform.py a navazující replan/cache testy sériově 21/21. Pouze mock telemetrie, bez načítání modelu. Skutečné limity kontejneru mimo Windows tím nejsou ověřeny.
+
+Doplnění platformního rozpočtu. Linux nyní omezuje fyzickou RAM také nejnižším dostupným rozpočtem viditelné cgroup v2 hierarchie. Nečitelný limit zůstává unknown a cache se nealokuje. hardware.py, llama_cpp_runtime.py a syntetické cgroup soubory v tests/test_moe_cache_headroom_platform.py. Sériově 23/23 cache/replan testů prošlo. Cgroup v1 a jiné mounty nejsou tímto čtením ověřeny, mají konzervativní fallback bez cache.
+
+### Zámek fronty při MoE refitu
+
+scheduler.py dříve pod zámkem fronty ověřoval vlastnictví procesu a jeho listeneru. Nyní čte pozorování mimo zámek, po návratu znovu vybírá kandidáta a ověřuje aktivní model a inflight stav. Samotné rozhodnutí a hystereze zůstávají pod zámkem. Refit má vlastní kontrolu vlastnictví před unloadem. tests/test_moe_request_replan.py ověřuje skutečný dispatcher se zablokovaným syntetickým pozorováním a dostupným zámkem. test_scheduler_scoped_resources.py izoluje host commit, který dříve způsobil kolísání testu. Sériově 48/48 prošlo. Bez živého modelu nebo restartu.
+
+### Kanonické instrukce a modelová dokumentace
+
+MODEL_CAPABILITIES.md odstraňuje matoucí historickou tabulku vydávanou za aktuální výchozí routy. Odkazuje na skutečné funkce hardware.py a rozlišuje registrovaného kandidáta od načteného modelu a měření. Fine-tuned role ani konfigurace se nemění. Provider snapshot check 67/67, prompt policy check čistý, dokumentace 139 souborů bez chyb. Snapshoty nebylo třeba regenerovat, zdroje instrukcí se v tomto řezu nezměnily.
+
+### Zachování explicitní role modelu v routeru
+
+router.py po výběru explicitního modelu role přepisoval výsledek modelem primary, přestože ModelRouter už umí primary použít jako fallback pro chybějící role. Nyní výsledek zachová explicitní fast/general/reasoning roli a její task strategii odděluje od identity. service_commands.py implicitně upřednostňuje efektivní general před primary a odmítá netextový model před dispatch. tests/test_config_hardware.py, tests/test_proxy_execution_admission.py, tests/test_router.py a související routovací případy sériově 48/48. Syntetická konfigurace a proxy, bez modelového běhu.
+
+Navazující routovací regresní běh pokryl router, načtení konfigurace, proxy, tiered identity a chybějící role. První běh potvrdil zastaralou testovací vazbu na odstraněnou historickou tabulku. Test nyní kontroluje současný dokumentační kontrakt. Po úpravě sériově 296/296 prošlo. Bez inference.
+
+### Ollama metadata compatibility boundary
+
+Opakovaná zdrojová kontrola ověřila, že sdílený Ollama HTTP adaptér vrací /api/tags jako instalovaný inventář, /api/show jako metadata vybraného artefaktu a /api/ps jako potvrzenou rezidenci. Unknown digest, placement nebo context zůstávají unknown a neudělají z instalovaného cold modelu resident model. Časové limity se dědí z rodičovské deadline. HTTP kompatibilitní, snapshot a deadline testy sériově 80/80. Jde o syntetické adaptérové fixtures, ne E2E DrD provider ani živý Hub.
+
+### Poslední pokus benchmarku
+
+Benchmark dříve zapisoval jen úspěšné měření, takže poslední odmítnutý nebo nejistý pokus ponechal starý TPS a skóre jako aktuální souhrn. HardwareBenchmarkRunner nyní ukládá prompt-free hardware_attempt se skutečným dispatch stavem; souhrn při posledním selhání vrací failed_attempt bez metrik. Syntetický regresní test ověřuje, že prompt není uložen a staré TPS zmizí. Sériově 74/74 benchmark, HTTP a timeout testů prošlo. Metadata historie je lokální diagnostika, nikoli provozní modelový důkaz.
+
+### Úplnost Ollama tags versus jistota identity
+
+Scénář: klient žádá `/api/tags` pro instalovaný model s platným názvem, ale runner nemá digest. Příčina: adaptér chybně používal chybějící důkaz identity jako důkaz neúplného inventáře a HTTP vracelo 503, čímž blokovalo čtení známých instalací. `src/local_ai_hub/http_ollama_compat.py` nyní odděluje `complete` (pokrytí inventáře) od `identity_complete` (ověřitelnost identity); stávající route v `http_api_get.py` používá `complete` pro HTTP status. Chybný či duplicitní řádek a neúplný zdroj stále znamenají incomplete; neznámý digest zůstává null a nikdy nepotvrzuje rezidenci. `tests/unit/test_http_ollama_compat.py` pokrývá projekci i syntetické HTTP handler rozvětvení. Sériově 58/58 testů v `test_http_ollama_compat.py`, `test_ollama_metadata_deadline.py`, `test_show_metadata_truth.py`. Zdrojové a syntetické HTTP důkazy; žádný živý Hub, DrD end-to-end ani modelový běh. Zbývající hranice: klient, který vyžaduje digest, musí unknown identity řešit jako unknown; `/api/ps` zůstává samostatnou rezidenční kontrolou.
+
+Revalidace hlášení Kliniky: provozní výsledek „1 scanned / 272 skipped / scan_complete=true“ nebyl znovu načten. Současný `repo_tools_inventory.py` nezávisí pro audit PHP na RAG/search příponách a `security_audit.py` odmítá clean/complete verdict při ignorovaných, nepodporovaných nebo chybějících zdrojích. Syntetická regrese 272 PHP napříč `src`, `Services/Security`, `Security/Crypto`, admin a booking větvemi, včetně scoped podkořene, prošla sériově 5/5 (`tests/test_security_scoped_inventory.py`). `tests/unit/test_security_audit_empty_scope.py::test_empty_security_audit_on_loopback_mcp` prošel sériově 1/1 a ověřil raw i kompaktní výsledek `scanned_files=272`, `scan_complete=true`, `is_clean=true` přes skutečnou syntetickou MCP -> HTTP -> audit cestu. Před rozšířením fixtures prošly související scoped/coverage/truthfulness sady 58/58. Změněné cesty: oba uvedené testy; zdrojová oprava už byla v checkoutu. Žádná Klinika, skutečný obsah ani živá instalace nebyly otevřeny; původní živé skóre zůstává nepotvrzené.
+
+### Revalidace hybridní rezidence a fixture identity
+
+Scénář: cílené Ollama hybrid rezidence testy selhaly dříve, než ověřily placement, protože fixture poskytovala jen název a bajty bez backendu a digestu. Příčina: runtime správně vyžaduje čerstvou instalovanou identitu plus přesný loaded context; testovací inventář ji nedokládal. `tests/test_ollama_transport.py` nyní používá syntetický backend `ollama` a stejný fixture digest. Zdrojové WIP `src/local_ai_hub/scheduler.py` a `src/local_ai_hub/ollama_models.py` potvrzuje skutečně pozorované hybrid placement pouze při kladné VRAM, konzistentním CPU+VRAM součtu, exact identity a dostatečném kontextu; unknown placement odmítá. Cílené scheduler admission a Ollama preparation testy sériově 8/8. Jde o syntetické fixtures, bez runneru, modelu nebo instalace.
+
+### Napojení MoE request-boundary refitu
+
+Scénář: adaptivní managed CUDA MoE potřebuje po trvalém tlaku znovu spočítat placement, ale během právě běžící generace se runner nesmí uvolnit. `scheduler.py` nyní zjišťuje vlastnictví/telemetrii mimo queue lock, znovu ověří aktivní model a při nulovém inflight spustí jediný refit pro hysteretickou epizodu. Napojení pokračuje přes `ollama_models.py::replan_moe_model`, který ověří spravovaný owned CUDA endpoint a skutečně načtený kontext, provede unload, post-unload admission a reload; další generace přijde až po návratu z refitu. `tests/test_moe_request_replan.py` přidává synthetic dispatcher test pořadí refit→admission→generation; celý soubor sériově 20/20. Hybrid residency transport testy sériově 8/8. Stock b13584 fit zůstává load-time volbou: tento mechanismus není in-place resize. GPU refit vyžaduje explicitní per-model `moe_cache_fit`; ruční fixed GPU placement se kvůli VRAM automaticky nepřepisuje. Cache-only host refit má vlastní hysterézi. Neověřen živý runner, výkon, automatické přepínání fixed placementu ani experimentální RAM tier.
+
+### Legacy 3B model v defaultu a benchmarku
+
+Scénář: retired `qwen2.5-coder:3b` mohl zůstat implicitním foreground modelem nebo být stažen explicitním benchmark/pull voláním. Aktuální tracked `defaults.toml` má modelové role prázdné; benchmark default je „nenakonfigurováno“ a retired-model guard odmítá dispatch, přípravu, benchmark i pull před backendem. Historické VRAM/capability metadata samy neurčují route a zůstávají pro hosty, kde jsou modely skutečně povolené. Cílené `test_benchmark_default_identity.py`, `test_retired_benchmark_models.py`, `test_retired_model_preparation.py`, `test_retired_model_pull.py` sériově 35/35. Pouze source/config a syntetické fixtures; žádný model, instalace ani pull ověřen. Konkrétní zachovaný gate brání známému host-retired modelu v implicitním dispatchi nebo provisioning.
+### Expirace a reapování GPU reservation snapshotu
+
+Scénář: scheduler po vypršení rezervace nesmí odvodit konec cizí inference jen z dead Hub PID nebo TTL; status zároveň nesmí při čtení měnit lease. `external_gpu_reservation.py::scheduler_snapshot` reapuje jen externí záznam po TTL nebo zániku vlastníka a pouze bez navázaného capacity lease. Interní fence ponechá kvůli neověřitelnému konci provider requestu. `status_snapshot` je read-only a stav expired hlásí bez reapování; scheduler používá atomický lifecycle snapshot při admission. Cílené syntetické testy `tests/test_external_gpu_reservation_lifecycle.py` 54/54 a `tests/unit/test_gpu_reservation_status_snapshot.py` 14/14 prošly sériově. Skutečné GPU, provider request ani běžící instalace nebyly ověřeny; boundary ověřuje stavový store a mockovaný scheduler, ne fyzické ukončení inference po pádu procesu.
+### Neznámé dynamické importy v dead-code reachability
+
+Scénář: `reachability_dead_code` mohl označit symboly jako nepoužívané i když projekt načítá modul přes runtime-derived název. Příčina: analyzer sledoval názvy funkcí, ale nerozlišoval staticky známý import od `importlib.import_module(variable)`, `__import__(variable)` nebo relativního importu s neznámým `package`. `deterministic_search.py` nyní vrací omezené cesty/řádky nevyřešených importů, přidá konkrétní warning a nastaví `complete=false`; relativní import správně čte package z druhého pozičního argumentu i z keywordu, takže statický řetězec zůstává kompletní. Napojení zůstává přes existující `http_routes_post.py` a `mcp_tools_repo.py` volání stejné deterministické služby; změna není pouze transportní. Sériově `tests/unit/test_reachability_analysis.py` 13/13 a `tests/test_deterministic_dead_code_precompute.py` 4/4. Pouze syntetické projekty a zdrojové napojení; skutečný uživatelský projekt ani instalovaný Hub nebyly načteny. Zbývající hranice: runtime-derived plugin cíle nelze staticky rozbalit; výsledek je proto unknown/incomplete, ne potvrzený dead code.
+### Revalidace CPU contextu a odmítnutí tiché truncation
+
+Scénář: CPU-only požadavek nesmí zdědit neznámou VRAM jako limit a celý prompt nesmí být potichu zkrácen při neshodě kontextu modelu nebo fallbacku. Aktuální `model_policy.py` nastavuje pro `resource_device=cpu` GPU headroom na `None` a VRAM větev přeskočí. `service_generation.py` před dispatchí odmítá `candidate_prepared.truncated`, označí `context_budget_exceeded` a `request_not_sent`; resilience fallback má stejnou kontrolu. Cílené ověření: `tests/test_model_policy_prompt_budget.py` 32/32, `test_generation_rejects_full_input_that_exceeds_context_without_sending_prefix` 1/1, `test_fallback_skips_insufficient_context_without_dispatching_or_opening_breaker` 1/1 a resident preprocessing context parametrizace 2/2; sériově. Zdroj zůstává napojen do generace přes `service_generation.py`; žádná inference. Je to syntetická evidence, ne měření CPU/GPU modelu. Plný runtime context stále závisí na aktuálním provideru.
+### Model context admission: CPU telemetry a úplný vstup
+
+Scénář: CPU-only inference nesmí dostat GPU headroom cap a požadavek s celým vstupem větším než efektivní context se nesmí potichu zkrátit, ani když primární nebo fallback model nabízí menší okno. Aktuální `model_policy.py` při `resource_device=cpu` ignoruje VRAM; `service_generation.py` před odesláním odmítne zkráceného kandidáta a fallback přesune dál jen při dostatečném kontextu, jinak vrátí `context_budget_exceeded` bez backend callu. Cílené testy: `tests/test_model_policy_prompt_budget.py` 32/32; full-input rejection 1/1; fallback insufficient-context 1/1; resident preprocessing context 2/2; sériově. Skutečné napojení je přes model policy do `service_generation.py`; syntetický runtime nepotvrzuje reálné modelové maximum ani výkon.
+### Poziční package argument při dynamickém importu
+
+Scénář: `import_module('.plugin', 'fixture')` obsahuje staticky známý druhý poziční argument, ale analyzer jej předtím hledal pouze v keywordu `package` a zbytečně označil výsledek jako incomplete. `deterministic_search.py` nyní použije druhý poziční argument, pokud je přítomen, jinak keyword. Syntetický test nejprve reprodukoval chybu (`complete=false`); po opravě konstantní relativní import zůstává complete a runtime package proměnná zůstává unknown. Celý `tests/unit/test_reachability_analysis.py` sériově 13/13 a dead-code precompute 4/4. Změna se šíří stejným HTTP/MCP service path; žádný živý projekt nebyl načten.
+### MCP reachability limit a přesnost omezeného výpisu
+
+Scénář: `reachability_dead_code` mohl vrátit count 75, seznam zkrácený na 50 a přitom `truncated=false`, protože generická MCP compaction limitovala listy výchozí hodnotou 50 i když akce povoluje až 200. Příčina: adapter neodvozoval `compact_max_items` od validovaného action `limit`. `mcp_response_compact.py` nyní pro tuto konkrétní akci zachová požadovaný limit. `tests/test_mcp_compact_transport.py::test_reachability_projection_respects_explicit_result_limit` volá skutečný `local_ai_repo` wrapper přes mockovaný HubClient endpoint a ověřuje `/api/repo/reachability_dead_code`, count i 75 výsledků. Nejprve reprodukoval 50/75 s falešným `truncated=false`, po opravě prošel 1/1. Syntetický MCP adapter + mock HTTP, bez živého Hubu; endpoint sám a zdrojový analyzer byly ověřeny samostatnými testy. MCP wire response při explicitně velmi malém token budgetu může stále skončit jako budget-limited a musí být vyhodnocen podle svého wire stavu.
+### Defaults přestaly popisovat task strategy jako velikost modelu
+
+Scénář: packaged i root `defaults.toml` měly komentáře „Fast/simple tier (1.5B)“ a „Complex 3B, hard 7B, optional extreme 9B“, přestože modelové role jsou prázdné a hardware profile vybírá identitu zvlášť. Příčina: zastaralé model-size formulace zaměňovaly `[model_execution.fast/smart]` za model routing. Oba shodné soubory nyní popisují fast a higher-reasoning task strategy, kontext a reasoning depth nezávislé na model identity. Žádné routes, models ani execution defaults se nemění. `test_base_text_roles_require_profile_or_explicit_configuration` a `test_explicit_primary_shares_foreground_identity_only` prošly 2/2 sériově; root/package TOML texty jsou identické. Jde o instrukční/config sémantiku, ne kvalitu ani runtime výsledek.
+
+### Scoped security audit coverage recheck
+
+Scenario: audit of a source subtree could report `scan_complete=true` and `is_clean=true` while ignored or unsupported source files remained unseen. Inventory now counts ignored audit extensions and unsupported source types separately; the audit keeps `scan_complete=false`, `triage_complete=false`, and `is_clean=false` when either count is nonzero or inventory is incomplete. Changed paths in current checkout: `src/local_ai_hub/repo_tools_inventory.py`, `src/local_ai_hub/security_audit.py`, `tests/unit/test_security_audit_truthfulness.py`, `tests/unit/test_security_inventory_coverage.py`; synthetic scoped fixtures are in `tests/test_security_scoped_inventory.py` and `tests/test_security_audit_scopes.py`. Serial targeted run: 58/58 passed across those four suites, superseding earlier 56/56 count. Actual path: `DeterministicEngine.security_audit` -> `run_security_audit` -> `RepositoryTools.security_inventory`; existing HTTP `/api/security_audit` and MCP `local_ai_repo(action="security_audit")` call the same service. Evidence is source plus synthetic filesystem fixtures; no Clinic project, patient content, live HTTP/MCP or installed Hub was accessed in this recheck. Boundary: ignored and unsupported files are reported as coverage gaps, not automatically scanned; a complete result only describes supported, non-ignored files under requested root and inventory limits.
+
+### Foreground model identity versus task strategy recheck
+
+Scenario: switching among foreground intents must not force a different model identity merely because a model name previously implied `fast`/`smart`/`opencode` tier. Current `model_policy.py` resolves task strategy from request role/explicit `task_strategy`, without inspecting model identity; profile tables reuse one configured foreground identity across fast/general/heavy/reasoning/OpenCode intents where a candidate is configured, while vision and preprocessing remain separate modality/workload routes. Existing source WIP in `hardware.py` and `model_policy.py` was reviewed, not rewritten because unrelated dirty hunks already occupy those paths. `tests/test_model_role_selection.py` plus two primary-role configuration cases passed 32/32 serially. Napojení: hardware profile -> model route configuration -> `ModelExecutionPolicy.profile` -> generation context/strategy admission. This is source and synthetic policy evidence only; installed model identity, live hardware selection, quality and throughput remain unverified. CPU/iGPU suitability and model-specific RAM/commit/VRAM adaptation still need measured host evidence; no blanket claim that MoE is suitable there.
+
+### MoE cache capability and request-boundary replan recheck
+
+Scenario: per-model llama.cpp MoE cache must not be enabled by config alone, and concurrent host/GPU pressure must not trigger mid-request restart. `llama_cpp_runtime.py` renders per-model `n_cpu_moe`, `moe_cache_mib`, `moe_cache_fit`, `moe_cache_cpu_share`, load mode, KV and batch flags; optional RAM expert cache is passed only when the exact selected runner help advertises `LLAMA_MOE_RAM_CACHE_MIB`. Unsupported explicitly requested RAM cache fails with a concrete reason. Startup RAM cache is capped by observed physical availability, Windows commit where applicable, Linux cgroup headroom, and the b13584 4 GiB auto-pin reserve. `scheduler.py` checks fresh host/VRAM samples and uses hysteresis; `ollama_models.py::replan_moe_model` validates owned runner and observed residency, waits for quiescence, then re-admits and reloads at a request boundary. Changed/current paths reviewed: `src/local_ai_hub/llama_cpp_runtime.py`, `src/local_ai_hub/llama_cpp.py`, `src/local_ai_hub/ollama_models.py`, `src/local_ai_hub/scheduler.py`, `src/local_ai_hub/hardware.py`; targeted tests `tests/test_moe_cache_headroom_platform.py` and selected MoE/runtime cases in `tests/test_llama_cpp_runtime.py` passed 17/17 (31 subtests), serially. This proves config rendering and synthetic admission/replan only. `moe_ram_cache_plan` is a requested/effective startup budget, not observed runner residency; no live b13584 load, cache trace, quality, throughput, or installed Hub adoption was tested. The experiment-only RAM cache remains capability-gated; no unsupported stock feature or predictive expert prefetch is claimed.
+
+### Ollama residency transport fixture parity
+
+Scenario: serial transport regression exposed three fixtures that no longer represented the resident identity contract. Two supplied model names/context or placement bytes without backend and installed digest; a third expected a short-context CPU-offloaded runner to be rejected before the required target-context load and post-load placement check. `tests/test_ollama_transport.py` now supplies exact synthetic Ollama digests/backend and observed placement; the short-context case models unload, zero-token target-context load, then rejects and unloads the observed CPU-offloaded result. Source behavior in `ollama.py`/`ollama_models.py` was not changed. Actual wiring under test: `prepare_model` -> fresh `/api/tags` digest + `/api/ps` inventory -> context-specific resident match -> load -> verified placement. The first full run reproduced 3 fixture failures; after correction, `tests/test_ollama_transport.py` and `tests/test_moe_request_replan.py` passed serially 54/54. Synthetic transport/runtime only; no live Ollama, model, install or user data. Remaining boundary: actual provider behavior for context resize and observed placement requires permitted live evidence.
+
+### All Projects status must apply root availability after enrichment projection
+
+Scenario: a registered root persisted as `complete` but later became a metadata-only Codex worktree alias or a missing folder. The row changed its internal `status_str` to `stale`/`missing` after computing `projected_status`, so public `status` and counts could remain `complete`. `src/local_ai_hub/preprocess_status.py` now recomputes lifecycle projection after root/alias overrides. `tests/unit/test_preprocess_metadata_alias_status.py` covers both metadata-only alias and deleted root; `tests/test_mcp_preprocess_projects.py` covers All Projects pagination/fencing and synthetic loopback HTTP. Serial targeted run: 12/12 passed. Actual wiring: `derive_preprocess_status` -> `/api/preprocess/projects` -> MCP `preprocess_status` All Projects projection. Synthetic filesystem/SQLite and loopback only; no live preprocessing, Hub index or user project was accessed. Boundary: root metadata is a point-in-time observation; concurrent filesystem changes after the snapshot remain possible and must be represented by the next status read.
+
+### RAG workspace coverage must preserve missing versus measured zero
+
+Scenario: `RAGStore.workspace_stats` filled vector zeroes for requested workspaces with no rows or metadata, while status projection treated empty stats or route identity alone as measured zero. `src/local_ai_hub/rag_workspaces.py` now returns `coverage_observed`, true only when file/chunk rows or generation/uncertainty metadata exist. `src/local_ai_hub/preprocess_status.py` keeps absent and malformed counts unknown; route identity/epoch alone does not establish coverage. Explicitly observed empty generation and explicit counts still yield zero; unavailable routes remain unavailable. Serial targeted evidence: status/restricted/coalescing/completion 49/49; RAG router/route batch/MCP vector/metadata status 14/14. Wiring: `RAGWorkspaceRouter.workspace_stats` -> `RAGStore.workspace_stats` -> `fetch_rag_workspace_stats` -> `derive_preprocess_status` -> status/MCP project coverage. Synthetic SQLite/router/loopback only; no live RAG store, user files, indexing or installed Hub. Boundary: only explicit store coverage evidence makes missing counts zero; absent route or stats stay unknown/unavailable.
+
+### Benchmark VRAM status distinguishes zero from unavailable
+
+Scenario: a non-empty fallback dict from `VRAMBalancer.status()` with `available=false` and zero-valued fields was labeled `sampled` by dict truthiness. `benchmark.py` now maps explicit availability to `sampled` (including measured zero), `unavailable`, `unknown` for absent/malformed availability, or `not_applicable` on CPU routes. `tests/unit/test_hardware_benchmark_prompt_metrics.py` passed 21/21; `tests/test_benchmark_suite.py` passed 43/43 serially. Wiring: `HardwareBenchmarkRunner.run` -> `VRAMBalancer.sample_vram` -> persisted record/latest summary. Synthetic sample only; no GPU/inference. This status describes telemetry availability, not target-model placement.
+
+### Idle RAG audit does not cache unknown coverage as empty
+
+Scenario: `ProjectPreprocessor._step_rag` treated missing workspace fields as zero and could skip idle inventory audit. `rag_workspaces.py` now emits `index_generation=None` for malformed/negative metadata; missing metadata retains legacy generation-zero behavior. `preprocess_rag.py` caches only explicit coverage plus exact nonnegative counts/generation. Unknown coverage clears digest and forces audit. Tests: status group 49/49, pending RAG/isolated lifecycle/router 27/27, serially. Synthetic SQLite/RAG only; no live indexing/user data. Unknown coverage keeps cadence shortcut off.
+
+### Proxy HTTP acceptance must carry a completed assistant result
+
+Scenario: the `/api/chat` HTTP integration fixture returned only `{success: true}`, proving transport/request forwarding but not a generation result. `tests/test_http_route_operation_acceptance.py::test_http_proxy_binds_authorized_repository_root_without_forwarding_it` now returns and asserts a synthetic completed assistant message plus prompt/completion usage while retaining root binding assertions. Existing wiring is `do_POST` `post_chat_1` -> `APP.services.proxy_request` -> JSON response; no production route changed. The targeted serial test passed 1/1. Mocked completed-result contract only; no provider/model inference or installed runtime was exercised.
+
+### Live telemetry preserves measured cache misses
+
+Scenario: full telemetry stored measurement bits for cache/coalesced, response success, retry count, load duration and cache-read tokens, but the live allowlist dropped cache/coalesced and success/token bits. An unknown success could appear as storage-neutral `success=1`, and measured zero values could be omitted. `src/local_ai_hub/telemetry_events.py` now carries the existing measurement flags through the live projection, represents unmeasured success as unknown, and retains zero only when the matching field is measured; `src/local_ai_hub/telemetry.py` omits zero measurement bits when unobserved. The regression first failed on missing cache evidence, then on missing success/cache-read evidence. `tests/test_telemetry_cache_observation.py`, `tests/test_telemetry_modes.py` and `tests/unit/test_telemetry_unknown_outcomes.py` passed serially 28/28. Wiring: `TelemetryStore.record` -> `_clean_event` -> `_publish_live` -> `live(compact=True)`; persistent timeline already uses these flags. Synthetic telemetry only, no live Hub. This reports measured outcome/usage metadata; it does not prove provider dispatch or model inference.
+
+### Qualification receipts do not gate explicit configured dispatch
+
+Source review confirmed `execution_admission.py` allows configured advisory text/vision operations without a performance receipt and missing task qualification does not disable configured model actions. `task_qualification.py` still requires exact task/schema/prompt evidence plus reviewed passing observations before adding an automatic task route. That gate is tied to incorrect automatic task/model assignment, not routine configured dispatch. `tests/test_generation_execution_policy.py::test_configured_generation_does_not_require_a_task_qualification_route`, `tests/unit/test_feature_status_evidence.py::test_missing_task_qualification_does_not_disable_configured_model_actions` and `tests/unit/test_task_qualification_reasons.py` passed serially 7/7. Synthetic/source evidence only; no model benchmark or live route. No source edit was needed in this audit slice.
+
+### Hybrid MoE residency rejects unknown placement
+
+Scheduler only treats a hybrid CPU/GPU model as resident when loaded inventory has exact observed byte totals, positive VRAM placement, sufficient context, and a digest matching current installed weights. Added synthetic negative cases for unknown placement, boolean/invalid byte counts, inconsistent totals, zero VRAM and short context. Targeted serial test selection: 13/13 passed. This covers scheduler source behavior with synthetic rows; it does not verify a live runner or GPU placement.
+
+### UMA and integrated GPU share host admission
+
+MoE host-cache admission intersects physical host memory with Windows commit headroom; the host pressure replan runs for integrated devices without depending on CUDA telemetry. The optional runtime RAM cache is capability-gated to a runner advertising its exact flag. Serial synthetic checks passed: host pressure across unavailable/integrated GPU telemetry 4/4, physical/commit cache planning 1/1, Windows CPU commit evidence 1/1. No live DXGI/process placement or iGPU inference was exercised.
+
+### MoE configuration reaches the owned runner preset
+
+Per-model llama.cpp settings are validated and rendered into the managed preset, including MoE placement/cache, load/repack, KV, batch sizes, and speculative draft settings. Exact binary capabilities gate only options that require them. The synthetic preset test passed 1/1. This verifies config-to-preset source integration, not the installed binary's flags, build, model load, inference quality or throughput; defaults were not changed.
+
+### External dispatch gate is limited to declared local-only routes
+
+The physical provider boundary rejects external-compatible providers when the admitted route explicitly declares `local_only=true`; local configured routes do not need a quality receipt. This gate protects the concrete risk of sending code or image input to an undeclared external provider and checks the actual final provider. Four targeted route groups passed serially 5/5 using synthetic dispatch. No external provider call was made.
+
+### Receipt gate is specific to formal verified execution
+
+Routine task completion does not require repository receipts. When a task declares a verified execution contract, each satisfied criterion still requires a passing task-bound evidence receipt to prevent a false formal completion; operator waiver leaves criteria unverified. Targeted routine and formal completion tests passed 1/1 each using synthetic lifecycle/HTTP state. No live task state was accessed.
+
+### Ollama-compatible loopback flow includes completed chat output
+
+A single synthetic local HTTP integration test now exercises tags, ps, show and chat, asserting terminal assistant text and prompt/output usage rather than just route success. Passed 1/1. Metadata and HTTP routes are exercised; the chat proxy result is synthetic, so no provider/model inference or DrD/live Hub adoption is claimed.
+
+### Qualification cannot bypass an explicit local-only route
+
+Fixed a real dispatch gap: an exact reserved qualification attempt could pass before the route's `local_only` policy was checked. The physical provider boundary now rejects external-compatible providers first while preserving exact local evaluation dispatch. Regression reproduced the old bypass and now passes; focused external/local cases 6/6, explicit evaluation 1/1, and native transport admission 19/19 passed serially. No external provider or live model was called.
+
+Follow-up: the full targeted admission test file passed serially 18/18 after the local-only fix; native transport also passed 19/19. This rechecks the surrounding local path and does not include live dispatch.
+
+## MoE CPU-share configuration contract
+
+Positive `moe_cache_cpu_share` now requires an enabled GPU MoE cache and CPU experts; `moe_cache_fit = true` may choose these only when both settings are omitted. Explicit zero remains disabled. Source regression reproduced three invalid configurations before the fix; serial targeted test passed 1/1 with 36 subtests. Details, wiring and evidence boundary: [Core00 integration report](C:/Users/Adam/.codex/visualizations/2026/12/13/01a26f76-059c-7603-8559-5d8b2a0e439d/Core00-integrace.md). No live runner or inference was used.
+
+
+### Souběžné přesuny adresáře během inventarizace
+
+Nový syntetický test přesunul `src` do `moved` a pak do `latest` během pozastaveného inventárního snapshotu; oba watcher invalidation požadavky odešly souběžně. Ověřeno: generace inventáře se neztratí, zastaralý snapshot nedokončí novější generace, další scan dokončí index pouze pro `latest/nested.py`. Stávající kód byl dostačující, produkční zdroj se neměnil. Sériově prošel nový případ i pause/reopen s RAG a bez RAG, 3/3. Jde o dočasný syntetický filesystem/SQLite stav, nikoli živý watcher nebo uživatelský projekt. [Core00 report](C:/Users/Adam/.codex/visualizations/2026/12/13/01a26f76-059c-7603-8559-5d8b2a0e439d/Core00-integrace.md).
+
+### Auditní ledger zachycuje coordination timeout a pre-start výsledky
+
+`GET /api/operations/inventory` ledger nyní zahrnuje scope restart cursor a timeout. Semaphore acquire a event wait evidují error/retry/terminal a `operation_not_started`; event payload zůstává caller-owned. Důvod: chybějící údaje mohly skrýt, zda operace vypršela, začala nebo vyžaduje restart stránky. `tools/audit_agent_surface.py` prošel bez chyb. Sériové HTTP/MCP/inventory fixture testy prošly 37/37. Změnil se jen udržovaný response-policy ledger a dokumentace; runtime handler se neměnil. Bez živého Hubu nebo task/event dat.
+
+### Cancellation safely handles unreadable idle work results
+
+Scenario: an idle queued or `needs_agent` work order had corrupt JSON, `null`, or a non-object result. `WorkOrchestrator.cancel` raised while parsing or calling `pop`, so the operator could not cancel the idle order; terminal `status/get/wait` reads also raised instead of giving a truthful result. `src/local_ai_hub/work_orchestrator.py` now terminates the idle order and replaces unreadable result content with a bounded `stored_result_unreadable` marker: `outcome_unknown=true`, task barrier and rollback both `reconciliation_required`. Terminal `status/get/wait` reads now project unsuccessful unknown outcomes with the same reconciliation barriers without mutating storage. Future continuation remains blocked. `tests/test_work_cancel_corrupt_result.py` reproduces six cancel state/payload combinations, three corrupt terminal-read cases, plus isolated POST `/api/work-orders` and persisted `get` projection. Serial targeted evidence: `tests/test_work_cancel_corrupt_result.py` 10/10; existing HTTP uncertain-cancel and receipt-rollback cases 2/2; full `tests/test_work_orchestrator.py` 150/150 after correcting its constructor-bypass fixture to inject the enabled feature gate; agent-surface audit zero errors; diff-check clean. Actual wiring: HTTP cancel -> `WorkOrchestrator.cancel` -> SQLite compare/update; status/get/wait -> shared terminal projection -> bounded result. Evidence is synthetic local SQLite and isolated HTTP loopback only. Boundary: no live service, user workspace, or real work order; malformed old bytes are replaced by a reconciliation marker only during cancellation, so their contents cannot be recovered from that row.

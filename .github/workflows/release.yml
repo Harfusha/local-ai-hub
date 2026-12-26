@@ -144,6 +144,7 @@ jobs:
           with binary.open("rb") as stream:
               digest = hashlib.file_digest(stream, "sha256").hexdigest()
           if (receipt.get("format") != 1 or receipt.get("status") != "Valid"
+                  or receipt.get("signed_render_smoke") != "passed"
                   or not receipt.get("signer") or receipt.get("revision") != os.environ["GITHUB_SHA"]
                   or receipt.get("sha256") != digest):
               raise SystemExit("Signed Windows setup does not match the release revision or checksum")
