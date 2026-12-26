@@ -2209,3 +2209,11 @@ An isolated test created a swarm through the actual coordinator in a temporary S
 ## Real work-order schema (LAH-082)
 
 The same isolated test module now also creates the actual work-order schema with execution disabled and inserts a synthetic row. The inventory returned its ID, state and task ID while excluding private task and result text. After explicitly closing the test SQLite connection, both real-store tests passed with exit code 0. No work was submitted or executed. Scope authorization remains stubbed.
+
+## Real async progress schema (LAH-083)
+
+The actual async manager created a temporary database with execution disabled. Synthetic queued and running rows verified zero for queued work, unknown progress for a previous attempt, and 37.5% for the current attempt. Private prompt text was absent. The three real-store tests passed together with exit code 0. No jobs were dispatched; repository authorization was stubbed.
+
+## Installed telemetry report (LAH-084)
+
+One read-only GET to `/api/telemetry/report?days=1&scope=window&error_limit=1&flush=0` returned HTTP 200 in 0.87 seconds. The report identified a one-day window and included summary, decision-grade, queue, route, privacy and runtime snapshot fields. No event contents were retained. This verifies response availability and shape only. Metric accuracy, completeness and installed source identity remain unverified. No flush or reset was requested.

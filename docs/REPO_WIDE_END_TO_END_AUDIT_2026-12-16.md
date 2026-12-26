@@ -1,5 +1,11 @@
 # Local AI Hub: repo-wide end-to-end completeness audit
 
+## Preprocessing phase admission — 26 December
+
+An operator pause between selection and phase claim previously allowed new work to start. Phase admission now atomically checks the unpaused state and selected phase. Already claimed work can finish its checkpoint. Isolated pause/mode suites passed 17/17; adjacent dispatch and scheduler checks passed 12/12 and the corrected missing-root cleanup fixture passed 1/1. Installed runtime remains unverified.
+
+`task_audits` remains in verification. Mutation `req_88271fb81e8e` and readback `req_e2b0f6f0f844` confirmed plan revision `364328bb06c4f8963afe9b205dda78fa88436744313d23b11e8cb69bf5b4810c`.
+
 ## Registered catalog wire acceptance — 26 December
 
 The isolated HTTP/desktop bridge fixture now also calls the actual MCP tool. It compares plan pages across 26 plans in two projects and checks work-order metadata and private-field exclusion. The expanded test passed 1/1. Interactive desktop and installed runtime acceptance remain open.

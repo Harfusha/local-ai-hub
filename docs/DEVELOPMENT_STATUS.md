@@ -1,5 +1,11 @@
 # Development status and next work
 
+## Preprocessing phase admission — 26 December
+
+The scheduler now atomically claims a phase only while the project remains unpaused and the selected phase still matches. A pause arriving between selection and claim prevents new work; an already claimed step may finish its checkpoint. The isolated pause and operational-mode suites passed 17/17. Adjacent scheduler and dispatch checks passed 12/12, followed by the corrected missing-root cleanup fixture 1/1. This is source and isolated SQLite evidence only.
+
+`task_audits` remains in verification. Mutation `req_88271fb81e8e` and readback `req_e2b0f6f0f844` confirmed revision `364328bb06c4f8963afe9b205dda78fa88436744313d23b11e8cb69bf5b4810c`. Shared master advanced to `11dff01a` during validation. No deployment or restart performed.
+
 ## All projects desktop render checkpoint — 26 December
 
 The isolated HTTP/MCP/desktop bridge fixture passed 1/1 against two temporary projects. The serial offline desktop `global_` suite passed 28/28, including full headless egui rendering of owning-project plans and read-only operations. Five compiler warnings remain. Headless rendering does not establish interactive installed UI behavior.
@@ -461,3 +467,13 @@ Sériově 67 testů katalogu a capability parity prošlo po opravě starých oč
 `model_policy.py` dříve omezoval každý název Qwen2.5-coder na 32K a Qwen3-VL na 8K bez ohledu na build. Nyní respektuje konkrétní nakonfigurovaný limit nativní trasy a rozpočet strategie. Bez údaje o runneru nevydává odhad za prokázaný limit. Skutečné přijetí a kontext ověřuje runtime.
 
 Upraveny cílené testy `test_model_policy_prompt_budget.py`, `test_model_policy_sampling_floor.py` a `test_model_lifecycle_and_policy_edge_cases.py`. Sériově 110 passed po nahrazení starých předpokladů explicitními konfiguracemi. Bez inference; skutečný limit nezměřených modelů zůstává neznámý.
+
+### Aktivace na tomto počítači
+
+Checkout a nakonfigurovaný instalační kořen jsou oba `C:/Users/Adam/.local-ai-hub`. Standardní setup jejich překryv odmítá. Služba používá přímo `src` z kořene, proto restart načte aktuální zdroje, ale sám nepotvrdí instalaci desktopu ani migraci. Pro aktivaci vyčkat na čistý master a dokončení souběžných sestavení, ověřit identitu vlastníka služby a zachovat konfiguraci i autostart. Nepřepisovat zdrojový checkout instalátorem. Zdrojovou instalaci a aktivaci desktopu ověřovat odděleně.
+
+### Jeden výchozí generativní model v nativních CUDA profilech
+
+Automatické profily přiřazovaly reasoning a OpenCode samostatnému modelu podle role, případně je v menším profilu vypínaly. `hardware.py` nyní používá stejnou foreground identitu pro strategie včetně OpenCode. Smíšený profil ponechává alternativní trasu pro explicitní výběr; čistě nativní kandidát obsahuje jedinou váhu. Vision a fine-tuned role beze změny. `router.py` přijímá explicitní nakonfigurovaný draft/primary/OpenCode model bez požadavku na zvláštní tier.
+
+Sériově 115 testů směrování a profilů passed. Jde o zdrojovou konfiguraci a syntetické ověření. Kvalita jednotlivých strategií na stejném modelu nebyla tímto měřena. Žádné modely nebyly staženy ani spuštěny.
