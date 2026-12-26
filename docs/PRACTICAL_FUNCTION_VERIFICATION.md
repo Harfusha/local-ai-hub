@@ -5255,3 +5255,35 @@ roots, continuation beyond 4,096 entries, revision-fenced project pages, and
 desktop multi-page assembly rejecting mixed-revision output. This does not
 prove the installed Projects screen, actual all-root freshness, or access to
 unavailable project directories.
+
+## Model capability qualification matrix (LAH-526)
+
+`python -B -m pytest -q -n 0 --tb=short tests/test_model_capability_matrix.py`
+passed **106/106** in 6.46 seconds on stable `HEAD 54195e76`. Synthetic receipts,
+host measurements and execution identities exercise exact task evidence,
+separate capability promotion, reranker and preprocessing requirements,
+expired/missing evidence, unknown backend state and route selection. No model
+or provider ran. This confirms conservative qualification logic only; it does
+not establish hardware capability or measured quality/performance for installed
+routes.
+
+## Automatic route admission and lease fencing (LAH-527)
+
+`python -B -m pytest -q -n 0 --tb=short tests/test_auxiliary_auto_route.py`
+passed **9/9** in 1.86 seconds on stable `HEAD 54195e76`. Fake GPU/lease cases
+cover exact CUDA admission, already-loaded CPU without GPU probing, foreign
+exclusive reservations, physical-route fencing, device-specific policy,
+reranker lease drift and re-admission after preflight route changes. No real
+GPU lease or workload was used; physical admission and placement remain
+unverified.
+
+## Completion routing and safe model fallback scope (LAH-528)
+
+`python -B -m pytest -q -n 0 --tb=short tests/test_completion_model_routing.py
+tests/test_execution_route_preference.py tests/test_model_fallback_scope.py`
+passed **84/84** in 3.42 seconds on stable `HEAD 54195e76`. Fixtures cover
+completion prefix/suffix and output limits, measured-quality route preference,
+missing-Basalt fallback only after confirmed non-start, contradictory-failure
+rejection, task-scope preservation and no invented replacement for explicit
+custom models. No inference ran; this does not prove the configured STQ3 route
+loads or succeeds on the installed host.
