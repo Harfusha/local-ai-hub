@@ -736,3 +736,17 @@ CPU fallback. GPU inference remains unproven.
 Six paused missing-root registrations point to absent Shpotify and Harfusha
 worktree source directories. Their parent directories contain no source files.
 They remain registered for recovery. No replacement source was fabricated.
+
+### Basalt OpenCode route admission
+
+The configured STQ3 pack is now present at its exact configured path. Its
+file identity and the engine identity match the existing `qwen4-stq3-v011.json`
+proof. No 28.5 GB rehash or STQ4 substitution was performed.
+
+One explicit OpenCode gateway request `req_b774e02ffc5e` for
+`basalt:qwen4-35b-a3b-stq3` returned HTTP 503 with
+`native_plan_ram_reserve_low` and `operation_not_started=true`. A subsequent
+Windows memory sample showed 7.12 GiB free physical RAM and 19.19 GiB free
+virtual memory. The sample is not the exact admission-time measurement. The
+resource limit was preserved and the request was not repeated. Successful
+Basalt inference remains unverified.
