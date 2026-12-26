@@ -4506,3 +4506,16 @@ The isolated HTTP fixture now also verifies positive model, agent and cache
 rows through their respective desktop bridge views. The combined focused run
 passed 9/9. Minimal-mode unavailability retains its reason. These checks cover
 the source bridge and HTTP, with no installed desktop rendering claim.
+
+## Live desktop bridge and offline fallback (LAH-471)
+
+The running Hub became reachable again. Read-only calls through the updated
+source bridge returned window aggregates with `stale=false`: 4 model rows,
+5 agent rows and 2 cache rows. The route view was previously verified in
+LAH-469. No installed desktop rendering was claimed.
+
+Compared the real Projects bridge response with its local-registry fallback,
+forcing only the bridge's reachability decision to offline. Both contained the
+same 62 roots and agreed on every pause flag. The fallback marked its snapshot
+stale and made no live-status claims. Six roots were missing and ten paused.
+The Hub was not stopped, restarted or modified for this comparison.
