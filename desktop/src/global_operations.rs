@@ -3,6 +3,15 @@ use super::*;
 use std::collections::BTreeSet;
 
 const LIMIT: i64 = 50;
+const MAX_OFFSET: u64 = i32::MAX as u64;
+
+fn operation_page_args(kind: &str, offset: i64, scope_revision: Option<&str>) -> Value {
+    let mut args = json!({"kind":kind, "offset":offset, "limit":LIMIT});
+    if let Some(revision) = scope_revision {
+        args["scope_revision"] = json!(revision);
+    }
+    args
+}
 
 pub(super) fn kind(view: &str) -> Option<&'static str> {
     match view {
@@ -69,8 +78,8 @@ fn valid_page<'a>(value: &'a Value, kind: &str, offset: i64) -> Option<&'a [Valu
     }
     let expected = (offset as u64).checked_add(count)?;
     let next = value["next_offset"].as_u64();
-    if (more && expected <= 100_000 && next != Some(expected))
-        || ((!more || expected > 100_000) && next.is_some())
+    if (more && expected <= MAX_OFFSET && next != Some(expected))
+        || ((!more || expected > MAX_OFFSET) && next.is_some())
     {
         return None;
     }
@@ -141,12 +150,16 @@ impl Desktop {
             self.global_operation_offset = 0;
             self.global_operation_revision = None;
         }
+        if self.global_operation_offset > 0 && self.global_operation_revision.is_none() {
+            self.global_operation_offset = 0;
+        }
+        let args = operation_page_args(kind, self.global_operation_offset, self.global_operation_revision.as_deref());
         self.submit(
             ctx,
             self.current().into(),
             request(
                 "registered_operations",
-                json!({"kind":kind, "offset":self.global_operation_offset, "limit":LIMIT}),
+                args,
             ),
         );
     }
@@ -203,6 +216,8 @@ impl Desktop {
                 ("authorized_count", t("Authorized projects", "Povolené projekty")),
                 ("excluded_count", t("Excluded projects", "Vynechané projekty")),
                 ("unchecked_count", t("Unchecked projects", "Neověřené projekty")),
+                ("unavailable_count", t("Unavailable projects", "Nedostupné projekty")),
+                ("invalid_count", t("Invalid registrations", "Neplatné registrace")),
             ] {
                 if let Some(count) = snapshot["scope"][key].as_u64() {
                     ui.small(format!("{label}: {count}"));
@@ -277,6 +292,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn continuation_sends_observed_scope_revision() {
+        let revision = "a".repeat(64);
+        assert!(operation_page_args("work_orders", 0, None).get("scope_revision").is_none());
+        let args = operation_page_args("work_orders", LIMIT, Some(&revision));
+        assert_eq!(args["scope_revision"], revision);
+        assert_eq!(args["offset"], LIMIT);
+    }
+
+    #[test]
+    fn page_accepts_backend_cursor_above_previous_limit() {
+        let root = std::env::temp_dir().join("project").to_string_lossy().into_owned();
+        let rows: Vec<_> = (0..LIMIT).map(|id| json!({"root":root,"job_id":id.to_string(),"state":"done"})).collect();
+        let value = json!({"success":true,"kind":"async_jobs","offset":100000,"limit":LIMIT,
+            "count":LIMIT,"returned_count":LIMIT,"total":100051,"has_more":true,"next_offset":100050,
+            "scope":{"revision":"a".repeat(64),"partial":false},"items":rows});
+        assert!(valid_page(&value, "async_jobs", 100000).is_some());
+    }
+
+    #[test]
     fn partial_empty_inventory_labels_the_known_scope() {
         fn collect(shape: &egui::Shape, text: &mut Vec<String>) {
             match shape {
@@ -296,7 +330,8 @@ mod tests {
         app.snapshot = Some(json!({"success":true,"kind":"work_orders","offset":0,"limit":LIMIT,
             "count":0,"returned_count":0,"total":null,"known_total":0,"total_complete":false,"has_more":false,"next_offset":null,
             "scope":{"revision":"a".repeat(64),"partial":true,"registered_count":62,
-                "authorized_count":30,"excluded_count":32,"unchecked_count":0},"items":[]}));
+                "authorized_count":30,"excluded_count":0,"unchecked_count":0,
+                "unavailable_count":30,"invalid_count":2},"items":[]}));
         let mut output = None;
         for _ in 0..2 {
             output = Some(crate::run_ui_frame(&ctx, Default::default(), |ui| {
@@ -306,7 +341,8 @@ mod tests {
         let mut text = Vec::new();
         for shape in &output.unwrap().shapes { collect(&shape.shape, &mut text); }
         for expected in ["Known total: 0", "Registered projects: 62", "Authorized projects: 30",
-                         "Excluded projects: 32", "Results are incomplete."] {
+                         "Excluded projects: 0", "Unavailable projects: 30", "Invalid registrations: 2",
+                         "Results are incomplete."] {
             assert!(text.iter().any(|s| s == expected), "missing {expected} in {text:?}");
         }
     }

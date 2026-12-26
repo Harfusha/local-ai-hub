@@ -21,6 +21,7 @@ def main():
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 const LIMIT: i64 = 50;
+const MAX_OFFSET: u64 = i32::MAX as u64;
 mod settings { #[derive(Clone, Copy)] pub enum Locale { English, Czech } }
 mod drafts { pub enum Transition { ProjectItem { root: String, destination: &'static str, id: String } } }
 struct Desktop {
@@ -54,9 +55,11 @@ fn partial_inventory_is_labeled() {
         global_operation_kind: "work_orders".into(), global_operation_revision: None,
         global_operation_offset: 0,
         snapshot: Some(json!({"success":true,"kind":"work_orders","offset":0,"limit":50,
-            "count":0,"returned_count":0,"total":0,"has_more":false,"next_offset":null,
+            "count":0,"returned_count":0,"total":null,"known_total":0,"total_complete":false,
+            "has_more":false,"next_offset":null,
             "scope":{"revision":"a".repeat(64),"partial":true,"registered_count":62,
-                "authorized_count":30,"excluded_count":32,"unchecked_count":0},"items":[]})),
+                "authorized_count":56,"excluded_count":0,"unavailable_count":6,
+                "invalid_count":0,"unchecked_count":0},"items":[]})),
     };
     let mut output = None;
     for _ in 0..2 {
@@ -68,8 +71,8 @@ fn partial_inventory_is_labeled() {
     }
     let mut text = Vec::new();
     for shape in &output.unwrap().shapes { collect(&shape.shape, &mut text); }
-    for expected in ["Known total: 0", "Registered projects: 62", "Authorized projects: 30",
-                     "Excluded projects: 32", "Results are incomplete."] {
+    for expected in ["Known total: 0", "Registered projects: 62", "Authorized projects: 56",
+                     "Excluded projects: 0", "Unavailable projects: 6", "Results are incomplete."] {
         assert!(text.iter().any(|s| s == expected), "missing {expected} in {text:?}");
     }
 }
