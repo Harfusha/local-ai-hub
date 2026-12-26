@@ -8403,6 +8403,65 @@ maintenance rather than a manual inventory request. It completes indexing
 and verifies the changed content and lexical records. Passed 1/1 in 5.62 s.
 Updated test SHA-256 `A212F55BC66FE964722BA4FE0F59563E5F09147337A0D664ABFADF1F6DB12390`.
 
+### Retired identities in implicit routing
+
+Role resolution now excludes host-retired model identities before choosing
+foreground or auxiliary routes. The benchmark suite and its budget share the
+resolved identities. Explicit retired requests still fail at dispatch.
+Focused routing and evaluation tests passed 11/11 in 1.72 s. No inference
+or model download was started.
+
+- `src/local_ai_hub/router.py`: `528463A502CA53E13B614A3C937CE1DCB7BFB4C39ADD4071DF490ACE50C04074`
+- `tests/unit/test_retired_benchmark_models.py`: `566ED20F5E40C298F788FD7257C27D461202FF983EA7741BAF53C38210E25162`
+
+### Implicit generation respects configured roles
+
+Generation now resolves the requested role before falling back to primary,
+so configured reasoning and review identities are not shadowed. The focused
+empty-route suite passed 8/8 in 1.18 s with dispatch stopped at the policy
+boundary. No provider inference was performed.
+
+- `src/local_ai_hub/service_generation.py`: `7D4EE272CAA638B50979AF6B4E1ECD265DE15D6BCF860F9AEEDEE5BDDBDF207E`
+- `tests/unit/test_empty_model_routes.py`: `D80443F052192580479F12DB03031470AFBBA95FD99BC6215724CE4734EFF1B4`
+
+### Preprocessing model isolation
+
+Preprocessing no longer implicitly inherits the background-code model when
+its own model is unset. The role graph, generation boundary and project
+business synthesis use the same configured preprocessing identity. Missing
+model routes remain unavailable. Focused route tests passed 9/9 in 1.25 s.
+No inference or download was started.
+
+- `src/local_ai_hub/preprocess_controls.py`: `45F5EE3F8253BA68448C11DAEAB6FDE5D11181E155DB3BB6AA9182010B25A4C5`
+- `src/local_ai_hub/preprocess_cards.py`: `A42791545F819CF511BBED46FCFB15AFF8F65DCDBF140DD7DB25FEE374BF2038`
+- `src/local_ai_hub/service_generation.py`: `FC903072EF508CD78D1F1C3FACE2F2CDE56C7E5D13925C9ABF9391DDF61F496D`
+- `tests/unit/test_empty_model_routes.py`: `463D095DBE994E56992038B391CA46207F8B9D4C445E5F736A9A96B38C1902F2`
+
+### Native Ollama placement ambiguity
+
+For matching digest and requested context, identity now prefers the exact
+resident name. Conflicting placements among otherwise matching aliases are
+unverified. Loopback tags/show/version/ps regression passed 9/9 in 5.59 s,
+including changed digest, context mismatch and ambiguous placement. This
+uses a synthetic Ollama origin and does not prove installed GPU execution.
+
+- `src/local_ai_hub/ollama.py`: `722EEDED85BAD09CA5CFE054402148C605C4440DC1F745992720B4E186506CB4`
+- `tests/test_ollama_execution_identity.py`: `6DEA0D06B594C6C62A77F5306D0B418FD78AD1EC83C513AD7D2AFE127EB08E9B`
+
+### All-project operation scope continuation
+
+Desktop operation summaries now expose the next registered-project scope
+when authorization is partitioned. Item continuation pins the observed
+scope boundaries and registry revision through the desktop bridge. Refresh
+returns to the first scope. Focused Python bridge and HTTP/MCP scope tests
+passed 3/3 in 4.21 s. Rust source and a cursor regression were updated;
+native compilation and interaction remain unverified while other builds run.
+
+- `desktop/src/main.rs`: `92BFD498320522CB52F32D694BDD7D1642487970BF7D419BFBB8325F015B8B05`
+- `desktop/src/global_operations.rs`: `1167A95E6D802AE455C95C7115C8D93FE35C91FF9FF02C0D247B20CFAAF52910`
+- `tools/desktop_dispatch_observability.py`: `2164C80D880E8A928DB36C50CA77DA5B1F391D6D396BB23F056C8B6CBA38D72D`
+- `tests/unit/test_desktop_offline_plan_catalog.py`: `36E43CCEB4C4FD7B339953EB7A40CE296C65475BDCC86FDD09FBD7B7798DB7F9`
+
 ### Static reachability through literal module dispatch
 
 The analyzer now follows unescaped top-level `importlib.import_module`

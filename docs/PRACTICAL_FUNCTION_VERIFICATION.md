@@ -4479,3 +4479,25 @@ A read-only request to the running Hub `/api/models` also reported the STQ3
 route installed on `basalt-cuda`. Its reported size and digest matched the
 local receipt. This is live catalog evidence, not proof of GPU residency or
 successful generation. No model was loaded for this check.
+
+## Explicit desktop metric aggregates (LAH-469)
+
+The installed Execution routes screen showed no aggregate. Live light status
+returned `historical_summary_not_loaded`, while the explicit telemetry report
+contained route records. The desktop bridge now requests the scoped report for
+Model statistics, Agent statistics, Cache layers and Execution routes, preserving
+availability and stale indicators. An unavailable report raises an error rather
+than presenting an empty chart. Seven focused bridge tests passed. A read-only
+call through the updated source bridge to the running Hub returned
+`data_available=true`, `scope=window`, one route row, `stale=false`.
+The installed desktop was not rebuilt or replaced, so its rendering of this
+fix remains unverified.
+
+## Desktop metrics HTTP integration (LAH-470)
+
+An isolated full-telemetry HTTP server now supplies a persisted synthetic HTTP
+route to the updated desktop bridge. Both process and window scopes returned
+the expected route and call count. Minimal telemetry explicitly remains
+unavailable, even when its summary is enabled. The focused bridge and real
+HTTP tests passed 9/9. A subsequent live bridge check was refused on the Hub
+port; no service was started. Live checks of the other views remain open.
