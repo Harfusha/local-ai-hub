@@ -4155,3 +4155,100 @@ and both explicit-load generation and resident-model verification false.
 Request `70632959f14a4c6cb0ca104955c05a8f`. This identifies the installed policy
 limit. It does not establish model absence or vision quality. No load or
 configuration change was requested.
+
+## Vision desktop and resident contract (LAH-439)
+
+Serial checkout tests of `test_http_vision_routes.py`,
+`test_resident_vision_contract.py` and `test_resident_vision_capability.py`
+passed 44/44. The native bridge uploaded synthetic PNG and WebP to a temporary
+HTTP service with a capture stub. Resident-only cases cover no-load/no-preemption
+and rejection of unsupported scope. These checks do not prove actual model
+inference, installed desktop interaction or image quality. The installed vision
+role remains ineligible for resident-only dispatch under its current policy.
+Ordinary vision is a separate route; no live image request was repeated.
+
+## Native fallback receipt integrity (LAH-440)
+
+The client previously inferred terminal/non-retryable authorization from an
+HTTP status or a single flag. It now withholds `terminal=true` when a verified
+error lacks the explicit pair. Unknown transport outcomes retain their prior
+classification and still forbid fallback. Four real loopback POST cases cover
+missing, partial and explicit receipts without replay. The full focused client
+receipt, transport and fallback cohort passed 125/125. No native command or
+installed Hub operation was executed.
+
+## Installed desktop overview and Windows prompt (LAH-441)
+
+Computer Use located the running installed 8.2.1 desktop and read its
+accessibility tree. Overview displayed Hub online, no current work reported,
+0 active requests, 0 running/queued jobs, no main model loaded, and no current
+session telemetry samples. It also displayed 630 requests with unknown outcome.
+These are displayed values, not independently verified live counts.
+A Projects navigation click was intercepted by PickerHost.exe. After refreshing
+and activating the Hub, the screenshot showed a Windows Security firewall
+permission prompt for `auto91.exe`, publisher unknown. No security choice or
+navigation retry was made. Full navigation remains unverified until the operator
+handles the prompt. No firewall settings were changed.
+
+## Installed unknown-outcome count reconciliation (LAH-442)
+
+One read-only installed `/api/telemetry/endpoint-stats` response returned
+534 of 534 rows in `stored_since_reset` scope. Summed `unknown_calls` = 630,
+matching the Overview observed in LAH-441. Largest contributors were
+`local_ai_repo:review_diff` 256, `local_ai_repo:search` 68 and
+`local_ai_task:review` 58. These are stored traffic counts, including historical
+manual reads. They do not identify individual request causes or current failures.
+No reset, retry or model dispatch was performed. Current source computes unknown
+calls separately from known successes and failures; the installed aggregate
+cannot establish whether each historical request completed later.
+
+## MCP deterministic diff review through HTTP (LAH-443)
+
+A real isolated MCP request with a supplied unified diff and `task="ast"`
+passed through the HTTP handler and returned the expected file and 1/1 line
+counts. `tests/test_mcp_review_diff_http_real.py` passed 1/1. No model was
+started. The public MCP mode enum does not expose `ast`; the task text selects
+the deterministic path. This does not verify model-based review or deployment.
+
+## Explicit AST review mode contract (LAH-444)
+
+The MCP action rejected `mode="ast"` before dispatch although the review
+service and delivery policy support it. The repository action schema now
+accepts it for `review_diff` and rejects it for other actions. The real
+MCP-to-isolated-HTTP test passed both `task="ast"` and `mode="ast"` (2/2);
+a separate validation regression passed 1/1. No inference was dispatched.
+
+## Untracked review source identity across projections (LAH-445)
+
+A temporary Git repository exposed loss of `review_source_sha256` between
+HTTP and MCP output for an explicitly reviewed untracked file. The diagnostic
+filter classified this protocol identity as internal. The source now preserves
+the digest through HTTP/MCP projections and wire budgeting. The isolated test
+checks the actual file SHA-256, tracked path isolation, and raw HTTP, direct
+adapter and MCP results. Diagnostic, review scope and MCP HTTP cohorts passed
+69/69. No installed service or model was changed.
+
+## Asynchronous review delivery through MCP and HTTP (LAH-446)
+
+An isolated MCP review request submitted a durable job through real HTTP.
+The client waited and fetched its result through the HTTP job API. The
+controlled review stub ran once with the supplied diff and instructions.
+The focused regression passed 1/1. This verifies transport and job delivery,
+with synthetic output. Model quality and installed execution remain untested.
+
+## Cancellation during review preparation (LAH-447)
+
+Review cancellation now also checks the durable async job cancellation context.
+Previously the service only checked an explicitly supplied event, which the async
+review runner does not supply. An isolated HTTP job was cancelled while diff
+collection was blocked. After release it reached `cancelled` without invoking
+the model delegate. The review scope, output budget and MCP/HTTP cohorts passed
+47/47. No installed job or inference was interrupted.
+
+## Cancellation reaches active review delegation (LAH-448)
+
+Review now links explicit, request and durable job cancellation before
+preparation and passes the linked event into the delegate. An isolated HTTP
+job cancelled an active synthetic delegate, which observed the event. The
+review scope, output-budget and MCP/HTTP cohorts passed 48/48. Actual model
+process termination was not tested.

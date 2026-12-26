@@ -8335,6 +8335,24 @@ Candidate SHA-256:
 - `src/local_ai_hub/preprocess_status.py`: `64BA383DA808BE3FFBCC38A3D1048D3D809EE7374BDD242BA5C5E49C24B3771D`
 - `src/local_ai_hub/preprocess_scheduler.py`: `A3A059AA1869F6A6E56586236DF05D58E9F225313AE16CA907531E44E076E085`
 
+### Static reachability through literal module dispatch
+
+The analyzer now follows unescaped top-level `importlib.import_module`
+bindings to unique local top-level functions. It retains incomplete status
+for unresolved or ambiguous targets and escaped module objects. The analysis
+remains name-based at file granularity and cannot establish general Python
+runtime reachability.
+
+The focused command `python -B -m pytest -n 0 -q --tb=short tests/unit/test_reachability_analysis.py`
+passed 20/20 in 0.69 s. No installed-service behavior was verified.
+
+SHA-256 at verification
+- `src/local_ai_hub/deterministic_search.py`: `F881A4B5242ACF20658E50EA58709E21E0614FC4BA76903DAC26EB1EFD355393`
+- `tests/unit/test_reachability_analysis.py`: `54EF92C3120EBCC6D0EDCCBF98DCCDAFF5D8B90B98D1B6F7CE4860F5256F740D`
+
+The supported `task_canonical_cleanup` update was acknowledged as
+`req_47ad20ab1129` and its next action was read back.
+
 ### All projects native continuation click
 
 The compiled egui test now clicks Next plans in the full desktop view. It
@@ -8373,6 +8391,72 @@ Installed interactive behavior remains unverified.
 SHA-256 at verification:
 - `desktop/src/views/projects.rs`: `562A53331A4DDA9086A873DB64C2FF3E3AC633AF7DA1A9137130077D4248405A`
 - `desktop/src/views/i18n/projects.rs`: `D14F0E2CE20E8FD224C6F0AB6BD2B40B877DFE9EFD8E039CDC2CE57F00699C40`
+
+### Projection publication and malformed IOCP batches
+
+Canonical writes through plan storage now invalidate the local projection
+generation before and after atomic publication, including failure paths. This
+prevents a read during publication from leaving an old cached generation after
+the write returns, even when the watcher callback has not arrived.
+The IOCP parser validates the whole notification batch before delivering paths.
+Malformed batches request a rescan and the worker announces rearm.
+The watcher suite, local publication fence and storage hardening checks passed
+25/25 in 1.42 s. External edits still depend on asynchronous notification
+delivery. Immediate visibility before a notification is not established.
+
+SHA-256 at verification:
+- `src/local_ai_hub/iocp_file_watcher.py`: `7D36D00F3986895A38173F07F5BC1D9E4E64E7909DC58AA1148E7414AB9568A8`
+- `src/local_ai_hub/repo_agent_state.py`: `6122F912E46641BA4F37B625FCF069264E32086166261A79D98273D508AB7391`
+- `src/local_ai_hub/repo_plan/storage.py`: `6BC63550D145C6200168793A5B3303E81DAE41949FAB975A0CD3F75D44528F69`
+- `tests/test_iocp_file_watcher.py`: `00BF6DAB83D61D63B1FA09690A5915567551C868126F9997B4E9CAC2A00856E7`
+- `tests/test_cold_task_reads.py`: `8586261445123450E10C4A4227E29EBF34A29F9396809B9B4EF625037C05FDAB`
+
+Projection cache entries now expire after 10 seconds measured from scan start.
+The next read reconciles the filesystem even if an external edit delivered no
+notification. Normal notifications and local writes still invalidate immediately.
+This bounds cache reuse, not idle background detection or instantaneous external
+visibility. The full focused cold-read file passed 12/12 in 17.09 s, including
+silent event loss and warm reuse within the freshness window.
+
+SHA-256 at verification:
+- `src/local_ai_hub/repo_agent_state.py`: `56F38C1DF96C701C8B44F6E400316DDDF885FB521DC20E56A74104CC1341DE43`
+- `tests/test_cold_task_reads.py`: `7979BAE275A415C3BCA23A66345A77C3D6295E7800891569442B92E2DD6FA89F`
+
+Repeated notifications during both generation scans now reject the unstable
+result with the retryable `projection_generation_unstable` diagnostic.
+The cold-read suite passed 14/14 in 21.94 s. This protects scans against
+observed changes. External changes before notification delivery can still be
+visible only after notification or cache expiry.
+
+SHA-256 at verification:
+- `src/local_ai_hub/repo_agent_state.py`: `39E015D1767BFEF88C2BA0DD874A28932B31F43D267299E78A0C470CFE268FDF`
+- `tests/test_cold_task_reads.py`: `919EB31291D7607C46412CA3A67F0AFB0679F2CAE0D9D43541FA5089F5622135`
+
+### Transactional projection coverage guards
+
+SQLite now invalidates a projection snapshot when its record inventory changes
+or a required task, memory or incident identity is removed or changed. A
+rebuild verifies coverage before publishing the snapshot. Warm checks validate
+the exact guard definitions and compare the generation and snapshot checksum
+without enumerating every projection record. Missing or altered guards retain the full coverage
+check. Existing version 6 snapshots rebuild under version 7 on next use.
+
+The projection integrity, cold-read and schema-preflight suites passed 55/55
+in 56.37 s. Tests cover a guarded hit without inventory enumeration, deleted
+rows, missing guards and corrupt snapshot checksums. Installed runtime performance remains unmeasured.
+
+SHA-256 at verification:
+- `src/local_ai_hub/projection_guards.py`: `9102E86AA4D7F8A15D9B49039E4786ACCCFA2DC6E440E713785B2B254F7ADF54`
+- `src/local_ai_hub/agent_events.py`: `FAC69116CC6D1B0C18275540A6A4E302BC455E074F04D084BF322C74644E4E31`
+- `src/local_ai_hub/repo_agent_state.py`: `DCA901FE0FC6CE4ED1A68F00601CF5C80CCA3A36DC1D2C2E18F399C4598A016E`
+- `tests/test_agent_state_projection_integrity.py`: `BAA5E0FCA76E59A95816153FE5671845F81AE8418E4F183C5360B9F17ADD4EEB`
+
+The subsequent legacy snapshot upgrade regression passed 1/1 in 1.23 s.
+It removes the guards, restores a version 6 snapshot, and verifies a version 7
+rebuild with the guards installed. The separate projection rebuild and task
+scope suites passed 51 tests with one symlink test skipped because directory
+symlinks were unavailable. Current test file SHA-256
+`BD56101B37C219327FBB2F785CAC027D7D16250CD28D48C88E546C7FAC111F00`.
 
 The selected-project indexing menu now exposes Cancel indexing (keep cache).
 The desktop adapter requires confirmation and forwards only the explicit root
