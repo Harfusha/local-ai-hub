@@ -10104,3 +10104,26 @@ passed serially (3 passed in 2.62 s):
 The production-runtime inventory path still needs direct diagnosis before this
 gap can be closed; resident alias acceptance and completed inference remain
 unverified.
+
+### All-project preprocessing MCP/HTTP page contracts — 26 December, 23:54 UTC
+
+At master HEAD `a1919f38101a12a84f381ec9e0c7f0dd9ec61a45`, a serial focused run
+passed 7/7 in 13.54 s:
+`.venv/Scripts/python.exe -B -m pytest -n 0 -q --tb=short tests/test_mcp_preprocess_projects.py tests/test_http_preprocess_pause_lifecycle.py::test_all_projects_keeps_unavailable_and_paused_roots_over_http_mcp`.
+It covers revision-fenced pagination and inventory change rejection, malformed
+and unknown project rows, wire budget continuation, public schema, plus one
+temporary loopback HTTP/MCP path preserving unavailable and paused roots. These
+are source and isolated temporary-project checks. They do not prove native
+desktop selection/rendering, complete pagination of the installed 64-root
+registry, production lifecycle, or actual project preprocessing.
+
+Candidate SHA-256: `mcp_tools_repo.py`
+`0D5DA4B0CF51888EB0677C19A8E926B7ADA597947193258F419A749DDBF1D8C5`,
+`preprocess_project_page.py`
+`E2A0FE27247248867D83F150AF589BA8C8B815C59C9FC4E8170D87D7D065275C`,
+`preprocess_status.py`
+`203417DF9AE34C4CA68486E1343E81E542EDB1A4A16FDE3AC2B0D707BAE9D26C`,
+`test_mcp_preprocess_projects.py`
+`F830AC7FA918B0F92ED7728A3CC300FD58161CE2CA9EB17CA048CF2956E7E09A`, and
+`test_http_preprocess_pause_lifecycle.py`
+`FB11C39495CBCB5AAA85AAE7C81C63B174708B837B53A51860280870088E1F9F`.
