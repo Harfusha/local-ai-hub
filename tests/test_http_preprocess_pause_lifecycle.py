@@ -4,10 +4,71 @@ from contextlib import closing
 import json
 from types import SimpleNamespace
 from urllib import request
+from urllib.parse import urlsplit
+import time
 
 from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.repo_tools import RepositoryTools
 from tests.test_http_route_operation_acceptance import running_http_hub
+
+
+def test_all_projects_keeps_unavailable_and_paused_roots_over_http_mcp(running_http_hub, tmp_path, monkeypatch):
+    from local_ai_hub import client as client_module, mcp_server
+
+    base_url, app = running_http_hub
+    roots = [tmp_path / 'first', tmp_path / 'second']
+    for root in roots:
+        root.mkdir()
+    config = {'server': {'state_dir': str(tmp_path / 'pre-state')},
+              'preprocessing': {'enabled': False, 'fs_watcher_enabled': False, 'require_project_markers': False,
+                                'reject_temp_projects': False}}
+    pre = ProjectPreprocessor(config, None, SimpleNamespace(workspace_id=str),
+                              SimpleNamespace(background_allowed=lambda: False), None, RepositoryTools(config))
+    pre.enabled = True
+    monkeypatch.setattr(app, 'preprocessor', pre)
+    monkeypatch.setattr(app.services, 'preprocessor', pre)
+    monkeypatch.setattr(client_module, 'load_config', lambda *a, **k: {'server': {'port': urlsplit(base_url).port}})
+    client = client_module.HubClient(auto_start=False)
+    monkeypatch.setattr(client, 'post', lambda *a, **k: {'success': True})
+    monkeypatch.setattr(mcp_server, 'CLIENT', client)
+    try:
+        for root in roots:
+            assert pre.register(str(root))['success']
+        assert pre.pause(str(roots[1]))['success']
+        roots[0].rmdir()
+        roots[0].write_text('temporarily unavailable', encoding='utf-8')
+        assert pre._cleanup_missing_projects_before_interval(time.time())
+        first = mcp_server.local_ai_repo(action='preprocess_status', mode='all_projects', limit=1)
+        assert first.get('total_projects') == 2, first
+        second = mcp_server.local_ai_repo(action='preprocess_status', mode='all_projects', limit=1,
+                                         offset=1, expected_revision=first['inventory_revision'])
+        assert second.get('success') is True, second
+        projects = {p['root']: p for p in first['projects'] + second['projects']}
+        assert projects[str(roots[0])]['status'] == 'missing'
+        assert pre._project_row(str(roots[0]))['status'] == 'waiting'
+        assert projects[str(roots[1])]['paused'] is True
+        assert second['next_offset'] is None
+        roots[0].unlink()
+        roots[0].mkdir()
+        (roots[0] / 'restored.py').write_text('value = 1\n', encoding='utf-8')
+        assert pre.request_project_inventory(str(roots[0]))
+        restored = pre._project_row(str(roots[0]))
+        assert restored['status'] == 'queued'
+        assert restored['inventory_request_generation'] > restored['inventory_completed_generation']
+        page = mcp_server.local_ai_repo(action='preprocess_status', mode='all_projects', limit=2)
+        assert page['inventory_revision'] == first['inventory_revision']
+        by_root = {p['root']: p for p in page['projects']}
+        assert by_root[str(roots[0])]['status'] != 'missing'
+        assert by_root[str(roots[1])]['paused'] is True
+        roots[1].rmdir()
+        missing_page = mcp_server.local_ai_repo(action='preprocess_status', mode='all_projects', limit=2)
+        missing = {p['root']: p for p in missing_page['projects']}[str(roots[1])]
+        assert missing['status'] == 'missing'
+        assert missing['paused'] is True
+        assert missing['waiting'] is False
+    finally:
+        client.close()
+        pre.close()
 
 
 def test_http_registration_and_battery_recovery_preserve_project_pause(running_http_hub, tmp_path, monkeypatch):

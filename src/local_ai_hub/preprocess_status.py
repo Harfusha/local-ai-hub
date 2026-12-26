@@ -1255,19 +1255,19 @@ def _derive_preprocess_status(
                 status_str, phase_str = "missing", "inventory"
                 phase_index, phase_pct, overall_progress = 1, 0.0, 0.0
                 waiting_reason = active_detail = "Project folder is unavailable"
-                is_paused_row = is_waiting_row = False
+                is_paused_row, is_waiting_row = bool(row["paused"]), False
                 speed_str, eta_str = "idle", "—"
             elif root_available is None:
                 status_str, phase_str = "unavailable", "inventory"
                 phase_index, phase_pct, overall_progress = 1, 0.0, 0.0
                 waiting_reason = active_detail = "Project folder could not be inspected"
-                is_paused_row = is_waiting_row = False
+                is_paused_row, is_waiting_row = bool(row["paused"]), False
                 speed_str, eta_str = "idle", "—"
             elif metadata_only is None:
                 status_str, phase_str = "unavailable", "inventory"
                 phase_index, phase_pct, overall_progress = 1, 0.0, 0.0
                 waiting_reason = active_detail = "Worktree folder could not be inspected"
-                is_paused_row = is_waiting_row = False
+                is_paused_row, is_waiting_row = bool(row["paused"]), False
                 speed_str, eta_str = "idle", "—"
             elif metadata_only:
                 status_str, phase_str = "stale", "inventory"
