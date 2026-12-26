@@ -21,6 +21,24 @@ def test_native_plan_accepts_bounded_residency():
     validate_plan(plan(), config(), 20*GIB)
 
 
+@pytest.mark.parametrize(('field', 'reason'), [
+    ('verdict', 'native_plan_verdict_refused'),
+    ('devices', 'native_plan_device_count_invalid'),
+])
+def test_native_plan_distinguishes_refusal_from_invalid_device_count(field, reason):
+    from local_ai_hub.basalt_runtime import _safe_preparation_error
+
+    p = plan()
+    if field == 'verdict':
+        p['memory']['verdict'] = 'no'
+    else:
+        p['cards'] = []
+    with pytest.raises(RuntimeError) as failure:
+        validate_plan(p, config(), 20*GIB)
+    safe = _safe_preparation_error('native_plan', failure.value)
+    assert safe.preparation_reason == reason
+
+
 @pytest.mark.parametrize('mutate', [
     lambda p: p['memory'].update(verdict='no'),
     lambda p: p['cards'][0].update(smi=1),

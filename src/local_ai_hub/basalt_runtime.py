@@ -86,8 +86,10 @@ def validate_plan(plan: dict[str, Any], cfg: BasaltConfig, physical_available: i
     """Reject native refusal, bad device identity and over-budget planned residency."""
     try:
         memory = plan['memory']; cards = memory['cards']; host = memory['host']; devices = plan['cards']
-        if memory['verdict'] not in ('fits', 'ram') or len(cards) != 1 or len(devices) != 1:
-            raise RuntimeError('Basalt native feasibility refused')
+        if memory['verdict'] not in ('fits', 'ram'):
+            raise RuntimeError('Basalt native feasibility verdict refused')
+        if len(cards) != 1 or len(devices) != 1:
+            raise RuntimeError('Basalt native device count invalid')
         card = cards[0]; device = devices[0]
         if (card['device'] != 0 or device['visible'] != 0 or device['smi'] != cfg.gpu_index
                 or memory['context'] != cfg.context or memory['kv'] != cfg.kv):
@@ -126,7 +128,8 @@ _PREPARATION_REASONS = {
     "Basalt native plan failed": "native_plan_failed",
     "Basalt native memory plan absent": "native_plan_absent",
     "Invalid Basalt native plan": "native_plan_invalid",
-    "Basalt native feasibility refused": "native_plan_refused",
+    "Basalt native feasibility verdict refused": "native_plan_verdict_refused",
+    "Basalt native device count invalid": "native_plan_device_count_invalid",
     "Basalt plan device/context mismatch": "native_plan_identity_mismatch",
     "Basalt model identity missing": "native_plan_identity_missing",
     "Basalt native KV mode unsupported": "native_kv_unsupported",
