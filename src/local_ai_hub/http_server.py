@@ -848,9 +848,9 @@ def _http_hardware_capability_error(
     required_feature = capability_feature_gate(*capability)
     if path == "/api/assist" and isinstance(payload, Mapping) and payload.get("purpose") == "repository_search.v1":
         enabled = feature_set.repo and feature_set.operation_enabled("local_ai_task", "assist")
-    elif (capability == ("local_ai_repo", "generate_tests") and isinstance(payload, Mapping)
-            and (payload.get("template_only") is True or payload.get("deterministic") is True)):
-        enabled = feature_set.repo
+    elif capability == ("local_ai_repo", "generate_tests"):
+        template = isinstance(payload, Mapping) and (payload.get("template_only") is True or payload.get("deterministic") is True)
+        enabled = feature_set.repo and (template or feature_set.operation_enabled(*capability))
     elif capability == ("local_ai_task", "speculative_lint"):
         enabled = feature_set.operation_enabled(*capability)
     elif capability == ("local_ai_task", "rag_index"):

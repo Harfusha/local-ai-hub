@@ -762,7 +762,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "route": ("root", "query", "path"),
             "refactor_impact": ("root", "query", "path"),
             "resolve_imports": ("root", "query", "language", "extra_fields"),
-            "generate_tests": ("root", "query", "path"),
+            "generate_tests": ("root", "query", "path", "template_only"),
             "validate_patch": ("root", "query"),
             "generate_mocks": ("root", "query", "path"),
             "cross_project_symbols": ("root", "query"),
@@ -1814,12 +1814,14 @@ def operation_actions(tool: str, features: Any = None) -> tuple[str, ...]:
             action for action in actions
             if not (gate := capability_feature_gate(tool, action))
             or bool(getattr(features, gate_attributes.get(gate, gate), False))
+            or (tool == "local_ai_repo" and action == "generate_tests" and getattr(features, "repo", False))
         )
         is_operation_enabled = getattr(features, "operation_enabled", None)
         if callable(is_operation_enabled):
             actions = tuple(
                 action for action in actions
                 if is_operation_enabled(tool, action)
+                or (tool == "local_ai_repo" and action == "generate_tests" and getattr(features, "repo", False))
             )
     return actions
 

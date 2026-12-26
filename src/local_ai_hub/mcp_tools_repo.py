@@ -125,6 +125,7 @@ def _local_ai_repo_impl(
     evidence_gaps: list[dict[str, Any]] | None = None,
     publish_task_products: bool | None = None,
     max_results: int | None = None,
+    template_only: bool = False,
 ) -> dict[str, Any]:
     """Primary bounded repository worker for the main agent.
 
@@ -172,6 +173,11 @@ def _local_ai_repo_impl(
         return {**services_module.contract_error("local_ai_repo is disabled in configuration", status_code=403), "unsupported": True}
     if action not in services_module.operation_actions("local_ai_repo", services_module.FEATURES):
         return {**services_module.contract_error("repository action is disabled in configuration", status_code=403),
+                "unsupported": True, "error_code": "capability_feature_disabled"}
+    if template_only and action != "generate_tests":
+        return services_module.contract_error("template_only is only valid for action='generate_tests'")
+    if action == "generate_tests" and not template_only and not services_module.FEATURES.operation_enabled("local_ai_repo", action):
+        return {**services_module.contract_error("Model-backed test generation is disabled", status_code=403),
                 "unsupported": True, "error_code": "capability_feature_disabled"}
     from .agent_consistency import normalize_context_phase
     try:
@@ -727,7 +733,8 @@ def _local_ai_repo_impl(
                         extra_fields=[*(extra_fields or []), "resolved_imports", "unresolved_symbols", "rejected_candidates",
                                       "rejected_candidates_truncated", "validation", "complete"])
     if action == "generate_tests":
-        return services_module._compact(_post("/api/generate_tests", {"root": root, "file": path, "symbol": query}, timeout=services_module._timeout("model")), "delegate")
+        return services_module._compact(_post("/api/generate_tests", {"root": root, "file": path, "symbol": query,
+            "template_only": template_only}, timeout=services_module._timeout("quick" if template_only else "model")), "delegate")
     if action == "validate_patch":
         return services_module._compact(_post("/api/patch/validate", {"root": root, "patch": query}, timeout=services_module._timeout("quick")), "verify")
     if action == "audit_dependencies":
@@ -1402,6 +1409,7 @@ def local_ai_repo(
     execution_budget: dict[str, int | float] | None = None,
     evidence_gaps: list[dict[str, Any]] | None = None,
     publish_task_products: bool | None = None,
+    template_only: bool = False,
 ) -> dict[str, Any]:
     """MCP public tool entrypoint. Primary bounded repository worker. For simple fact/location questions, use one concise `context` query for natural language, `search` for a known filename/term, or `code_index` for a known symbol. These lookup actions default to compact output; an explicit `response_profile` overrides that default. Stop when source-backed evidence answers the question; inspect only the exact candidate path if needed. Avoid generic one-word searches, repeated retrieval layers, unrelated call sites, and language-specific actions unsupported by the project."""
     from . import mcp_server as services_module
@@ -1526,6 +1534,7 @@ def local_ai_repo(
         execution_budget=execution_budget,
         evidence_gaps=evidence_gaps,
         publish_task_products=publish_task_products,
+        template_only=template_only,
         max_results=max_results,
         search_mode=search_mode,
         old_symbol=old_symbol, new_symbol=new_symbol, old_code=old_code, new_code=new_code, rev1=rev1, rev2=rev2,
