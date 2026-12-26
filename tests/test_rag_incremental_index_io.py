@@ -42,6 +42,47 @@ class _EmbeddingStub:
         }
 
 
+@pytest.mark.parametrize("stabilizes", [True, False])
+def test_index_resolves_one_successful_embedding_identity_change(tmp_path, stabilizes):
+    class ChangingEmbedding(_EmbeddingStub):
+        calls = 0
+
+        def embed(self, texts, **kwargs):
+            self.calls += 1
+            result = super().embed(texts, **kwargs)
+            space = "space-b" if (self.calls > 1 if stabilizes else self.calls % 2 == 0) else "space-a"
+            result["embedding_space_id"] = space
+            return result
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "one.md").write_text("First document content. " * 20, encoding="utf-8")
+    (repo / "two.md").write_text("Second document content. " * 20, encoding="utf-8")
+    embedder = ChangingEmbedding()
+    store = RAGStore(
+        {"server": {"state_dir": str(tmp_path / "state")},
+         "models": {"embedding": "test-embedding", "embedding_dimension": 3},
+         "rag": {"dedup_near_duplicates": False}},
+        services=embedder,
+    )
+    workspace = store.workspace_id(str(repo))
+    result = store.index_paths_step(
+        str(repo), workspace=workspace, paths=["one.md", "two.md"],
+        document_languages={"one.md": "en", "two.md": "cs"},
+    )
+    assert embedder.calls == 4
+    with closing(sqlite3.connect(store.db_path)) as con:
+        spaces = {r[0] for r in con.execute(
+            "SELECT DISTINCT embedding_space FROM chunks WHERE workspace=?", (workspace,)
+        )}
+    if stabilizes:
+        assert result["success"] is True
+        assert spaces == {"space-b"}
+    else:
+        assert result["error_code"] == "embedding_identity_changed"
+        assert spaces == set()
+
+
 @pytest.mark.parametrize("not_started", [True, False])
 @pytest.mark.parametrize("background", [True, False])
 def test_index_retries_only_confirmed_gpu_admission_rejection(tmp_path, not_started, background):

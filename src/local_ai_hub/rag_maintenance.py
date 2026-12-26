@@ -982,6 +982,15 @@ class RAGMaintenanceMixin:
                             return {"success": False, "workspace": workspace, "error_code": "structural_embedding_space_mismatch",
                                     "rebuild_required": True, "retryable": False, "terminal": True, "processed_paths": []}
                         if batch_embedding_space is not None and current_space != batch_embedding_space:
+                            # Successful calls only. Discard unpublished vectors and
+                            # resolve the provider identity once more after a cold load.
+                            if not _identity_retry:
+                                return self.index_paths_step(
+                                    str(root_path), workspace=workspace, paths=paths,
+                                    should_yield=should_yield, content_overrides=content_overrides,
+                                    document_languages=document_languages, deleted_paths=deleted_paths,
+                                    _space_override=current_space, _identity_retry=True,
+                                )
                             return {
                                 "success": False, "error_code": "embedding_identity_changed",
                                 "error": "language routes returned different embedding spaces", "retryable": False,
