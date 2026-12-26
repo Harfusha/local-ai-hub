@@ -20,20 +20,26 @@ def _unicode_casefold(value: str | None) -> str:
 
 class TelemetryQueryMixin:
     def tail(self, limit: int = 20) -> list[dict[str, Any]]:
-        if not self.enabled:
-            return []
-        self.flush(0.5)
+        return self.tail_page(limit)["events"]
+
+    def tail_page(self, limit: int = 20) -> dict[str, Any]:
+        """Return the bounded audit window and its measurement availability."""
         limit = max(1, min(int(limit), 100))
+        empty = {"events": [], "limit": limit, "has_more": None, "total": None}
+        if not self.enabled:
+            return {**empty, "success": False, "state": "disabled"}
+        if not self.flush(0.5):
+            return {**empty, "success": False, "state": "flush_incomplete"}
         try:
             with closing(self._connect()) as con:
                 rows = con.execute(
                     """SELECT id,created_at,event_type,agent,request_id,action,stage,model,cache_hit,coalesced,input_tokens,cache_read_tokens,output_tokens,
                               avoided_cloud_tokens,duration_ms,queue_wait_ms,wait_count,wait_duration_ms,success,status_code,cache_layer,fallback_used,degraded,error_type,error_fingerprint,route,cache_hit_measured,coalesced_measured,success_measured,cache_read_tokens_measured
-                       FROM events ORDER BY id DESC LIMIT ?""", (limit,)
+                       FROM events ORDER BY id DESC LIMIT ?""", (limit + 1,)
                 ).fetchall()
         except (sqlite3.OperationalError, sqlite3.DatabaseError):
-            return []
-        return [
+            return {**empty, "success": False, "state": "storage_unavailable"}
+        events = [
             {
                 "id": r[0], "created_at": r[1], "event_type": r[2], "agent": r[3], "request_id": r[4],
                 "action": r[5], "stage": r[6], "model": r[7],
@@ -43,8 +49,10 @@ class TelemetryQueryMixin:
                 "fallback_used": bool(r[21]), "degraded": bool(r[22]), "error_type": r[23], "error_fingerprint": r[24],
                 "route": r[25],
             }
-            for r in rows
+            for r in rows[:limit]
         ]
+        return {"success": True, "state": "available", "events": events, "limit": limit,
+                "has_more": len(rows) > limit, "total": None}
 
     def request_metrics(self, request_id: str) -> dict[str, Any]:
         """Return bounded numeric telemetry for one request, without event payloads."""
@@ -218,9 +226,9 @@ class TelemetryQueryMixin:
     ) -> dict[str, Any]:
         """Return a recent chronological page with a cursor for older events."""
         if not self.enabled:
-            return {"enabled": False, "timeline": [], "next_cursor": None, "has_more": False}
-        if _flush:
-            self.flush(0.2)
+            return {"enabled": False, "state": "disabled", "snapshot_complete": False,
+                    "timeline": [], "next_cursor": None, "has_more": False}
+        flushed = self.flush(0.2) if _flush else None
         try:
             bounded_limit = max(1, min(int(limit), 500))
         except (TypeError, ValueError, OverflowError):
@@ -318,6 +326,8 @@ class TelemetryQueryMixin:
         timeline = [project_timeline_row(row) for row in page_rows]
         return {
             "enabled": True,
+            "state": "flush_incomplete" if flushed is False else "available",
+            "snapshot_complete": flushed,
             "timeline": timeline,
             "next_cursor": int(page_rows[0][0]) if has_more and page_rows else None,
             "has_more": has_more,

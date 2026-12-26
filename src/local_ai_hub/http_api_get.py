@@ -1040,7 +1040,8 @@ class HttpGetMixin:
                         "terminal": True,
                         "retryable": False,
                     }); return
-                self._send(200, {"success": True, "events": services_module.APP.telemetry.tail(limit)}); return
+                result = services_module.APP.telemetry.tail_page(limit)
+                self._send(200 if result["success"] or result["state"] == "disabled" else 503, result); return
             if path == "/api/debug-traces":
                 try:
                     trace_min_duration = int((query.get("min_duration_ms") or [0])[0])

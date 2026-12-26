@@ -1783,9 +1783,9 @@ def test_http_get_audit_tail_forwards_limit(running_http_hub, monkeypatch):
 
     def tail(limit):
         calls.append(limit)
-        return [{"kind": "request.completed", "seq": 31}]
+        return {"success": True, "state": "available", "events": [{"kind": "request.completed", "seq": 31}]}
 
-    monkeypatch.setattr(app.telemetry, "tail", tail)
+    monkeypatch.setattr(app.telemetry, "tail_page", tail)
     url = f"{base_url}/api/audit/tail?limit=3"
     request = urllib_request.Request(
         url, headers={}, method="GET"
@@ -1800,6 +1800,14 @@ def test_http_get_audit_tail_forwards_limit(running_http_hub, monkeypatch):
     assert status == 200
     assert calls == [3]
     assert result["events"] == [{"kind": "request.completed", "seq": 31}]
+
+    monkeypatch.setattr(app.telemetry, "tail_page", lambda _: {
+        "success": False, "state": "storage_unavailable", "events": [], "has_more": None,
+    })
+    with pytest.raises(HTTPError) as error:
+        urllib_request.urlopen(request)
+    assert error.value.code == 503
+    assert json.loads(error.value.read())["state"] == "storage_unavailable"
 
 
 def test_http_get_audit_dependencies_forwards_root(running_http_hub, monkeypatch, tmp_path):

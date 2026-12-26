@@ -201,7 +201,8 @@ def test_telemetry_request_history_reports_disabled_state(tmp_path):
     finally:
         store.close()
 
-    assert page == {"enabled": False, "timeline": [], "next_cursor": None, "has_more": False}
+        assert page == {"enabled": False, "state": "disabled", "snapshot_complete": False,
+                        "timeline": [], "next_cursor": None, "has_more": False}
 
 
 @pytest.mark.parametrize("before_id", [2**63 - 1, 2**63, 2**100])
