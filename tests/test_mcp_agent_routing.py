@@ -995,7 +995,7 @@ def test_mcp_descriptions_require_qualification_and_need_before_optional_semanti
     descriptions = local_ai_mcp._desc_task() + local_ai_mcp._desc_repo()
     normalized = descriptions.lower()
 
-    assert "semantic assistance is optional" in normalized
+    assert "semantic assistance is hub-first for matching semantic work" in normalized
     assert "exact work uses zero model calls" in normalized
     assert "independent review requires a fresh assessment" in normalized
     assert "required semantic second pass" not in normalized
@@ -1177,7 +1177,7 @@ def test_enabled_descriptions_preserve_local_routing_contract(monkeypatch, lean)
     normalized = descriptions.lower()
 
     assert "local_ai_task" in descriptions
-    assert "semantic assistance is optional" in normalized
+    assert "semantic assistance is hub-first for matching semantic work" in normalized
     assert "exact work uses zero model calls" in normalized
     assert "independent review requires a fresh assessment" in normalized
     assert "required semantic second pass" not in normalized
@@ -1194,7 +1194,7 @@ def test_status_disabled_descriptions_omit_unavailable_bypass_tool(monkeypatch, 
     descriptions = local_ai_mcp._desc_task() + local_ai_mcp._desc_repo()
     normalized = descriptions.lower()
 
-    assert "semantic assistance is optional" in normalized
+    assert "semantic assistance is hub-first for matching semantic work" in normalized
     assert "exact work uses zero model calls" in normalized
     assert "independent review requires a fresh assessment" in normalized
     assert "required semantic second pass" not in normalized

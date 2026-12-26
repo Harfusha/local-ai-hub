@@ -84,13 +84,13 @@ def test_task_description_keeps_feature_routing_contracts() -> None:
     assert "review, independent second opinions, semantic compression" in lean
     assert "Semantic contract enabled=True; status=True." in lean
     assert "Actions: review, second_opinion, compress." in lean
-    assert "call `result` only after the job is terminal" in lean
+    assert "call `result` only after the job is terminal" not in lean
     assert "Use configured local model routes" in full
     assert "Explicit model overrides must match a configured model" in full
     assert "qualified task envelope" not in full
     assert "quality gate" not in full
     assert "prep-model" not in full and "reasoning-model" not in full
-    assert "call `result` only after the job is terminal" in full
+    assert "call `result` only after the job is terminal" not in full
     assert "trigger" in full
 
 
@@ -267,3 +267,63 @@ def test_status_description_keeps_readiness_and_trigger_contract() -> None:
     assert description.startswith("Compact Hub and local-model readiness")
     assert "Use once when Hub or local inference availability affects the next action" in description
     assert "trigger=local_ai_status" in description
+
+
+import pytest
+
+
+@pytest.mark.parametrize("lean", [False, True])
+@pytest.mark.parametrize("actions", [("transcribe",), ("status", "wait", "result", "cancel"), ("transcribe", "status"), ()])
+def test_independent_task_description_has_matching_cues_without_text_model(lean, actions):
+    class Features:
+        tasks = False
+        status = True
+        @staticmethod
+        def has_any_model():
+            return False
+        @staticmethod
+        def supported_task_actions():
+            return actions
+    description = describe_task(Features(), lean, lambda values: f" Actions: {', '.join(values)}.",
+                                lambda *_a: "", lambda _tool: "")
+    assert "Use when:" in description and "Skip when:" in description
+    if actions:
+        assert "matching exposed action first" in description
+        assert "Text-model backends are unnecessary" in description
+    else:
+        assert "no matching task action is enabled" in description
+    if "transcribe" in actions:
+        assert "authorized audio" in description
+    else:
+        assert "Transcribe authorized" not in description
+    if set(actions) & {"status", "wait", "result", "cancel"}:
+        assert "existing job ID" in description
+    else:
+        assert "existing job ID" not in description
+    assert "optional semantic" not in description.lower()
+    assert "backend is unavailable" not in description
+    assert "Use when: a bounded semantic task" not in description
+
+
+@pytest.mark.parametrize("lean", [False, True])
+def test_enabled_mixed_task_cues_do_not_hide_independent_reads_or_audio(lean):
+    class Features:
+        tasks = True
+        status = True
+        subagents = False
+        subagent_profiles = ()
+        @staticmethod
+        def has_any_model():
+            return True
+        @staticmethod
+        def supported_task_actions():
+            return ("reason", "transcribe", "status")
+    description = describe_task(Features(), lean, lambda values: f" Actions: {', '.join(values)}.",
+                                lambda *_a: "", lambda _tool: "")
+    assert "matching exposed action first" in description
+    assert "authorized audio" in description and "existing job ID" in description
+    assert "exact evidence already answers the semantic question" in description
+    assert "For compress, pass" not in description
+    assert "call `result` only after" not in description
+    assert "Use `retry`" not in description
+    assert "Start a short-lived conversation" not in description

@@ -46,6 +46,32 @@ def describe_rag(
     )
 
 
+def _task_routing_cues(actions: set[str], semantic_enabled: bool) -> str:
+    """Describe only work actually advertised; text inference is not a job/audio gate."""
+    if not actions:
+        return " Use when: never; no matching task action is enabled. Skip when: always while disabled."
+    triggers = []
+    semantic = actions & {"delegate", "explore", "reason", "review", "second_opinion", "compress", "assist"}
+    if semantic_enabled and semantic:
+        triggers.append("bounded semantic work after exact evidence leaves a genuine reasoning gap")
+    if "transcribe" in actions:
+        triggers.append("authorized audio transcription")
+    jobs = actions & {"status", "wait", "result", "cancel", "retry"}
+    if jobs:
+        triggers.append("the matching lifecycle control for an existing job ID")
+    if actions - semantic - jobs - {"transcribe"}:
+        triggers.append("other matching specialized work listed in the active schema")
+    trigger_note = "; ".join(triggers)
+    return (
+        " Use when: the requested operation matches an enabled Hub action; use the matching exposed action first"
+        + (f" for {trigger_note}." if trigger_note else ".")
+        + " Skip when: no matching action is exposed, the input or operation is unauthorized, privacy/resource/request bounds fail, the actual route is unavailable, or a fresh result already satisfies the request."
+        + (" Skip a model call when exact evidence already answers the semantic question; do not add compulsory scouting or review."
+           if semantic_enabled and semantic else "")
+        + " Never duplicate work or poll an unresolved operation."
+    )
+
+
 def describe_task(
     features: Any,
     lean_schemas: bool,
@@ -59,9 +85,15 @@ def describe_task(
         "delegate", "explore", "reason", "review", "second_opinion", "compress"
     }
     action_note = actions_note(tuple(supported_actions))
+    action_set = set(supported_actions)
+    routing_cues = _task_routing_cues(action_set, local_enabled)
     semantic_labels = []
-    if semantic_actions & {"delegate", "explore", "reason"}:
-        semantic_labels.append("semantic generation, exploration and reasoning")
+    if "delegate" in semantic_actions:
+        semantic_labels.append("semantic generation")
+    if "explore" in semantic_actions:
+        semantic_labels.append("exploration")
+    if "reason" in semantic_actions:
+        semantic_labels.append("reasoning")
     if "review" in semantic_actions:
         semantic_labels.append("review")
     if "second_opinion" in semantic_actions:
@@ -97,6 +129,28 @@ def describe_task(
             "`hardware_benchmark` accepts `model`, `prompt`, `max_tokens`, and `context_tokens` (4096–32768), but no `timeout_seconds`"
         )
     benchmark_note = f"Action inputs are strict: {'; '.join(benchmark_hints)}. " if benchmark_hints else ""
+    compress_note = (
+        " For compress, pass source in `text` and optional instructions in `task`."
+        if "compress" in action_set else ""
+    )
+    job_controls = [f"`{action}`" for action in ("wait", "status") if action in action_set]
+    job_note = (
+        " For async jobs, call `result` only after the job is terminal."
+        if "result" in action_set else ""
+    )
+    if job_controls:
+        job_note += (" While a job is in progress, use one bounded " + " or ".join(job_controls)
+                     + " if needed and do independent work instead of polling.")
+    retry_note = (
+        " Use `retry` with the job ID and absolute root only for a stored job marked safe_to_retry; the server rechecks eligibility and preserves its budget. Never retry an unknown outcome."
+        if "retry" in action_set else ""
+    )
+    conversation_actions = [f"`{action}`" for action in ("delegate", "reason") if action in action_set]
+    conversation_note = (
+        " Start a short-lived conversation with `conversation=true` on " + " or ".join(conversation_actions)
+        + ", then use `continue` with its opaque `conversation_id`; conversations are sync-only and process-memory only."
+        if "continue" in action_set and conversation_actions else ""
+    )
     if not local_enabled:
         independent_notes = []
         if "transcribe" in supported_actions:
@@ -107,26 +161,25 @@ def describe_task(
         if set(supported_actions) & {"status", "wait", "result", "cancel"}:
             independent_notes.append("Use the exposed job lifecycle actions with an existing job ID.")
         if independent_notes:
-            return (" ".join(independent_notes) + " Text-model backends are unnecessary. "
-                    "Runtime availability and resource limits are checked at execution. " + action_note)
+            return (" ".join(independent_notes) + " Text-model backends are unnecessary for those operations. "
+                    "Other exposed actions follow their own prerequisites. Runtime availability and resource limits are checked at execution."
+                    + job_note + retry_note + action_note + routing_cues)
     if not local_enabled:
         return (
-            "Local inference is disabled on this installation for this tool."
-            " Returns unsupported=true for local-model actions."
-            " Use native or indexed evidence."
-            " Use when: a bounded semantic task requires a local model backend."
-            " Skip when: the task is trivial, pure evidence lookup, security/privacy constrained, or local-model tasks are disabled."
-            f"{action_note}"
+            "Local text inference is disabled on this installation for this tool."
+            " Local-model actions return unsupported=true; use exact indexed evidence or authorized native tools for unavailable operations."
+            " Other exposed actions keep their independent runtime requirements."
+            f"{job_note}{retry_note}{action_note}{routing_cues}"
         )
     if lean_schemas:
         return (
             "Bounded local-model worker. The current schema action enum is authoritative; disabled actions are unavailable. "
             f"{'Exposed work includes ' + semantic_summary + '. ' if semantic_summary else ''}"
             f"{benchmark_note}"
-            "For compress, pass source in `text` and optional instructions in `task`; `max_tokens` targets generated output, `max_response_tokens` bounds the response envelope. "
+            f"{compress_note} `max_tokens` targets generated output, `max_response_tokens` bounds the response envelope. "
             "Optional execution_budget bounds the whole server request, including retries, fallbacks and auxiliary calls; async delivery preserves it. Status and recovery controls do not accept a new allowance. "
             "On token/context limits or `output_truncated`, trim optional context or output, narrow the diff/artifact, continue from deterministic evidence; never replay an unchanged request or use partial output. "
-            "For async jobs, call `result` only after the job is terminal; while it is in progress, use one bounded `wait` or `status` and do independent work instead of repeating `result`. "
+            f"{job_note}{retry_note}{conversation_note} "
             "An empty active_model does not establish that no models are installed. "
             "Use deterministic/indexed tools for exact facts, symbols, diff and tests. "
             "For host commands or operations without an exposed Hub action (for example `git worktree list`), skip Hub and use the authorized native tool directly. "
@@ -135,12 +188,11 @@ def describe_task(
             f"{semantic_input_note}"
             "Command failure diagnosis remains disabled by default; never pass raw logs or open-ended coding. "
             "Codex retains ownership of native subagent orchestration; that does not replace direct Hub endpoint use by the main agent. "
-            "Use when: after evidence retrieval, the requested reasoning, exploration, review, second-opinion, or compression output still needs a bounded semantic action on a configured local route. "
-            "Skip when: work is trivial or purely deterministic, sensitive input cannot be safely minimized, the action is not exposed, the local backend is unavailable, or the request does not fit its budget. Do not wait for a model-quality receipt for ordinary advisory work. Semantic output stays advisory and cannot grant permission or execute changes. "
-            f"{action_note}"
+            "Do not wait for a model-quality receipt for ordinary advisory work. Semantic output stays advisory and cannot grant permission or execute changes."
+            f"{action_note}{routing_cues}"
         )
     profile_note = ""
-    if features.subagents and features.subagent_profiles:
+    if "delegate" in action_set and features.subagents and features.subagent_profiles:
         profile_names = ", ".join(f"`{profile}`" for profile in features.subagent_profiles)
         profile_note = (
             f" Named advisory profiles ({profile_names}) use Local AI Hub read-only tooling"
@@ -150,11 +202,10 @@ def describe_task(
         "Bounded local-model worker for the main agent."
         f" {benchmark_note}"
         f" {'Exposed work includes ' + semantic_summary + '.' if semantic_summary else 'No semantic actions are currently exposed by the active schema.'}"
-        " For compress, pass source in `text` and optional instructions in `task`; `max_tokens` targets generated output, `max_response_tokens` bounds the response envelope."
+        f"{compress_note} `max_tokens` targets generated output, `max_response_tokens` bounds the response envelope."
         " Optional execution_budget bounds the whole server request, including retries, fallbacks and auxiliary calls; async delivery preserves it. Status and recovery controls do not accept a new allowance."
         " On token/context limits or `output_truncated`, trim optional context or output, narrow the diff/artifact, continue from deterministic evidence; never replay an unchanged request or use partial output."
-        " For async jobs, call `result` only after the job is terminal; while it is in progress, use one bounded `wait` or `status` and do independent work instead of repeating `result`."
-        " Use `retry` with the job ID and absolute root only for a stored job marked safe_to_retry; the server rechecks eligibility and preserves its budget. Never retry an unknown outcome."
+        f"{job_note}{retry_note}"
         " An empty active_model does not establish that no models are installed."
         " Use configured local model routes and check actual provider/model availability at execution; a configured name or model size does not establish response quality."
         " Explicit model overrides must match a configured model; the runtime checks provider availability, request budget, and resource feasibility."
@@ -172,10 +223,8 @@ def describe_task(
         " `delivery=sync` preserves the foreground contract; `async` returns a durable job now;"
         " `auto` requires a positive `latency_budget_ms` and only defers after sufficient endpoint history shows p95 above it."
         " Evaluation stores only opaque ids, booleans, and numeric metadata; it never stores prompts or source text."
-        " Async wait is bounded to 90 seconds; never poll loops."
-        " Start a short-lived conversation with `conversation=true` on delegate or reason, then use `continue` with its opaque `conversation_id`; conversations are sync-only and process-memory only."
-        " Use when: the requested output still needs an exposed semantic action after deterministic/indexed evidence, within the configured request and context budgets."
-        " Skip when: work is trivial or purely deterministic, sensitive input cannot be safely minimized, the action is not exposed, the local backend is unavailable, or the request exceeds its budget; state the concrete condition."
+        + (" Async wait is bounded to 90 seconds; never poll loops." if "wait" in action_set else "")
+        + conversation_note + routing_cues
     )
 
 

@@ -7,7 +7,7 @@ def semantic_handoff_contract(enabled: bool, status_enabled: bool = True) -> str
     if not enabled:
         return " Semantic delegation actions are unavailable in the current schema or local task configuration."
     return (
-        " Semantic assistance is optional: after deterministic/indexed evidence, use an exposed `local_ai_task`"
+        " Semantic assistance is Hub-first for matching semantic work: after deterministic/indexed evidence, use an exposed `local_ai_task`"
         " action on a configured local route when the requested output still needs semantic work and fits its request budget."
         " Exact work uses zero model calls; complete exact evidence also suffices in quality mode. Prefer one suitable direct pass;"
         " profile labels do not require scouting, refinement, or a critic. Independent review requires a fresh assessment and"
