@@ -84,13 +84,7 @@ class ModelRouter:
         if isinstance(models_cfg, dict):
             self.models = dict(models_cfg)
         else:
-            self.models = {
-                "background_code": "qwen2.5-coder:3b",
-                "fast_code": "qwen2.5-coder:3b",
-                "heavy_code": "qwen2.5-coder:7b",
-                "reasoning": "qwen2.5-coder:7b",
-                "general": "qwen2.5-coder:3b",
-            }
+            self.models = {}
         self.routing = cfg.get("routing", {}) if isinstance(cfg.get("routing"), dict) else {}
         self.complex_terms = set(self.routing.get("complex_terms", DEFAULT_COMPLEX_TERMS))
         self.reason_terms = set(self.routing.get("reason_terms", DEFAULT_REASON_TERMS))
@@ -106,7 +100,13 @@ class ModelRouter:
 
     def model_for_role(self, role: str) -> str:
         clean_role = str(role or "").strip().lower()
-        for candidate in (clean_role, "fast_code", "general", "heavy_code", "reasoning", "background_code"):
+        if clean_role in {"fast_code", "heavy_code", "reasoning", "general", "opencode"}:
+            primary = self.models.get("primary")
+            if isinstance(primary, str) and primary and primary == primary.strip() and "\x00" not in primary:
+                return primary
+        candidates = ((clean_role,) if clean_role in {"vision", "background_code", "draft_code"} else
+                      (clean_role, "fast_code", "general", "heavy_code", "reasoning"))
+        for candidate in candidates:
             model = self.models.get(candidate)
             if isinstance(model, str) and model.strip() and model == model.strip() and "\x00" not in model:
                 return model

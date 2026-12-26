@@ -12,7 +12,7 @@ import time
 from typing import Any
 
 from .json_utils import dumps as json_dumps
-from .telemetry_cache import cache_flag_measured
+from .telemetry_cache import cache_flag_measured, confirmed_no_dispatch
 from .trace_context import current as current_trace_context
 from .telemetry_contracts import normalize_laya_decision_metadata
 
@@ -270,6 +270,9 @@ class TelemetryEventMixin:
                 )
                 self._minimal_stats["cache_or_coalesced_events"] += int(
                     inference and bool(event.get("cache_hit") or event.get("coalesced"))
+                )
+                self._minimal_stats["confirmed_no_dispatch_events"] += int(
+                    inference and confirmed_no_dispatch(event.get("cache_hit"), event.get("coalesced"), event.get("cache_layer"))
                 )
                 self._minimal_stats["tokens_total"] += (in_tok + out_tok)
                 self._minimal_stats["input_tokens_total"] += in_tok
@@ -615,13 +618,13 @@ class TelemetryEventMixin:
             })
         return result
 
-    def record_snapshot(self, name: str, metrics: dict[str, Any]) -> None:
+    def record_snapshot(self, name: str, metrics: dict[str, Any]) -> bool:
         from . import telemetry as _telemetry
         retired = _telemetry._retired_tenant_field(metrics)
         if retired:
             raise ValueError(retired)
         if not self.enabled:
-            return
+            return False
         # Snapshot payloads are internal numeric/status metrics only. Bound size to
         # keep observability from becoming an accidental generic data store.
         safe: dict[str, Any] = {}
@@ -630,7 +633,7 @@ class TelemetryEventMixin:
                 safe[str(key)[:80]] = value
             elif isinstance(value, str) and len(value) <= 160:
                 safe[str(key)[:80]] = value
-        self._enqueue("snapshot", {"created_at": time.time(), "name": str(name)[:80], "metrics_json": json_dumps(safe, separators=(",", ":"))[:8000]})
+        return self._enqueue("snapshot", {"created_at": time.time(), "name": str(name)[:80], "metrics_json": json_dumps(safe, separators=(",", ":"))[:8000]})
 
     def record_laya_decision(
         self,
@@ -828,13 +831,15 @@ class TelemetryEventMixin:
             return {"success": False, "error": "quality_pass must be boolean", "terminal": True}
         if test_pass is not None and not isinstance(test_pass, bool):
             return {"success": False, "error": "test_pass must be boolean", "terminal": True}
-        self.record_snapshot("agent_evaluation", {
+        accepted = self.record_snapshot("agent_evaluation", {
             "task_id": task_id,
             "cohort": cohort,
             "quality_pass": quality_pass,
             "test_pass": test_pass,
             "duration_ms": max(0.0, float(duration_ms)),
         })
+        if not accepted:
+            return {"success": False, "error": "telemetry_disabled" if not self.enabled else "telemetry_queue_rejected", "terminal": True}
         return {"success": True, "task_id": task_id, "cohort": cohort}
 
     def record_request_evaluation(self, evaluation: Any, *, duration_ms: float) -> dict[str, Any]:

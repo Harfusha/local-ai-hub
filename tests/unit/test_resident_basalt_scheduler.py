@@ -197,13 +197,13 @@ def test_resident_hint_reports_native_inventory_or_ownership_without_prompt(sche
 
 
 
-def test_resident_native_queue_rejection_records_exact_admission_reason(scheduler, monkeypatch):
+def test_resident_native_queue_rejects_missing_host_capacity_evidence(scheduler, monkeypatch):
     manager, runtime = scheduler
     monkeypatch.setattr(manager, "_resource_status", lambda: fresh_gpu_resource(
         pressure_level="high", throttle_background=True, vram_total_mb=16303, vram_available_mb=2204))
     assert manager.resident_basalt_context_hint(MODEL) == 32768
     result = manager.submit_resident_basalt(MODEL, source="preprocess:file-card", context_tokens=4096,
-        wait_timeout=2, execute=lambda: pytest.fail("ordinary admission still rejects high pressure"))
+        wait_timeout=2, execute=lambda: pytest.fail("missing host evidence must reject"))
     assert result["error_code"] == "resident_basalt_unavailable" and result["request_not_sent"] is True
     diagnostic = manager.status()["resident_basalt_last_admission"]
     assert diagnostic["reason"] == "resource_pressure" and diagnostic["state"] == "rejected"
@@ -233,8 +233,17 @@ def test_resident_native_high_occupancy_admits_zero_increment(scheduler, monkeyp
         wait_timeout=2, execute=lambda: {"success": True, "response": "card"})
     assert result["success"] is True, result
     assert runtime.operations == []
-    for overrides in ({"battery_saver": True}, {"pressure_level": "critical"},
-                      {"host_ram_available_bytes": 1024**3}, {"telemetry_stale": True},
+    # Global load labels do not override the native resident capacity proof.
+    critical = resources(pressure_level="critical", host_cpu_sample_state="available",
+                         host_cpu_utilization_pct=99, host_cpu_sample_timestamp=time.time())
+    with manager._cond:
+        assert manager._admission(background=True, model=MODEL, resource=critical,
+                                  resident_basalt_context=4096)["vram_estimate_source"] == "resident_basalt"
+    monkeypatch.setattr(manager, "_resource_status", lambda: critical)
+    result = manager.submit_resident_basalt(MODEL, source="preprocess:file-card", context_tokens=4096,
+        wait_timeout=2, execute=lambda: {"success": True})
+    assert result["success"] is True, result
+    for overrides in ({"battery_saver": True}, {"host_ram_available_bytes": 0}, {"telemetry_stale": True},
                       {"host_ram_sample_timestamp": 0}, {"host_commit_sample_timestamp": 0}):
         with manager._cond:
             rejected = manager._admission(background=True, model=MODEL, resource=resources(**overrides),

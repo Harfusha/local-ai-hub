@@ -15,6 +15,20 @@ def test_disabled_telemetry_does_not_create_storage(tmp_path):
     assert not state_dir.exists()
 
 
+def test_disabled_telemetry_rejects_recording_without_creating_storage(tmp_path):
+    state_dir = tmp_path / "missing"
+    store = TelemetryStore(state_dir, enabled=False, mode="full")
+    try:
+        assert store.mode == "off"
+        assert store.record(event_type="inference", input_tokens=10) is False
+        store.record_http(action="/api/status", success=True)
+        assert store.summary()["enabled"] is False
+        assert store._thread is None
+    finally:
+        store.close()
+    assert not state_dir.exists()
+
+
 def test_training_capture_disabled_zero_overhead(tmp_path):
     laya_file = tmp_path / "should_not_exist_laya.jsonl"
     dpo_file = tmp_path / "should_not_exist_dpo.jsonl"

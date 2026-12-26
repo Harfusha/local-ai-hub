@@ -247,6 +247,15 @@ def write_setup_failure_report(
         ],
         "recovery_guide": str(SOURCE_ROOT / "docs" / "INSTALLER_RECOVERY.md"),
     }
+    if stage == "service_stop":
+        report["recovery"] = {
+            "core_transaction": "not_committed",
+            "service_readiness": "unconfirmed",
+            "automatic_rollback": "not_attempted",
+        }
+        report["manual_actions"].append(
+            "The service stop was not confirmed. Inspect the managed service state before retrying setup."
+        )
     if automatic_rollback is not None:
         completed = automatic_rollback == "completed"
         report["recovery"] = {
@@ -7219,8 +7228,6 @@ def install_managed_runtime(
         # backups were explicitly disabled.
         if not state_migration_attempted:
             return runtime_transaction.rollback()
-        if not state_was_empty and not state_backup_enabled:
-            return False, "existing state rollback cannot be confirmed because setup backups are disabled"
         if candidate_service_registration_attempted and not previous_service_registered:
             try:
                 result = run(
@@ -7234,6 +7241,10 @@ def install_managed_runtime(
                 return False, f"candidate service registration cleanup failed: {exc}"
             if getattr(result, "returncode", None) != 0:
                 return False, "candidate service registration cleanup was not confirmed"
+        # Even when state cannot be restored, remove a newly registered
+        # candidate service so its manager cannot launch it against that state.
+        if not state_was_empty and not state_backup_enabled:
+            return False, "existing state rollback cannot be confirmed because setup backups are disabled"
         if isinstance(migration_error, UnverifiedSetupStateRollbackError) and not state_was_empty:
             return False, str(migration_error)
         if (
@@ -7319,6 +7330,10 @@ def install_managed_runtime(
                 install_dir, state_dir, stage="apply", error=migration_error, selected=setup_choices
             )
             log(f"Recovery guide: {SOURCE_ROOT / 'docs' / 'INSTALLER_RECOVERY.md'}")
+        elif runtime_stop_result[0] is not None and not runtime_stop_result[0][0]:
+            write_setup_failure_report(
+                install_dir, state_dir, stage="service_stop", error=runtime_stop_result[0][1],
+            )
         else:
             write_setup_failure_report(
                 install_dir, state_dir, stage="install_payload", error="Install transaction did not commit."

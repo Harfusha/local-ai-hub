@@ -110,6 +110,7 @@ def test_missing_explicit_speculative_pair_is_unconfigured() -> None:
     assert speculative["configured"] is False
     assert speculative["pair_status"] == "unconfigured"
     assert speculative["recommended"] is False
+    assert speculative["draft_model"] == ""
 
 
 @pytest.mark.parametrize(

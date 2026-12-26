@@ -399,6 +399,19 @@ def test_existing_service_restarts_only_after_its_original_payload_and_runtime_a
     assert [command[-1] for command in lifecycle.commands if Path(command[-2]).name == "service.py"] == ["stop", "start"]
 
 
+def test_failed_new_service_registration_is_removed_even_without_state_backup(lifecycle, monkeypatch):
+    monkeypatch.setattr(setup, "install_persistent_service", lambda *_args: False)
+
+    assert lifecycle.invoke("--no-backup-existing-state", omit=("--skip-service",)) == 1
+
+    service_actions = [
+        command[-1] for command in lifecycle.commands if Path(command[-2]).name == "service.py"
+    ]
+    assert service_actions == ["stop", "stop", "uninstall"]
+    # State rollback is still unconfirmed, so recovery copies remain available.
+    assert update_recovery_path(lifecycle.install).exists()
+
+
 def test_explicit_unknown_model_is_rejected_before_stop_copy_or_dependencies(lifecycle, capsys):
     result = lifecycle.invoke("--ollama-model", "not-configured:1b", omit=("--skip-model-pull",))
 

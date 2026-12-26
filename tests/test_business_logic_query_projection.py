@@ -1276,6 +1276,33 @@ def test_business_logic_draft_pages_preserve_claim_citations_and_cursor():
     assert second["next_query"] == f"business logic draft page 2 {revision}"
 
 
+def test_summary_only_draft_keeps_observations_navigable_when_summary_is_oversized():
+    from local_ai_hub.http_routes_post import _limit_business_logic_draft
+
+    observations = [{"id": "first", "source": "a.py"}, {"id": "second", "source": "b.py"}]
+    draft = {"summary": "x" * 20_000, "summary_evidence_ids": ["first", "second"],
+             "evidence": observations}
+    revision = "a" * 64
+    first = _limit_business_logic_draft(draft, 1, revision=revision)
+    second = _limit_business_logic_draft(draft, 1, offset=1, revision=revision)
+    assert first["summary_omitted"] is True
+    assert first["claim_page"]["kind"] == "observations"
+    assert first["evidence"] == observations[:1]
+    assert first["next_query"] == f"business logic draft page 1 {revision}"
+    assert second["evidence"] == observations[1:]
+
+
+def test_observation_page_omits_summary_with_unavailable_citations():
+    from local_ai_hub.http_routes_post import _limit_business_logic_draft
+
+    draft = {"summary": "Two observations", "summary_evidence_ids": ["first", "second"],
+             "evidence": [{"id": "first"}, {"id": "second"}]}
+    page = _limit_business_logic_draft(draft, 1, revision="a" * 64)
+    assert page["evidence"] == draft["evidence"][:1]
+    assert page["summary"] == "" and page["summary_evidence_ids"] == []
+    assert page["summary_omitted"] is True
+
+
 def test_compaction_preserves_draft_before_optional_records():
     from local_ai_hub import mcp_server
     from local_ai_hub.mcp_response_compact import _compact

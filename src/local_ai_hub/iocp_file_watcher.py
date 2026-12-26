@@ -196,6 +196,7 @@ class IOCPFileWatcher:
                 # ReadDirectoryChangesW documents zero bytes as buffer overflow:
                 # all details were discarded, so request a full subtree rescan.
                 self._publish_control_event("rescan_required")
+                recovery_pending = True
             else:
                 self._parse_notifications(buffer.raw, num_bytes.value)
 

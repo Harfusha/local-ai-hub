@@ -14,12 +14,14 @@ from .http_route_registry import (
 
 class HttpPostHelpersMixin:
     def _handle_post_ollama_show(self, payload: Any) -> None:
-        if not isinstance(payload, dict) or not isinstance(payload.get("model"), str) or not payload["model"].strip():
+        model = payload.get("model", payload.get("name")) if isinstance(payload, dict) else None
+        if (not isinstance(model, str) or not model.strip()
+                or ("name" in payload and "model" in payload and payload["name"] != model)):
             self._send(400, {
-                "success": False, "error": "model is required", "terminal": True, "retryable": False,
+                "success": False, "error": "one unambiguous model name is required", "terminal": True, "retryable": False,
             }); return
         from .http_ollama_compat import show_response
-        status, response = show_response(services_module.APP.runtime, payload["model"].strip())
+        status, response = show_response(services_module.APP.runtime, model.strip())
         self._send(status, response); return
 
     def _handle_post_recovery_journal(self, payload: Any) -> None:
@@ -387,7 +389,16 @@ class HttpPostHelpersMixin:
                 20_000 if job_action in {"review", "review_diff"}
                 else 30_000 if job_action == "rag_index" else 0
             )
-            budget_ms = float(payload.get("latency_budget_ms", default_budget_ms) or 0)
+            budget_ms = measured_duration_ms(payload.get("latency_budget_ms", default_budget_ms))
+            if budget_ms is None:
+                raise ValueError("latency_budget_ms must be a finite nonnegative number")
+            default_queue_limit = (
+                getattr(services_module.APP, "config", {}).get("review", {}).get("max_queue_age_ms", 30_000)
+                if job_action in {"review", "review_diff"} else 0
+            )
+            max_queue_age_ms = measured_duration_ms(payload.get("max_queue_age_ms", default_queue_limit))
+            if max_queue_age_ms is None:
+                raise ValueError("max_queue_age_ms must be a finite nonnegative number")
             # History only informs an automatic choice with a latency budget.
             # Explicit delivery must not wait for the telemetry writer.
             automatic = delivery.strip().lower() == "auto" and budget_ms > 0
@@ -404,11 +415,6 @@ class HttpPostHelpersMixin:
             queue_age_ms = measured_duration_ms(payload.get("queue_age_ms", estimate.get("queue_age_ms")))
             if payload.get("queue_age_ms") is not None and queue_age_ms is None:
                 raise ValueError("queue_age_ms must be a finite nonnegative number")
-            default_queue_limit = (
-                getattr(services_module.APP, "config", {}).get("review", {}).get("max_queue_age_ms", 30_000)
-                if job_action in {"review", "review_diff"} else 0
-            )
-            max_queue_age_ms = float(payload.get("max_queue_age_ms", default_queue_limit) or 0)
             decision = services_module.decide_delivery(
                 delivery, latency_budget_ms=budget_ms,
                 observed_p95_ms=estimate.get("p95_duration_ms"), samples=estimate.get("samples"),

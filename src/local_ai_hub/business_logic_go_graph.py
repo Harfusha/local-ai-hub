@@ -71,8 +71,12 @@ def project_go_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
     if parsed["status"] != "ok" or len(parsed["results"]) != len(pending):
         return unavailable(parsed.get("status", "parser_unavailable"))
     files = {}
-    unparsed = 0
+    unparsed = parser_failed = 0
     for (path, text, digest), result in zip(pending, parsed["results"]):
+        if result.get("status") == "unavailable":
+            unparsed += 1
+            parser_failed += 1
+            continue
         if result.get("status") == "syntax_error":
             unparsed += 1
             continue
@@ -180,4 +184,5 @@ def project_go_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
             return unavailable("source_unavailable")
     revision = hashlib.sha256(json.dumps(["go-graph-v1", revisions], separators=(",", ":")).encode()).hexdigest()
     return {"status": "available", "revision": revision, "scanned_files": len(pending), "unparsed_files": unparsed,
+            "parser_failed_files": parser_failed,
             "relationships": relationships, "evidence": evidence}

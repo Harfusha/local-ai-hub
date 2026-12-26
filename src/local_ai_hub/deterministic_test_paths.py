@@ -9,6 +9,7 @@ from typing import TypeVar
 
 _WorkerInput = TypeVar("_WorkerInput")
 _WorkerOutput = TypeVar("_WorkerOutput")
+_JAVASCRIPT_CASE_LIMIT = 64
 
 
 def is_test_file(rel_path: str) -> bool:
@@ -112,11 +113,10 @@ def extract_test_case_names(
             if not can_continue():
                 scan_complete = False
                 break
-            code_line, in_block_comment, quote, dynamic_template = _javascript_code_line(
+            code_line, in_block_comment, quote, _dynamic_template = _javascript_code_line(
                 line, in_block_comment, quote,
             )
-            if dynamic_template:
-                scan_complete = False
+            # Interpolation outside a test title does not hide a test case.
             if not code_line.strip():
                 continue
             dynamic_each = dynamic_each_pattern.search(code_line) is not None
@@ -137,10 +137,10 @@ def extract_test_case_names(
                     scan_complete = False
                     continue
                 cases.append(name)
-                if len(cases) > 15:
+                if len(cases) > _JAVASCRIPT_CASE_LIMIT:
                     scan_complete = False
                     break
-            if len(cases) > 15:
+            if len(cases) > _JAVASCRIPT_CASE_LIMIT:
                 break
         if in_block_comment:
             scan_complete = False
@@ -183,6 +183,35 @@ def _javascript_code_line(
         elif char in {"'", '"', "`"}:
             result[index] = " "
             quote = char
+        elif char == "/" and next_char not in {"/", "*"}:
+            # A regex literal can contain quotes and backticks. Mask it before
+            # scanning strings, but leave division operators untouched.
+            prefix = line[:index].rstrip()
+            regex_start = not prefix or prefix[-1] in "(=:[,!&|?{;" or prefix.endswith("return")
+            if regex_start:
+                end = index + 1
+                in_class = False
+                while end < len(line):
+                    current = line[end]
+                    if current == "\\":
+                        end += 2
+                        continue
+                    if current == "[":
+                        in_class = True
+                    elif current == "]":
+                        in_class = False
+                    elif current == "/" and not in_class:
+                        end += 1
+                        while end < len(line) and line[end].isalpha():
+                            end += 1
+                        result[index:end] = " " * (end - index)
+                        index = end
+                        break
+                    end += 1
+                else:
+                    index += 1
+                    continue
+                continue
         elif char == "/" and next_char == "*":
             result[index] = result[index + 1] = " "
             index += 2
@@ -206,14 +235,15 @@ def build_test_file_result(
     run_command: str,
 ) -> dict[str, object]:
     """Build the public test-matrix row from already validated file facts."""
+    limit = _JAVASCRIPT_CASE_LIMIT if suffix in {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"} else 15
     return {
         "path": rel_path,
         "cases_count": len(cases),
-        "cases": cases[:15],
+        "cases": cases[:limit],
         "run_command": run_command,
         "run_argv": run_argv,
         "content_sha256": content_sha256,
-        "cases_truncated": len(cases) > 15,
+        "cases_truncated": len(cases) > limit,
         "cases_scan_complete": cases_scan_complete,
         "case_detection": {
             ".py": "python_test_function_name_heuristic",

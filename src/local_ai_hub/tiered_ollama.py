@@ -96,6 +96,15 @@ class TieredOllamaRuntime:
         if basalt is not None and basalt.supports(model):
             return "fast", self.fast, self.smart
         strategy = str(task_strategy or "").strip().lower()
+        config = getattr(self, "config", {})
+        models = config.get("models", {})
+        primary = {str(models.get(key) or "").strip() for key in ("general", "fast_code")} if isinstance(models, Mapping) else set()
+        smart_config = config.get("smart_ollama", {})
+        smart_model = smart_config.get("model") if isinstance(smart_config, Mapping) else None
+        if model and model in primary and smart_model and smart_model != model:
+            return "fast", self.fast, self.smart
+        if model and model in primary and not smart_model and "smart" not in self.policy.identity_tiers(model):
+            return "fast", self.fast, self.smart
         if (strategy == "smart" if strategy else self.policy.tier_for(model) == "smart"):
             # Keep one physical runner for shared foreground roles when its
             # configured context covers both. Strategy still controls request
@@ -139,6 +148,27 @@ class TieredOllamaRuntime:
             return provider(model, task_strategy=task_strategy) is True if callable(provider) else False
         except Exception:
             return False
+
+    def moe_replan_reserve_mib(self, model: str) -> int | None:
+        _, target, _ = self._runtime_for_model(model)
+        reader = getattr(target, "moe_replan_reserve_mib", None)
+        return reader(model) if callable(reader) else None
+
+    def replan_moe_model(self, model: str, *, post_unload_admission: Any,
+                         should_stop: Any, deadline: float | None = None,
+                         task_strategy: str | None = None) -> list[str]:
+        failure = self._acquire_request_lock(should_stop, deadline)
+        if failure is not None:
+            raise ModelPreparationCancelled("MoE replan cancelled", operation_not_started=True)
+        try:
+            _, target, _ = self._runtime_for_model(model)
+            replan = getattr(target, "replan_moe_model", None)
+            if not callable(replan):
+                raise ModelPreparationNotStarted("native MoE replan unavailable")
+            return replan(model, post_unload_admission=post_unload_admission,
+                          should_stop=should_stop, deadline=deadline, task_strategy=task_strategy)
+        finally:
+            self._lock.release()
 
     def model_digest(self, model: str, *, force_refresh: bool = False) -> str | None:
         """Read identity from the serving tier without initiating a handoff."""
@@ -734,10 +764,16 @@ class TieredOllamaRuntime:
 
     def model_listing_inventory(self) -> dict[str, Any]:
         """List installed models from the tier selected for each exact identity."""
+        from .monotonic_deadline import current_deadline
+
+        deadline = current_deadline()
         complete = True
         models: list[dict[str, Any]] = []
         seen: set[str] = set()
         for tier, runtime in (("fast", self.fast), ("smart", self.smart)):
+            if deadline is not None and deadline.is_expired:
+                complete = False
+                break
             inventory_reader = getattr(runtime, "model_listing_inventory", None)
             reader = getattr(runtime, "model_listing_details", None)
             try:

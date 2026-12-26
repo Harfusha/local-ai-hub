@@ -390,13 +390,13 @@ class VRAMBalancer:
                 "dynamic_context_tokens": 0,
                 "throttle_background": True,
                 "speculative_inference": {
-                    "draft_model": str(models_cfg.get("draft_code", "qwen2.5-coder:0.5b")),
-                    "target_model": str(models_cfg.get("fast_code", "qwen2.5-coder:3b")),
+                    "draft_model": str(models_cfg.get("draft_code") or ""),
+                    "target_model": str(models_cfg.get("fast_code") or ""),
                     "strategy": "telemetry_unavailable",
                     **_speculative_pair_state(
                         models_cfg,
-                        target_model=str(models_cfg.get("fast_code", "qwen2.5-coder:3b")),
-                        draft_model=str(models_cfg.get("draft_code", "qwen2.5-coder:0.5b")),
+                        target_model=str(models_cfg.get("fast_code") or ""),
+                        draft_model=str(models_cfg.get("draft_code") or ""),
                         pressure_recommends=False,
                     ),
                 },
@@ -679,8 +679,8 @@ class VRAMBalancer:
             models_cfg = self.config.get("models", {})
             if not isinstance(models_cfg, dict):
                 models_cfg = {}
-            target_model = str(models_cfg.get("fast_code", "qwen2.5-coder:3b"))
-            draft_model = str(models_cfg.get("draft_code", "qwen2.5-coder:0.5b"))
+            target_model = str(models_cfg.get("fast_code") or "")
+            draft_model = str(models_cfg.get("draft_code") or "")
             speculative_state = _speculative_pair_state(
                 models_cfg,
                 target_model=target_model,
@@ -850,8 +850,8 @@ class VRAMBalancer:
         st = self.status()
         spec = st.get("speculative_inference", {})
         return {
-            "target_model": spec.get("target_model", "qwen2.5-coder:3b"),
-            "draft_model": spec.get("draft_model", "qwen2.5-coder:7b"),
+            "target_model": spec.get("target_model", ""),
+            "draft_model": spec.get("draft_model", ""),
             "strategy": spec.get("strategy", "full_capacity"),
             "recommended": spec.get("recommended", False),
             "configured": spec.get("configured", False),

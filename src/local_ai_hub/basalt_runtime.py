@@ -118,6 +118,9 @@ def validate_plan(plan: dict[str, Any], cfg: BasaltConfig, physical_available: i
 # Only locally defined failure descriptions may appear in a scheduler error.
 # Native output, arbitrary OS error text and command/config paths never do.
 _PREPARATION_REASONS = {
+    "Basalt model pack missing": "model_pack_missing",
+    "Basalt executable missing": "executable_missing",
+    "Basalt Python executable missing": "python_executable_missing",
     "Basalt native plan failed": "native_plan_failed",
     "Basalt native memory plan absent": "native_plan_absent",
     "Invalid Basalt native plan": "native_plan_invalid",
@@ -324,9 +327,13 @@ class BasaltRuntime:
 
     def _validate_config(self) -> None:
         c = self.config
-        for path in (c.executable, c.python, c.pack):
-            if not path.is_absolute() or not path.is_file():
+        for path, missing in ((c.executable, 'Basalt executable missing'),
+                              (c.python, 'Basalt Python executable missing'),
+                              (c.pack, 'Basalt model pack missing')):
+            if not path.is_absolute():
                 raise ValueError('Basalt requires explicit existing absolute local files')
+            if not path.is_file():
+                raise ValueError(missing)
         if c.pack.suffix.lower() != '.basalt' or not re.fullmatch(r'[A-Za-z0-9._:-]+', c.alias):
             raise ValueError('Invalid Basalt pack or alias')
         if c.cuda_dll_dir is not None and (not c.cuda_dll_dir.is_absolute() or not c.cuda_dll_dir.is_dir()):
@@ -644,7 +651,13 @@ class BasaltRuntime:
             if self.ready is not None:
                 return self.ready
             self.close()
-            self._validate_config()
+            try:
+                self._validate_config()
+            except Exception as exc:
+                # No native process or generation has been started at this point.
+                error = _safe_preparation_error("configuration", exc)
+                error.operation_not_started = True
+                raise error from None
             started = time.monotonic(); deadline = started + timeout
             self._check(deadline, cancelled)
             self._temp = tempfile.TemporaryDirectory(prefix='lah-basalt-')

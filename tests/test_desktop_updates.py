@@ -249,6 +249,51 @@ def test_browser_identity_cannot_control_desktop_updates(monkeypatch, peer):
     assert launched == []
 
 
+def test_desktop_update_get_requires_native_marker_and_returns_status(monkeypatch):
+    calls = []
+    desktop = SimpleNamespace(status=lambda: calls.append("status") or {"eligible": False})
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(
+        config={"server": {"bind": "127.0.0.1", "port": 11435}},
+        desktop_updates=desktop,
+        telemetry=SimpleNamespace(record_system=lambda *args, **kwargs: True),
+    ))
+    handler = object.__new__(http_server.Handler)
+    handler.path, handler.command, handler.client_address = "/api/updates", "GET", ("127.0.0.1", 10000)
+    handler.server = SimpleNamespace()
+    handler.headers = {"Host": "127.0.0.1:11435", "X-LocalAI-Client": "desktop"}
+    handler._require_authorized = lambda: True
+    responses = []
+    handler._send = lambda status, payload: responses.append((status, payload))
+
+    handler.do_GET()
+
+    assert calls == ["status"]
+    assert responses == [(200, {"eligible": False})]
+
+
+def test_managed_update_get_requires_canonical_local_authorization(monkeypatch):
+    calls = []
+    release = SimpleNamespace(status=lambda: calls.append("status") or {"eligible": True})
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(
+        config={"server": {"bind": "127.0.0.1", "port": 11435}},
+        release_updates=release,
+        telemetry=SimpleNamespace(record_system=lambda *args, **kwargs: True),
+    ))
+    handler = object.__new__(http_server.Handler)
+    handler.path, handler.command, handler.client_address = "/api/managed-updates", "GET", ("127.0.0.1", 10000)
+    handler.server = SimpleNamespace()
+    handler.headers = {"Host": "127.0.0.1:11435"}
+    handler._authorization_actor = "local"
+    handler._require_authorized = lambda: True
+    responses = []
+    handler._send = lambda status, payload: responses.append((status, payload))
+
+    handler.do_GET()
+
+    assert calls == ["status"]
+    assert responses == [(200, {"eligible": True})]
+
+
 @pytest.mark.parametrize(("peer", "origin", "confirmed", "expected"), [
     ("192.0.2.1", "http://127.0.0.1:11435", True, 403),
     ("127.0.0.1", "https://attacker.example", True, 403),

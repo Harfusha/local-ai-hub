@@ -92,7 +92,7 @@ def test_desktop_project_archive_roundtrip_uses_isolated_hub_and_preserves_rows(
             indexed = app.preprocessor.fast_update_file(str(source), name)
             assert indexed.get("success") is True
         assert _file_refs(app, source) == expected_hashes
-        monkeypatch.setattr(app.rag, "_embedding_document_route", lambda language: (language, None))
+        monkeypatch.setattr(app.rag.legacy_store, "_embedding_document_route", lambda language: (language, None))
         rag_index = app.rag.index(str(source))
         assert rag_index.get("success") is True, rag_index
         source_results = _lexical_results(app, source, "archive search beacon amber")
@@ -101,7 +101,7 @@ def test_desktop_project_archive_roundtrip_uses_isolated_hub_and_preserves_rows(
         standalone_content = "FORESTBUNDLE572 isolated reference to forest_growth and river_flow."
         with monkeypatch.context() as no_embeddings:
             no_embeddings.setattr(
-                app.rag, "_embedding_retrieval_route", lambda *args, **kwargs: None,
+                app.rag.legacy_store, "_embedding_retrieval_route", lambda *args, **kwargs: None,
             )
             ingested_document = app.rag.ingest_document(
                 root=str(source),

@@ -71,3 +71,30 @@ def test_import_closure_reports_missing_constant_dynamic_import():
     assert _check_import_closure(
         contents, {"hub": "hub.main:main"}, "wheel", read,
     ) == ["wheel: missing or ambiguous internal module: hub.missing"]
+
+
+def test_import_closure_resolves_explicit_positional_package():
+    contents = {
+        "hub/__init__.py": b"",
+        "hub/sub/__init__.py": b"",
+        "hub/sub/main.py": b"from importlib import import_module\ndef main():\n    import_module('.target', 'hub')\n",
+        "hub/target.py": b"value = 1\n",
+    }
+    assert _check_import_closure(contents, {"hub": "hub.sub.main:main"}, "wheel", contents.__getitem__) == []
+    del contents["hub/target.py"]
+    assert _check_import_closure(contents, {"hub": "hub.sub.main:main"}, "wheel", contents.__getitem__) == [
+        "wheel: missing or ambiguous internal module: hub.target"
+    ]
+
+
+def test_import_closure_distinguishes_missing_and_dynamic_packages():
+    contents = {
+        "hub/__init__.py": b"",
+        "hub/main.py": (b"from importlib import import_module\ndef main(package):\n"
+                        b"    import_module('.missing')\n    import_module('.target', package)\n"),
+    }
+    unresolved = set()
+    errors = _check_import_closure(contents, {"hub": "hub.main:main"}, "wheel", contents.__getitem__,
+                                   unresolved=unresolved)
+    assert errors == ["wheel: relative dynamic import lacks package in hub/main.py:3"]
+    assert unresolved == {"hub/main.py:4"}

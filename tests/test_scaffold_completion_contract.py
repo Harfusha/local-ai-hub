@@ -49,6 +49,7 @@ def test_scaffold_rejects_invalid_input_without_generation(args):
 @pytest.mark.parametrize(("action", "field"), [
     ("scaffold", "code"), ("speculative_draft", "draft"),
 ])
+@pytest.mark.usefixtures("configured_mcp_text_route")
 def test_mcp_code_products_are_exact_or_explicitly_unavailable(mcp_diagnostics_enabled, action, field):
     from local_ai_hub import mcp_server
     code = "".join(f"    value_{i} = {i}\n" for i in range(100))

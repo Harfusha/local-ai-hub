@@ -120,12 +120,13 @@ class TelemetryAggregateMixin:
                     "requests_total": self._minimal_stats["requests_total"],
                     "inference_attempts_observed": self._minimal_stats["inference_attempts_observed"],
                     "inference_attempts_status": inference_attempt_count_status(
-                        self._minimal_stats["inference_events"], self._minimal_stats["cache_or_coalesced_events"],
+                        self._minimal_stats["inference_events"], self._minimal_stats["confirmed_no_dispatch_events"],
                         self._minimal_stats["inference_attempts_observed"],
                     ),
                     "auxiliary_by_model": [],
                     "auxiliary_attempts_status": "unavailable",
                     "cache_or_coalesced_events": self._minimal_stats["cache_or_coalesced_events"],
+                    "confirmed_no_dispatch_events": self._minimal_stats["confirmed_no_dispatch_events"],
                     "errors_total": self._minimal_stats["errors_total"],
                     "uptime_seconds": round(time.time() - self._minimal_stats["start_time"], 2),
                 }
@@ -534,10 +535,11 @@ class TelemetryAggregateMixin:
                     "requests_total": self._minimal_stats["requests_total"],
                     "inference_attempts_observed": self._minimal_stats["inference_attempts_observed"],
                     "inference_attempts_status": inference_attempt_count_status(
-                        self._minimal_stats["inference_events"], self._minimal_stats["cache_or_coalesced_events"],
+                        self._minimal_stats["inference_events"], self._minimal_stats["confirmed_no_dispatch_events"],
                         self._minimal_stats["inference_attempts_observed"],
                     ),
                     "cache_or_coalesced_events": self._minimal_stats["cache_or_coalesced_events"],
+                    "confirmed_no_dispatch_events": self._minimal_stats["confirmed_no_dispatch_events"],
                     "errors_total": self._minimal_stats["errors_total"],
                     "input_tokens": self._minimal_stats["input_tokens_total"],
                     "output_tokens": self._minimal_stats["output_tokens_total"],
@@ -1210,7 +1212,8 @@ class TelemetryAggregateMixin:
                               COALESCE(AVG(load_duration_ms),0) AS avg_load_ms,
                               COALESCE(SUM(CASE WHEN success_measured=1 AND success=0 THEN 1 ELSE 0 END),0) AS failures,
                               MAX(created_at) AS last_used_at,
-                              COALESCE(SUM(CASE WHEN cache_hit=1 OR coalesced=1 THEN 1 ELSE 0 END),0) AS no_dispatch_calls,
+                              COALESCE(SUM(CASE WHEN coalesced=1 OR (cache_hit=1 AND COALESCE(cache_layer,'')<>'stale-on-error') THEN 1 ELSE 0 END),0) AS no_dispatch_calls,
+                              COALESCE(SUM(CASE WHEN cache_hit=1 OR coalesced=1 THEN 1 ELSE 0 END),0) AS cache_or_coalesced_calls,
                               COALESCE(SUM(CASE WHEN success_measured=1 THEN 1 ELSE 0 END),0) AS outcomes_observed
                        FROM events WHERE created_at>=? AND event_type='inference' AND model<>''
                        GROUP BY model
@@ -1233,7 +1236,8 @@ class TelemetryAggregateMixin:
                           COALESCE(inference.avg_load_ms,0),COALESCE(inference.failures,0),inference.last_used_at,
                           COALESCE(attempts.inference_attempts,0),
                           ranked_attempts.created_at,ranked_attempts.success,ranked_attempts.error_type,
-                          COALESCE(inference.no_dispatch_calls,0),COALESCE(inference.outcomes_observed,0)
+                          COALESCE(inference.no_dispatch_calls,0),COALESCE(inference.outcomes_observed,0),
+                          COALESCE(inference.cache_or_coalesced_calls,0)
                    FROM models
                    LEFT JOIN inference ON inference.model=models.model
                    LEFT JOIN attempts ON attempts.model=models.model
@@ -1560,7 +1564,8 @@ class TelemetryAggregateMixin:
                     "failure_rate": round(int(r[4]) / int(r[11]), 4) if int(r[11]) else None,
                     "last_used_at": float(r[5]) if r[5] is not None else None,
                     "inference_attempts": int(r[6]),
-                    "cache_or_coalesced_calls": int(r[10]),
+                    "cache_or_coalesced_calls": int(r[12]),
+                    "confirmed_no_dispatch_calls": int(r[10]),
                     "inference_attempts_status": inference_attempt_count_status(int(r[1]), int(r[10]), int(r[6])),
                     "last_attempt_at": float(r[7]) if r[7] is not None else None,
                     "last_attempt_status": inference_attempt_status(r[8], r[9]),

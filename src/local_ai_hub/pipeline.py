@@ -832,7 +832,7 @@ class LocalAgentPipeline:
                     return resolved
             return str(configured_models.get(role) or fallback)
 
-        fast_model = role_model("fast_code", "qwen2.5-coder:3b")
+        fast_model = role_model("fast_code", "")
         heavy_model = role_model("heavy_code", fast_model)
         reasoning_model = role_model("reasoning", heavy_model)
         generic_model = role_model("general", fast_model)

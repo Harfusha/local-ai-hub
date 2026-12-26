@@ -406,8 +406,11 @@ def iter_business_logic_report(con: sqlite3.Connection, root: str) -> Iterator[s
         if graph["status"] != "available":
             yield f"Call evidence unavailable ({_text(graph['status'])}).\n"
             continue
-        if graph["unparsed_files"]:
-            yield f"Skipped files with syntax errors: {graph['unparsed_files']}.\n\n"
+        if graph.get("parser_failed_files"):
+            yield f"Parser unavailable for {graph['parser_failed_files']} files. Call evidence is incomplete.\n\n"
+        syntax_errors = graph["unparsed_files"] - graph.get("parser_failed_files", 0)
+        if syntax_errors:
+            yield f"Skipped files with syntax errors: {syntax_errors}.\n\n"
         if not graph["relationships"]:
             yield "No uniquely resolved direct calls were found.\n"
         sources = {item["id"]: item["source"] for item in graph["evidence"]}

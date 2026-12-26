@@ -787,6 +787,17 @@ def test_dependency_receipt_order_invalidates_only_affected_chain():
     assert complete["ready_for_completion_attempt"]
 
 
+def test_blocking_problem_prioritizes_its_confirmation_dependencies():
+    criteria = ("unrelated", "confirmation", "blocked")
+    config = {"units": {key: {"evidence_type": "source_review"} for key in criteria}}
+    result = execution_projection(
+        criteria, config, satisfied=(), unsatisfied=criteria, stale=(),
+        receipt_ids={}, receipt_gate_complete=False,
+        confirmation_dependencies={"blocked": ["confirmation"]}, blocking_criteria=["blocked"],
+    )
+    assert result["next_obligation"]["criterion"] == "confirmation"
+
+
 @pytest.mark.parametrize("times", [None, {"api": 20, "consumer": 20}])
 def test_dependency_requires_strictly_later_observation(times):
     criteria = ("api", "consumer")

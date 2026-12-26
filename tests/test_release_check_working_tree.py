@@ -153,6 +153,17 @@ def test_agents_dir_with_extra_runtime_data_is_still_forbidden(tmp_path, options
     assert "forbidden directory: .agents/" in violations
 
 
+@pytest.mark.parametrize("options", [{}, {"strict_tree": True}])
+def test_agents_nested_git_metadata_is_rejected(tmp_path, options):
+    marketplace = tmp_path / ".agents" / "plugins" / "marketplace.json"
+    marketplace.parent.mkdir(parents=True)
+    marketplace.write_text('{"name":"local-ai-hub","plugins":[]}', encoding="utf-8")
+    nested = marketplace.parent / ".git"
+    nested.mkdir()
+    (nested / "config").write_text("private", encoding="utf-8")
+    assert "forbidden directory: .agents/" in list(_iter_release_hygiene_violations(tmp_path, **options))
+
+
 # LAH-005: Telemetry isolation
 @pytest.mark.parametrize("options", [{}, {"strict_tree": True}])
 def test_telemetry_payload_rejected_in_release_tree(tmp_path, options):

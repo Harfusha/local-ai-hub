@@ -45,8 +45,8 @@ class BasaltRoute:
             if not isinstance(value, str) or not value:
                 raise ValueError(f"Missing Basalt {key}")
             target = Path(value)
-            if not target.is_absolute() or not target.is_file():
-                raise ValueError(f"Basalt {key} must name an installed local file")
+            if not target.is_absolute():
+                raise ValueError(f"Basalt {key} must name an absolute local path")
             return target
         logical = settings.get("model")
         alias = settings.get("alias")
@@ -424,6 +424,21 @@ class BasaltProviderRouter:
         provider = self.provider_for_model(model)
         return provider is not None and provider.native_admission_valid()
 
+    def preparation_blocker(self, model: str) -> str | None:
+        provider = self.provider_for_model(model)
+        if provider is None:
+            return "basalt_route_missing"
+        try:
+            if not provider.route.native.pack.is_file():
+                return "basalt_model_pack_missing"
+            if not provider.route.native.executable.is_file():
+                return "basalt_executable_missing"
+            if not provider.route.native.python.is_file():
+                return "basalt_python_missing"
+        except OSError:
+            return "basalt_model_files_unavailable"
+        return None
+
     def ready_for_model(self, model: str) -> bool:
         snapshot = self.inventory()
         return (snapshot.get("complete") is True and len(snapshot["models"]) == 1
@@ -471,7 +486,13 @@ class BasaltProviderRouter:
 
     def model_capability_metadata(self, model: str) -> dict[str, Any] | None:
         provider = self.provider_for_model(model)
-        return provider.model_capability_metadata(model) if provider else None
+        if provider is None:
+            return None
+        blocker = self.preparation_blocker(model)
+        if blocker:
+            return {"model": model, "capabilities": [], "capabilities_complete": False,
+                    "_lah_provider": PROVIDER, "unavailable_reason": blocker}
+        return provider.model_capability_metadata(model)
 
     def model_digest(self, model: str) -> str | None:
         provider = self.provider_for_model(model)

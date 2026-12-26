@@ -8,6 +8,21 @@ from local_ai_hub.scheduler import admission_rejection_message
 from local_ai_hub.vram_balancer import VRAMBalancer
 
 
+def test_post_unload_respects_external_gpu_leases():
+    class Balancer:
+        def status(self, **kwargs):
+            return {"available": True, "vram_total_mb": 8192, "vram_available_mb": 4096,
+                    "telemetry_stale": False, "sample_age_seconds": 0.1}
+
+    scheduler = scheduler_with_balancer(Balancer())
+    scheduler._external_gpu_store = SimpleNamespace(
+        capacity_snapshot_with_reason=lambda **_: ({"leases": [{"requested_bytes": 7 * 1024**3}]}, ""))
+    scheduler._model_vram_bytes = {"target-model": 2 * 1024**3}
+    result = scheduler._post_unload_vram_admission("target-model")
+    assert result["state"] == "rejected", result
+    assert result["vram_admission_budget_bytes"] == 1024**3
+
+
 @pytest.mark.parametrize("active_model", [None, "target-model"])
 def test_mixed_backend_requires_admission_for_initial_or_same_name_switch(active_model):
     import threading

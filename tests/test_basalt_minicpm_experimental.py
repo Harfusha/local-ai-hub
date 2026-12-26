@@ -255,6 +255,7 @@ def test_complex_transport_and_preparation_are_denied_before_unload():
     runtime.llama_cpp=None
     runtime.model_policy=ModelExecutionPolicy({})
     runtime.basalt=SimpleNamespace(supports=lambda model:model==MINICPM_MODEL,
+        preparation_blocker=lambda model:None,
         ready_for_model=lambda model:True,
         inventory=lambda:pytest.fail('unsupported strategy must not unload'),
         request_stream=lambda *a,**k:pytest.fail('unsupported strategy must not dispatch'),

@@ -343,6 +343,48 @@ def test_test_matrix_uses_node_runner_for_node_test_files(tmp_path: Path, monkey
     assert row["run_argv"] == ["node", "--test", "plugins/opencode/local-ai-hub/index.test.js"]
 
 
+def test_test_matrix_retains_bounded_javascript_case_inventory(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    path = root / "example.test.js"
+    path.write_text('import test from "node:test"\n' + "".join(
+        f'test("case {i}", () => {{}})\n' for i in range(21)
+    ), encoding="utf-8")
+    result = _engine(root).test_matrix(str(root), changed_paths=[path.name])
+    row = result["test_files"][0]
+    assert row["cases"] == [f"case {i}" for i in range(21)]
+    assert row["cases_scan_complete"] and not row["cases_truncated"]
+    assert result["coverage"]["scan_complete_within_scope"]
+
+
+def test_javascript_case_limit_reports_incomplete() -> None:
+    source = "".join(f'test("case {i}", () => {{}})\n' for i in range(80))
+    cases, complete = extract_test_case_names(source, ".js")
+    assert len(cases) == 65
+    assert complete is False
+
+
+def test_javascript_regex_and_template_content_do_not_hide_later_tests() -> None:
+    source = (
+        'test("first", () => { assert.match(value, /top-level `await search/); })\n'
+        'const message = `length: ${value.length}`\n'
+        'test("second", () => {})\n'
+    )
+    cases, complete = extract_test_case_names(source, ".js")
+    assert cases == ["first", "second"]
+    assert complete is True
+
+
+def test_opencode_node_test_source_is_discoverable(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[2]
+    path = "plugins/opencode/local-ai-hub/index.test.js"
+    result = _engine(tmp_path).test_matrix(str(root), changed_paths=[path])
+    row = result["test_files"][0]
+    assert row["run_argv"] == ["node", "--test", path]
+    assert row["cases_scan_complete"] and not row["cases_truncated"]
+    assert "OpenCode proactive plan context injects active project context into system" in row["cases"]
+
+
 def test_test_matrix_scans_explicit_paths_without_repository_enumeration(tmp_path: Path, monkeypatch) -> None:
     repo_root = tmp_path / "repo"
     test_file = repo_root / "plugins" / "opencode" / "local-ai-hub" / "index.test.js"

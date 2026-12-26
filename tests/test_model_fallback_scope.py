@@ -32,6 +32,78 @@ def _service(requested: str, fallback: str, *, fail_requested: bool = True):
     return service, calls
 
 
+@pytest.mark.parametrize(("explicit", "unknown", "recovers"), [
+    (False, False, True), (True, False, False), (False, True, False),
+])
+def test_missing_basalt_pack_fallback_requires_confirmed_unstarted_request(explicit, unknown, recovers):
+    requested, fallback = "primary:local", "fallback:local"
+    service, calls = _service(requested, fallback)
+
+    def request(_endpoint, payload, _on_chunk, **_kwargs):
+        calls.append(payload["model"])
+        if payload["model"] == requested:
+            return {"error": "pack unavailable", "error_code": "basalt_model_pack_missing",
+                    "admission": {"state": "rejected", "reason": "basalt_model_pack_missing"},
+                    "operation_not_started": True, "terminal": True, "retryable": False,
+                    "outcome_unknown": unknown}
+        return {"response": "Fresh grounded answer.", "done": True}
+
+    service.runtime.request_stream = request
+    result = service._generate(requested, "Review the supplied source.", "", 64, 0.0,
+                               source="review", route={"model_override": explicit}, priority=5, use_cache=False)
+    assert result["success"] is recovers
+    assert calls == ([requested, fallback] if recovers else [requested])
+
+
+def test_missing_basalt_pack_recovers_through_real_scheduler():
+    from local_ai_hub.ollama_models import ModelPreparationAdmissionRejected
+    from local_ai_hub.scheduler import AffinityScheduler
+    from tests.scheduler_fixture_support import fresh_gpu_resource
+
+    requested, fallback = "primary:local", "fallback:local"
+    service, calls = _service(requested, fallback)
+    prepared = []
+
+    def prepare(model, **_kwargs):
+        prepared.append(model)
+        if model == requested:
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "basalt_model_pack_missing",
+                                                     "operation_not_started": True})
+        return []
+
+    service.runtime.prepare_model = prepare
+    service.runtime.loaded_models = lambda: []
+    service.runtime.loaded_model_details = lambda: []
+    service.runtime.resource_status = fresh_gpu_resource
+    service.scheduler = AffinityScheduler(service.runtime, {
+        "scheduler": {"max_parallel": 1, "max_queue": 8, "max_loaded_models": 1},
+        "preprocessing": {"idle_grace_seconds": 0, "model_switch_idle_seconds": 0},
+        "models": {}, "model_execution": {},
+    })
+    try:
+        result = service._generate(requested, "Review the supplied source.", "", 64, 0.0,
+                                   source="review", priority=5, use_cache=False)
+        assert result["success"] is True, (result, prepared, calls)
+        assert prepared == [requested, fallback]
+        assert calls == [fallback]
+    finally:
+        service.scheduler.close()
+
+
+@pytest.mark.parametrize("change", [
+    {"admission": {"state": "rejected", "reason": ["basalt_model_pack_missing"]}},
+    {"admission": {"state": "admitted", "reason": "basalt_model_pack_missing"}},
+    {"error_code": "different_reason"}, {"success": True}, {"partial": True},
+    {"incomplete": True}, {"request_sent": True}, {"generation_dispatched": True},
+])
+def test_missing_basalt_fallback_rejects_contradictory_evidence(change):
+    from local_ai_hub.service_generation import _missing_basalt_before_dispatch
+
+    response = {"operation_not_started": True, "error_code": "basalt_model_pack_missing",
+                "admission": {"state": "rejected", "reason": "basalt_model_pack_missing"}, **change}
+    assert _missing_basalt_before_dispatch(response) is False
+
+
 @pytest.mark.parametrize("candidate", [
     "qwen2.5-coder:0.5b", "qwen2.5-coder:1.5b", "qwen2.5-coder:3b",
     "fixture-preprocess:custom", "qwen3-vl:4b", "custom:14b",

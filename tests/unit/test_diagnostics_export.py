@@ -60,6 +60,22 @@ def test_source_export_excludes_private_keys_and_local_credentials(tmp_path):
             assert json.loads(archive.read("manifest.json"))["private_source_files_excluded"] == 3
 
 
+def test_source_export_excludes_runtime_configuration(tmp_path):
+    root = tmp_path / "hub"
+    _source_tree(root)
+    state = tmp_path / "state"
+    state.mkdir()
+    (root / "config.runtime.toml").write_text('api_key = "private-runtime"', encoding="utf-8")
+    (root / "docs" / "config.local.toml").write_text('password = "private-local"', encoding="utf-8")
+    with create_diagnostics_archive(state, source_root=root, temp_dir=tmp_path) as export:
+        with pyzipper.AESZipFile(export.path) as archive:
+            archive.setpassword(export.password.encode("ascii"))
+            names = set(archive.namelist())
+            assert "hub/src/local_ai_hub/app.py" in names
+            assert not names.intersection({"hub/config.runtime.toml", "hub/docs/config.local.toml"})
+            assert json.loads(archive.read("manifest.json"))["private_source_files_excluded"] == 2
+
+
 def test_source_export_rechecks_private_keys_during_copy(tmp_path, monkeypatch):
     root = tmp_path / "hub"
     _source_tree(root)

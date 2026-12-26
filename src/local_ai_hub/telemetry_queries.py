@@ -88,7 +88,7 @@ class TelemetryQueryMixin:
                               SUM(net_cloud_token_delta),
                               SUM(CASE WHEN event_type='inference' AND coalesced=1 THEN 1 ELSE 0 END),
                               SUM(CASE WHEN event_type='stage' AND stage='inference_attempt' AND COALESCE(error_type,'')<>'http_redirect' THEN 1 ELSE 0 END),
-                              SUM(CASE WHEN event_type='inference' AND (cache_hit=1 OR coalesced=1)
+                              SUM(CASE WHEN event_type='inference' AND (coalesced=1 OR (cache_hit=1 AND COALESCE(cache_layer,'')<>'stale-on-error'))
                                        THEN 1 ELSE 0 END),
                               SUM(CASE WHEN event_type='inference' AND (cache_hit_measured=1 OR cache_hit=1) THEN 1 ELSE 0 END)
                        FROM events WHERE request_id=?""",

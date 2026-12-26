@@ -3816,7 +3816,8 @@ def _coverage_artifact_drift(current: str, expected: str) -> dict[str, Any]:
     if not isinstance(old, dict) or not isinstance(new, dict):
         return {"reason": "invalid_report"}
     old_rows, new_rows = old.get("coverage_rows"), new.get("coverage_rows")
-    metadata = sorted(key for key in new if key != "coverage_rows" and old.get(key) != new.get(key))
+    metadata = sorted(key for key in old.keys() | new.keys() if key != "coverage_rows"
+                      and (key not in old or key not in new or old[key] != new[key]))
     if not isinstance(old_rows, list) or not isinstance(new_rows, list):
         return {"reason": "invalid_rows", "metadata_fields": metadata}
     field_counts: dict[str, int] = {}
@@ -3826,8 +3827,8 @@ def _coverage_artifact_drift(current: str, expected: str) -> dict[str, Any]:
             continue
         changed += 1
         if isinstance(before, dict) and isinstance(after, dict):
-            for key in after:
-                if before.get(key) != after.get(key):
+            for key in before.keys() | after.keys():
+                if key not in before or key not in after or before[key] != after[key]:
                     field_counts[key] = field_counts.get(key, 0) + 1
     fields = sorted(field_counts.items(), key=lambda item: (-item[1], item[0]))[:12]
     return {

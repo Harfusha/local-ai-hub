@@ -3,8 +3,54 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+
+
+@pytest.mark.parametrize("profile", ["balanced", "medium", "high", "max"])
+def test_subagent_defaults_follow_profile_models(profile):
+    from local_ai_hub.hardware import PROFILE_OVERRIDES
+
+    config = PROFILE_OVERRIDES[profile]
+    models = config["models"]
+    profiles = config["ollama_subagents"]["profiles"]
+    assert profiles["qwen-explorer"]["model"] == models["fast_code"]
+    assert profiles["qwen-drafter"]["model"] == models["heavy_code"]
+    assert profiles["qwen-critic"]["model"] == (models["reasoning"] or models["heavy_code"])
 from local_ai_hub.config import ConfigError, load_config, load_mcp_config, validate_config
 from local_ai_hub.hardware import PROFILE_OVERRIDES, choose_profile, profile_overrides
+
+
+def test_base_text_roles_require_profile_or_explicit_configuration():
+    import tomllib
+
+    roles = ("background_code", "draft_code", "fast_code", "heavy_code", "reasoning",
+             "general", "compression_fallback", "opencode", "vision", "context_relevance_model")
+    for path in (Path("defaults.toml"), Path("src/local_ai_hub/defaults.toml")):
+        defaults = tomllib.loads(path.read_text(encoding="utf-8"))
+        assert all(defaults["models"][role] == "" for role in roles)
+        assert defaults["ollama_subagents"]["enabled"] is False
+        assert all(not profile["model"] for profile in defaults["ollama_subagents"]["profiles"].values())
+
+
+def test_explicit_primary_shares_foreground_identity_only(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
+        '[hardware]\nprofile = "cpu"\nauto_tune = false\n'
+        '[models]\nprimary = "local-text"\nopencode = "agent-model"\nvision = "image-model"\n'
+        'background_code = "background-model"\nembedding = "embedding-model"\n',
+        encoding="utf-8",
+    )
+    models = load_config(path, probe_hardware=False)["models"]
+    assert all(models[role] == "local-text" for role in ("fast_code", "heavy_code", "reasoning", "general", "opencode"))
+    assert models["vision"] == "image-model"
+    assert models["background_code"] == "background-model"
+    assert models["embedding"] == "embedding-model"
+
+
+@pytest.mark.parametrize("primary", [None, True, " model", "model\x00"])
+def test_primary_model_identifier_is_validated(primary):
+    with pytest.raises(ConfigError, match="models.primary"):
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "models": {"primary": primary}})
 
 
 def test_intel_driver_metadata_matches_only_exact_adapter(monkeypatch):
@@ -85,6 +131,8 @@ def test_transport_config_applies_only_explicit_profile_feature_gates(tmp_path: 
     path.write_text(
         '[local_ai_hub]\nconfig_schema_version = 1\n'
         f'[server]\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+        '[ollama]\nenabled = true\n'
+        '[models]\nfast_code = "fixture"\ngeneral = "fixture"\n'
         f'[hardware]\nprofile = "{requested_profile}"\nauto_tune = true\n',
         encoding="utf-8",
     )

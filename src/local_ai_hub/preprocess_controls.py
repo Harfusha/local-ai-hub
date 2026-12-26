@@ -285,9 +285,9 @@ class PreprocessControlsMixin:
             (self.PHASES[-1],),
         )
         candidates = con.execute(
-            """SELECT root,status,phase FROM projects
+            """SELECT root,status,phase,retry_after FROM projects
                WHERE paused=0 AND phase<>?
-                 AND (status='running' OR (status IN ('queued','waiting','error') AND retry_after<=?))
+                 AND status IN ('queued','running','waiting','error')
                ORDER BY force_refresh DESC,
                         CASE WHEN status IN ('queued','waiting') AND last_requested_at>=? THEN 0 ELSE 1 END,
                         CASE WHEN status IN ('queued','waiting') AND last_requested_at>=? THEN last_requested_at END DESC,
@@ -297,12 +297,34 @@ class PreprocessControlsMixin:
                         CASE WHEN updated_at<=? THEN updated_at END ASC,
                         CASE WHEN root=? THEN 0 ELSE 1 END,
                         last_requested_at DESC,updated_at DESC""",
-            (self.PHASES[-1], now, fairness_cutoff, fairness_cutoff, fairness_cutoff, fairness_cutoff, fairness_cutoff,
+            (self.PHASES[-1], fairness_cutoff, fairness_cutoff, fairness_cutoff, fairness_cutoff, fairness_cutoff,
              fairness_cutoff, fairness_cutoff, fairness_cutoff, preferred_root or ""),
         ).fetchall()
+        from .preprocess_status import _metadata_only_worktree_alias, project_directory_available
+
+        unavailable_roots = {
+            str(row["root"]) for row in candidates
+            if project_directory_available(str(row["root"])) is False
+            or _metadata_only_worktree_alias(str(row["root"])) is True
+        }
         guard = getattr(self, "_step_locks_guard", None)
         with guard if guard is not None else services_module.nullcontext():
             locks = getattr(self, "_step_locks", {})
+            runnable = []
+            for row in candidates:
+                root = str(row["root"])
+                lock = locks.get(root)
+                if lock is not None and lock.locked():
+                    runnable.append(row)
+                    continue
+                if root in unavailable_roots:
+                    if row["status"] != "waiting":
+                        con.execute("UPDATE projects SET status='waiting' WHERE root=? AND paused=0", (root,))
+                    continue
+                if row["status"] != "running" and (row["retry_after"] or 0) > now:
+                    continue
+                runnable.append(row)
+            candidates = runnable
             gpu_blocked = (callable(getattr(getattr(self, "scheduler", None), "background_allowed", None))
                            and self._scheduler_background_allowed() is False)
             candidates.sort(key=lambda row: (
@@ -436,6 +458,10 @@ class PreprocessControlsMixin:
         return files
 
     def _first_unowned_project(self, rows: list[sqlite3.Row]) -> sqlite3.Row | None:
+        from .preprocess_status import _metadata_only_worktree_alias, project_directory_available
+
+        rows = [row for row in rows if project_directory_available(str(row["root"])) is not False
+                and _metadata_only_worktree_alias(str(row["root"])) is not True]
         guard = getattr(self, "_step_locks_guard", None)
         if guard is None:
             return rows[0] if rows else None

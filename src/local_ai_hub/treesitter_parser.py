@@ -773,6 +773,41 @@ def _parse_module_links_uncached(items: list[tuple[str, str]], *, timeout: float
                         logger.warning("Could not stop the disposable module parser worker")
 
 
+def _parse_module_links_isolated(items: list[tuple[str, str]], *, deadline: float) -> dict[str, Any]:
+    """Keep healthy observations when a native parser crashes on one input."""
+    attempts_left = 8
+
+    def parse(part: list[tuple[str, str]]) -> dict[str, Any]:
+        nonlocal attempts_left
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {"status": "scan_limit", "results": []}
+        if attempts_left <= 0:
+            return {"status": "ok", "results": [
+                {"status": "unavailable", "module_links": None} for _ in part
+            ]}
+        attempts_left -= 1
+        result = _parse_module_links_uncached(part, timeout=remaining)
+        if result["status"] == "ok":
+            return result if len(result["results"]) == len(part) else {
+                "status": "parser_unavailable", "results": []
+            }
+        if result["status"] != "parser_unavailable":
+            return result
+        if len(part) == 1:
+            return {"status": "ok", "results": [{"status": "unavailable", "module_links": None}]}
+        middle = len(part) // 2
+        left = parse(part[:middle])
+        if left["status"] != "ok":
+            return left
+        right = parse(part[middle:])
+        if right["status"] != "ok":
+            return right
+        return {"status": "ok", "results": left["results"] + right["results"]}
+
+    return parse(items) if items else {"status": "ok", "results": []}
+
+
 def parse_module_links_batch(items: list[tuple[str, str]], *, timeout: float) -> dict[str, Any]:
     """Reuse content-addressed syntax observations and parse misses in bounded batches."""
     global _MODULE_LINK_CACHE_BYTES
@@ -816,8 +851,8 @@ def parse_module_links_batch(items: list[tuple[str, str]], *, timeout: float) ->
             batch.append((key, text, language))
             size += length
             offset += 1
-        result = _parse_module_links_uncached([(text, language) for _, text, language in batch],
-                                              timeout=deadline - time.monotonic())
+        result = _parse_module_links_isolated([(text, language) for _, text, language in batch],
+                                              deadline=deadline)
         if result["status"] != "ok" or len(result["results"]) != len(batch):
             return {"status": result["status"] if result["status"] != "ok" else "parser_unavailable", "results": []}
         for (key, _, _), observation in zip(batch, result["results"]):
@@ -837,7 +872,10 @@ def parse_module_links_batch(items: list[tuple[str, str]], *, timeout: float) ->
                     _MODULE_LINK_CACHE_BYTES -= len(evicted)
     if time.monotonic() >= deadline:
         return {"status": "scan_limit", "results": []}
-    return {"status": "ok", "results": [json.loads(resolved[key]) for key in keys]}
+    results = [json.loads(resolved[key]) for key in keys]
+    if results and all(row.get("status") == "unavailable" for row in results):
+        return {"status": "parser_unavailable", "results": []}
+    return {"status": "ok", "results": results}
 
 
 def parse_treesitter_with_status(text: str, language: str, *, source_key: str | None = None,

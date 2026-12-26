@@ -219,8 +219,10 @@ def dispatch_state(bridge: Any, control: Any, op: str, args: dict[str, Any]) -> 
         if args.get("confirmed") is not True:
             raise ValueError("Explicit confirmation required")
         if op == "global_preprocess":
+            if set(args) - {"action", "confirmed"}:
+                raise ValueError("Global preprocessing does not accept a project scope")
             action = bridge.text_field(args, "action", 30)
-            if action not in {"pause", "resume", "cleanup_deleted"}:
+            if action not in {"pause", "resume", "cleanup_deleted", "recheck_all"}:
                 raise ValueError("Unsupported preprocessing action")
             return bridge.checked_post(control, "/api/preprocess", {"action": action})
         if op == "feature":

@@ -116,11 +116,12 @@ def test_default_config_declares_three_advisory_profiles() -> None:
 
     profiles = config["ollama_subagents"]["profiles"]
     assert set(profiles) == {"qwen-explorer", "qwen-drafter", "qwen-critic"}
-    assert {name: profile["model"] for name, profile in profiles.items()} == {
-        "qwen-explorer": "qwen2.5-coder:3b",
-        "qwen-drafter": "qwen2.5-coder:3b",
-        "qwen-critic": "qwen2.5-coder:7b",
-    }
+    assert all(profile["model"] == "" for profile in profiles.values())
+    from local_ai_hub.hardware import profile_overrides
+    overlay = profile_overrides("high", {"gpus": [{"vendor": "nvidia", "vram_mb": 16384}],
+                                        "ram": {"total_gb": 32}})
+    assert overlay["ollama_subagents"]["enabled"] is True
+    assert all(profile["model"] for profile in overlay["ollama_subagents"]["profiles"].values())
 
 
 def test_profile_limits_are_validated_at_config_load() -> None:

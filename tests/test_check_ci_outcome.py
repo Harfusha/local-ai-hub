@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+import pytest
+
 from tools.check_ci_outcome import (
     check_coverage_json,
     check_junit_xml,
@@ -43,6 +45,16 @@ def test_junit_rejects_zero_collected_tests(tmp_path: Path) -> None:
     result = check_junit_xml(xml_path, min_tests=1)
     assert not result["ok"]
     assert "false-green: 0 or fewer than 1 tests executed" in result["error"]
+
+
+@pytest.mark.parametrize("counts", [
+    'tests="4" skipped="4"', 'tests="4" skipped="5"',
+    'tests="-1"', 'tests="unknown"',
+])
+def test_junit_rejects_skipped_only_or_invalid_counts(tmp_path: Path, counts: str) -> None:
+    report = tmp_path / "junit.xml"
+    report.write_text(f"<testsuites><testsuite {counts}/></testsuites>", encoding="utf-8")
+    assert check_junit_xml(report)["ok"] is False
 
 
 def test_junit_rejects_failures_and_errors(tmp_path: Path) -> None:
@@ -82,11 +94,20 @@ def test_coverage_json_accepts_valid_report(tmp_path: Path) -> None:
     cov_path = tmp_path / "coverage.json"
     cov_path.write_text(json.dumps({
         "meta": {"branch_coverage": True},
-        "totals": {"percent_covered": 85.5},
-        "files": {},
+        "totals": {"percent_covered": 85.5, "num_statements": 200, "covered_lines": 171},
+        "files": {"src/example.py": {"summary": {"num_statements": 200, "covered_lines": 171}}},
     }), encoding="utf-8")
     result = check_coverage_json(cov_path)
     assert result["ok"]
+
+
+@pytest.mark.parametrize("data", [
+    {}, {"status": "SKIPPED"}, {"totals": {"num_statements": 4, "covered_lines": 0}, "files": {"a": {}}},
+])
+def test_coverage_rejects_empty_or_unmeasured_reports(tmp_path: Path, data: dict) -> None:
+    report = tmp_path / "coverage.json"
+    report.write_text(json.dumps(data), encoding="utf-8")
+    assert check_coverage_json(report)["ok"] is False
 
 
 def test_outcome_directory_checks_all_and_enforces_required_suites(tmp_path: Path) -> None:

@@ -57,6 +57,16 @@ def test_rust_explicit_modules_import_aliases_and_citations(tmp_path):
             assert {"Cargo.toml", "src/lib.rs", "src/orders.rs", "src/rules.rs"} == {
                 sources[i]["path"] for i in relation["evidence_ids"]
             }
+        from local_ai_hub.preprocess_cards import _include_verified_source_links, _source_business_logic_candidates
+
+        inventory = _include_verified_source_links({"coverage": {}, "evidence": []}, graph, 24, kind="rust")
+        candidates = _source_business_logic_candidates(inventory)
+        assert len(candidates["relationships"]) == 1
+        assert len(candidates["entities"]) == 2
+        assert candidates["relationships"][0]["source_candidate"] is True
+        assert set(candidates["relationships"][0]["evidence_ids"]) <= {
+            item["id"] for item in inventory["evidence"]
+        }
 
         class Preprocessor:
             def project_business_logic_rust_graph(self, requested_root):

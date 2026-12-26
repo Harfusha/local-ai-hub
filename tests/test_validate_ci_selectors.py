@@ -16,6 +16,19 @@ ROOT = Path(__file__).resolve().parents[1]
 VALIDATOR = ROOT / "tools" / "validate_ci_selectors.py"
 
 
+def test_no_collect_still_reports_declared_node_selectors(tmp_path: Path) -> None:
+    from tools.validate_ci_selectors import validate_selectors
+
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_example.py").write_text("def test_present(): pass\n", encoding="utf-8")
+    workflow = tmp_path / "ci.yml"
+    workflow.write_text("run: python -m pytest tests/test_example.py::test_present\n", encoding="utf-8")
+    result = validate_selectors(tmp_path, workflow_path=workflow, collect=False)
+    assert result["ok"] and result["node_selectors"] == 1
+    assert result["collected_total"] == 0
+
+
 def _run(yaml_text: str, tmp_path: Path, *extra_args: str) -> tuple[int, str]:
     ci_dir = tmp_path / ".github" / "workflows"
     ci_dir.mkdir(parents=True, exist_ok=True)

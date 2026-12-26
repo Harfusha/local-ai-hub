@@ -102,13 +102,13 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
     if op in {"session_briefing", "plan_bind_task", "plan_update", "plan_archive",
               "plan_task_create", "plan_task_edit", "plan_task_move", "plan_task_delete",
               "lease_release", "semaphore_acquire", "semaphore_release", "worktree_prune",
-              "worktree_release", "plans", "plan_board", "plan_detail", "plan_validate",
+              "worktree_release", "plans", "plan_catalog", "plan_board", "plan_detail", "plan_validate",
               "worktrees", "project_config", "project_config_update", "rag_route_action", "semaphores"}:
         from tools.desktop_dispatch_coordination import dispatch_coordination
 
         return dispatch_coordination(bridge, control, op, args)
 
-    if op in {"log_sources", "repair_priorities", "swarm_page", "swarm_detail", "task_blackboard", "daemon_status"}:
+    if op in {"log_sources", "repair_priorities", "swarm_page", "swarm_detail", "task_blackboard", "daemon_status", "registered_operations"}:
         from tools.desktop_dispatch_observability import dispatch_observability
 
         return dispatch_observability(bridge, control, op, args)

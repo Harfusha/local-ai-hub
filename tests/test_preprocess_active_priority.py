@@ -19,7 +19,8 @@ def scheduler(tmp_path, monkeypatch):
             root TEXT PRIMARY KEY, status TEXT, phase TEXT, paused INTEGER DEFAULT 0,
             force_refresh INTEGER DEFAULT 0, last_requested_at REAL DEFAULT 0,
             updated_at REAL DEFAULT 0, retry_after REAL DEFAULT 0, next_check_at REAL DEFAULT 0,
-            last_error TEXT
+            last_error TEXT, inventory_request_generation INTEGER DEFAULT 0,
+            inventory_completed_generation INTEGER DEFAULT 0
         )""")
         con.executescript("""
             CREATE TABLE file_refs (root TEXT, size INTEGER, card_key TEXT, content_hash TEXT);

@@ -2284,6 +2284,12 @@ def test_setup_stop_failure_skips_runtime_setup_and_service_start(tmp_path, monk
     assert setup.main() == 1
     assert stop_attempts == [True]
     assert events == []
+    import json
+
+    report = json.loads((install_dir / "setup-report.json").read_text(encoding="utf-8"))
+    assert report["failure"] == {"stage": "service_stop", "error": "stop outcome unknown"}
+    assert report["recovery"]["core_transaction"] == "not_committed"
+    assert report["recovery"]["service_readiness"] == "unconfirmed"
 
 
 def test_fresh_target_stop_check_preserves_existing_state_supervisor_marker(tmp_path, monkeypatch):

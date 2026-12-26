@@ -131,6 +131,7 @@ def test_cancellation_does_not_replace_unknown_backend_recovery(during_review):
     "This is not approved, true is a keyword.",
     '{"approved":"true","confidence":0.5,"summary":"text"}',
     '{"approved":true,"confidence":NaN,"summary":"text"}',
+    '{"approved":true,"confidence":' + '9' * 400 + ',"summary":"text"}',
 ])
 def test_review_needs_strict_json_boolean_and_finite_confidence(review):
     hub = service()

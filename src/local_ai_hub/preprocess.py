@@ -615,6 +615,9 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         # project while still allowing independent projects to progress concurrently.
         self._step_locks_guard = threading.Lock()
         self._step_locks: dict[str, threading.Lock] = {}
+        # Metadata only for owners currently executing an admitted step. The
+        # existing owner lock guard also protects this small in-memory map.
+        self._active_step_status: dict[str, tuple[str, str, float, float]] = {}
         self._cpu_index_step = threading.local()
         self._sqlite_busy_seconds = max(1.0, _safe_float(self.cfg.get("sqlite_busy_timeout_seconds"), 5.0))
         self._sqlite_write_retries = max(1, _safe_int(self.cfg.get("sqlite_write_retries"), 6))
@@ -647,7 +650,8 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
             "project_step_contention": 0, "watcher_restarts": 0, "watcher_errors": 0,
             "lost_error_count": 0,
         }
-        self._speed_tracker: dict[str, list[tuple[float, int]]] = {}
+        # Current phase and monotonic positive-work samples only.
+        self._speed_tracker: dict[str, tuple[str, list[tuple[float, int]]]] = {}
 
         try:
             self._init_db()

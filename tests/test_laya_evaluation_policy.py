@@ -67,7 +67,7 @@ def test_undeclared_categories_are_explicitly_observed_only():
 def test_promotion_review_requires_verified_runtime_and_declared_categories():
     policy = validate_evaluation_policy({
         "min_test_groups": 1, "min_pair_coverage": 1, "min_accuracy_delta": 0,
-        "required_categories": ["next_step"],
+        "required_categories": ["next_step"], "required_languages": ["en"],
     })
     coverage = {"next_step": {"en": {
         "test_rows": 1, "paired_rows": 1, "laya_accuracy": 1.0, "deterministic_accuracy": 1.0,
@@ -82,6 +82,13 @@ def test_promotion_review_requires_verified_runtime_and_declared_categories():
     del policy["required_categories"]
     report = assess_evaluation_policy(policy, coverage, {"next_step": [row]})
     assert report["promotion_review"]["reasons"] == ["required_categories_not_predeclared"]
+    policy["required_categories"] = ["next_step"]
+    del policy["required_languages"]
+    report = assess_evaluation_policy(policy, coverage, {"next_step": [row]})
+    assert report["status"] == "THRESHOLDS_MET"
+    assert report["promotion_review"] == {
+        "status": "NOT_READY", "reasons": ["required_languages_not_predeclared"],
+    }
 
 
 def test_accuracy_threshold_accepts_exact_paired_count_boundary():

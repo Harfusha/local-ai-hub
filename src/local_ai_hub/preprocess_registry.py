@@ -1050,8 +1050,10 @@ class PreprocessRegistryMixin:
             cur = self._write_retry(lambda con: con.execute(
                 f"UPDATE projects SET status='queued',next_check_at=0,updated_at=? "
                 f"WHERE root IN ({placeholders}) AND status='waiting' AND paused=0 "
-                "AND registration_source='worktree-discovery'",
-                (now, *siblings),
+                "AND registration_source='worktree-discovery' "
+                "AND EXISTS (SELECT 1 FROM projects AS parent WHERE parent.root=? "
+                "AND parent.paused=0 AND parent.status='complete')",
+                (now, *siblings, parent),
             ))
         except Exception:
             return

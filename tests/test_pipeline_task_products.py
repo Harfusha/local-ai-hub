@@ -126,7 +126,7 @@ def test_named_source_reads_do_not_publish_artifacts_by_default(tmp_path):
     assert len(result["repo_context"]["evidence"]) == 2
 
 
-def test_named_source_product_publication_is_explicit_over_mcp(tmp_path, mcp_diagnostics_enabled):
+def test_named_source_product_publication_is_explicit_over_mcp(tmp_path, mcp_diagnostics_enabled, configured_mcp_text_route):
     import asyncio
     from unittest.mock import patch
     from local_ai_hub import mcp_server

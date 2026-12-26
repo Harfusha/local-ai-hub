@@ -11,7 +11,7 @@ from local_ai_hub.agent_verification import ChangeIntent
 
 @pytest.fixture
 def engine() -> RoutingEngine:
-    return RoutingEngine()
+    return RoutingEngine(cfg={"models": {"fast_code": "configured-model"}})
 
 
 def route_request(with_fresh_cache: bool = False) -> RouteRequest:

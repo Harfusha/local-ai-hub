@@ -181,6 +181,7 @@ def extract_candidate(value: dict[str, Any]) -> dict[str, Any]:
                             "content_digest": source["content_digest"],
                             "start_line": start, "end_line": end}
         predictions = {}
+        occurrences: dict[str, int] = {}
 
         def add(kind: str, statement: Any, refs: Any, details: Any = None) -> None:
             statement = _text(statement)
@@ -188,6 +189,12 @@ def extract_candidate(value: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("claim must reference current evidence")
             claim = {"kind": kind, "statement": statement, "evidence_ids": refs, "details": details}
             identity = digest(claim)
+            occurrence = occurrences.get(identity, 0)
+            occurrences[identity] = occurrence + 1
+            if occurrence:
+                # Preserve repeated output so duplicate predictions cannot disappear
+                # from the precision denominator during review.
+                identity = digest({"claim": claim, "occurrence": occurrence})
             predictions[identity] = {"id": identity, **claim}
 
         if draft.get("summary"):

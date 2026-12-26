@@ -238,6 +238,23 @@ def test_foreground_vram_rejection_is_not_mislabeled_as_background():
         scheduler.close()
 
 
+def test_switch_does_not_credit_configured_vram_as_reclaimed():
+    scheduler = _scheduler(None, {"available": True, "telemetry_stale": False, "sample_age_seconds": 0.0,
+                                  "pressure_level": "nominal", "context_budget_factor": 1.0,
+                                  "throttle_background": False, "vram_total_mb": 8192,
+                                  "vram_available_mb": 512})
+    scheduler._model_vram_bytes = {"old": 4 * 1024**3, "new": 3 * 1024**3}
+    scheduler._active_model = "old"
+    scheduler.unload_others = True
+    scheduler._supports_post_unload_admission = lambda *args, **kwargs: True
+    try:
+        admission = scheduler._admission(background=False, model="new")
+        assert admission["vram_admission"] == "deferred", admission
+        assert admission["vram_admission_budget_bytes"] <= 512 * 1024**2
+    finally:
+        scheduler.close()
+
+
 def test_gpu_profile_rejects_inference_when_capacity_telemetry_is_missing(tmp_path) -> None:
     scheduler = _scheduler(tmp_path, {
         "available": False,
@@ -320,6 +337,22 @@ def test_managed_cpu_route_checks_actual_ram_for_cold_model_load(tmp_path, monke
         assert result["admission"]["cpu_memory_admission"] == "admitted"
         assert calls == ["prepare"]
         assert estimated_contexts[-1] == 4096
+    finally:
+        scheduler.close()
+
+
+def test_cpu_memory_admission_does_not_treat_unverified_active_name_as_resident(tmp_path, monkeypatch):
+    from local_ai_hub import hardware
+
+    scheduler = _scheduler(tmp_path, {"available": False})
+    monkeypatch.setattr(hardware, "_memory_bytes", lambda: (16 * 1024**3, 5 * 1024**3))
+    monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: 10 * 1024**3)
+    scheduler._active_model = "fast"
+    scheduler._verified_resident_model = None
+    try:
+        result = scheduler._cpu_route_memory_admission("fast", {"required_memory_bytes": 6 * 1024**3})
+        assert result["state"] == "rejected"
+        assert result["cpu_memory_required_bytes"] == 6 * 1024**3
     finally:
         scheduler.close()
 
@@ -799,22 +832,48 @@ def test_unknown_vram_uses_runner_fit_only_for_foreground_without_external_lease
 
 
 def test_post_unload_admission_uses_runner_fit_only_for_explicit_strategy() -> None:
+    now = time.time()
     scheduler = _scheduler(None, {
         "available": True, "telemetry_stale": False, "sample_age_seconds": 0.0,
         "pressure_level": "nominal", "context_budget_factor": 1.0,
         "throttle_background": False, "vram_total_mb": 8192,
         "vram_available_mb": 1024,
+        "host_ram_total_bytes": 32 * 1024**3,
+        "host_ram_available_bytes": 8 * 1024**3,
+        "host_ram_sample_timestamp": now,
+        **({
+            "host_commit_available_bytes": 8 * 1024**3,
+            "host_commit_sample_timestamp": now,
+            "host_commit_sample_state": "available",
+        } if os.name == "nt" else {}),
     }, model_vram_estimates_bytes={"fast": 4 * 1024**3})
     observed_strategies = []
     scheduler.runtime.adaptive_moe_fit_for_model = lambda model, *, task_strategy=None: (
         observed_strategies.append(task_strategy) or (model == "fast" and task_strategy == "vision")
     )
     try:
-        result = scheduler._post_unload_vram_admission("fast", task_strategy="vision")
+        result = scheduler._post_unload_vram_admission("fast", task_strategy="vision", adaptive_refit=True)
         assert result["state"] == "admitted"
         assert result["vram_admission"] == "adaptive"
         assert result["vram_estimate_source"] == "runner_adaptive_moe_fit"
         assert observed_strategies == ["vision"]
+    finally:
+        scheduler.close()
+
+
+def test_post_unload_adaptive_refit_requires_fresh_host_headroom() -> None:
+    scheduler = _scheduler(None, {
+        "available": True, "telemetry_stale": False, "sample_age_seconds": 0.0,
+        "pressure_level": "nominal", "context_budget_factor": 1.0,
+        "throttle_background": False, "vram_total_mb": 8192,
+        "vram_available_mb": 4096,
+    })
+    scheduler.runtime.adaptive_moe_fit_for_model = lambda model, *, task_strategy=None: model == "fast"
+    try:
+        result = scheduler._post_unload_vram_admission("fast", adaptive_refit=True)
+        assert result["state"] == "rejected"
+        assert result["reason"] == "host_memory_headroom_unavailable"
+        assert result["vram_admission"] == "unknown"
     finally:
         scheduler.close()
 
@@ -1329,5 +1388,22 @@ def test_queued_status_identifies_external_gpu_reservation(tmp_path):
         running = scheduler._job_public(job, time.monotonic(), state="running")
         assert running["wait_reason"] != "gpu-reservation"
         assert reservation.exists()
+    finally:
+        scheduler.close()
+
+
+def test_windows_cpu_admission_requires_commit_evidence(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import local_ai_hub.hardware as hardware
+    import local_ai_hub.scheduler as scheduler_module
+
+    scheduler = _scheduler(tmp_path)
+    try:
+        monkeypatch.setattr(scheduler_module, "os", SimpleNamespace(name="nt"))
+        monkeypatch.setattr(hardware, "_memory_bytes", lambda: (16 * 1024**3, 8 * 1024**3))
+        monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: None)
+        result = scheduler._cpu_route_memory_admission("fast", {"required_memory_bytes": 1024**3})
+        assert result["reason"] == "cpu_memory_telemetry_unavailable"
+        assert result["operation_not_started"] is True
     finally:
         scheduler.close()

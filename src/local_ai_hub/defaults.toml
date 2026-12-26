@@ -110,16 +110,16 @@ allow_hf_downloads = false
 # These are baseline model IDs, not the effective routing for every machine.
 # [hardware].profile="auto" overlays the detected profile; explicit profile
 # and model overrides take precedence. See hardware.py for the role maps.
-background_code = "qwen2.5-coder:3b"
-draft_code = "qwen2.5-coder:0.5b"
-fast_code = "qwen2.5-coder:3b"
-heavy_code = "qwen2.5-coder:7b"
-reasoning = "mimo-v2.6:9b-q4_K_M"
-general = "qwen2.5-coder:7b"
-compression_fallback = "qwen2.5-coder:1.5b"
-opencode = "gemma4:12b-128k"
-vision = "qwen3-vl:4b"
-context_relevance_model = "qwen2.5-coder:3b"
+background_code = ""
+draft_code = ""
+fast_code = ""
+heavy_code = ""
+reasoning = ""
+general = ""
+compression_fallback = ""
+opencode = ""
+vision = ""
+context_relevance_model = ""
 embedding = "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
 embedding_revision = "7bdcdf89c776fadc557b189c42b754d89d7832d1"
 embedding_sha256 = "1498c33b81574971cbbd14fb29a6a4936db2a87729fb417744055ea33ea79851"
@@ -438,7 +438,7 @@ retry_cooldown_seconds = 120
 
 [ollama_subagents]
 # Named local agents remain advisory-only; they use Hub read tooling and never mutate repositories.
-enabled = true
+enabled = false
 default_profile = "qwen-explorer"
 language = "match_input"
 read_only = true
@@ -448,7 +448,7 @@ never_create_worktrees = true
 never_bypass_sandbox = true
 
 [ollama_subagents.profiles.qwen-explorer]
-model = "qwen2.5-coder:3b"
+model = ""
 role = "explorer"
 max_steps = 8
 max_tool_calls = 16
@@ -456,7 +456,7 @@ max_tokens = 3072
 temperature = 0.05
 
 [ollama_subagents.profiles.qwen-drafter]
-model = "qwen2.5-coder:3b"
+model = ""
 role = "drafter"
 max_steps = 8
 max_tool_calls = 16
@@ -464,7 +464,7 @@ max_tokens = 6144
 temperature = 0.08
 
 [ollama_subagents.profiles.qwen-critic]
-model = "qwen2.5-coder:7b"
+model = ""
 role = "critic"
 max_steps = 8
 max_tool_calls = 16

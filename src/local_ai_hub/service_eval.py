@@ -26,10 +26,11 @@ def eval_suite(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
     """Run bounded local agent benchmark evaluation test cases."""
     reject_retired_tenancy_fields(payload)
     suite_name = str(payload.get("suite_name", "default"))
-    requested_model = str(
-        payload.get("model")
-        or getattr(services, "config", {}).get("models", {}).get("fast_code", "qwen2.5-coder:3b")
-    )
+    models = getattr(services, "config", {}).get("models", {})
+    requested_model = payload.get("model") or models.get("primary") or models.get("fast_code")
+    if not isinstance(requested_model, str) or not requested_model.strip():
+        return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
+                "error_code": "model_not_configured", "error": "Select a model for evaluation."}
     benchmark_kind = str(payload.get("benchmark_kind", "text") or "text").strip().lower()
     if benchmark_kind != "text":
         return {"success": False, "status_code": 400, "terminal": True, "retryable": False,

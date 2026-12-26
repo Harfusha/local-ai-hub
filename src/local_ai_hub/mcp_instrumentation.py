@@ -807,7 +807,7 @@ def _instrumented_tool(services_module: Any = None):
                          or arguments.get("response_profile") == "debug")):
                 proactive_hint = services_module.targeted_semantic_handoff(
                     fn.__name__, str(arguments.get("action") or "").lower(), clean,
-                    services_module.FEATURES.tasks and services_module.FEATURES.has_any_model(),
+                    services_module.FEATURES.tasks,
                 )
             if proactive_hint is not None and isinstance(clean, dict) and "local_handoff" not in clean:
                 candidate = {**clean, "local_handoff": proactive_hint}
@@ -821,7 +821,7 @@ def _instrumented_tool(services_module: Any = None):
                 hint = proactive_hint or services_module.semantic_handoff_hint(
                     fn.__name__,
                     str(arguments.get("action") or "").lower(),
-                    services_module.FEATURES.tasks and services_module.FEATURES.has_any_model(),
+                    services_module.FEATURES.tasks,
                     services_module.FEATURES.status,
                 )
                 if hint is not None:

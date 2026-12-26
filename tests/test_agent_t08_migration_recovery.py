@@ -6,6 +6,25 @@ from pathlib import Path
 
 import pytest
 
+
+@pytest.mark.parametrize("origin,expected", [
+    ("https://Example.COM/team/repo.git", "example.com:team/repo"),
+    ("git@Example.COM:team/repo.git", "example.com:team/repo"),
+    ("ssh://git@Example.COM/team/repo.git", "example.com:team/repo"),
+    ("https://token@example.com/team/repo.git", "example.com:team/repo"),
+    ("https://user:secret@example.com/team/repo.git", "example.com:team/repo"),
+    ("https://example.com/team/repo.git?token=secret#checkout", "example.com:team/repo"),
+    ("ssh://git@example.com/team/%2e%2e/repo.git", ""),
+    ("C:/local/repo", ""),
+    ("/local/repo", ""),
+])
+def test_migration_origin_strips_credentials_and_rejects_unsafe_paths(tmp_path, monkeypatch, origin, expected):
+    from tools import agent_state_migration
+
+    monkeypatch.setattr(agent_state_migration.subprocess, "run", lambda *_args, **_kwargs:
+                        subprocess.CompletedProcess([], 0, stdout=origin))
+    assert agent_state_migration._git_origin_identity(tmp_path) == expected
+
 from local_ai_hub.agent_events import AgentEvent, AgentStateStore
 from local_ai_hub.sqlite_support import DurableSchemaMismatchError
 from local_ai_hub.agent_identity import AgentScope

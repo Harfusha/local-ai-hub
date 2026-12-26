@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import getpass
 import json
+import os
 import re
 import stat
 from pathlib import Path, PurePosixPath
@@ -58,11 +60,18 @@ def inspect_archive(archive_path: Path, password: str, *, destination: Path | No
     """Verify every member. Optional import requires a new directory."""
     import pyzipper
 
-    if archive_path.stat().st_size > max_archive_bytes:
-        raise ValueError("Archive exceeds configured size limit")
     owned: dict[Path, tuple[int, int]] = {}
     try:
-        with pyzipper.AESZipFile(archive_path) as archive:
+        with ExitStack() as stack:
+            # Opening a FIFO for reading can block before fstat can reject it.
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+            stream = stack.enter_context(os.fdopen(os.open(archive_path, flags), "rb"))
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("Archive must be a regular file")
+            if info.st_size > max_archive_bytes:
+                raise ValueError("Archive exceeds configured size limit")
+            archive = stack.enter_context(pyzipper.AESZipFile(stream))
             archive.setpassword(password.encode("utf-8"))
             members = archive.infolist()
             if len(members) > MAX_ARCHIVE_MEMBERS:
@@ -105,6 +114,10 @@ def inspect_archive(archive_path: Path, password: str, *, destination: Path | No
             if listed != actual:
                 raise ValueError("Support manifest does not match archive members")
             if destination is not None:
+                # Check the entire existing parent chain before creating the
+                # import root. A regular leaf can still be reached via a link.
+                for parent in reversed(destination.absolute().parents):
+                    _identity(parent)
                 destination.mkdir(exist_ok=False)
                 owned[destination] = _identity(destination)
             total = 0
@@ -127,7 +140,13 @@ def inspect_archive(archive_path: Path, password: str, *, destination: Path | No
                     output = target.open("xb") if target else None
                     try:
                         if target:
-                            owned[target] = _identity(target)
+                            # Bind cleanup ownership to the file we actually opened.
+                            # The pathname may have been replaced after open().
+                            opened = os.fstat(output.fileno())
+                            opened_identity = (opened.st_dev, opened.st_ino)
+                            if not stat.S_ISREG(opened.st_mode) or _identity(target) != opened_identity:
+                                raise ValueError("Import file changed after opening")
+                            owned[target] = opened_identity
                         while chunk := source.read(64 * 1024):
                             total += len(chunk)
                             if total > max_source_bytes:

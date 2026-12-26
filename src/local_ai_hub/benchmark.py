@@ -7,6 +7,7 @@ import json
 import math
 import os
 import platform
+import re
 import secrets
 import statistics
 import sys
@@ -26,6 +27,19 @@ from .request_budget import BudgetExceededError
 
 
 _T12_EVALUATOR_ID = "model_quality.evaluate_case:t12.v1"
+
+
+def _retired_benchmark_response(model: str) -> dict[str, Any] | None:
+    host = os.environ.get("COMPUTERNAME") or platform.node()
+    # Ollama also accepts the official library prefix and quantized tags.
+    # Match the 3B family only, leaving other sizes and private namespaces alone.
+    retired = re.fullmatch(r"(?:library/)?qwen2\.5-coder:3b(?:-[a-z0-9_]+)*", model.strip().casefold())
+    if host.casefold() == "adampc" and retired:
+        return {"success": False, "error": "Benchmark model is retired on this host",
+                "operation_not_started": True, "terminal": True, "retryable": False}
+    return None
+
+
 _T12_MODEL_LOAD_EVENT_MIN_NS = 100_000_000
 _T12_TASK_MODEL_KEYS = {
     "reason": "reasoning",
@@ -159,7 +173,9 @@ class HardwareBenchmarkRunner:
         self._file_lock = threading.Lock()
 
     def _default_model(self) -> str:
-        return str(self.config.get("models", {}).get("fast_code", "qwen2.5-coder:3b"))
+        models = self.config.get("models", {})
+        value = (models.get("primary") or models.get("fast_code")) if isinstance(models, Mapping) else None
+        return value.strip() if isinstance(value, str) else ""
 
     def run_t12_case(
         self,
@@ -183,14 +199,22 @@ class HardwareBenchmarkRunner:
         requested_model = str(model or "").strip()
         routed_profile: str | None = None
         if requested_model in models:
-            target_model = str(models[requested_model])
+            value = models[requested_model]
+            target_model = value.strip() if isinstance(value, str) else ""
             routed_profile = requested_model
         elif requested_model:
             target_model = requested_model
         else:
-            target_model = str(models.get("fast_code", self._default_model()))
-            if "fast_code" in models:
-                routed_profile = "fast_code"
+            target_model = self._default_model()
+            for role in ("primary", "fast_code"):
+                if target_model and models.get(role) == target_model:
+                    routed_profile = role
+                    break
+        if not target_model:
+            return {"success": False, "error": "No benchmark model configured",
+                    "operation_not_started": True, "terminal": True, "retryable": False}
+        if rejection := _retired_benchmark_response(target_model):
+            return rejection
 
         task_profile = _T12_TASK_MODEL_KEYS.get(str(task).strip().casefold())
         if task_profile and task_profile in models and str(models[task_profile]) == target_model:
@@ -858,6 +882,15 @@ class HardwareBenchmarkRunner:
         execution_budget: Mapping[str, int | float] | None = None,
     ) -> dict[str, Any]:
         target_model = model.strip() or self._default_model()
+        models = self.config.get("models", {})
+        if isinstance(models, Mapping) and target_model in models:
+            value = models[target_model]
+            target_model = value.strip() if isinstance(value, str) else ""
+        if not target_model:
+            return {"success": False, "error": "No benchmark model configured",
+                    "operation_not_started": True, "terminal": True, "retryable": False}
+        if rejection := _retired_benchmark_response(target_model):
+            return rejection
         if not self.runtime:
             return {"success": False, "error": "Runtime not configured for benchmark"}
         if context_tokens is not None and (

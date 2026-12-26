@@ -547,7 +547,7 @@ class PreprocessRAGMixin:
                 default_delay = (
                     10.0 if error_code == "gpu_reserved"
                     and result.get("operation_not_started") is True
-                    and gpu_reason in {"gpu_reservation_busy", "gpu_capacity_lease_blocked"} else 60.0
+                    and gpu_reason in {"gpu_reservation_busy", "gpu_capacity_lease_blocked", "gpu_gate_busy"} else 60.0
                 )
                 retry_after = result.get("retry_after_seconds", default_delay)
                 try:

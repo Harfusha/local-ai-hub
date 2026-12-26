@@ -32,6 +32,7 @@ from .ollama_models import (
     ModelPreparationNotStarted,
     OllamaModelNotFoundError,
     OllamaModelsMixin,
+    ollama_model_identity,
 )
 from .ollama_benchmark import OllamaBenchmarkMixin
 from .execution_admission import admit_transport, installed_policy, measured_usage, model_input_tokens
@@ -941,14 +942,14 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 "request_not_sent": True, "operation_not_started": True,
                 "terminal": True, "retryable": False,
             }
-        target = model.strip().casefold()
+        target = ollama_model_identity(model)
         resident_digests: list[str] = []
         resident_identity_unknown = False
         for row in rows:
             if not isinstance(row, dict):
                 continue
             name = row.get("name", row.get("model"))
-            if not isinstance(name, str) or name.strip().casefold() != target:
+            if not isinstance(name, str) or ollama_model_identity(name) != target:
                 continue
             digest = row.get("digest", row.get("model_digest"))
             if isinstance(digest, str):
@@ -2182,24 +2183,31 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         self._meta_cache_at["version"] = now
         return v
 
-    def _online_llama_cpp_models(self) -> list[str] | None:
+    def _online_llama_cpp_models(self, *, deadline: float | None = None) -> list[str] | None:
         router = getattr(self, "llama_cpp", None)
         is_online = getattr(router, "is_online", None)
         available_models = getattr(router, "available_models", None)
         if not callable(is_online) or not callable(available_models):
             return None
         try:
+            if deadline is not None:
+                models = available_models(deadline=deadline)
+                return [str(model) for model in models if str(model).strip()] or None
             if not is_online():
                 return None
             return [str(model) for model in available_models() if str(model).strip()]
         except Exception:
             return None
 
-    def installed_models(self) -> list[str]:
+    def installed_models(self, *, deadline: float | None = None) -> list[str]:
         now = time.monotonic()
         if now - self._meta_cache_at.get("installed", 0) < 5.0 and "installed" in self._meta_cache:
             return list(self._meta_cache.get("installed", []))
-        result = self.request("/api/tags", timeout=1.0)
+        if deadline is not None and time.monotonic() >= deadline:
+            return []
+        result = (self.request("/api/tags", timeout=min(1.0, max(0.001, deadline - time.monotonic())),
+                               deadline=deadline, single_attempt=True)
+                  if deadline is not None else self.request("/api/tags", timeout=1.0))
         if "error" not in result and "models" in result:
             raw_rows = result.get("models", [])
             inventory_complete = result.get("complete", True) is True and isinstance(raw_rows, list) and all(
@@ -2241,7 +2249,8 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             llama = getattr(self, "config", {}).get("llama_cpp", {})
             if isinstance(llama, dict) and llama.get("managed_with_ollama") is True:
                 managed = set(managed_model_names(llama))
-                online = self._online_llama_cpp_models()
+                online = (self._online_llama_cpp_models(deadline=deadline) if deadline is not None
+                          else self._online_llama_cpp_models())
                 if online is None:
                     inventory_complete = False
                     online = []
@@ -2276,7 +2285,8 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             }
             self._meta_cache_at["installed"] = now
             return models
-        llama_models = self._online_llama_cpp_models()
+        llama_models = (self._online_llama_cpp_models(deadline=deadline) if deadline is not None
+                        else self._online_llama_cpp_models())
         if llama_models is not None:
             # Listing digests describe the Ollama /api/tags inventory only.
             # Never attach a stale Ollama digest to a same-named llama.cpp model.
@@ -2292,7 +2302,9 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             self._append_basalt_listing(llama_models, llama_listing_details)
             self._meta_cache["installed"] = llama_models
             self._meta_cache["model_listing_snapshot"] = {
-                "complete": True,
+                # A reachable llama.cpp tier cannot prove that a configured
+                # Ollama inventory was empty after its request failed.
+                "complete": not bool(self.config.get("ollama", {}).get("enabled", False)),
                 "names": list(llama_models),
                 "models": [
                     {
@@ -2326,7 +2338,15 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
 
     def model_listing_inventory(self) -> dict[str, Any]:
         """Return installed rows with whether the active provider answered completely."""
-        self.installed_models()
+        deadline = current_deadline()
+        if deadline is not None:
+            if deadline.is_expired:
+                return {"complete": False, "models": []}
+            self.installed_models(deadline=deadline.deadline)
+            if deadline.is_expired:
+                return {"complete": False, "models": []}
+        else:
+            self.installed_models()
         snapshot = getattr(self, "_meta_cache", {}).get("model_listing_snapshot")
         if not isinstance(snapshot, dict):
             return {"complete": False, "models": []}
@@ -2443,10 +2463,13 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             return None
         options = {"timeout": timeout, "should_stop": None,
                    "deadline": deadline.deadline if deadline is not None else None}
+        initial_digest = self.model_digest(model, force_refresh=True)
+        if not initial_digest:
+            return None
         details = self._request_json_interruptible("/api/show", {"model": model}, **options)
         version = self._request_json_interruptible("/api/version", None, **options)
-        digest = self.model_digest(model)
-        if (not digest or not isinstance(details, dict) or type(details.get("template")) is not str
+        digest = self.model_digest(model, force_refresh=True)
+        if (digest != initial_digest or not isinstance(details, dict) or type(details.get("template")) is not str
                 or not details["template"] or not isinstance(version, dict) or not version.get("version")):
             return None
         info = details.get("model_info", {})
@@ -2466,10 +2489,21 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
 
         normalized_digest = digest.removeprefix("sha256:").lower()
         expected_context = payload.get("options", {}).get("num_ctx") if isinstance(payload, dict) else None
+        if expected_context is not None and (type(expected_context) is not int or expected_context <= 0):
+            return None
+
+        def same_name(item: dict[str, Any]) -> bool:
+            def canonical(name: Any) -> str:
+                value = name.strip().casefold() if isinstance(name, str) else ""
+                return value + ":latest" if value and ":" not in value.rsplit("/", 1)[-1] else value
+
+            return bool(canonical(model)) and canonical(item.get("name", item.get("model"))) == canonical(model)
+
         row = next((item for item in rows if isinstance(item, dict)
                     and loaded_digest(item) == normalized_digest
                     and type(item.get("context_length")) is int
                     and item["context_length"] > 0
+                    and (expected_context is not None or same_name(item))
                     and (type(expected_context) is not int
                          or item["context_length"] == expected_context)), None)
         if row is None:

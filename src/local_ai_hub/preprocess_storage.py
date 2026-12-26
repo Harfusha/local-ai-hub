@@ -155,6 +155,38 @@ class PreprocessStorageMixin:
         finally:
             self._step_locks_guard.release()
 
+    def project_step_activity(self, roots: list[str]) -> dict[str, Any] | None:
+        """One nonblocking point-in-time view of existing step owners."""
+        from . import preprocess as services_module
+        if not self._step_locks_guard.acquire(blocking=False):
+            return None
+        try:
+            active = getattr(self, "_active_step_status", None)
+            if not isinstance(active, dict):
+                return None
+            now_mono = services_module.time.monotonic()
+            sampled_at = services_module.time.time()
+            rows: dict[str, dict[str, Any]] = {}
+            for root in roots:
+                lock = self._step_locks.get(root)
+                if lock is None or not lock.locked():
+                    continue
+                step = active.get(root)
+                if step is None:
+                    rows[root] = {
+                        "state": "reserved", "phase": None, "admission_lane": None,
+                        "started_at": None, "age_seconds": None,
+                    }
+                else:
+                    phase, lane, started_at, started_mono = step
+                    rows[root] = {
+                        "state": "executing", "phase": phase, "admission_lane": lane,
+                        "started_at": started_at, "age_seconds": round(max(0.0, now_mono - started_mono), 1),
+                    }
+            return {"sampled_at": sampled_at, "projects": rows}
+        finally:
+            self._step_locks_guard.release()
+
     def _project_step_lock(self, root: str) -> threading.Lock:
         from . import preprocess as services_module
         with self._step_locks_guard:
@@ -225,7 +257,26 @@ class PreprocessStorageMixin:
                 cpu_lease = admission["lease_id"]
                 self._cpu_index_step.owner = cpu_owner
             try:
-                progressed = self._step(fresh)
+                # The owner lock is also held during eligibility/admission and
+                # cleanup; only the actual admitted _step is executing.
+                phase = str(fresh.get("phase") or "")
+                if phase not in getattr(self, "PHASES", ()):
+                    phase = "unknown"
+                lane = ("cpu_index" if cpu_index_only else
+                        "warm_cards_only" if fresh.get("_warm_cards_only") else "ordinary")
+                self._reset_other_phase_progress(root, phase)
+                with self._step_locks_guard:
+                    active_steps = getattr(self, "_active_step_status", None)
+                    if active_steps is None:
+                        active_steps = self._active_step_status = {}
+                    active_steps[root] = (
+                        phase, lane, services_module.time.time(), services_module.time.monotonic(),
+                    )
+                try:
+                    progressed = self._step(fresh)
+                finally:
+                    with self._step_locks_guard:
+                        active_steps.pop(root, None)
                 if progressed:
                     self._mark_step_recovered(root)
                 return progressed
@@ -247,6 +298,8 @@ class PreprocessStorageMixin:
 
     def _forget_project_runtime(self, root: str) -> None:
         self._invalidate_status_cache()
+        with self._stats_lock:
+            getattr(self, "_speed_tracker", {}).pop(root, None)
         with self._db_lock:
             getattr(self, "_rag_batch_limits", {}).pop(root, None)
             getattr(self, "_rag_batch_successes", {}).pop(root, None)
@@ -527,7 +580,8 @@ class PreprocessStorageMixin:
                             "next_check_at=0,updated_at=? WHERE root=?",
                             (services_module.time.time(), root),
                         )
-                con.execute("UPDATE projects SET status='queued' WHERE status='running'")
+                con.execute("UPDATE projects SET status=CASE WHEN paused=1 THEN 'paused' ELSE 'queued' END "
+                            "WHERE status='running'")
                 self._rebalance_processing_slots(con)
                 con.commit()
         except (services_module.sqlite3.Error, OSError, RuntimeError) as exc:
@@ -586,6 +640,20 @@ class PreprocessStorageMixin:
         row=con.execute("SELECT * FROM structural_rag_routes WHERE root=?",(root,)).fetchone()
         return dict(row) if row is not None else None
 
+    @staticmethod
+    def _structural_rag_routes_for_roots(con: sqlite3.Connection, roots: list[str]) -> dict[str, dict[str, Any]]:
+        """Batch the existing route rows on the caller's status connection."""
+        roots = list(dict.fromkeys(roots))
+        if not roots or con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='structural_rag_routes'").fetchone() is None:
+            return {}
+        result: dict[str, dict[str, Any]] = {}
+        for offset in range(0, len(roots), 400):
+            batch = roots[offset:offset + 400]
+            placeholders = ",".join("?" for _ in batch)
+            for row in con.execute(f"SELECT * FROM structural_rag_routes WHERE root IN ({placeholders})", batch):
+                result[str(row["root"])] = dict(row)
+        return result
+
     def _project_row(self, root: str) -> sqlite3.Row | None:
         from . import preprocess as services_module
         with self._db_lock, services_module.closing(self._connect()) as con:
@@ -596,14 +664,35 @@ class PreprocessStorageMixin:
         _api, context = self._project_config_context(root)
         return context.settings if context is not None else services_module.resolve_project_config(root).settings
 
+    def _reset_other_phase_progress(self, root: str, phase: str) -> None:
+        # Called at the existing admitted step boundary, including phases
+        # which have no measured work. Never carry samples across a phase cycle.
+        with self._stats_lock:
+            tracker = getattr(self, "_speed_tracker", None)
+            if tracker is not None:
+                entry = tracker.get(root)
+                if entry is not None and (not isinstance(entry, tuple) or entry[0] != phase):
+                    tracker.pop(root, None)
+
     def _record_progress(self, root: str, count: int = 1) -> None:
         from . import preprocess as services_module
-        now = services_module.time.time()
+        if type(count) is not int or count <= 0:
+            return
+        # All existing measured work calls occur inside the owned _step.
+        # Optional external-index transitions may call this without work;
+        # unsupported phases are not throughput evidence.
+        with self._step_locks_guard:
+            entry = getattr(self, "_active_step_status", {}).get(root)
+            phase = entry[0] if entry is not None else None
+        if phase not in {"hash", "code_index", "deterministic", "lexical", "rag", "files", "file_card_enrichment"}:
+            return
+        now = services_module.time.monotonic()
         with self._stats_lock:
-            history = self._speed_tracker.setdefault(root, [])
+            previous = self._speed_tracker.get(root)
+            history = previous[1] if isinstance(previous, tuple) and previous[0] == phase else []
             history.append((now, count))
             cutoff = now - 30.0
-            self._speed_tracker[root] = [(t, c) for t, c in history if t >= cutoff]
+            self._speed_tracker[root] = (phase, [(t, c) for t, c in history if t >= cutoff])
 
     def _set_project(self, root: str, *, actor_priority: int | None = None, **values: Any) -> None:
         from . import preprocess as services_module
@@ -623,7 +712,14 @@ class PreprocessStorageMixin:
         if not set(values) <= self._PROJECT_COLUMNS:
             bad = set(values) - self._PROJECT_COLUMNS
             raise ValueError(f"_set_project: invalid column(s): {bad}")
-        columns = ",".join(f"{key}=?" for key in values)
+        # A step may finish after an operator pauses the project. Preserve the
+        # pause in the same SQL write that commits its checkpoint. Only an
+        # explicit resume may clear it.
+        columns = ",".join(
+            "status=CASE WHEN paused=1 THEN status ELSE ? END" if key == "status" else
+            "paused=CASE WHEN paused=1 THEN 1 ELSE ? END" if key == "paused" else
+            f"{key}=?" for key in values
+        )
         params = [*values.values(), root]
         self._write_retry(
             lambda con: con.execute(f"UPDATE projects SET {columns} WHERE root=?", params),
@@ -634,7 +730,7 @@ class PreprocessStorageMixin:
             # check but before the completion update reaches SQLite.
             now = services_module.time.time()
             self._write_retry(lambda con: con.execute(
-                "UPDATE projects SET status='queued',phase='inventory',next_check_at=0,updated_at=? WHERE root=?",
+                "UPDATE projects SET status='queued',phase='inventory',next_check_at=0,updated_at=? WHERE root=? AND paused=0",
                 (now, root),
             ))
         self._invalidate_status_cache()

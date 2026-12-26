@@ -794,7 +794,9 @@ class ServiceReviewMixin:
         root = str(args.get("root", "."))
         if action in STRUCTURAL_RAG_OPERATOR_ACTIONS and local_operator is not True:
             return {"success": False, "error_code": "loopback_operator_required", "status_code": 403}
-        if action in {"start", "register", "preprocess", "refresh", "force_refresh", "resume", "refresh_business_logic"} or action in STRUCTURAL_RAG_OPERATOR_ACTIONS:
+        if action == "recheck_all" and local_operator is not True:
+            return {"success": False, "error_code": "loopback_operator_required", "status_code": 403}
+        if action in {"start", "register", "preprocess", "refresh", "force_refresh", "resume", "recheck_all", "refresh_business_logic"} or action in STRUCTURAL_RAG_OPERATOR_ACTIONS:
             from .operational_mode import load_operational_mode, operational_mode_gate_error
 
             state_dir = self.config.get("server", {}).get("state_dir")
@@ -865,6 +867,10 @@ class ServiceReviewMixin:
             return self.preprocessor.pause(root if args.get("root") else None)
         if action == "resume":
             return self.preprocessor.resume(root if args.get("root") else None)
+        if action == "recheck_all":
+            if args.get("root"):
+                return {"success": False, "error": "recheck_all does not accept a root", "terminal": True, "retryable": False}
+            return self.preprocessor.start_exclusive()
         if action in {"cancel", "stop"}:
             return self.preprocessor.cancel(root)
         if action in {"unregister", "remove", "delete"}:

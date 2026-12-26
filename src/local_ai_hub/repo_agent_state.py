@@ -74,8 +74,9 @@ class _ProjectionGenerationWatch:
             with self.lock:
                 self.version += 1
                 self.generation = None
-                if action == "watcher_error":
-                    self.failed = True
+                # Notifications can be lost until the next read is armed.
+                # Do not cache a scan performed in that interval.
+                self.failed = True
             return
         try:
             path = Path(os.path.abspath(event.path))

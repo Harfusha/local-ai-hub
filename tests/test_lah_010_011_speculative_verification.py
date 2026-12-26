@@ -5,6 +5,28 @@ from src.local_ai_hub.speculative_cascade import (
 )
 
 
+@pytest.mark.parametrize("baseline", [float("nan"), float("inf"), -1, 0, True, 10**400])
+@pytest.mark.parametrize("draft_available", [True, False])
+def test_invalid_baseline_never_reports_measured_speedup(baseline, draft_available):
+    result = HierarchicalSpeculativeCascade().run_step(
+        [1], lambda p, k: [2] if draft_available else [],
+        lambda p, d: list(d), lambda p, r: (list(r), 3),
+        measured_baseline_latency_ms=baseline,
+    )
+    assert result.measured_speedup is None
+
+
+def test_callbacks_cannot_emit_boolean_tokens_or_exceed_window():
+    result = HierarchicalSpeculativeCascade().run_step(
+        [True, 1], lambda p, k: [2, 3, 4],
+        lambda p, d: [5, 6, 7], lambda p, r: ([5, True, 7], False), window_k=2,
+    )
+    assert result.draft_tokens == (2, 3)
+    assert result.refined_tokens == (5, 6)
+    assert result.accepted_tokens == (5,)
+    assert result.bonus_token is None
+
+
 def test_lah_010_measured_vs_estimated_speedup():
     cascade = HierarchicalSpeculativeCascade(default_window_k=4)
     prefix = [101]

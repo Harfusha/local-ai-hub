@@ -113,8 +113,7 @@ def test_iocp_watcher_lost_completion_invalidates_root_rearms_and_delivers_later
     events = watcher.poll_events()
     assert len(arms) == 3
     expected_actions = [invalidation_action]
-    if invalidation_action == "watcher_error":
-        expected_actions.append("watcher_rearmed")
+    expected_actions.append("watcher_rearmed")
     expected_actions.append("created")
     assert [event.action for event in events] == expected_actions
     assert events[0].path == str(tmp_path.resolve())

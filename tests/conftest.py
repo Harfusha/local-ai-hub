@@ -42,6 +42,18 @@ def expired_sqlite_transaction(monkeypatch):
 
 
 @pytest.fixture
+def configured_mcp_text_route(monkeypatch):
+    from local_ai_hub import mcp_server
+    from local_ai_hub.features import FeatureSet
+
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet({
+        "features": {"tasks": True, "repo": True, "local_models": True},
+        "ollama": {"enabled": True},
+        "models": {"fast_code": "fixture:3b", "general": "fixture:3b"},
+    }))
+
+
+@pytest.fixture
 def mcp_diagnostics_enabled(tmp_path, monkeypatch):
     """Opt into persisted detail only for tests of diagnostic dispatch."""
     from local_ai_hub import mcp_server
@@ -273,6 +285,17 @@ def _suite_dependency_signature() -> str:
         # Including all test helpers/fixtures makes indirect imports fail safe.
         for file in sorted(base.rglob("*.py")):
             if "__pycache__" in file.parts:
+                continue
+            digest.update(file.relative_to(ROOT).as_posix().encode())
+            digest.update(_file_hash(file).encode())
+    # Fixtures and packaged resources can change behavior without a Python edit.
+    # Ignore interpreter caches, which are reproducible and machine-specific.
+    for base in (ROOT / "tests" / "fixtures", SRC / "local_ai_hub"):
+        if not base.is_dir():
+            continue
+        for file in sorted(base.rglob("*")):
+            if (not file.is_file() or "__pycache__" in file.parts
+                    or file.suffix in {".py", ".pyc", ".pyo"}):
                 continue
             digest.update(file.relative_to(ROOT).as_posix().encode())
             digest.update(_file_hash(file).encode())

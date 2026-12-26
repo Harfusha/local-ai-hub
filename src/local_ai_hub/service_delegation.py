@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import threading
 import time
+
+_GENERATED_REVIEW_SCHEMA = object()
 from pathlib import Path
 from typing import Any
 
@@ -337,7 +339,9 @@ class ServiceDelegationMixin:
                 cancel_event=cancel_event,
             )
             return attach_project_warning(result)
-        format_val = args.get("format") or args.get("json_schema")
+        format_val = args.get("json_schema")
+        if format_val is None:
+            format_val = args.get("format")
         prepared = False
         ledger = current_execution_budget()
         if prepare_reason and operation == "reason" and reason_preparation_needed(route) and ledger is not None:
@@ -389,6 +393,7 @@ class ServiceDelegationMixin:
             max_tokens, temperature, source=source, priority=priority,
             semantic_query=task, semantic_context_fingerprint=stable_hash(context),
             format=format_val,
+            validate_output_schema=args.get("_generated_review_schema") is not _GENERATED_REVIEW_SCHEMA,
             project_settings=project_settings,
             project_role=project_role,
             project_config_digest=project_config_digest,
@@ -509,6 +514,8 @@ class ServiceDelegationMixin:
         if not isinstance(instructions, str):
             return {"success": False, "error": "instructions must be a string"}
         payload = {key: value for key, value in args.items() if key not in {"code", "instructions"}}
+        if (args.get("json_schema") is None and args.get("format") is None):
+            payload["_generated_review_schema"] = _GENERATED_REVIEW_SCHEMA
         payload["task_type"] = "review"
         payload["task"] = instructions + (
             "\nReturn a JSON object with verdict (pass or fail) and findings. "
@@ -561,7 +568,7 @@ class ServiceDelegationMixin:
                 "Input: <concrete JSON or text> Actual: <observed branch and result> "
                 "Expected: <required result>. If a guard rejects the input, do not claim it was accepted."
             )
-        if not payload.get("format") and not payload.get("json_schema"):
+        if payload.get("format") is None and payload.get("json_schema") is None:
             citation = {"type": "object", "properties": {
                 "path": {"type": "string"}, "line": {"type": "integer", "minimum": 1},
                 "quote": {"type": "string"}}, "required": ["path", "line", "quote"], "additionalProperties": False}
@@ -1138,7 +1145,7 @@ class ServiceDelegationMixin:
                     if (type(parsed_review) is not dict or set(parsed_review) != {"approved", "confidence", "summary"}
                             or type(parsed_review.get("approved")) is not bool
                             or type(parsed_review.get("confidence")) not in (int, float)
-                            or not math.isfinite(parsed_review["confidence"]) or not 0 <= parsed_review["confidence"] <= 1
+                            or not 0 <= parsed_review["confidence"] <= 1
                             or not isinstance(parsed_review.get("summary"), str)):
                         raise ValueError("invalid review schema")
                 except (ValueError, TypeError):
@@ -1288,7 +1295,11 @@ class ServiceDelegationMixin:
         if not spec:
             return {"success": False, "error": "prompt is required"}
 
-        fast_model = selected_model or str(self.config.get("models", {}).get("fast_code", "qwen2.5-coder:7b"))
+        from .router import ModelRouter
+
+        fast_model = selected_model or ModelRouter(self.config).model_for_role("fast_code")
+        if not isinstance(fast_model, str) or not fast_model.strip():
+            return {"success": False, "error_code": "model_not_configured", "operation_not_started": True}
         prompt = (
             f"You are a fast code scaffolder. Generate clean, idiomatic {language} code implementing the following specification:\n\n"
             f"SPECIFICATION:\n{spec}\n\n"
@@ -1425,10 +1436,16 @@ class ServiceDelegationMixin:
                 # Optional tuning metadata must not discard completed model calls.
                 return {"available": False}
 
-        models=[]
-        for key in ("fast_code","heavy_code","reasoning","general"):
-            model=str(self.config.get("models",{}).get(key,"") or "")
-            if model and model not in models: models.append(model)
+        from .benchmark import _retired_benchmark_response
+        from .router import ModelRouter
+
+        # Measure actual foreground routes, not shadowed legacy role values.
+        router = ModelRouter(self.config)
+        models = []
+        for role in ("fast_code", "heavy_code", "reasoning", "general"):
+            model = router.model_for_role(role)
+            if model and model not in models:
+                models.append(model)
         if not models:
             return {"success": False, "error_code": "benchmark_no_configured_models",
                     "error": "No benchmark models are configured.", "operation_not_started": True,
@@ -1438,8 +1455,9 @@ class ServiceDelegationMixin:
         for model in models:
             started=time.perf_counter()
             try:
-                raw = self._generate(model, "Reply exactly: OK", "", 8, 0.0,
-                    source="benchmark", priority=2, allow_model_fallback=False, use_cache=False)
+                raw = _retired_benchmark_response(model) or self._generate(
+                    model, "Reply exactly: OK", "", 8, 0.0, source="benchmark",
+                    priority=2, allow_model_fallback=False, use_cache=False)
             except Exception:
                 # The provider may already have received the request. Preserve prior
                 # results and stop the suite without replaying this invocation.

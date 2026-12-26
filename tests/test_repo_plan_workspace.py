@@ -31,6 +31,29 @@ def test_init_workspace(tmp_path):
     assert (tmp_path / ".local-ai-hub" / "plans").is_dir()
 
 
+def test_init_resumes_git_identity_after_manifest_publication(tmp_path, monkeypatch):
+    import json
+    import subprocess
+
+    from local_ai_hub import project_identity
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init", str(root)], check=True, capture_output=True)
+
+    def interrupted(*_args, **_kwargs):
+        raise RuntimeError("interrupted before Git identity enrollment")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(project_identity, "persist_git_project_id", interrupted)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            RepoPlanWorkspace(root).init_workspace()
+    manifest = json.loads((root / ".local-ai-hub" / "project.json").read_text(encoding="utf-8"))
+    assert project_identity.read_git_project_id(root) is None
+    assert RepoPlanWorkspace(root).init_workspace()["success"]
+    assert project_identity.read_git_project_id(root) == manifest["project_id"]
+
+
 def test_concurrent_workspace_initialization_publishes_one_project_identity(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     import json

@@ -299,9 +299,20 @@ def test_shared_identity_strategy_follows_request_role(role, expected):
     assert policy.tier_for(model) == "fast"
 
 
-def test_explicit_worker_intent_and_unique_identity_remain_distinct():
+def test_worker_strategy_follows_intent_independently_of_model_identity():
     policy = ModelExecutionPolicy({"models": {"fast_code": "shared", "general": "shared", "reasoning": "smart", "opencode": "shared"}})
     assert policy.resolve_task_strategy("shared", role="worker", complexity="heavy") == "smart"
     assert policy.resolve_task_strategy("shared", role="worker", complexity="heavy", task_strategy="fast") == "fast"
-    assert policy.resolve_task_strategy("smart", role="explorer") == "smart"
+    assert policy.resolve_task_strategy("smart", role="explorer") == "fast"
     assert policy.resolve_task_strategy("smart", role="explorer", complexity="fast") == "fast"
+
+
+@pytest.mark.parametrize("model", ["opencode-model", "vision-model", "smart-model", "fast-model", "background-model"])
+def test_unscoped_request_does_not_inherit_model_role(model):
+    policy = ModelExecutionPolicy({"models": {
+        "opencode": "opencode-model", "vision": "vision-model", "reasoning": "smart-model",
+        "fast_code": "fast-model", "background_code": "background-model",
+    }})
+    assert policy.profile(model).tier == "generic"
+    assert policy.profile(model, role="vision").tier == "vision"
+    assert policy.profile(model, task_strategy="smart").tier == "smart"

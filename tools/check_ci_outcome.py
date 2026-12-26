@@ -43,17 +43,23 @@ def check_junit_xml(path: Path, min_tests: int = 1) -> dict[str, Any]:
     if not suites and root.tag == "testsuites":
         suites = list(root)
 
-    for suite in suites:
-        total_tests += int(suite.attrib.get("tests", 0))
-        total_failures += int(suite.attrib.get("failures", 0))
-        total_errors += int(suite.attrib.get("errors", 0))
-        total_skipped += int(suite.attrib.get("skipped", 0))
+    try:
+        for suite in suites:
+            counts = [int(suite.attrib.get(key, 0)) for key in ("tests", "failures", "errors", "skipped")]
+            if any(count < 0 for count in counts) or counts[3] > counts[0]:
+                raise ValueError("invalid suite counts")
+            total_tests += counts[0]
+            total_failures += counts[1]
+            total_errors += counts[2]
+            total_skipped += counts[3]
+    except (ValueError, OverflowError) as exc:
+        return {"ok": False, "path": str(path), "error": f"invalid JUnit counts: {exc}"}
 
-    if total_tests < min_tests:
+    if total_tests - total_skipped < min_tests:
         return {
             "ok": False,
             "path": str(path),
-            "error": f"false-green: 0 or fewer than {min_tests} tests executed (tests={total_tests})",
+            "error": f"false-green: 0 or fewer than {min_tests} tests executed (tests={total_tests}, skipped={total_skipped})",
             "tests": total_tests,
             "failures": total_failures,
             "errors": total_errors,
@@ -92,14 +98,21 @@ def check_coverage_json(path: Path) -> dict[str, Any]:
     if not isinstance(data, dict):
         return {"ok": False, "path": str(path), "error": "coverage JSON is not an object"}
 
-    if data.get("status") == "NOT_COLLECTED":
+    if data.get("status") in {"NOT_COLLECTED", "NOT_RUN", "SKIPPED"}:
         return {
             "ok": False,
             "path": str(path),
             "error": f"coverage was not collected: {data.get('reason', 'unknown')}",
         }
 
-    return {"ok": True, "path": str(path), "totals": data.get("totals", {})}
+    totals = data.get("totals")
+    files = data.get("files")
+    if (not isinstance(totals, dict) or not isinstance(files, dict) or not files
+            or type(totals.get("num_statements")) is not int or totals["num_statements"] <= 0
+            or type(totals.get("covered_lines")) is not int or totals["covered_lines"] <= 0
+            or totals["covered_lines"] > totals["num_statements"]):
+        return {"ok": False, "path": str(path), "error": "coverage contains no valid measured lines"}
+    return {"ok": True, "path": str(path), "totals": totals}
 
 
 def check_outcome_directory(

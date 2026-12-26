@@ -169,6 +169,23 @@ class HttpGetMixin:
             raise ValueError("limit must be one integer in 1..100 and offset one integer in 0..100000")
         return limit, offset
 
+    def _handle_get_registered_operations(self, query: dict[str, list[str]]) -> None:
+        from .registered_operation_inventory import (
+            OperationInventoryUnavailable, read_registered_operation_inventory,
+        )
+        try:
+            result = read_registered_operation_inventory(services_module.APP, query)
+        except ValueError:
+            self._send(400, {"success": False, "error": "Invalid registered operation inventory query.",
+                             "error_code": "invalid_operation_inventory_query",
+                             "terminal": True, "retryable": False})
+            return
+        except OperationInventoryUnavailable:
+            self._send(503, {"success": False, "error": "Registered operation inventory unavailable",
+                             "error_code": "operation_inventory_unavailable", "retryable": True})
+            return
+        self._send(200, result)
+
     def _handle_get_task_daemons(self, query: dict[str, list[str]]) -> None:
         if set(query) - {"root", "task_id", "daemon_id", "limit", "offset"} or any(len(values) != 1 for values in query.values()):
             self._send(400, {"success": False, "error": "Daemon status accepts one root, task_id, optional daemon_id, and list limit/offset.",
@@ -328,7 +345,7 @@ class HttpGetMixin:
         except services_module.RequestBodyError as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False})
             return
-        if "root" in query_params and query_params["root"]:
+        if path not in {"/api/coord/plan-catalog", "/api/operations/inventory"} and "root" in query_params and query_params["root"]:
             self._request_root = str(query_params["root"][0])
         if path == "/health":
             self._handle_health_route(path)
@@ -364,6 +381,23 @@ class HttpGetMixin:
         mode_error = services_module._http_mode_gate_error("GET", path)
         if mode_error is not None:
             self._send(503, mode_error)
+            return
+        if path == "/api/coord/plan-catalog":
+            from .registered_plan_catalog import build_plan_catalog, plan_catalog_query
+            try:
+                offset, revision, plan_offset, plan_revision = plan_catalog_query(query_params)
+            except ValueError:
+                self._send(400, {"success": False, "error_code": "invalid_catalog_pagination",
+                                 "error": "Invalid plan catalog pagination.", "terminal": True, "retryable": False})
+                return
+            app = services_module.APP
+            status, catalog = build_plan_catalog(app.config, getattr(app, "preprocessor", None),
+                                                 root_offset=offset, registry_revision=revision,
+                                                 plan_offset=plan_offset, plan_revision=plan_revision)
+            self._send(status, catalog)
+            return
+        if path == "/api/operations/inventory":
+            self._handle_get_registered_operations(query_params)
             return
         self._begin_trace(path)
         query = query_params if path in {
@@ -616,19 +650,27 @@ class HttpGetMixin:
             if path == "/api/agent-state/incidents":
                 if not getattr(services_module.APP, "agent_incidents", None) or not services_module.APP.agent_incidents.state_store.enabled:
                     self._send(403, {"success": False, "error": "agent_state is disabled", "terminal": True, "retryable": False}); return
-                limit = int((query.get("limit") or [100])[0])
+                try:
+                    limit = int((query.get("limit") or [100])[0])
+                    if not 1 <= limit <= 100:
+                        raise ValueError("limit must be between 1 and 100")
+                except (TypeError, ValueError) as exc:
+                    self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
                 resolved_raw = (query.get("resolved") or [None])[0]
                 request_root = (query.get("root") or [""])[0]
                 if not request_root:
                     self._send(400, {"success": False, "error": "canonical incident listing requires root", "terminal": True, "retryable": False}); return
                 from .http_post_agent_state import _canonical_project_incidents
                 try:
-                    incidents = _canonical_project_incidents(request_root, limit=limit)
+                    resolved_filter = {}
+                    if resolved_raw is not None:
+                        resolved_value = str(resolved_raw).strip().lower()
+                        if resolved_value not in {"true", "1", "yes", "false", "0", "no"}:
+                            raise ValueError("resolved must be a boolean")
+                        resolved_filter["resolved"] = resolved_value in {"true", "1", "yes"}
+                    incidents = _canonical_project_incidents(request_root, limit=limit, **resolved_filter)
                 except (OSError, ValueError, RepoPlanValidationError) as exc:
                     self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
-                if resolved_raw is not None:
-                    resolved = str(resolved_raw).strip().lower() in {"true", "1", "yes"}
-                    incidents = [item for item in incidents if item.get("resolved") is resolved]
                 self._send(200, {"success": True, "incidents": incidents[:max(1, min(100, limit))]}); return
             if path == "/api/agent-state/memory":
                 from .http_post_memory import handle_agent_state_memory

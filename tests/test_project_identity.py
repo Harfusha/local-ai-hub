@@ -23,6 +23,48 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
+def test_concurrent_identity_enrollment_shares_linked_worktree_lock(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from local_ai_hub.project_identity import persist_git_project_id
+
+    main = tmp_path / "main"
+    main.mkdir()
+    _git(main, "init")
+    _git(main, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+         "commit", "--allow-empty", "-m", "initial")
+    linked = tmp_path / "linked"
+    _git(main, "worktree", "add", "--detach", str(linked), "HEAD")
+    ids = [str(uuid4()), str(uuid4())]
+    barrier = Barrier(2)
+
+    def enroll(root, project_id):
+        barrier.wait(timeout=10)
+        try:
+            persist_git_project_id(root, project_id)
+            return project_id
+        except ValueError as exc:
+            assert "conflicts" in str(exc)
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(enroll, root, value) for root, value in zip((main, linked), ids)]
+        results = [future.result(timeout=30) for future in futures]
+    winners = [value for value in results if value is not None]
+    assert len(winners) == 1
+    assert read_git_project_id(main) == read_git_project_id(linked) == winners[0]
+    assert _git(main, "config", "--local", "--get-all", "local-ai-hub.project-id").stdout.splitlines() == winners
+
+
+def test_duplicate_git_project_identity_is_rejected(tmp_path):
+    _git(tmp_path, "init")
+    for _ in range(2):
+        _git(tmp_path, "config", "--local", "--add", "local-ai-hub.project-id", str(uuid4()))
+    with pytest.raises(ValueError, match="Git project identity is invalid"):
+        read_git_project_id(tmp_path)
+
+
 @pytest.mark.parametrize("unborn", [False, True])
 def test_git_identity_checks_allow_slow_local_metadata_reads(monkeypatch, tmp_path, unborn):
     (tmp_path / ".git").mkdir()

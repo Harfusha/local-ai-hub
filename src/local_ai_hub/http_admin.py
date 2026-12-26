@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import time
 import math
 from functools import lru_cache
@@ -838,18 +839,20 @@ class HTTPAdminMixin:
                     "diagnostics_export_files": export.manifest["included_files"],
                 },
             )
-            self.send_response(200)
-            self.send_header("Content-Type", "application/zip")
-            self._common_headers()
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Pragma", "no-cache")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("X-Local-AI-Export-Password", export.password)
-            self.send_header("Content-Disposition", 'attachment; filename="local-ai-hub-support.zip"')
-            self.send_header("Content-Length", str(export.size))
-            self.end_headers()
-            response_started = True
             with export.path.open("rb") as archive_stream:
+                if os.fstat(archive_stream.fileno()).st_size != export.size:
+                    raise OSError("diagnostic archive size changed before download")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self._common_headers()
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Pragma", "no-cache")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Local-AI-Export-Password", export.password)
+                self.send_header("Content-Disposition", 'attachment; filename="local-ai-hub-support.zip"')
+                self.send_header("Content-Length", str(export.size))
+                response_started = True
+                self.end_headers()
                 while True:
                     chunk = archive_stream.read(1024 * 1024)
                     if not chunk:
@@ -884,7 +887,7 @@ class HTTPAdminMixin:
                     "terminal": True,
                     "retryable": False,
                 })
-            elif services_module._is_client_disconnect(exc):
+            elif response_started or services_module._is_client_disconnect(exc):
                 self.close_connection = True
         finally:
             if export is not None:

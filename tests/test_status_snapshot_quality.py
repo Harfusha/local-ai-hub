@@ -307,6 +307,7 @@ def test_light_live_status_preserves_bounded_preprocessing_progress():
         "pending_file_card_enrichment": 13,
         "active_detail": "FTS5 full-text indexing: 276/1921 files (14.4%)",
         "progress_age_seconds": 20.0, "git_common_dir": "C:/repo/.git", "is_worktree": False,
+        "error_code": "rag_outcome_unknown",
         "stats": {"large_private_payload": "must not be copied"},
     }
     app.preprocessor = Probe(status={"success": True, "projects": [project]}, stats={})
@@ -321,6 +322,7 @@ def test_light_live_status_preserves_bounded_preprocessing_progress():
     assert row["phase_progress_pct"] == 14.4
     assert row["active_detail"] == project["active_detail"]
     assert row["is_worktree"] is False
+    assert row["error_code"] == "rag_outcome_unknown"
     assert "stats" not in row
 
 

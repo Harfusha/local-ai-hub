@@ -609,7 +609,7 @@ def test_cleanup_missing_projects_requires_confirmation_and_uses_canonical_actio
     post.assert_called_once()
 
 
-@pytest.mark.parametrize("action", ["pause", "resume"])
+@pytest.mark.parametrize("action", ["pause", "resume", "recheck_all"])
 def test_global_preprocess_pause_and_resume_use_canonical_actions(action):
     control = MagicMock()
     with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
@@ -618,6 +618,14 @@ def test_global_preprocess_pause_and_resume_use_canonical_actions(action):
         })
     assert result["success"] is True
     post.assert_called_once_with(control, "/api/preprocess", {"action": action})
+
+
+def test_global_preprocess_rejects_accidental_project_scope():
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="project scope"):
+            desktop.dispatch(MagicMock(), {"op": "global_preprocess", "args": {
+                "action": "recheck_all", "confirmed": True, "root": "C:/project"}})
+    post.assert_not_called()
 
 
 def test_bridge_never_imports_tkinter():

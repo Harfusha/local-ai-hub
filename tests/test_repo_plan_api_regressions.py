@@ -92,6 +92,29 @@ def test_public_plan_list_returns_truthful_pages(public_planner):
     assert second["partial"] is False and second["complete"] is True
 
 
+def test_plan_list_reports_unverifiable_window_end(public_planner, monkeypatch):
+    from local_ai_hub import service_coordination
+
+    services, root = public_planner
+    monkeypatch.setattr(service_coordination, "MAX_PAGE_WINDOW", 3)
+    assert services.plan_init(root=root)["success"]
+    for index in range(5):
+        assert services.plan_create(root=root, plan_id=f"plan_{index}", title=f"Plan {index}")["success"]
+
+    page = services.plan_list(root=root, offset=2, limit=2)
+    assert [plan["id"] for plan in page["plans"]] == ["plan_2", "plan_3"]
+    assert page["window_exhausted"] and page["partial"] and not page["complete"]
+    assert page["has_more"] and page["next_offset"] is None
+
+    before_end = services.plan_list(root=root, offset=1, limit=2)
+    assert [plan["id"] for plan in before_end["plans"]] == ["plan_1", "plan_2"]
+    assert before_end["window_exhausted"] and before_end["next_offset"] is None
+
+    short = services.plan_list(root=root, offset=2, limit=2, query="Plan 2")
+    assert len(short["plans"]) == 0
+    assert short["complete"] and not short["window_exhausted"]
+
+
 def test_public_task_edit_persists_typed_graph_without_dropping_obligations(public_planner):
     services, root = public_planner
     assert services.plan_init(root=root)["success"]

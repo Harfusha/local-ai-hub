@@ -26,6 +26,19 @@ class _Runtime:
         return {"capabilities": self.capabilities}
 
 
+def test_primary_model_uses_same_runtime_for_smart_and_fast_strategy():
+    tiered = object.__new__(TieredOllamaRuntime)
+    tiered.config = {"models": {"general": "primary", "heavy_code": "other"},
+                     "smart_ollama": {"model": "other"}}
+    tiered.policy = _Policy()
+    tiered.fast, tiered.smart = object(), object()
+    assert tiered._runtime_for_model("primary", "fast")[1] is tiered.fast
+    assert tiered._runtime_for_model("primary", "smart")[1] is tiered.fast
+    assert tiered._runtime_for_model("other", "smart")[1] is tiered.smart
+    tiered.config["smart_ollama"] = {}
+    assert tiered._runtime_for_model("primary", "smart")[1] is tiered.fast
+
+
 def test_metadata_uses_selected_tier_without_handoff():
     tiered = object.__new__(TieredOllamaRuntime)
     tiered.policy = _Policy()

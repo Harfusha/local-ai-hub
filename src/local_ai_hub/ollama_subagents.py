@@ -87,7 +87,7 @@ class OllamaSubagentCatalog:
         self, name: str, runtime: Any, *, model_override: str = "",
     ) -> tuple[OllamaSubagentProfile, set[str] | None]:
         """Resolve the selected provider without falling back from an explicit model."""
-        profile = self.resolve(name)
+        profile = self.resolve(name, model_override=model_override)
         selected = model_override or profile.model
         if self.is_managed_model(selected):
             return (replace(profile, model=selected) if model_override else profile), None
@@ -105,7 +105,8 @@ class OllamaSubagentCatalog:
             return replace(profile, model=installed or selected, model_fallback=False, model_fallback_reason=""), available
         return self.resolve(name, available_models=available), available
 
-    def resolve(self, name: str, available_models: set[str] | None = None) -> OllamaSubagentProfile:
+    def resolve(self, name: str, available_models: set[str] | None = None, *,
+                model_override: str = "") -> OllamaSubagentProfile:
         requested = str(name or self.default_profile).strip().lower()
         if requested not in self.PROFILE_NAMES:
             valid = ", ".join(available_subagent_profile_names(self.raw_profiles))
@@ -118,8 +119,12 @@ class OllamaSubagentCatalog:
             raise ValueError(f"Ollama subagent profile is disabled: {requested}")
         models = self.config.get("models", {})
         models = models if isinstance(models, dict) else {}
-        default_model = str(models.get("fast_code", "qwen2.5-coder:3b"))
-        requested_model = str(raw.get("model", default_model))
+        default_model = models.get("primary") or models.get("fast_code") or ""
+        default_model = default_model if isinstance(default_model, str) else ""
+        requested_model = model_override or raw.get("model", default_model)
+        if (not isinstance(requested_model, str) or not requested_model or requested_model != requested_model.strip()
+                or "\x00" in requested_model):
+            raise ValueError("Ollama subagent model is not configured")
         model = requested_model
         model_fallback = False
         model_fallback_reason = ""

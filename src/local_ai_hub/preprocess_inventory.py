@@ -424,7 +424,7 @@ class PreprocessInventoryMixin:
             ).fetchone()
             latest_request_generation = int(latest[0] or 0) if latest else request_generation
             con.execute(
-                """UPDATE projects SET phase='hash',status='running',generation=?,
+                """UPDATE projects SET phase='hash',status=CASE WHEN paused=1 THEN status ELSE 'running' END,generation=?,
                        force_refresh=?,inventory_completed_generation=MAX(inventory_completed_generation,?),
                        inventory_hash=?,structural_hash=?,last_error=NULL,retry_after=0,
                        stats_json=?,updated_at=? WHERE root=?""",

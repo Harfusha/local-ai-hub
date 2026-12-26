@@ -1,6 +1,10 @@
 """Exact optional experimental MiniCPM native profile; not a stable/default role."""
 from __future__ import annotations
 
+UNAVAILABLE_BASALT_FILES = frozenset({
+    "basalt_model_pack_missing", "basalt_executable_missing", "basalt_python_missing", "basalt_model_files_unavailable",
+})
+
 MINICPM_PROFILE = "minicpm5-pr3129"
 MINICPM_MODEL = "basalt:minicpm5-15b-nvfp4-dspark-pr3129"
 MINICPM_REVISION = "9fc9f56aca3ad1748e5cf7fe74f5dd245e589154"

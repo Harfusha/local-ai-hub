@@ -707,6 +707,7 @@ class PreprocessSchedulerMixin:
 
     def _defer_project_step(self, root: str, exc: Any, poll: float) -> None:
         from . import preprocess as services_module
+        from .preprocess_status import _safe_error_class
         with self._stats_lock:
             self._stats["yields"] += 1
         try:
@@ -727,6 +728,7 @@ class PreprocessSchedulerMixin:
                 )
             if saved_stats is not None:
                 saved_stats["last_error_class"] = type(exc).__name__
+                saved_stats["last_error_code"] = _safe_error_class(getattr(exc, "error_code", None))
                 saved_stats["last_error_at"] = deferred_at
             updates = {
                 "status": "waiting",
@@ -743,6 +745,7 @@ class PreprocessSchedulerMixin:
 
     def _record_project_step_failure(self, root: str, exc: Exception, poll: float) -> None:
         from . import preprocess as services_module
+        from .preprocess_status import _safe_error_class
         with self._stats_lock:
             self._stats["errors"] += 1
         current = None
@@ -764,6 +767,7 @@ class PreprocessSchedulerMixin:
             saved_stats["consecutive_errors"] = errors
             failed_at = services_module.time.time()
             saved_stats["last_error_class"] = type(exc).__name__
+            saved_stats["last_error_code"] = _safe_error_class(getattr(exc, "error_code", None))
             saved_stats["last_error_at"] = failed_at
             retryable = getattr(exc, "retryable", True) is not False
             backoff = min(float(self.cfg.get("max_error_backoff_seconds", 300)), 2 ** min(errors, 8))

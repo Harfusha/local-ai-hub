@@ -4,6 +4,27 @@ from local_ai_hub.telemetry import TelemetryStore
 from local_ai_hub.services import LocalAIServices
 
 
+def test_evaluation_does_not_claim_recording_when_telemetry_disabled(tmp_path):
+    store = TelemetryStore(tmp_path / "telemetry", enabled=False)
+    try:
+        result = store.record_evaluation(task_id="case-1", cohort="hub_on")
+    finally:
+        store.close()
+    assert result == {"success": False, "error": "telemetry_disabled", "terminal": True}
+
+
+def test_evaluation_reports_rejected_queue_entry(tmp_path, monkeypatch):
+    store = TelemetryStore(tmp_path / "telemetry", enabled=True)
+    try:
+        monkeypatch.setattr(store, "_enqueue", lambda *_args: False)
+        result = store.record_request_evaluation(
+            {"task_id": "case-1", "cohort": "hub_on"}, duration_ms=1,
+        )
+    finally:
+        store.close()
+    assert result == {"success": False, "error": "telemetry_queue_rejected", "terminal": True}
+
+
 def test_unmatched_evaluation_is_not_claimed_as_quality_gain(tmp_path):
     store = TelemetryStore(tmp_path / "telemetry", enabled=True, flush_interval_seconds=0.01)
     try:

@@ -32,7 +32,7 @@ def test_async_rag_and_lint_do_not_require_text_models():
 
 def test_queued_job_rechecks_capability_before_resource_admission():
     manager = AsyncJobManager.__new__(AsyncJobManager)
-    manager.config = {"features": {"tasks": True, "local_models": True}}
+    manager.config = {"features": {"tasks": True, "local_models": True}, "models": {"general": "fixture"}}
     assert manager._action_capability_rejection("reason") is None
     manager.config["features"]["local_models"] = False
 

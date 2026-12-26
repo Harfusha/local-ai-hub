@@ -193,14 +193,17 @@ plans/*temp*.plan.json
 class RepoPlanWorkspace:
     """High-level workspace operations and Kanban view over repository plan files."""
 
-    def __init__(self, repo_root: str | Path) -> None:
+    def __init__(self, repo_root: str | Path, *, expected_canonical_root: Path | None = None) -> None:
         self.repo_root = Path(repo_root).resolve()
-        config_res = resolve_project_config(self.repo_root)
+        if expected_canonical_root is not None and self.repo_root != expected_canonical_root:
+            raise RepoPlanValidationError("Authorized repository root changed")
+        scope = {"expected_canonical_root": expected_canonical_root} if expected_canonical_root is not None else {}
+        config_res = resolve_project_config(self.repo_root, **scope)
         self.settings = config_res.settings.workspace
         self._validate_workspace_paths()
         self.plans_dir = self.repo_root / self.settings.plans_dir
         self.intents_dir = self.repo_root / self.settings.intents_dir
-        self.storage = RepoPlanStorage(self.repo_root, intents_dir=self.settings.intents_dir)
+        self.storage = RepoPlanStorage(self.repo_root, intents_dir=self.settings.intents_dir, **scope)
 
     def _validate_workspace_paths(self) -> None:
         validate_repo_path(".local-ai-hub", repo_root=self.repo_root)
@@ -271,6 +274,14 @@ class RepoPlanWorkspace:
                 manifest, _ = store.manifest()
                 persist_git_project_id(self.repo_root, manifest["project_id"])
             created_paths.append(".local-ai-hub/project.json")
+        else:
+            # A crash can publish the manifest before Git identity enrollment.
+            # Reinitialization must finish that enrollment using the stored ID.
+            from local_ai_hub.project_identity import persist_git_project_id
+            from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+
+            manifest, _ = RepoKnowledgeStore(self.repo_root).manifest()
+            persist_git_project_id(self.repo_root, manifest["project_id"])
 
         return {
             "success": True,

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from .cache import stable_hash
+from .job_progress import job_progress
 from .sqlite_support import connect_sqlite, initialize_wal, retry_busy, write_transaction
 from .process_utils import terminate_tree
 from .scheduler import QueueFullError
@@ -2492,8 +2493,8 @@ class AsyncJobManager:
             result["queue_age_ms"] = result["admission"]["queue_age_ms"]
         if state in {"outcome_unknown", "cancelled"}:
             result.update(self._safe_failure_metadata(str(row["result_json"] or "")))
-        progress_percent, current_stage = 0.0, state
-        progress_available = True
+        current_stage = state
+        progress = None
         try:
             with self._lock, closing(self._connect()) as con:
                 progress = con.execute(
@@ -2501,13 +2502,11 @@ class AsyncJobManager:
                     (job_id, int(row["attempts"])),
                 ).fetchone()
         except sqlite3.DatabaseError:
-            progress, progress_available = None, False
+            progress = None
         if progress is not None and state != "queued":
-            progress_percent = float(progress[0])
             if state == "running":
                 current_stage = str(progress[1])
-        if state == "done":
-            progress_percent = 100.0
+        progress_percent, progress_available = job_progress(state, progress[0] if progress is not None else None)
         result.update(progress_percent=progress_percent, current_stage=current_stage, progress_available=progress_available)
         if result_error:
             result["error"] = result_error
@@ -2573,6 +2572,8 @@ class AsyncJobManager:
         direction = "DESC" if descending else "ASC"
         with closing(self._connect()) as con:
             con.row_factory = sqlite3.Row
+            # Keep the count and page in the same SQLite read snapshot.
+            con.execute("BEGIN")
             total = int(con.execute(f"SELECT COUNT(*) FROM async_jobs AS j WHERE {where}", values).fetchone()[0])
             rows = con.execute(
                 "SELECT j.job_id,j.action,j.state,j.created_at,j.updated_at,j.attempts,"
@@ -2586,16 +2587,7 @@ class AsyncJobManager:
         jobs = []
         for row in rows[:limit]:
             state_value = str(row["state"])
-            if row["progress_percent"] is None:
-                progress_value, progress_valid = 0.0, True
-            else:
-                try:
-                    progress_value = float(row["progress_percent"])
-                    progress_valid = math.isfinite(progress_value) and 0.0 <= progress_value <= 100.0
-                except (TypeError, ValueError):
-                    progress_value, progress_valid = 0.0, False
-            if state_value == "done":
-                progress_value, progress_valid = 100.0, True
+            progress_value, progress_valid = job_progress(state_value, row["progress_percent"])
             item = {
                 "job_id": str(row["job_id"]), "action": str(row["action"]), "state": state_value,
                 "created_at": float(row["created_at"]), "updated_at": float(row["updated_at"]),

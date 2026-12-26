@@ -115,7 +115,7 @@ def _atomic_write_posix(
 
 
 @contextmanager
-def _pin_windows_write_directories(root: Path, parent: Path):
+def _pin_windows_write_directories(root: Path, parent: Path, *, create: bool = True):
     """Prevent replacement of each directory while publishing a Windows target."""
     if os.name != "nt":
         yield
@@ -128,10 +128,10 @@ def _pin_windows_write_directories(root: Path, parent: Path):
     except ValueError as exc:
         raise RepoPlanValidationError("Write parent escapes repository root") from exc
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    create = kernel.CreateFileW
-    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+    create_file = kernel.CreateFileW
+    create_file.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
                        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
-    create.restype = wintypes.HANDLE
+    create_file.restype = wintypes.HANDLE
     close = kernel.CloseHandle
     close.argtypes = [wintypes.HANDLE]
     close.restype = wintypes.BOOL
@@ -151,12 +151,13 @@ def _pin_windows_write_directories(root: Path, parent: Path):
         for index in range(len(parts) + 1):
             if index:
                 current = current / parts[index - 1]
-                try:
-                    os.mkdir(current)
-                except FileExistsError:
-                    pass
+                if create:
+                    try:
+                        os.mkdir(current)
+                    except FileExistsError:
+                        pass
             # Omit FILE_SHARE_DELETE: open directory handles then fence rename/delete.
-            handle = create(str(current), 0x1 | 0x80, 0x1 | 0x2, None, 3, 0x02000000 | 0x00200000, None)
+            handle = create_file(str(current), 0x1 | 0x80, 0x1 | 0x2, None, 3, 0x02000000 | 0x00200000, None)
             if handle == wintypes.HANDLE(-1).value:
                 raise ctypes.WinError(ctypes.get_last_error())
             handles.append(handle)
@@ -392,8 +393,11 @@ class OperationIntent:
 class RepoPlanStorage:
     """Manages atomic, durable, revision-checked reads and writes for plan files."""
 
-    def __init__(self, repo_root: str | Path, intents_dir: str | Path | None = None) -> None:
+    def __init__(self, repo_root: str | Path, intents_dir: str | Path | None = None, *,
+                 expected_canonical_root: Path | None = None) -> None:
         self.repo_root = Path(repo_root).resolve()
+        if expected_canonical_root is not None and self.repo_root != expected_canonical_root:
+            raise RepoPlanValidationError("Authorized repository root changed")
         self._storage_path_guard = threading.local()
         try:
             relative_intents_dir = (
@@ -700,7 +704,7 @@ class RepoPlanStorage:
                 raise RepoPlanError("Idempotency record capacity reached; explicit archival required")
             self._atomic_record(self._request_path(key), data)
 
-    def _read_record(self, path: Path, *, max_record_bytes: int = 12 * 1024 * 1024) -> dict[str, Any]:
+    def _read_record_bytes(self, path: Path, *, max_record_bytes: int = 12 * 1024 * 1024) -> bytes:
         if os.name == "nt":
             import ctypes
             import msvcrt
@@ -754,11 +758,57 @@ class RepoPlanStorage:
             if descriptor is not None:
                 os.close(descriptor)
         if len(raw) > max_record_bytes:
-            raise RepoPlanError("Operation record exceeds 12 MiB limit")
+            raise RepoPlanError("Operation record exceeds 12 MiB limit"
+                                if max_record_bytes == 12 * 1024 * 1024 else "Record exceeds requested byte limit")
+        return raw
+
+    def _read_record(self, path: Path, *, max_record_bytes: int = 12 * 1024 * 1024) -> dict[str, Any]:
+        raw = self._read_record_bytes(path, max_record_bytes=max_record_bytes)
         data = json.loads(raw.decode("utf-8"))
         if not isinstance(data, dict):
             raise RepoPlanError("Operation record must be an object")
         return data
+
+    def read_catalog_plan_bytes(self, rel_path: str) -> bytes:
+        """Secure read-only plan snapshot; no journal, intent directory or full validation."""
+        validate_repo_path(rel_path, repo_root=self.repo_root)
+        path = self.repo_root / rel_path
+        if os.name == "nt":
+            with _pin_windows_write_directories(self.repo_root, path.parent, create=False):
+                return self._read_record_bytes(path, max_record_bytes=MAX_PLAN_FILE_BYTES)
+        return self._read_record_bytes(path, max_record_bytes=MAX_PLAN_FILE_BYTES)
+
+    def catalog_plan_names(self, relative_directory: str, *, deadline: float,
+                           scan_limit: int) -> tuple[list[str], bool]:
+        """List a bounded exact existing directory without creating any workspace."""
+        names, partial, _revision = self.catalog_plan_snapshot(relative_directory, deadline=deadline, scan_limit=scan_limit)
+        return names, partial
+
+    def catalog_plan_snapshot(self, relative_directory: str, *, deadline: float,
+                              scan_limit: int) -> tuple[list[str], bool, str | None]:
+        """Observe names and file metadata for a bounded continuation fence."""
+        validate_repo_path(relative_directory, repo_root=self.repo_root)
+        path = self.repo_root / relative_directory
+
+        def collect(directory: Any) -> tuple[list[str], bool, str | None]:
+            entries_seen: list[tuple[Any, ...]] = []
+            with os.scandir(directory) as entries:
+                for index, entry in enumerate(entries):
+                    if index >= scan_limit or time.monotonic() >= deadline:
+                        return sorted(item[0] for item in entries_seen), True, None
+                    if entry.name.endswith(".plan.json"):
+                        info = entry.stat(follow_symlinks=False)
+                        entries_seen.append((entry.name, info.st_dev, info.st_ino, info.st_mode,
+                                             info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+            entries_seen.sort()
+            revision = hashlib.sha256(repr(entries_seen).encode("utf-8")).hexdigest()
+            return [item[0] for item in entries_seen], False, revision
+
+        if os.name == "nt":
+            with _pin_windows_write_directories(self.repo_root, path, create=False):
+                return collect(path)
+        with self._target_directory(path, create=False) as directory:
+            return collect(directory)
 
     def _atomic_record(self, path: Path, data: dict[str, Any]) -> None:
         # Separate from target publication so tests/cancellation can interrupt targets only.

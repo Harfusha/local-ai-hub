@@ -58,6 +58,7 @@ def _local_ai_repo_impl(
     owner: str | None = None,
     lease_id: str | None = None,
     *,
+    project_roots: list[str] | None = None,
     limit: int | None = None,
     summarize_results: bool = False,
     offset: int = 0,
@@ -140,9 +141,6 @@ def _local_ai_repo_impl(
         return {**services_module.contract_error("local_ai_repo is disabled in configuration", status_code=403), "unsupported": True}
     if action not in services_module.operation_actions("local_ai_repo", services_module.FEATURES):
         return {**services_module.contract_error("repository action is disabled in configuration", status_code=403),
-                "unsupported": True, "error_code": "capability_feature_disabled"}
-    if action == "search" and summarize_results and not services_module.FEATURES.search_summaries:
-        return {**services_module.contract_error("repository search summaries are disabled in configuration", status_code=403),
                 "unsupported": True, "error_code": "capability_feature_disabled"}
     from .agent_consistency import normalize_context_phase
     try:
@@ -964,12 +962,22 @@ def _local_ai_repo_impl(
         return services_module._compact(_post("/api/preprocess", {"action": "cancel", "root": root}), "preprocess")
     if action == "preprocess_unregister":
         return services_module._compact(_post("/api/preprocess", {"action": "unregister", "root": root}), "preprocess")
+    cross_roots = [root]
+    if project_roots is not None:
+        if action not in {"cross_project_graph", "cross_project_symbols", "cross_project_impact"}:
+            return {"success": False, "error": "project_roots requires a cross-project action", "terminal": True, "retryable": False}
+        if (not isinstance(project_roots, list) or not 1 <= len(project_roots) <= 128
+                or any(not isinstance(item, str) or not services_module.is_rooted_path(item.strip()) for item in project_roots)):
+            return {"success": False, "error": "project_roots must contain absolute project paths", "terminal": True, "retryable": False}
+        cross_roots = [services_module._client_root(item.strip()) for item in project_roots]
+        if len(set(cross_roots)) != len(cross_roots) or root not in cross_roots:
+            return {"success": False, "error": "project_roots must be unique and include root", "terminal": True, "retryable": False}
     if action == "cross_project_graph":
-        return services_module._compact(_post("/api/cross_project_graph", {"roots": [root] if root else []}, timeout=services_module._timeout("quick")), "architecture")
+        return services_module._compact(_post("/api/cross_project_graph", {"roots": cross_roots}, timeout=services_module._timeout("quick")), "architecture")
     if action == "cross_project_symbols":
-        return services_module._compact(_post("/api/cross_project_symbols", {"roots": [root] if root else [], "query": query, "limit": 50}, timeout=services_module._timeout("quick")), "architecture")
+        return services_module._compact(_post("/api/cross_project_symbols", {"roots": cross_roots, "query": query, "limit": 50}, timeout=services_module._timeout("quick")), "architecture")
     if action == "cross_project_impact":
-        return services_module._compact(_post("/api/cross_project_impact", {"roots": [root] if root else [], "symbol": query}, timeout=services_module._timeout("quick")), "impact")
+        return services_module._compact(_post("/api/cross_project_impact", {"roots": cross_roots, "symbol": query}, timeout=services_module._timeout("quick")), "impact")
     if action in {"call_graph_diff", "semantic_diff"}:
         if action == "semantic_diff" and (old_code is not None or new_code is not None):
             if old_code is None or new_code is None:
@@ -1303,6 +1311,7 @@ def local_ai_repo(
     exclude_paths: list[str] | None = None,
     force_include_paths: list[str] | None = None,
     *,
+    project_roots: list[str] | None = None,
     limit: int | None = None,
     max_results: int | None = None,
     summarize_results: bool = False,
@@ -1351,6 +1360,8 @@ def local_ai_repo(
         "force_include_paths": force_include_paths,
     }
     resolved_action = action
+    if project_roots is not None and resolved_action not in {"cross_project_graph", "cross_project_symbols", "cross_project_impact"}:
+        return {"success": False, "error": "project_roots requires a cross-project action", "terminal": True, "retryable": False}
     if not isinstance(resolved_action, str) or resolved_action not in services_module.operation_actions("local_ai_repo", services_module.FEATURES):
         return services_module._invalid_action(
             "local_ai_repo", resolved_action, services_module.operation_actions("local_ai_repo", services_module.FEATURES),
@@ -1453,7 +1464,7 @@ def local_ai_repo(
         include_code, include_tests, edits, extra_fields, max_response_tokens, response_profile, reuse_key,
         include_diagnostics, clone_id, worktree_id, branch, repository_id, session_id, repository_revision,
         changed_paths, phase, focus, preload_profile, guarded, since_hash, approval, override_reason,
-        token_budget, is_worktree, parent_root, steps, limit=limit,
+        token_budget, is_worktree, parent_root, steps, project_roots=project_roots, limit=limit,
         summarize_results=summarize_results, offset=offset, match_offset=match_offset,
         file_offset=file_offset, expected_revision=expected_revision,
         current_observed_change_set_id=current_observed_change_set_id,

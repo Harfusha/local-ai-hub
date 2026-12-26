@@ -6,7 +6,9 @@ from .agent_blackboard import scoped_board_id
 from .repo_plan.schema_validation import RepoPlanValidationError
 
 
-def _canonical_project_incidents(root: str, query: str = "", limit: int = 100) -> list[dict[str, Any]]:
+def _canonical_project_incidents(
+    root: str, query: str = "", limit: int = 100, *, resolved: bool | None = None,
+) -> list[dict[str, Any]]:
     from .repo_knowledge import RepoKnowledgeStore
     from .repo_project_incidents import list_project_incidents
 
@@ -21,6 +23,8 @@ def _canonical_project_incidents(root: str, query: str = "", limit: int = 100) -
         if record.get("project_id") != manifest.get("project_id"):
             continue
         payload = record.get("payload", {})
+        if resolved is not None and payload.get("resolved") is not resolved:
+            continue
         searchable = " ".join(str(payload.get(field, "")) for field in (
             "error_class", "redacted_message", "root_cause", "verified_fix",
         ))

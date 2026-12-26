@@ -237,8 +237,8 @@ def _action_contracts(
 
 _STATUS_ACTIONS = ("brief",)
 
-# Hardware suitability is a discovery/admission ceiling, independent from
-# provider health, feature flags, explicit permissions, and task-quality gates.
+# Placement and resource admission are checked at execution. Discovery must
+# not hide configured operations solely because of a hardware label.
 # Keep action IDs here so MCP schemas and direct runtime validation share one
 # policy table. Unlisted operations retain their existing feature/authority
 # gates and are not made GPU-dependent by implication.
@@ -246,29 +246,29 @@ HARDWARE_PROFILE_ORDER = ("cpu", "integrated", "low", "balanced", "medium", "hig
 _HARDWARE_PROFILE_RANK = {name: rank for rank, name in enumerate(HARDWARE_PROFILE_ORDER)}
 CAPABILITY_REGISTRY = {
     "repo.search_summary": {
-        "operations": (("local_ai_repo", "search_summaries"),), "minimum_profile": "balanced",
+        "operations": (("local_ai_repo", "search_summaries"),), "minimum_profile": "cpu",
         "backend": "local_model", "authority": "advisory",
         "unavailable_reason": "tasks_disabled",
     },
     "repo.diff_review": {
-        "operations": (("local_ai_repo", "review_diff"), ("local_ai_task", "review_diff")), "minimum_profile": "balanced",
+        "operations": (("local_ai_repo", "review_diff"), ("local_ai_task", "review_diff")), "minimum_profile": "cpu",
         "backend": "local_model", "authority": "advisory",
         "unavailable_reason": "tasks_disabled",
     },
     "repo.solve": {
-        "operations": (("local_ai_repo", "solve"),), "minimum_profile": "medium",
+        "operations": (("local_ai_repo", "solve"),), "minimum_profile": "cpu",
         "backend": "local_model", "authority": "advisory",
         "unavailable_reason": "tasks_disabled",
     },
     "task.semantic_analysis": {
-        "operations": (("local_ai_repo", "delegate"),), "minimum_profile": "medium",
+        "operations": (("local_ai_repo", "delegate"),), "minimum_profile": "cpu",
         "backend": "local_model", "authority": "advisory",
         "unavailable_reason": "tasks_disabled",
     },
     "task.advisory_text": {
         "operations": tuple(("local_ai_task", action) for action in (
             "delegate", "explore", "reason", "review", "second_opinion", "continue", "batch"
-        )), "minimum_profile": "medium", "backend": "local_model", "authority": "advisory",
+        )), "minimum_profile": "cpu", "backend": "local_model", "authority": "advisory",
         "advisory_only": True, "unavailable_reason": "tasks_disabled",
     },
     "task.async_submission": {
@@ -283,7 +283,7 @@ CAPABILITY_REGISTRY = {
         "unavailable_reason": "tasks_disabled",
     },
     "task.vision": {
-        "operations": (("local_ai_task", "vision"),), "minimum_profile": "balanced",
+        "operations": (("local_ai_task", "vision"),), "minimum_profile": "cpu",
         "backend": "vision_model", "authority": "advisory", "advisory_only": True,
         "unavailable_reason": "tasks_disabled",
     },
@@ -295,7 +295,7 @@ CAPABILITY_REGISTRY = {
     "task.code_generation": {
         "operations": tuple(("local_ai_task", action) for action in (
             "complete_code", "scaffold", "speculative_draft"
-        )) + (("local_ai_repo", "generate_tests"), ("local_ai_repo", "generate_tests_for_diff")), "minimum_profile": "medium", "backend": "local_model", "authority": "proposal",
+        )) + (("local_ai_repo", "generate_tests"), ("local_ai_repo", "generate_tests_for_diff")), "minimum_profile": "cpu", "backend": "local_model", "authority": "proposal",
         "unavailable_reason": "tasks_disabled",
     },
     "task.speculative_lint": {
@@ -317,7 +317,7 @@ CAPABILITY_REGISTRY = {
         "unavailable_reason": "rag_disabled",
     },
     "work.bounded_submission": {
-        "operations": (("local_ai_work", "submit"), ("local_ai_work", "continue")), "minimum_profile": "high",
+        "operations": (("local_ai_work", "submit"), ("local_ai_work", "continue")), "minimum_profile": "cpu",
         "backend": "local_model", "authority": "bounded_mutation",
         "feature_gate": "bounded_local_work",
         "unavailable_reason": "bounded_local_work_disabled",
@@ -328,31 +328,21 @@ _CAPABILITY_BY_OPERATION = {
     for capability_id, definition in CAPABILITY_REGISTRY.items()
     for operation in definition["operations"]
 }
-_TASK_LOW_TIER_ACTIONS = frozenset({
-    "assist", "compress", "route", "benchmark", "hardware_benchmark", "evaluation_record",
-    "evaluation_report", "status", "wait", "result", "cancel", "retry", "transcribe",
-    "browser", "candidate_create", "candidate_advance", "candidate_promote", "eval_suite", "prompt_eval", "eval_drift",
-})
-_TASK_BALANCED_TIER_ACTIONS = frozenset({
-    # Bounded advisory review and exploration are distinct from complex solving.
-    "explore", "review",
-})
-
 
 def capability_minimum_profile(tool: str, action: str) -> str:
     """Return the minimum effective hardware profile for an operation action."""
     if tool == "local_ai_task":
-        if action in _TASK_LOW_TIER_ACTIONS:
+        # Hardware determines placement and request admission at execution.
+        # Known actions do not require a fixed machine tier for discovery.
+        if action in _TASK_ACTIONS:
             return "cpu"
-        if action in _TASK_BALANCED_TIER_ACTIONS:
-            return "balanced"
         # Unknown/future semantic task actions require an explicit policy entry.
         capability_id = _CAPABILITY_BY_OPERATION.get((tool, action))
         return str(CAPABILITY_REGISTRY[capability_id]["minimum_profile"]) if capability_id else "max"
     capability_id = _CAPABILITY_BY_OPERATION.get((tool, action))
     if capability_id is None:
         return "cpu"
-    return str(CAPABILITY_REGISTRY[capability_id]["minimum_profile"])
+    return "cpu"
 
 
 def capability_definition(tool: str, action: str) -> dict[str, Any]:
@@ -425,7 +415,7 @@ _COORD_ACTIONS = (
     "task_claim", "record_native_receipt",
     "plan_init", "plan_list", "plan_get", "plan_create", "plan_update",
     "plan_task_edit", "plan_task_delete", "plan_validate", "plan_archive",
-    "plan_board_view", "plan_bind_task", "plan_reconcile_steering",
+    "plan_board_view", "plan_bind_task", "plan_reconcile_steering", "plan_catalog", "operations_inventory",
 )
 _WORK_ACTIONS = ("submit", "status", "wait", "get", "cancel", "continue")
 _ARTIFACT_ACTIONS = ("get", "slice", "list", "source")
@@ -621,8 +611,8 @@ _ACTION_SCOPED_FIELDS = {
         "budget": frozenset({"task_budget_increase"}),
         "stream_id": frozenset({"task_sync"}),
         "events": frozenset({"task_sync"}),
-        "limit": frozenset({"task_sync", "task_list", "pubsub_poll", "negative_knowledge_find", "plan_list", "plan_board_view", "memory_find"}),
-        "offset": frozenset({"task_list", "plan_list", "plan_board_view"}),
+        "limit": frozenset({"task_sync", "task_list", "pubsub_poll", "negative_knowledge_find", "plan_list", "plan_board_view", "memory_find", "operations_inventory"}),
+        "offset": frozenset({"task_list", "plan_list", "plan_board_view", "plan_catalog", "operations_inventory"}),
         "task_offset": frozenset({"plan_validate"}),
         "task_limit": frozenset({"plan_validate"}),
         "after_seq": frozenset({"task_sync", "pubsub_poll"}),
@@ -642,7 +632,8 @@ _ACTION_SCOPED_FIELDS = {
         "acceptance_criteria": frozenset({"task_update", "plan_reconcile_steering"}),
         "execution_patch": frozenset({"plan_reconcile_steering"}),
         "criteria": frozenset({"task_update"}),
-        "kind": frozenset({"memory_record", "memory_find", "memory_get", "memory_list"}),
+        "kind": frozenset({"memory_record", "memory_find", "memory_get", "memory_list", "operations_inventory"}),
+        "inventory_filters": frozenset({"operations_inventory"}),
         "target_paths": frozenset({"swarm_dispatch"}),
         "test_command": frozenset({"swarm_dispatch"}),
         "swarm_id": frozenset({"swarm_step", "swarm_status", "swarm_cancel"}),
@@ -1180,7 +1171,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "leases", "client_status", "task_get", "task_list", "memory_get", "memory_find",
             "blackboard_get", "swarm_status", "swarm_list", "pubsub_poll", "verify_export", "context_compile",
             "wait_for_event", "semaphore_status", "session_briefing",
-            "plan_list", "plan_get", "plan_validate", "plan_board_view",
+            "plan_list", "plan_get", "plan_validate", "plan_board_view", "plan_catalog", "operations_inventory",
         ),
         action_requirements={
             **{name: ("agent_os",) for name in _COORD_ACTIONS[len(_COORD_BASE_ACTIONS):]},
@@ -1262,6 +1253,8 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "plan_validate": ("root", "plan_id", "include", "task_offset", "task_limit"),
             "plan_archive": ("root", "plan_id", "expected_revision", "idempotency_key", "owner"),
             "plan_board_view": ("root", "plan_id", "query", "worktree_id", "limit", "offset"),
+            "plan_catalog": ("offset", "state_revision", "plan_offset", "plan_revision"),
+            "operations_inventory": ("kind", "offset", "limit", "inventory_filters"),
             "plan_bind_task": ("root", "task_id", "plan_id", "plan_task_id", "expected_revision", "session_id"),
             "plan_reconcile_steering": ("root", "task_id", "steering_id", "spec_rel_path", "spec_content", "acceptance_criteria", "expected_revision", "expected_spec_revision", "summary", "execution_patch"),
         },
@@ -1273,6 +1266,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "plan_get": ("root", "plan_id"),
             "plan_validate": ("root", "plan_id"),
             "plan_board_view": ("root",),
+            "operations_inventory": ("kind",),
             "session_briefing": ("root",),
             "plan_create": ("root", "title"),
             "plan_update": ("root", "plan_id", "expected_revision"),
@@ -1374,7 +1368,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "leases", "task_get", "task_list", "memory_get", "memory_find",
             "blackboard_get", "swarm_status", "swarm_list", "pubsub_poll", "verify_export", "context_compile",
             "wait_for_event", "semaphore_status", "session_briefing",
-            "plan_list", "plan_get", "plan_validate", "plan_board_view",
+            "plan_list", "plan_get", "plan_validate", "plan_board_view", "plan_catalog", "operations_inventory",
         }},
         properties={
             "action": {"type": "string"},
@@ -1395,6 +1389,8 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
                 "target_date", "description", "purpose", "owner",
                 "plan_id", "idempotency_key", "plan_task_id", "steering_id", "spec_rel_path", "spec_content", "expected_spec_revision", "accountable_role",
             )},
+            "plan_offset": {"type": "integer", "minimum": 0, "maximum": 4096},
+            "plan_revision": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
             "reason": {"type": "string"},
             "consent": {"type": "boolean", "default": False},
             "target_scope_id": {
@@ -1466,6 +1462,8 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "swarm_action": {"type": "string", "default": "submit_patch"},
             "payload": {"type": ["object", "null"]},
             "state": {"type": "string", "default": ""},
+            "inventory_filters": {"type": ["object", "null"], "default": None,
+                "description": "Optional operation inventory state, sort, descending, job_action and since_seconds filters."},
             "source_branch": {"type": "string", "default": ""},
             "target_branch": {"type": "string", "default": "HEAD"},
             "worktree_path": {"type": "string", "default": ""},
@@ -1690,7 +1688,7 @@ def _assist_route_constraint(features: Any) -> dict[str, Any]:
 
 
 def _assist_argument_error(arguments: dict[str, Any], features: Any) -> str | None:
-    if features is not None and (not getattr(features, "tasks", False) or not features.has_any_model()):
+    if features is not None and not getattr(features, "tasks", False):
         return "assist requires an enabled local model runtime"
     kind, purpose = arguments.get("task_kind"), arguments.get("purpose")
     if kind not in {"classify", "extract", "summarize"}:
@@ -3449,10 +3447,27 @@ def validate_operation_arguments(
             return "limit must be an integer from 1 to 50 for action='hotspots'"
     if tool == "local_ai_coord" and action.startswith("plan_"):
         from .repository_scope import canonical_repository_root
-        try:
-            canonical_repository_root(arguments.get("root"))
-        except ValueError as exc:
-            return str(exc)
+        if action != "plan_catalog":
+            try:
+                canonical_repository_root(arguments.get("root"))
+            except ValueError as exc:
+                return str(exc)
+        if action == "plan_catalog":
+            offset = arguments.get("offset", 0)
+            revision = arguments.get("state_revision", "")
+            plan_offset = arguments.get("plan_offset", 0)
+            plan_revision = arguments.get("plan_revision")
+            if (type(plan_offset) is not int or not 0 <= plan_offset <= 4096
+                    or (plan_revision is not None and (not isinstance(plan_revision, str)
+                        or len(plan_revision) != 64 or any(c not in "0123456789abcdef" for c in plan_revision)))
+                    or bool(plan_offset) != bool(plan_revision) or (plan_offset and not revision)):
+                return "A valid plan directory revision is required for catalog continuation"
+            if type(offset) is not int or not 0 <= offset <= 4096:
+                return "Invalid registered plan catalog offset"
+            if (not isinstance(revision, str) or (revision and
+                    (len(revision) != 64 or any(c not in "0123456789abcdef" for c in revision)))
+                    or (offset and not revision)):
+                return "A valid registry revision is required for catalog continuation"
         if action == "plan_list":
             limit = arguments.get("limit", 50)
             if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
@@ -3465,6 +3480,18 @@ def validate_operation_arguments(
                 len(revision) != 64 or any(char not in "0123456789abcdef" for char in revision)
             ):
                 return "expected_revision must be a lowercase 64-character SHA-256 checkpoint digest"
+    if tool == "local_ai_coord" and action == "operations_inventory":
+        offset, limit = arguments.get("offset", 0), arguments.get("limit", 50)
+        if not isinstance(arguments.get("kind"), str) or arguments["kind"] not in {"async_jobs", "work_orders", "swarms"}:
+            return "Invalid registered operation kind"
+        if type(offset) is not int or not 0 <= offset <= 100_000 or type(limit) is not int or not 1 <= limit <= 100:
+            return "Invalid registered operation pagination"
+        if "inventory_filters" in arguments:
+            from .registered_operation_inventory import inventory_filter_query
+            try:
+                inventory_filter_query(arguments["kind"], arguments["inventory_filters"])
+            except ValueError:
+                return "Invalid registered operation filters"
     if tool == "local_ai_coord" and action == "task_sync":
         sync_action = arguments.get("sync_action", "export")
         if not isinstance(sync_action, str) or sync_action not in {"export", "import"}:

@@ -11,6 +11,23 @@ from local_ai_hub.benchmark import HardwareBenchmarkRunner
 from local_ai_hub.scheduler import QueueFullError
 
 
+@pytest.mark.parametrize("models", [{}, {"fast_code": ""}, {"fast_code": None}, None])
+def test_missing_benchmark_default_never_selects_legacy_model(tmp_path, models):
+    runtime = MagicMock()
+    runner = HardwareBenchmarkRunner(tmp_path / "benchmarks.json", runtime=runtime,
+                                     config={"models": models})
+    result = runner.run()
+    assert result["operation_not_started"] is True
+    assert result["terminal"] is True
+    assert not runtime.mock_calls
+
+    runner.scheduler = MagicMock()
+    result = runner.run_t12_case(task="test", model="", prompt="test", num_tokens=1,
+                                 expected={}, evidence_paths=[])
+    assert result["operation_not_started"] is True
+    assert not runner.scheduler.mock_calls
+
+
 def test_latest_summary_reuses_unchanged_history_and_invalidates(tmp_path: Path, monkeypatch) -> None:
     path = tmp_path / "benchmarks.json"
     runner = HardwareBenchmarkRunner(benchmarks_path=path, runtime=MagicMock())

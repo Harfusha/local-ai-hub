@@ -14,6 +14,23 @@ RRF_K = 60
 RAG_CALLER_TIMEOUT_HEADER = "X-LocalAI-RAG-Timeout-Seconds"
 
 
+def rag_failure_metadata(result: Any) -> dict[str, Any] | None:
+    """Return bounded diagnostic fields without query text or result contents."""
+    if not isinstance(result, Mapping) or result.get("success") is not False:
+        return None
+
+    def code(value: Any) -> str:
+        return value if isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", value) else "unknown"
+
+    components = result.get("component_status")
+    components = components if isinstance(components, Mapping) else {}
+    return {"error_code": code(result.get("error_code")),
+            "stopped_at": code(components.get("stopped_at")),
+            "fallback": code(result.get("fallback")),
+            "outcome_unknown": result.get("outcome_unknown") is True,
+            "timed_out": result.get("timed_out") is True}
+
+
 def canonical_search_mode(value: Any) -> str | None:
     """Return one canonical public mode, rejecting coercions and aliases."""
     if type(value) is not str or value not in SEARCH_MODES:

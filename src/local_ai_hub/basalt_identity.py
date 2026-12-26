@@ -49,8 +49,13 @@ def _stat_key(value: Any) -> dict[str, int]:
 
 
 def _path_identity(path: Path | str) -> dict[str, Any]:
+    from .model_file_identity import model_file_stat_identity
+
     resolved = Path(path).resolve(strict=True)
-    return {"path": str(resolved), **_stat_key(resolved.stat())}
+    # Windows birth time does not change on an in-place rewrite. Include the
+    # native change time so restoring mtime cannot preserve an obsolete proof.
+    change_time = model_file_stat_identity(resolved)[-1]
+    return {"path": str(resolved), **_stat_key(resolved.stat()), "change_ns": change_time}
 
 
 def verify_basalt_file(path: Path | str, *, expected_sha256: str | None = None,

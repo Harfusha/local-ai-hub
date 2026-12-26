@@ -66,8 +66,12 @@ def project_rust_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any
         return unavailable(batch["status"])
     if len(batch["results"]) != len(pending):
         return unavailable("parser_unavailable")
-    files, unparsed = {}, 0
+    files, unparsed, parser_failed = {}, 0, 0
     for (path, text, digest), parsed in zip(pending, batch["results"]):
+        if parsed.get("status") == "unavailable":
+            unparsed += 1
+            parser_failed += 1
+            continue
         if parsed.get("status") == "syntax_error":
             unparsed += 1
             continue
@@ -268,4 +272,5 @@ def project_rust_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any
             return unavailable("source_unavailable")
     revision = hashlib.sha256(json.dumps(["rust-graph-v1", revisions], separators=(",", ":")).encode()).hexdigest()
     return {"status": "available", "revision": revision, "scanned_files": len(pending), "unparsed_files": unparsed,
+            "parser_failed_files": parser_failed,
             "relationships": relationships, "evidence": evidence}

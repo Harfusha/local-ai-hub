@@ -1215,6 +1215,49 @@ def _source_business_logic_candidates(inventory: dict[str, Any], *, per_kind_lim
     represented = {ref for relation in relationships if isinstance(relation, dict)
                    and isinstance(relation.get("evidence_ids"), list)
                    for ref in relation["evidence_ids"] if isinstance(ref, str)}
+    # Direct syntax links carry a complete group of source excerpts. Keep the
+    # endpoints and the link together even when model synthesis is unavailable.
+    direct_groups: dict[str, list[dict[str, Any]]] = {}
+    for item in inventory.get("evidence", []):
+        if (isinstance(item, dict) and isinstance(item.get("source_relation_id"), str)
+                and item.get("retrieval_hint") in {
+                    "direct_python_link", "direct_javascript_link", "direct_csharp_link",
+                    "direct_rust_link", "direct_go_link",
+                }):
+            direct_groups.setdefault(item["source_relation_id"], []).append(item)
+    entity_limit = 16 if per_kind_limit is None else per_kind_limit
+    relation_limit = 16 if per_kind_limit is None else per_kind_limit
+    linked_endpoints = {(item.get("source_entity"), item.get("target_entity"), item.get("statement"))
+                        for item in relationships if isinstance(item, dict)
+                        and all(isinstance(item.get(key), str) for key in
+                                ("source_entity", "target_entity", "statement"))}
+    for group in direct_groups.values():
+        relation = group[0].get("source_relation")
+        if not isinstance(relation, dict):
+            continue
+        source, target = relation.get("source_entity"), relation.get("target_entity")
+        statement = group[0].get("statement")
+        refs = [item.get("id") for item in group]
+        if (not all(isinstance(value, str) and value for value in (source, target, statement, *refs))
+                or source == target or max(len(source), len(target)) > 160
+                or any(item.get("source_relation") != relation or item.get("statement") != statement for item in group)
+                or any(ref in represented for ref in refs)
+                or (source, target, statement[:500]) in linked_endpoints
+                or len(relationships) >= relation_limit):
+            continue
+        missing = [title for title in (source, target) if title not in titles]
+        if len(entities) + len(missing) > entity_limit:
+            continue
+        for title in missing:
+            entities.append({"title": title, "statement": f"Source symbol {title}.",
+                             "evidence_ids": list(refs), "source_candidate": True})
+            titles.add(title)
+        relationships.append({"source_entity": source, "target_entity": target,
+                              "statement": statement[:500], "evidence_ids": list(refs),
+                              "source_candidate": True})
+        represented.update(refs)
+        linked_endpoints.add((source, target, statement[:500]))
+        added = True
     for item in inventory.get("evidence", []):
         if not isinstance(item, dict) or item.get("source_kind") != "sql_foreign_key":
             continue
@@ -1347,6 +1390,15 @@ def _refresh_project_business_logic_freshness(root: str, generated: Any, *, dead
     if result["freshness"] != "matching_sources":
         matching = {row["id"] for row in checked_rows if row["freshness"] == "matching_source"
                     and ids.count(row["id"]) == 1} if len(evidence) <= 64 else set()
+        # A syntax link is an indivisible set of excerpts. If any member
+        # changed, surviving excerpts cannot support a reconstructed link.
+        relation_members: dict[str, list[Any]] = {}
+        for item in evidence:
+            if isinstance(item, dict) and isinstance(item.get("source_relation_id"), str):
+                relation_members.setdefault(item["source_relation_id"], []).append(item.get("id"))
+        for members in relation_members.values():
+            if any(not isinstance(member, str) or member not in matching for member in members):
+                matching.difference_update(member for member in members if isinstance(member, str))
 
         def supported(refs: Any) -> bool:
             return (isinstance(refs, list) and bool(refs)
@@ -2738,7 +2790,7 @@ class PreprocessCardsMixin:
 
         bg_cfg = self.config.get("background_gpu", {})
         batch_size = max(1, int(bg_cfg.get("module_batch_size", bg_cfg.get("parallel", 4))))
-        background_model = str(self.config.get("preprocessing", {}).get("model") or self.config.get("models", {}).get("background_code", "qwen2.5-coder:0.5b"))
+        background_model = self._configured_preprocessing_model()
         module_system = (
             "Synthesize a compact module card. Only deterministic_fact and source_verified_fact inputs are verified; "
             "treat llm_draft, llm_enriched, missing labels, confidence values, lexical overlap, and quotes as unverified. "
@@ -2749,7 +2801,7 @@ class PreprocessCardsMixin:
         pending_meta: list[tuple[str, str]] = []
         progressed = False
 
-        synthesis_disabled = bool(self.cfg.get("disable_llm_card_synthesis", False))
+        synthesis_disabled = bool(self.cfg.get("disable_llm_card_synthesis", False) or not background_model)
         bg_ready = bool(not synthesis_disabled and self.background_gpu and self.background_gpu.ready())
         for module, revision, cards in needed[:batch_size]:
             compact_cards = [{"path": x["path"], "card": x["card"]} for x in cards[: int(self.cfg.get("module_max_files", 80))]]
@@ -3232,7 +3284,7 @@ class PreprocessCardsMixin:
     def _step_project(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module
         root = str(row["root"])
-        synthesis_disabled = bool(self.cfg.get("disable_llm_card_synthesis", False))
+        synthesis_disabled = bool(self.cfg.get("disable_llm_card_synthesis", False) or not self._configured_preprocessing_model())
         with self._db_lock, services_module.closing(self._connect()) as con:
             existing = con.execute("SELECT revision_hash,card_json FROM project_cards WHERE root=?", (root,)).fetchone()
         if existing and row.get("phase") == "project":
@@ -3353,7 +3405,7 @@ class PreprocessCardsMixin:
             if self._gpu_yield():
                 return False
             prompt, supplied_ids = _project_generation_prompt(profile, repo_map, module_data, business_logic)
-            bg_model = self._configured_preprocessing_model() or str(self.config.get("models", {}).get("background_code", "qwen2.5-coder:0.5b"))
+            bg_model = self._configured_preprocessing_model()
             business_only = project_data is not None and bool(supplied_ids)
             schema = services_module.PROJECT_SCHEMA
             system = (
@@ -3527,7 +3579,7 @@ class PreprocessCardsMixin:
             current_revision = services_module.stable_hash({
                 "analyzer": services_module.PREPROCESS_ANALYZER_VERSION,
                 "project_prompt_version": PROJECT_PROMPT_VERSION,
-                "synthesis_disabled": bool(self.cfg.get("disable_llm_card_synthesis", False)),
+                "synthesis_disabled": synthesis_disabled,
                 "modules": [(item["module"], item["revision_hash"]) for item in current_modules],
                 "business_logic_cards": services_module.stable_hash([
                     (item["path"], item["content_hash"], item["card_key"], item["card_json"])
@@ -3607,20 +3659,21 @@ class PreprocessCardsMixin:
             use_reranker = bool(self.cfg.get("hot_query_use_reranker", False))
             self.rag.require_workspace_root(workspace=workspace, root=root)
             search_timeout = max(1.0, float(self.cfg.get("background_scheduler_timeout_seconds", 180)))
-            deadline = services_module.time.monotonic() + search_timeout
-            result = self.rag.search(
-                query,
-                workspace=workspace,
-                top_k=int(self.cfg.get("hot_query_top_k", 8)),
-                use_reranker=use_reranker,
-                priority=0,
-                deadline=deadline,
-            )
+            from .search_modes import rag_search_deadlines, run_rag_search_with_fallback
+            semantic_deadline, deadline = rag_search_deadlines(services_module.time.perf_counter(), search_timeout)
+            result = run_rag_search_with_fallback(self.rag.search, query, {
+                "workspace": workspace, "top_k": int(self.cfg.get("hot_query_top_k", 8)),
+                "use_reranker": use_reranker, "priority": 0, "deadline": semantic_deadline,
+            }, deadline)
             if not result.get("success"):
                 raise RuntimeError(str(result.get("error", "hot query failed")))
-            hybrid = self.services._hybrid_context(root, query, workspace=workspace, max_tokens=int(self.cfg.get("hot_context_tokens", 1800)))
             paths = [str(x.get("path")) for x in result.get("results", [])[:8] if x.get("path")]
-            evidence_ids = [str(x.get("evidence_id")) for x in (hybrid.get("evidence", []) if isinstance(hybrid, dict) else []) if x.get("evidence_id")][:10]
+            if result.get("semantic_fallback_used"):
+                # Do not dispatch another semantic search while building a lexical capsule.
+                evidence_ids = [str(x["evidence_id"]) for x in result.get("results", []) if x.get("evidence_id")][:10]
+            else:
+                hybrid = self.services._hybrid_context(root, query, workspace=workspace, max_tokens=int(self.cfg.get("hot_context_tokens", 1800)))
+                evidence_ids = [str(x.get("evidence_id")) for x in (hybrid.get("evidence", []) if isinstance(hybrid, dict) else []) if x.get("evidence_id")][:10]
         capsule = {
             "intent": query,
             "paths": paths,
@@ -3628,6 +3681,7 @@ class PreprocessCardsMixin:
             "symbols": graph.get("symbols", [])[:12] if isinstance(graph, dict) else [],
             "references": graph.get("references", [])[:12] if isinstance(graph, dict) else [],
             "deterministic": deterministic_hot,
+            "semantic_fallback": result.get("semantic_fallback") if not deterministic_hot else None,
         }
         with self._db_lock, services_module.closing(self._connect()) as con:
             con.execute(

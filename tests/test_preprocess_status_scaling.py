@@ -75,7 +75,8 @@ def _status_preprocessor(tmp_path: Path, project_count: int = 70) -> tuple[Proje
             CREATE TABLE projects (
                 root TEXT PRIMARY KEY, workspace TEXT, status TEXT, phase TEXT,
                 registered_at REAL, updated_at REAL, last_complete_at REAL,
-                retry_after REAL, paused INTEGER, last_error TEXT, stats_json TEXT
+                retry_after REAL, paused INTEGER, last_error TEXT, stats_json TEXT,
+                next_check_at REAL NOT NULL DEFAULT 0
             );
             CREATE TABLE file_refs (
                 root TEXT, path TEXT, card_key TEXT, needs_hash INTEGER,
@@ -91,7 +92,8 @@ def _status_preprocessor(tmp_path: Path, project_count: int = 70) -> tuple[Proje
         )
         now = time.time()
         con.executemany(
-            "INSERT INTO projects VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at,"
+            "last_complete_at,retry_after,paused,last_error,stats_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 (
                     root,
@@ -423,7 +425,7 @@ def test_status_keeps_sqlite_index_error_fallback(tmp_path: Path) -> None:
     assert len(result["projects"]) == 1
     assert result["projects"][0]["root"] == roots[1]
     assert result["projects"][0]["phase_progress_pct"] == 0.0
-    assert result["projects"][0]["active_detail"] == "AST symbol extraction: 0/2 files (0.0%)"
+    assert result["projects"][0]["active_detail"] == "AST symbol extraction · progress unavailable"
 
 
 def test_rag_workspace_stats_limits_counts_to_requested_workspaces(tmp_path: Path) -> None:

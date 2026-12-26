@@ -29,6 +29,13 @@ def test_feature_status_uses_configured_text_roles():
     assert "configured-reasoner" in features.cheapest_path_hint()
 
 
+def test_primary_alone_exposes_text_without_inventing_background():
+    features = FeatureSet({"models": {"primary": "chosen"}, "ollama": {"enabled": True}})
+    assert features.tasks
+    assert features.fast_model == features.reasoning_model == features.general_model == "chosen"
+    assert features.background_model == ""
+
+
 def test_missing_implicit_route_uses_configured_role_without_dispatch():
     from types import SimpleNamespace
 
@@ -41,7 +48,7 @@ def test_missing_implicit_route_uses_configured_role_without_dispatch():
         seen.append(model)
         raise ValueError("fixture stops before dispatch")
 
-    service.model_policy = SimpleNamespace(profile=profile)
+    service.model_policy = SimpleNamespace(profile=profile, resolve_task_strategy=lambda *_a, **_kw: "smart")
     result = service._generate("", "fixture", "", 16, 0.0, source="reason", priority=1)
     assert seen == ["configured-reasoner"]
     assert result["operation_not_started"]
@@ -50,3 +57,33 @@ def test_missing_implicit_route_uses_configured_role_without_dispatch():
                                allow_model_fallback=False)
     assert result["error_code"] == "model_unavailable"
     assert not seen
+
+
+def test_specialized_implicit_routes_do_not_use_foreground_model():
+    from types import SimpleNamespace
+
+    service = ServiceGenerationMixin()
+    service.config = {"models": {"context_relevance_model": "relevance"},
+                      "preprocessing": {"model": "prepared"}}
+    service.router = ModelRouter({"models": {"primary": "foreground"}})
+    seen = []
+
+    def profile(model, **kwargs):
+        seen.append(model)
+        raise ValueError("fixture stops before dispatch")
+
+    service.model_policy = SimpleNamespace(profile=profile, resolve_task_strategy=lambda *_a, **_kw: "smart")
+    for source in ("context-relevance", "preprocess:fixture"):
+        result = service._generate("", "fixture", "", 16, 0.0, source=source, priority=1)
+        assert result["operation_not_started"]
+    assert seen == ["relevance", "prepared"]
+
+    service.config = {"models": {"background_code": "configured-background"}}
+    service._generate("", "fixture", "", 16, 0.0, source="preprocess:fixture", priority=1)
+    assert seen[-1] == "configured-background"
+
+    service.config = {}
+    for source in ("context-relevance", "preprocess:fixture"):
+        result = service._generate("", "fixture", "", 16, 0.0, source=source, priority=1)
+        assert result["error_code"] == "model_unavailable"
+    assert seen == ["relevance", "prepared", "configured-background"]

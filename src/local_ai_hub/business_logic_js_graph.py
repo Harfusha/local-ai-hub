@@ -38,7 +38,7 @@ def project_js_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
     files: dict[str, tuple[list[str], str, dict]] = {}
     paths: set[str] = set()
     stamps, revision_rows, pending = [], [], []
-    total_bytes = unparsed = 0
+    total_bytes = unparsed = parser_failed = 0
     for row in rows:
         if time.monotonic() >= deadline - 0.1:
             return unavailable("scan_limit")
@@ -78,7 +78,10 @@ def project_js_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
     if len(batch["results"]) != len(pending):
         return unavailable("parser_unavailable")
     for (path, text, digest, _), parsed in zip(pending, batch["results"]):
-        if parsed.get("status") == "syntax_error":
+        if parsed.get("status") == "unavailable":
+            unparsed += 1
+            parser_failed += 1
+        elif parsed.get("status") == "syntax_error":
             unparsed += 1
         elif parsed.get("status") != "ok" or not isinstance(parsed.get("module_links"), dict):
             return unavailable("parser_unavailable")
@@ -197,4 +200,5 @@ def project_js_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
             return unavailable("source_unavailable")
     revision = hashlib.sha256(json.dumps(["js-graph-v2", revision_rows], separators=(",", ":")).encode()).hexdigest()
     return {"status": "available", "revision": revision, "scanned_files": len(paths), "unparsed_files": unparsed,
+            "parser_failed_files": parser_failed,
             "relationships": relationships, "evidence": evidence}

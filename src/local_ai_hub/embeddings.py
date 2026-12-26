@@ -2085,7 +2085,8 @@ class EmbeddingModel:
                 try:
                     # Background indexing can requeue its root instead of occupying
                     # a worker while interactive inference owns the GPU.
-                    gate_timeout = 0.0 if priority <= 1 else auxiliary_timeout(120.0)
+                    gate_timeout = (0.0 if priority < gate.foreground_priority
+                                    else auxiliary_timeout(120.0))
                     if wait_timeout_seconds is not None:
                         gate_timeout = min(gate_timeout, max(0.0, float(wait_timeout_seconds)))
                     with gate.slot(priority, timeout=gate_timeout):
@@ -2096,6 +2097,7 @@ class EmbeddingModel:
                         raise
                     return {"success": False, "error_code": "gpu_reserved",
                             "error": "Embedding GPU admission timed out",
+                            "gpu_admission_reason": "gpu_gate_busy",
                             "operation_not_started": True, "request_not_sent": True, "retryable": True}
         return self._encode_owned_impl(texts, query, priority, wait_timeout_seconds)
 

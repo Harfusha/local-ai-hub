@@ -56,4 +56,10 @@ def test_file_cache_is_namespaced_by_resolved_repository_and_confined(tmp_path) 
     assert same_root["cache_hit"] is True
     assert other_root["success"] and other_root["cache_hit"] is False
     escaped = router.route_file(str(first_root), "../second/note.txt", "evidence")
-    assert escaped == {"success": False, "error": "path escapes root"}
+    assert escaped == {"success": False, "error": "path escapes root", "status_code": 403}
+
+
+@pytest.mark.parametrize("path", ["", "bad\x00name", None])
+def test_invalid_file_route_is_a_client_error(tmp_path, path):
+    result = _router(tmp_path / "state").route_file(str(tmp_path), path, "evidence")
+    assert result["success"] is False and result["status_code"] == 400

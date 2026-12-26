@@ -71,6 +71,42 @@ def test_invalid_stream_configuration_does_not_leave_a_subscription(monkeypatch,
         assert app.agent_state._subscribers == []
 
 
+@pytest.mark.parametrize("duration", [float("nan"), float("inf"), float("-inf")])
+def test_nonfinite_stream_timeout_is_rejected_before_subscription(monkeypatch, tmp_path, duration):
+    handler, app = stream_handler(monkeypatch, tmp_path)
+    with pytest.raises(ValueError, match="timeout must be finite"):
+        handler._stream_agent_events(timeout=duration)
+    assert app.agent_state._subscribers == []
+    handler.send_response.assert_not_called()
+
+
+@pytest.mark.parametrize("duration", ["nan", "inf", "0", "-1"])
+def test_invalid_stream_duration_configuration_is_rejected(monkeypatch, tmp_path, duration):
+    handler, app = stream_handler(monkeypatch, tmp_path)
+    app.config["server"]["max_stream_duration_seconds"] = duration
+    with pytest.raises(ValueError, match="maximum stream duration"):
+        handler._stream_agent_events(timeout=0.01)
+    assert app.agent_state._subscribers == []
+
+
+@pytest.mark.parametrize("duration", ["nan", "inf", "-inf", "invalid"])
+def test_http_stream_rejects_invalid_duration(monkeypatch, tmp_path, duration):
+    handler, app = stream_handler(monkeypatch, tmp_path)
+    monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *_args: None)
+    handler.path = f"/api/agent-state/events/stream?timeout={duration}"
+    handler.command = "GET"
+    handler._reject_identity_fields = lambda *_args: True
+    handler._require_authorized = lambda: True
+    handler._bind_task_event_query = lambda *_args, **_kwargs: True
+    handler._begin_trace = lambda *_args: None
+    responses = []
+    handler._send = lambda status, payload: responses.append((status, payload))
+    handler.do_GET()
+    assert responses[0][0] == 400 and responses[0][1]["success"] is False
+    assert app.agent_state._subscribers == []
+    handler.send_response.assert_not_called()
+
+
 def test_initial_replay_failure_records_the_actual_http_status(monkeypatch, tmp_path):
     handler, app = stream_handler(monkeypatch, tmp_path)
     monkeypatch.setattr(app.agent_state, "event_page", Mock(side_effect=TimeoutError("busy")))

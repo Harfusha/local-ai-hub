@@ -28,7 +28,7 @@ def project_csharp_graph(con: Any, root: str, *, deadline: float) -> dict[str, A
     if len(rows) > 4096:
         return unavailable("scan_limit")
     pending, stamps, revision_rows = [], [], []
-    total_bytes = unparsed = 0
+    total_bytes = unparsed = parser_failed = 0
     for row in rows:
         if time.monotonic() >= deadline:
             return unavailable("scan_limit")
@@ -67,6 +67,10 @@ def project_csharp_graph(con: Any, root: str, *, deadline: float) -> dict[str, A
         return unavailable("parser_unavailable")
     files, types = {}, {}
     for (path, text, digest), parsed in zip(pending, batch["results"]):
+        if parsed.get("status") == "unavailable":
+            unparsed += 1
+            parser_failed += 1
+            continue
         if parsed.get("status") == "syntax_error":
             unparsed += 1
             continue
@@ -193,4 +197,5 @@ def project_csharp_graph(con: Any, root: str, *, deadline: float) -> dict[str, A
             return unavailable("source_unavailable")
     revision = hashlib.sha256(json.dumps(["csharp-graph-v1", revision_rows], separators=(",", ":")).encode()).hexdigest()
     return {"status": "available", "revision": revision, "scanned_files": len(pending), "unparsed_files": unparsed,
+            "parser_failed_files": parser_failed,
             "relationships": relationships, "evidence": evidence}

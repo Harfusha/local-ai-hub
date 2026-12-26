@@ -115,6 +115,28 @@ def test_wait_event_loopback_mcp_delivery(tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda _event: None)
     payload = {"token": None, "debug": {"raw": []}, "telemetry": False}
     try:
+        from urllib.error import HTTPError
+        from urllib.request import Request, urlopen
+
+        for timeout in (True, "5", float("nan")):
+            request = Request(
+                f"http://127.0.0.1:{server.server_address[1]}/api/coord/wait_for_event",
+                data=json.dumps({"topic": "invalid", "timeout": timeout}).encode(),
+                headers={"Content-Type": "application/json"}, method="POST",
+            )
+            with pytest.raises(HTTPError) as error:
+                urlopen(request, timeout=3)
+            assert error.value.code == 400
+        assert bus.subscriber_count() == 0
+        for fields in ({"after_seq": True}, {"after_seq": -1}, {"limit": "5"}, {"after_ts": float("nan")}):
+            request = Request(
+                f"http://127.0.0.1:{server.server_address[1]}/api/coord/pubsub_poll",
+                data=json.dumps({"topic": "invalid", **fields}).encode(),
+                headers={"Content-Type": "application/json"}, method="POST",
+            )
+            with pytest.raises(HTTPError) as error:
+                urlopen(request, timeout=3)
+            assert error.value.code == 400
         with ThreadPoolExecutor(max_workers=1) as pool:
             waiting = pool.submit(lambda: asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
                 "action": "wait_for_event", "root": str(tmp_path), "topic": "integration",

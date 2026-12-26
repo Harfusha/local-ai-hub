@@ -57,31 +57,27 @@ from local_ai_hub.operation_contracts import (
     operation_parameters_schema,
 )
 
-def _reasoning_tier_label(cfg: dict[str, Any], fs: FeatureSet) -> str:
-    models = cfg.get("models", {})
-    if isinstance(models, dict) and "reasoning" in models:
-        return f"`{fs.reasoning_model}`"
-    return "the configured hardest-reasoning tier"
-
-
 def _model_capability_guidance(cfg: dict[str, Any]) -> str:
-    models = cfg.get("models", {})
-    if not isinstance(models, dict):
-        return ""
-    seen: set[str] = set()
-    parts: list[str] = []
+    from .router import ModelRouter
+
+    router = ModelRouter(cfg)
+    roles_by_model: dict[str, list[str]] = {}
     for role in ("background_code", "fast_code", "heavy_code", "reasoning", "general", "opencode", "vision"):
-        model = str(models.get(role, "") or "")
-        if not model or model in seen:
-            continue
-        seen.add(model)
+        model = router.model_for_role(role)
+        if model:
+            roles_by_model.setdefault(model, []).append(role)
+    parts: list[str] = []
+    for model, roles in roles_by_model.items():
+        role = roles[0]
         if role == "vision":
             parts.append(f"`{model}` (configured for vision; provider capability is checked at runtime, evaluation is informative)")
         else:
             parts.append(f"`{model}` (configured for {role}; task competence and host readiness unverified)")
+        if len(roles) > 1:
+            parts[-1] += " also configured for " + ", ".join(roles[1:])
     if not parts:
         return ""
-    return " Configured model roles do not prove response quality or provider readiness: " + " | ".join(parts) + ". Evaluation and runtime checks apply per action; bounded advisory vision does not require an evaluation receipt."
+    return " Configured model roles do not prove response quality or provider readiness: " + " | ".join(parts) + ". Task strategy is independent of model identity. Evaluation informs quality; bounded advisory vision does not require an evaluation receipt."
 
 
 _SEMANTIC_TASK_ACTION_ORDER = (
@@ -373,7 +369,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
     recipe_lines = "\n".join(fs.recipe_lines())
 
     # Delegation section
-    if fs.tasks and fs.has_any_model():
+    if fs.tasks:
         delegation_task = (
             f"- {_semantic_handoff_contract(fs)}"
             " Follow the active hardware profile and user overrides; check model availability when inference is needed and choose autonomy by task risk."
@@ -394,7 +390,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
         "- **Local AI Hub:** use configured Hub tools when they save effort; focused native source reads are fine.",
         "- **Native subagents:** use the host's advertised tools only for independent bounded implementation or explicit user requests; never delegate audits or relay work.",
     ]
-    if fs.tasks and fs.has_any_model():
+    if fs.tasks:
         tiering_bullets.append("- **Local model selection:** use configured local routes and check actual provider/model readiness at execution. Evaluation evidence informs quality; advisory requests do not need a qualification receipt.")
         tiering_bullets.append(
             "- **Local model routing:** follow the active profile and user overrides, preserve the configured preprocessing provider, and verify installed model availability. Whisper transcription runs locally on CPU, supports automatic language detection and never downloads missing weights on the installed path. "
@@ -487,7 +483,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
     if fs.rag:
         routing_lines.append(f'{r_idx}. `local_ai_rag` — semantic fallback only when indexed evidence is insufficient.')
         r_idx += 1
-    if fs.tasks and fs.has_any_model():
+    if fs.tasks:
         semantic_actions = set(fs.supported_task_actions()) & {
             "delegate", "explore", "reason", "review", "second_opinion", "assist", "compress"
         }
@@ -560,7 +556,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
 
     # Advisory subagents section
     subagents_section = ""
-    if fs.subagents and fs.has_any_model() and "delegate" in fs.supported_task_actions():
+    if fs.subagents and "delegate" in fs.supported_task_actions():
         profiles_list = "\n".join(f"- `{p}` — configured advisory profile" for p in fs.subagent_profiles)
         example_profile = fs.subagent_profiles[0]
         subagents_section = f"""
@@ -710,7 +706,7 @@ Do not fan out overlapping retrieval layers. Stop escalating when evidence is su
 def generate_skill_references(cfg: dict[str, Any]) -> dict[str, str]:
     """Generate dynamic reference documents for skills/local-ai-orchestrator/references/."""
     fs = FeatureSet.from_config(cfg)
-    local_semantic_enabled = fs.tasks and fs.has_any_model()
+    local_semantic_enabled = fs.tasks
     semantic_handoff = _semantic_handoff_contract(fs) if local_semantic_enabled else ""
     work_owner_note = "The main agent owns planning, edits, review, validation and final integration."
     refs: dict[str, str] = {}
@@ -732,7 +728,7 @@ def generate_skill_references(cfg: dict[str, Any]) -> dict[str, str]:
             tool_bullets.append("- `local_ai_work`: bounded task execution when enabled; the repository root is the default scope, paths may narrow it, commands are optional and broker-controlled, and the primary agent reviews the result.")
         else:
             tool_bullets.append("- `local_ai_work`: inspect, wait on, retrieve or cancel existing work only.")
-    if fs.tasks and fs.has_any_model():
+    if fs.tasks:
         task_actions = fs.supported_task_actions()
         if task_actions:
             task_action_set = set(task_actions)
@@ -949,9 +945,11 @@ If rollback fails and receipt freshness cannot be established, `receipt_status="
 
 `task_barrier_error=finalization_event_lookup_timeout` with `task_barrier_status=pending_finalization` means recovery awaits its scheduled retry; it is not completion and must not be duplicated or forced.
 
-For an opted-in validation failure with `local_handoff`, inspect the referenced artifact, select a narrow non-sensitive preview, check local backend availability, and only then optionally request `local_ai_task(action="reason")`. The hint is not an inference or a successful validation.
-
 """
+        if "reason" in fs.supported_task_actions():
+            whole_task += ('For an opted-in validation failure with `local_handoff`, inspect the referenced artifact, '
+                           'select a narrow non-sensitive preview and optionally request `local_ai_task(action="reason")`. '
+                           'The hint does not establish successful validation.\n\n')
     refs["workflows.md"] = f"""# Routing workflows
 {whole_task}
 ## Bounded repository change
@@ -971,7 +969,7 @@ For an opted-in validation failure with `local_handoff`, inspect the referenced 
     # multi-agent.md
     multi_agent_desc = (
         f"Local AI Hub provides bounded microtasks via `{fs.fast_model}` (local_ai_task)"
-        if (fs.tasks and fs.has_any_model())
+        if (fs.tasks)
         else f"Local AI Hub: {_disabled_text_inference_label(fs)}"
     )
     agent_os_multi_agent_note = " Use `local_ai_coord` for requested tracking, cross-owner coordination, or formal acceptance; ordinary multi-step solo work needs no task lifecycle." if fs.agent_os else ""
@@ -1031,15 +1029,15 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
             )
 
     model_default = ""
-    if fs.tasks and fs.has_any_model():
+    if fs.tasks:
         model_default = (
             "\nLocal model policy: Follow the active hardware profile and user overrides; see `docs/MODEL_CAPABILITIES.md` for foreground targets. Do not silently change the preprocessing provider. Agent manifests do not prove runtime support. Model pulls are opt-in; reuse known availability and check the backend when availability is uncertain. Configured routes do not prove availability, quality or performance."
         )
     llama_cpp = cfg.get("llama_cpp", {})
     if isinstance(llama_cpp, dict) and str(llama_cpp.get("mode", "off")).casefold() == "on":
         model_default += (
-            "\nModel routes above are resolved from active config. Keep hard and extreme reasoning "
-            "as distinct tiers; see `docs/MODEL_CAPABILITIES.md` for the full matrix."
+            "\nModel routes resolve from active config. Task strategy controls reasoning depth independently of model identity; "
+            "see `docs/MODEL_CAPABILITIES.md` for hardware guidance."
         )
 
     repo_task_first = ""
@@ -1109,7 +1107,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         prioritization_bullets.append(
             "> - **Session-bound task writes**: " + TASK_SESSION_FENCING_CONTRACT
         )
-    if fs.tasks and fs.has_any_model():
+    if fs.tasks:
         task_action_list = list(_available_semantic_task_actions(fs))
         review_actions = {"review", "second_opinion"} & set(task_action_list)
         if review_actions == {"review", "second_opinion"}:
@@ -1367,7 +1365,7 @@ def _apply_response_budget_schema(schemas: dict[str, dict[str, Any]], cfg: dict[
 def generate_mcp_tool_schemas(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Generate compact JSON tool schemas for all enabled tools."""
     fs = FeatureSet.from_config(cfg)
-    local_semantic_enabled = fs.tasks and fs.has_any_model()
+    local_semantic_enabled = fs.tasks
     schemas: dict[str, dict[str, Any]] = {}
 
     if operation_enabled(fs, "local_ai_status"):

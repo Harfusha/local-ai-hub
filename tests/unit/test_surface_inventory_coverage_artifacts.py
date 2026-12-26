@@ -8,6 +8,15 @@ import sys
 from tools import surface_inventory
 
 
+def test_artifact_drift_reports_removed_and_null_fields():
+    old = {"obsolete": None, "coverage_rows": [{"removed": None, "name": "same"}]}
+    new = {"coverage_rows": [{"added": None, "name": "same"}]}
+    drift = surface_inventory._coverage_artifact_drift(json.dumps(old), json.dumps(new))
+    assert drift["reason"] == "content_changed"
+    assert drift["metadata_fields"] == ["obsolete"]
+    assert drift["row_field_counts"] == {"added": 1, "removed": 1}
+
+
 def test_source_helpers_prefer_checkout_over_installed_package(tmp_path: Path) -> None:
     source = tmp_path / "src"
     installed = tmp_path / "installed"

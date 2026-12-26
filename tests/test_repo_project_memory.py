@@ -218,3 +218,67 @@ def test_loading_project_memory_does_not_probe_git_checkout(tmp_path, monkeypatc
         raise AssertionError("read-only memory lookup must not probe Git checkout")
     monkeypatch.setattr(repo_knowledge, "_git_checkout_generation", unexpected_probe)
     assert load_project_memory(store.root, "mem-read")["id"] == "mem-read"
+
+
+def test_http_canonical_memory_read_does_not_probe_git_checkout(tmp_path, monkeypatch):
+    from local_ai_hub import repo_knowledge
+    from local_ai_hub.http_post_memory import _canonical_project_memory
+
+    store = _setup_repo(tmp_path)
+    record = build_project_memory_record(store, {
+        "record_id": "mem-read", "kind": "fact", "scope": "project",
+        "key": "test_fact", "value": "Synthetic fixture",
+    })
+    (store.root / ".local-ai-hub/agent-os/memory/mem-read.json").write_text(json.dumps(record), encoding="utf-8")
+    monkeypatch.setattr(repo_knowledge, "_git_checkout_generation", lambda *_: pytest.fail("unexpected Git probe"))
+    records = _canonical_project_memory(str(store.root), key="test_fact")
+    assert [row["record_id"] for row in records] == ["mem-read"]
+
+
+def test_canonical_memory_over_http_is_scoped(tmp_path, monkeypatch):
+    import logging
+    import threading
+    from types import SimpleNamespace
+    from urllib.error import HTTPError
+    from urllib.parse import urlencode
+    from urllib.request import urlopen
+
+    from local_ai_hub import http_server
+    from local_ai_hub.agent_events import AgentStateStore
+    from local_ai_hub.agent_memory import MemoryStore
+
+    store = _setup_repo(tmp_path)
+    record = build_project_memory_record(store, {
+        "record_id": "mem-read", "kind": "fact", "scope": "project",
+        "key": "test_fact", "value": "Synthetic fixture",
+    })
+    (store.root / ".local-ai-hub/agent-os/memory/mem-read.json").write_text(json.dumps(record), encoding="utf-8")
+    app = SimpleNamespace(
+        config={"server": {"state_dir": str(tmp_path / "state")},
+                "security": {"allowed_roots": [str(store.root)]}},
+        agent_memory=MemoryStore(AgentStateStore(tmp_path / "state.sqlite3")),
+        telemetry=SimpleNamespace(record_live=lambda **kw: None, record_http=lambda **kw: None,
+                                  record_error=lambda **kw: None),
+        logger=logging.getLogger(__name__),
+    )
+    monkeypatch.setattr(http_server, "APP", app)
+    server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    def request(root):
+        query = urlencode({"root": str(root), "scope": "repository", "key": "test_fact"})
+        try:
+            with urlopen(base + "/api/agent-state/memory?" + query, timeout=5) as response:
+                return response.status, json.load(response)
+        except HTTPError as exc:
+            with exc:
+                return exc.code, json.load(exc)
+    try:
+        status, body = request(store.root)
+        assert status == 200 and body["records"][0]["record_id"] == "mem-read"
+        assert request(tmp_path)[0] == 403
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

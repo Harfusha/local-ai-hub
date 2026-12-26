@@ -86,9 +86,13 @@ def _get_incidents(monkeypatch, query, *, incidents=(), allow_root=True):
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_incidents=agent_incidents))
     monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *_: None)
     roots = []
+    def canonical(root, query="", limit=100, *, resolved=None):
+        roots.append((root, query, limit))
+        rows = [row for row in incidents if resolved is None or row.get("resolved") is resolved]
+        return rows[:limit]
     monkeypatch.setattr(
         http_post_agent_state, "_canonical_project_incidents",
-        lambda root, query="", limit=100: roots.append((root, query, limit)) or list(incidents),
+        canonical,
     )
     handler = object.__new__(http_server.Handler)
     handler.headers = {}
@@ -118,13 +122,43 @@ def test_scoped_get_uses_canonical_project_listing(monkeypatch, incident_rows):
     (status, payload), roots = _get_incidents(
         monkeypatch, {"root": root, "resolved": "false", "limit": 1},
         incidents=[
-            {"incident_id": "open", "resolved": False},
             {"incident_id": "fixed", "resolved": True},
+            {"incident_id": "open", "resolved": False},
         ],
     )
     assert status == 200 and payload["success"] is True
     assert [r["incident_id"] for r in payload["incidents"]] == ["open"]
     assert roots == [(root, "", 1)]
+
+
+def test_canonical_incident_filter_precedes_limit(monkeypatch, tmp_path):
+    from local_ai_hub import repo_knowledge, repo_project_incidents
+
+    records = [
+        {"id": "fixed", "project_id": "p", "payload": {"resolved": True}},
+        {"id": "open", "project_id": "p", "payload": {"resolved": False}},
+    ]
+    monkeypatch.setattr(repo_project_incidents, "list_project_incidents", lambda _root: records)
+    monkeypatch.setattr(repo_knowledge, "RepoKnowledgeStore", lambda *a, **k: SimpleNamespace(
+        manifest=lambda: ({"project_id": "p"}, None), get=lambda *a, **k: {},
+    ))
+    rows = http_post_agent_state._canonical_project_incidents(str(tmp_path), limit=1, resolved=False)
+    assert [row["incident_id"] for row in rows] == ["open"]
+
+
+@pytest.mark.parametrize("limit", ["invalid", "0", "-1", "101"])
+def test_get_rejects_invalid_incident_limit_before_read(monkeypatch, tmp_path, limit):
+    (status, payload), reads = _get_incidents(monkeypatch, {"root": str(tmp_path), "limit": limit})
+    assert status == 400
+    assert payload["success"] is False and payload["terminal"] is True
+    assert payload["retryable"] is False
+    assert reads == []
+
+
+def test_get_rejects_invalid_resolved_filter_before_read(monkeypatch, tmp_path):
+    (status, payload), reads = _get_incidents(monkeypatch, {"root": str(tmp_path), "resolved": "maybe"})
+    assert status == 400 and payload["error"] == "resolved must be a boolean"
+    assert reads == []
 
 
 def test_get_requires_root_instead_of_global_incident_listing(monkeypatch, incident_rows):

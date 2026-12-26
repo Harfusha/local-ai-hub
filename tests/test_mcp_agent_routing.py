@@ -749,6 +749,7 @@ def test_public_action_parameters_are_explicit_literals() -> None:
         "plan_init", "plan_list", "plan_get", "plan_create", "plan_update",
         "plan_task_edit", "plan_task_delete", "plan_validate", "plan_archive",
         "plan_board_view", "plan_bind_task",
+        "plan_catalog", "operations_inventory",
         "plan_reconcile_steering", "task_claim", "record_native_receipt",
         "task_heartbeat", "task_cleanup_worktree", "task_repair_session",
         "task_zombie_reap", "curate_dataset", "negative_knowledge_preview",
@@ -1839,6 +1840,7 @@ def test_named_profile_forwards_repo_root_to_existing_delegate_endpoint(monkeypa
     result = local_ai_mcp.local_ai_task(
         action="delegate",
         profile="qwen-explorer",
+        model="fixture-model",
         root="C:\\repo",
         task="Najdi vstupní body",
     )
@@ -2029,7 +2031,7 @@ def test_async_job_submit_forwards_body_request_id(monkeypatch):
         type(
             "Features",
             (),
-                {"tasks": True, "status": True, "async_jobs": True, "hardware_profile": "high", "local_semantic_analysis": True, "has_any_model": lambda self: True},
+                {"tasks": True, "status": True, "async_jobs": True, "hardware_profile": "high", "local_semantic_analysis": True, "has_any_model": lambda self: True, "async_job_action_enabled": lambda self, action: action == "review"},
         )(),
     )
     monkeypatch.setattr(

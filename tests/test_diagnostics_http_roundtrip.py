@@ -15,6 +15,46 @@ from local_ai_hub.http_admin import HTTPAdminMixin
 from tools import desktop
 
 
+@pytest.mark.parametrize("archive_exists", [False, True])
+def test_unavailable_or_changed_archive_does_not_send_password(tmp_path, monkeypatch, archive_exists):
+    closed = []
+    archive_path = tmp_path / "missing.zip"
+    if archive_exists:
+        archive_path.write_bytes(b"changed")
+    export = SimpleNamespace(path=archive_path, password="private", size=10,
+                             manifest={"included_files": 1}, close=lambda: closed.append(True))
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(
+        logger=logging.getLogger(__name__), export_diagnostics=lambda **_kwargs: export,
+    ))
+
+    class Handler(HTTPAdminMixin, BaseHTTPRequestHandler):
+        def do_POST(self):
+            self._handle_post_diagnostics_export({})
+
+        def _send(self, status, body):
+            self.send_response(status)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        connection = http.client.HTTPConnection(*server.server_address, timeout=10)
+        try:
+            connection.request("POST", "/api/diagnostics/export", body=b"{}")
+            response = connection.getresponse()
+            assert response.status == 500
+            assert response.getheader("X-Local-AI-Export-Password") is None
+            response.read()
+        finally:
+            connection.close()
+            server.shutdown()
+            thread.join(timeout=10)
+    assert closed == [True]
+
+
 def test_diagnostics_http_stream_decrypts_only_with_response_password(tmp_path, monkeypatch):
     state = tmp_path / "state"
     state.mkdir()

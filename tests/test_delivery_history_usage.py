@@ -1,10 +1,65 @@
 from types import SimpleNamespace
+import json
+import logging
+import threading
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 import pytest
 
 from local_ai_hub import http_server
 from local_ai_hub.telemetry import TelemetryStore
 from local_ai_hub.telemetry_queries import TelemetryQueryMixin
+
+
+@pytest.mark.parametrize("field", ["latency_budget_ms", "max_queue_age_ms"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf"), -1, True, "invalid"])
+def test_invalid_delivery_budget_rejected(monkeypatch, field, value):
+    def unexpected_history(_path):
+        pytest.fail("invalid budgets must be rejected before reading history")
+
+    app = SimpleNamespace(telemetry=SimpleNamespace(http_latency_estimate=unexpected_history), config={})
+    monkeypatch.setattr(http_server, "APP", app)
+    handler = object.__new__(http_server.Handler)
+    status, result = handler._async_delivery(
+        "/api/reason", {"delivery": "auto", "latency_budget_ms": 100, field: value}
+    )
+    assert status == 400
+    assert result["terminal"] is True and result["retryable"] is False
+    assert field in result["error"]
+
+
+def test_invalid_delivery_budget_over_tcp(monkeypatch, tmp_path):
+    def unexpected_history(_path):
+        pytest.fail("invalid budgets must be rejected before reading history")
+
+    telemetry = SimpleNamespace(http_latency_estimate=unexpected_history,
+                                record_live=lambda **kw: None, record_http=lambda **kw: None,
+                                record_error=lambda **kw: None)
+    app = SimpleNamespace(config={"server": {"state_dir": str(tmp_path)}}, recovery=None,
+                          telemetry=telemetry, logger=logging.getLogger(__name__))
+    monkeypatch.setattr(http_server, "APP", app)
+    monkeypatch.setattr(http_server.Handler, "_claim_recovery", lambda *_: True)
+    server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        for field in ("latency_budget_ms", "max_queue_age_ms"):
+            req = Request(base + "/api/reason", method="POST",
+                          data=json.dumps({"problem": "test", "delivery": "auto",
+                                           "latency_budget_ms": 100, field: float("nan")}).encode(),
+                          headers={"Content-Type": "application/json", "Origin": base})
+            with pytest.raises(HTTPError) as caught:
+                urlopen(req, timeout=5)
+            with caught.value as response:
+                body = json.load(response)
+                assert response.code == 400 and body["terminal"] is True
+                assert field in body["error"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
 
 
 @pytest.mark.parametrize(

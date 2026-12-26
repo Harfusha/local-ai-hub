@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from contextlib import closing
 import json
+from itertools import islice
 import logging
 import math
 from pathlib import Path
 import sqlite3
 import stat
 import time
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from .preprocess_card_store import ENRICHABLE_DETERMINISTIC_MODELS, ENRICHABLE_MODEL_PLACEHOLDERS
 from .process_utils import canonical_root
@@ -46,6 +47,25 @@ __all__ = [
 ]
 
 
+_GIT_POINTER_MAX_BYTES = 1024
+
+
+def _read_git_status_pointer(path: Path) -> str | None:
+    # Status polling must not read an unbounded corrupt pointer before
+    # truncating it, nor use a truncated path as repository identity.
+    with path.open("rb") as stream:
+        raw = stream.read(_GIT_POINTER_MAX_BYTES + 1)
+    if len(raw) > _GIT_POINTER_MAX_BYTES:
+        return None
+    try:
+        text = raw.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return None
+    if not text or "\x00" in text or "\n" in text or "\r" in text:
+        return None
+    return text
+
+
 def _project_git_identity(root: str) -> tuple[str, bool]:
     """Return a local Git common-dir identity without guessing from path names."""
     if not isinstance(root, str) or not root.strip() or "\x00" in root:
@@ -58,7 +78,9 @@ def _project_git_identity(root: str) -> tuple[str, bool]:
         if not marker.is_file():
             return str(resolved_root), False
 
-        marker_text = marker.read_text(encoding="utf-8", errors="replace")[:1024]
+        marker_text = _read_git_status_pointer(marker)
+        if marker_text is None:
+            return str(resolved_root), False
         prefix, separator, raw_git_dir = marker_text.partition(":")
         if prefix.strip().casefold() != "gitdir" or not separator or not raw_git_dir.strip():
             return str(resolved_root), False
@@ -70,8 +92,8 @@ def _project_git_identity(root: str) -> tuple[str, bool]:
         common_dir_file = git_dir / "commondir"
         if not common_dir_file.is_file():
             return str(git_dir), False
-        raw_common_dir = common_dir_file.read_text(encoding="utf-8", errors="replace")[:1024].strip()
-        if not raw_common_dir:
+        raw_common_dir = _read_git_status_pointer(common_dir_file)
+        if raw_common_dir is None:
             return str(resolved_root), False
         common_dir = Path(raw_common_dir)
         if not common_dir.is_absolute():
@@ -95,16 +117,48 @@ def project_directory_available(root: str) -> bool | None:
 
 
 def _metadata_only_worktree_alias(root: str) -> bool | None:
-    """Detect abandoned Codex worktree folders containing only Serena metadata."""
+    """Detect Codex worktree folders containing only known generated metadata."""
     path = Path(root)
     parts = tuple(part.casefold() for part in path.parts)
     if not any(parts[i:i + 2] == (".codex", "worktrees") for i in range(len(parts) - 2)):
         return False
     try:
-        entries = path.iterdir()
-        first = next(entries, None)
-        return (first is not None and first.name.casefold() == ".serena"
-                and first.is_dir() and next(entries, None) is None)
+        entries = list(islice(path.iterdir(), 4))
+        if len(entries) > 3:
+            return False
+        names = {entry.name.casefold(): entry for entry in entries}
+        if ".serena" not in names or not names[".serena"].is_dir():
+            return False
+        if any(name not in {".serena", ".local-ai-hub", "screenshots"} for name in names):
+            return False
+        if any(entry.is_symlink() for entry in entries):
+            return False
+        if "screenshots" in names and (not names["screenshots"].is_dir()
+                                       or next(names["screenshots"].iterdir(), None) is not None):
+            return False
+        hub = names.get(".local-ai-hub")
+        if hub is not None:
+            if not hub.is_dir():
+                return False
+            children = list(islice(hub.iterdir(), 2))
+            if children:
+                if len(children) != 1 or children[0].name.casefold() != "local" or children[0].is_symlink():
+                    return False
+                if not children[0].is_dir():
+                    return False
+                local = list(islice(children[0].iterdir(), 3))
+                if len(local) > 2:
+                    return False
+                for item in local:
+                    if item.is_symlink():
+                        return False
+                    if item.name.casefold() == "repo-plan-storage.lock" and item.is_file():
+                        continue
+                    if (item.name.casefold() == "intents" and item.is_dir()
+                            and next(item.iterdir(), None) is None):
+                        continue
+                    return False
+        return True
     except (OSError, ValueError):
         return None
 
@@ -248,15 +302,17 @@ def fetch_derived_index_counts(
     return source_counts, module_counts, project_card_counts
 
 
-def fetch_index_file_counts(
+def _index_file_count_snapshot(
     index: Any | None,
     label: str,
     scope_roots: list[str],
-) -> dict[str, int]:
-    """Query external SQLite index for per-root indexed file counts."""
+) -> tuple[dict[str, int], bool]:
+    """Query once; missing or failed index must not masquerade as zero."""
     result: dict[str, int] = {}
-    if index is None or not scope_roots:
-        return result
+    if not scope_roots:
+        return result, True
+    if index is None:
+        return result, False
     try:
         with closing(index._connect()) as index_con:
             for batch in root_batches(scope_roots):
@@ -268,7 +324,86 @@ def fetch_index_file_counts(
                 result.update({str(count_row[0]): int(count_row[1] or 0) for count_row in count_rows})
     except sqlite3.Error as exc:
         logger.warning("%s status unavailable (%s)", label, type(exc).__name__)
-    return result
+        return result, False
+    return result, True
+
+
+def fetch_index_file_counts(index: Any | None, label: str, scope_roots: list[str]) -> dict[str, int]:
+    """Compatibility projection of observed external index file counts."""
+    return _index_file_count_snapshot(index, label, scope_roots)[0]
+
+
+def _observed_file_progress(phase: str, total: int, *, hashed: int, code_indexed: int | None,
+                            deterministic: int | None, lexical: int, rag_synced: int,
+                            usable_cards: int) -> dict[str, Any] | None:
+    """Actual counts, not a promise every registered file is eligible or indexed."""
+    observed = {
+        "hash": (hashed, "hashed"), "code_index": (code_indexed, "code_indexed"),
+        "deterministic": (deterministic, "deterministic_indexed"), "lexical": (lexical, "lexical_indexed"),
+        "rag": (rag_synced, "rag_file_refs_synced"), "files": (usable_cards, "file_cards_usable"),
+    }.get(phase)
+    if observed is None or type(observed[0]) is not int or not 0 <= observed[0] <= total:
+        return None
+    return {"completed": observed[0], "total": total, "unit": "files",
+            "scope": "registered_files", "basis": observed[1]}
+
+
+def _wall_timestamp(value: Any) -> float | None:
+    if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+        return None
+    return float(value)
+
+
+def _delay_seconds(value: Any, sampled_at: float) -> float | None:
+    timestamp = _wall_timestamp(value)
+    return round(max(0.0, timestamp - sampled_at), 1) if timestamp is not None else None
+
+
+_MAINTENANCE_SLICE_KEYS = frozenset({
+    "orphan_content_cards", "cache_expiry:generation", "cache_expiry:embeddings",
+    "cache_expiry:repo-results", "cache_expiry:generation-stale",
+})
+_MAINTENANCE_STATES = frozenset({"running", "committed", "deferred", "skipped", "disabled", "unavailable"})
+_MAINTENANCE_REASONS = frozenset({
+    "invalid_cursor_or_clock", "invalid_card_identity", "reference_roots_unavailable_or_overflow",
+    "card_transaction_unconfirmed", "cache_owner_unavailable", "foreground_or_mode_busy",
+    "foreground_state_unavailable", "cache_slice_unconfirmed", "ttl_disabled", "unconfirmed",
+})
+
+
+def _storage_maintenance_projection(value: Any) -> dict[str, Any] | None:
+    if (not isinstance(value, dict) or value.get("scope") != "process_local_bounded_slices"
+            or not isinstance(value.get("slices"), dict)):
+        return None
+
+    def record(raw: Any) -> dict[str, Any] | None:
+        if not isinstance(raw, dict):
+            return None
+        state = raw.get("state")
+        attempted, finished = _wall_timestamp(raw.get("attempted_at")), _wall_timestamp(raw.get("finished_at"))
+        if (type(state) is not str or state not in _MAINTENANCE_STATES or attempted is None
+                or (finished is None) != (state == "running")):
+            return None
+        reason = raw.get("reason")
+        removed = raw.get("committed_removed_rows")
+        more = raw.get("more_in_this_pass")
+        return {
+            "state": state, "attempted_at": attempted, "finished_at": finished,
+            "reason": reason if type(reason) is str and reason in _MAINTENANCE_REASONS else None,
+            "committed_removed_rows": removed if state == "committed" and type(removed) is int and removed >= 0 else None,
+            "more_in_this_pass": more if state == "committed" and type(more) is bool else None,
+        }
+
+    slices: dict[str, Any] = {}
+    for key in _MAINTENANCE_SLICE_KEYS:
+        raw = value["slices"].get(key)
+        if not isinstance(raw, dict):
+            continue
+        latest = record(raw.get("latest"))
+        committed = record(raw.get("last_committed"))
+        if latest is not None:
+            slices[key] = {"latest": latest, "last_committed": committed if committed and committed["state"] == "committed" else None}
+    return {"scope": "process_local_bounded_slices", "slices": slices}
 
 
 def calculate_speed_and_eta(
@@ -285,90 +420,88 @@ def calculate_speed_and_eta(
     det_count: int,
     source_count: int,
     external_indexes: dict[str, Any],
-    speed_tracker: dict[str, list[tuple[float, int]]],
+    speed_tracker: dict[str, tuple[str, list[tuple[float, int]]]],
     stats_lock: Any | None,
     row_updated_at: float | None,
-) -> tuple[str, str, float]:
-    """Calculate processing throughput speed, ETA string, and progress age."""
-    now = time.time()
+    phase_progress_counts: dict[str, Any] | None = None,
+) -> tuple[str, str, float | None]:
+    """Observed current-phase work rate and age, not row-heartbeat freshness.
+
+    Legacy count arguments remain accepted; only matching measured count
+    evidence may support an estimate of remaining work.
+    """
+    def sample() -> tuple[list[tuple[float, int]], float | None]:
+        # Sample the clock under the same lock as the history so a concurrent
+        # real work sample cannot look like a future/stale event.
+        now = time.monotonic()
+        entry = speed_tracker.get(root)
+        if not isinstance(entry, tuple) or len(entry) != 2 or entry[0] != phase_str:
+            return [], None
+        history = entry[1]
+        if not history:
+            return [], None
+        valid = [(t, c) for t, c in history if now - 30.0 <= t <= now and c > 0]
+        last = history[-1][0]
+        age = max(0.0, now - last) if last <= now else None
+        # Retain exactly the last real sample after the rate window expires;
+        # a later status heartbeat must not make progress appear fresh.
+        if len(valid) != len(history):
+            speed_tracker[root] = (phase_str, valid or history[-1:])
+        return valid, age
+
     if stats_lock is not None:
         with stats_lock:
-            history = speed_tracker.get(root, [])
-            cutoff = now - 30.0
-            valid = [(t, c) for t, c in history if t >= cutoff]
-            speed_tracker[root] = valid
+            valid, progress_age_seconds = sample()
     else:
-        history = speed_tracker.get(root, [])
-        cutoff = now - 30.0
-        valid = [(t, c) for t, c in history if t >= cutoff]
-        speed_tracker[root] = valid
-
-    progress_at = valid[-1][0] if valid else float(row_updated_at or now)
-    progress_age_seconds = max(0.0, time.time() - progress_at)
-
-    speed_rate = 0.0
-    speed_str = "idle"
-    eta_str = "—"
+        valid, progress_age_seconds = sample()
 
     if status_str == "complete" or phase_str == "complete":
-        speed_str = "ready"
-        eta_str = "0s"
-    elif status_str == "running":
-        if len(valid) >= 2:
-            dt = max(0.5, valid[-1][0] - valid[0][0])
-            done_items = sum(c for _, c in valid[1:])
-            speed_rate = round(done_items / dt, 1)
+        return "ready", "0s", progress_age_seconds
+    if status_str != "running":
+        return "idle", "—", progress_age_seconds
 
-        if phase_str in ("files", "modules", "project"):
-            unit = "cards/s"
-            remaining = max(0, total_files - effective_file_cards)
-        elif phase_str == "rag":
-            unit = "files/s"
-            remaining = max(0, total_files - rag_files)
-        elif phase_str in ("hash", "code_index", "deterministic", "lexical"):
-            unit = "files/s"
-            remaining = max(
-                0,
-                total_files
-                - (
-                    hashed_files
-                    if phase_str == "hash"
-                    else (
-                        ci_count
-                        if phase_str == "code_index"
-                        else (det_count if phase_str == "deterministic" else source_count)
-                    )
-                ),
-            )
-        elif phase_str in {"serena", "serena_optional"}:
-            unit = "index"
-            remaining = (
-                0
-                if external_indexes.get("serena", {}).get("status")
-                in {"ready", "unavailable", "degraded"}
-                else 1
-            )
+    rate = 0.0
+    if len(valid) >= 2:
+        dt = valid[-1][0] - valid[0][0]
+        if dt > 0:
+            rate = round(sum(c for _, c in valid[1:]) / max(0.5, dt), 1)
+
+    unit = {
+        "hash": "files/s", "code_index": "files/s", "deterministic": "files/s",
+        "lexical": "files/s", "rag": "files/s",
+        "files": "cards/s", "file_card_enrichment": "cards/s",
+    }.get(phase_str)
+    basis = {
+        "hash": "hashed", "code_index": "code_indexed", "deterministic": "deterministic_indexed",
+        "lexical": "lexical_indexed", "rag": "rag_file_refs_synced",
+    }.get(phase_str)
+    remaining = None
+    if basis is not None and isinstance(phase_progress_counts, dict):
+        completed, total = phase_progress_counts.get("completed"), phase_progress_counts.get("total")
+        if (phase_progress_counts.get("basis") == basis
+                and phase_progress_counts.get("unit") == "files"
+                and phase_progress_counts.get("scope") == "registered_files"
+                and type(completed) is int and type(total) is int and 0 <= completed <= total
+                and total > 0):
+            remaining = total - completed
+
+    if remaining == 0:
+        return "finalizing", "next phase", progress_age_seconds
+    if rate > 0.05 and unit is not None:
+        speed = f"{rate:.1f} {unit}"
+        if remaining is None:
+            # Generated card rate is not the rate of all usable cards;
+            # module/project/optional phases have no compatible file denominator.
+            return speed, "—", progress_age_seconds
+        eta_seconds = max(1, math.ceil(remaining / rate))
+        if eta_seconds < 60:
+            eta = f"{eta_seconds}s"
+        elif eta_seconds < 3600:
+            eta = f"{eta_seconds // 60}m {eta_seconds % 60}s"
         else:
-            unit = "ops/s"
-            remaining = max(0, total_files)
-
-        if remaining <= 0 or phase_pct >= 100.0:
-            speed_str = "finalizing"
-            eta_str = "next phase"
-        elif speed_rate > 0.05:
-            speed_str = f"{speed_rate:.1f} {unit}"
-            eta_seconds = int(remaining / speed_rate)
-            if eta_seconds < 60:
-                eta_str = f"{eta_seconds}s"
-            elif eta_seconds < 3600:
-                eta_str = f"{eta_seconds // 60}m {eta_seconds % 60}s"
-            else:
-                eta_str = f"{eta_seconds // 3600}h {(eta_seconds % 3600) // 60}m"
-        else:
-            speed_str = "batch in progress"
-            eta_str = "measuring…"
-
-    return speed_str, eta_str, progress_age_seconds
+            eta = f"{eta_seconds // 3600}h {(eta_seconds % 3600) // 60}m"
+        return speed, "~" + eta, progress_age_seconds
+    return "batch in progress", "measuring…" if remaining is not None else "—", progress_age_seconds
 
 
 def format_status_details(
@@ -391,6 +524,8 @@ def format_status_details(
     background_gpu: Any,
     bg_allowed: bool,
     project_limit: int,
+    background_model_ready: Callable[[], bool] | None = None,
+    phase_progress_counts: dict[str, Any] | None = None,
 ) -> tuple[bool, str, str, float, bool]:
     """Derive waiting state, waiting reason, and active detail string for a project row."""
     last_err = str(row["last_error"] or "")
@@ -404,7 +539,7 @@ def format_status_details(
         and background_gpu is not None
         and (bool(getattr(background_gpu, "enabled", True))
              or bool(getattr(background_gpu, "cpu_fallback_enabled", False)))
-        and not background_gpu.ready()
+        and not (background_model_ready() if background_model_ready is not None else background_gpu.ready())
     )
     is_scheduler_waiting = status_str == "running" and phase_str == "rag" and not bg_allowed
     is_queue_waiting = status_str == "queued" and not is_paused_row
@@ -440,6 +575,21 @@ def format_status_details(
         else:
             waiting_reason = "Queued for worker execution"
 
+    def index_detail(label: str, basis: str) -> str:
+        # Legacy external-index fields default to zero on unavailable reads.
+        # Only the existing typed observation proves zero/current counts.
+        counts = phase_progress_counts
+        if not isinstance(counts, dict) or counts.get("basis") != basis:
+            return f"{label} · progress unavailable"
+        complete, total = counts.get("completed"), counts.get("total")
+        if (counts.get("scope") != "registered_files" or counts.get("unit") != "files"
+                or type(complete) is not int or type(total) is not int or not 0 <= complete <= total):
+            return f"{label} · progress unavailable"
+        if total == 0:
+            return f"{label} · no registered files"
+        percent = round((complete / total) * 100, 1)
+        return f"{label}: {complete}/{total} files ({percent}%)"
+
     active_detail = ""
     if status_str == "error":
         active_detail = waiting_reason
@@ -468,9 +618,9 @@ def format_status_details(
     elif phase_str == "hash":
         active_detail = f"Hashing content: {hashed_files}/{total_files} files ({phase_pct}%)"
     elif phase_str == "code_index":
-        active_detail = f"AST symbol extraction: {ci_count}/{total_files} files ({phase_pct}%)"
+        active_detail = index_detail("AST symbol extraction", "code_indexed")
     elif phase_str == "deterministic":
-        active_detail = f"Facts & routes extraction: {det_count}/{total_files} files ({phase_pct}%)"
+        active_detail = index_detail("Facts & routes extraction", "deterministic_indexed")
     elif phase_str in {"serena", "serena_optional"}:
         ext = external_indexes.get("serena", {})
         s_st = ext.get("status", "running")
@@ -521,7 +671,19 @@ def format_global_diagnostic(
         err_names = [p["project"] for p in projects if p["status"] == "error"]
         return f"Errors detected in project(s): {', '.join(err_names)}."
     if all(p["status"] == "complete" for p in projects):
-        return f"All {len(projects)} registered project(s) are 100% indexed and up to date."
+        summary = f"Configured preprocessing phases complete for {len(projects)} registered project(s)."
+        details = []
+        for field, label in (
+            ("pending_file_card_enrichment", "pending"),
+            ("unknown_file_card_enrichment", "outcome unknown"),
+            ("terminal_file_card_enrichment", "terminal failures"),
+        ):
+            counts = [project.get(field) for project in projects]
+            if all(type(count) is int and count >= 0 for count in counts):
+                total = sum(counts)
+                if total:
+                    details.append(f"{total} {label}")
+        return summary + (" File card enrichment: " + ", ".join(details) + "." if details else "")
     if all(p["status"] in {"complete", "stale"} for p in projects):
         return "Some registered worktree folders contain only metadata and need their checkouts restored."
     if not bg_allowed:
@@ -572,6 +734,24 @@ def derive_preprocess_status(
         rag_workspace_stats = fetch_rag_workspace_stats(getattr(preprocessor, "rag", None), rows)
 
         roots = [str(row["root"]) for row in rows]
+        status_sampled_at = time.time()
+        activity_reader = getattr(preprocessor, "project_step_activity", None)
+        try:
+            activity = activity_reader(roots) if callable(activity_reader) else None
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            activity = None
+        activity_rows = activity.get("projects") if isinstance(activity, dict) else None
+        activity_observed = isinstance(activity_rows, dict)
+        readiness: list[bool] = []
+        background_gpu = getattr(preprocessor, "background_gpu", None)
+
+        def background_model_ready() -> bool:
+            # Only eligible file-phase rows need this probe. It reads shared
+            # runtime/scheduler readiness once, not once per project.
+            if not readiness:
+                readiness.append(bool(background_gpu.ready()))
+            return readiness[0]
+
         incomplete_roots = [
             str(row["root"])
             for row in rows
@@ -615,13 +795,18 @@ def derive_preprocess_status(
 
         source_counts, module_counts, project_card_counts = fetch_derived_index_counts(con, roots)
 
-        code_index_counts = fetch_index_file_counts(
+        code_index_counts, code_index_known = _index_file_count_snapshot(
             getattr(preprocessor, "code_index", None), "Code-index", roots
         )
-        deterministic_counts = fetch_index_file_counts(
+        deterministic_counts, deterministic_known = _index_file_count_snapshot(
             getattr(preprocessor, "deterministic", None), "Deterministic-index", incomplete_roots
         )
 
+        from .preprocess_rag_routes import structural_rag_request_statuses
+
+        rag_requests = structural_rag_request_statuses(
+            preprocessor, con, [(str(row["root"]), str(row["workspace"] or "")) for row in rows],
+        )
         projects: list[dict[str, Any]] = []
         scheduler_background_allowed = (
             preprocessor._scheduler_background_allowed()
@@ -696,8 +881,7 @@ def derive_preprocess_status(
             rag_epoch = rag_workspace.get("route_epoch") if isinstance(rag_workspace, dict) else None
             rag_profile = rag_profile if rag_profile in ("legacy", "structural_e5") else None
             rag_epoch = rag_epoch if type(rag_epoch) is int and rag_epoch >= 0 else None
-            from .preprocess_rag_routes import structural_rag_request_status
-            rag_request = structural_rag_request_status(preprocessor, con, str(row["root"]), str(row["workspace"] or ""))
+            rag_request = rag_requests.get(str(row["root"]))
             if rag_request is not None and rag_request.get("recorded_status") != "unknown":
                 if rag_profile is None and rag_epoch is None:
                     rag_profile, rag_epoch = rag_request.get("active_profile"), rag_request.get("route_epoch")
@@ -817,6 +1001,14 @@ def derive_preprocess_status(
                     phase_str, phase_pct, status_str == "complete" or phase_str == "complete"
                 )
 
+            observed_progress = _observed_file_progress(
+                phase_str, total_files, hashed=hashed_files,
+                code_indexed=code_index_counts.get(str(row["root"]), 0) if code_index_known else None,
+                deterministic=(deterministic_counts.get(str(row["root"]), 0)
+                               if deterministic_known and str(row["root"]) in incomplete_roots else None),
+                lexical=source_count, rag_synced=rag_files, usable_cards=effective_file_cards,
+            )
+
             speed_str, eta_str, progress_age_seconds = calculate_speed_and_eta(
                 root=str(row["root"]),
                 status_str=status_str,
@@ -832,7 +1024,8 @@ def derive_preprocess_status(
                 external_indexes=external_indexes,
                 speed_tracker=getattr(preprocessor, "_speed_tracker", {}),
                 stats_lock=getattr(preprocessor, "_stats_lock", None),
-                row_updated_at=float(row["updated_at"] or 0) if row["updated_at"] else None,
+                row_updated_at=None,  # status heartbeat is not measured progress
+                phase_progress_counts=observed_progress,
             )
 
             (
@@ -857,9 +1050,11 @@ def derive_preprocess_status(
                 source_count=source_count,
                 module_count=module_count,
                 external_indexes=external_indexes,
-                background_gpu=getattr(preprocessor, "background_gpu", None),
+                background_gpu=background_gpu,
                 bg_allowed=bg_allowed,
                 project_limit=project_limit,
+                background_model_ready=background_model_ready,
+                phase_progress_counts=observed_progress,
             )
 
             if unknown_cards:
@@ -882,16 +1077,19 @@ def derive_preprocess_status(
                 if isinstance(changed_paths, list):
                     project_stats["changed_paths_count"] = len(changed_paths)
                 stored_error_class = project_stats.pop("last_error_class", None)
+                stored_error_code = project_stats.pop("last_error_code", None)
                 stored_error_at = project_stats.pop("last_error_at", None)
                 project_stats.pop("last_error", None)
                 project_stats.pop("last_error_short", None)
             else:
                 project_stats = {}
                 stored_error_class = None
+                stored_error_code = None
                 stored_error_at = None
 
             has_error = bool(row["last_error"]) and status_str in {"error", "waiting"}
             error_class = _safe_error_class(stored_error_class) if has_error else None
+            error_code = _safe_error_class(stored_error_code) if has_error else None
             error_age_seconds = _error_age_seconds(stored_error_at, time.time()) if has_error else None
 
             root_available = project_directory_available(row["root"])
@@ -936,6 +1134,12 @@ def derive_preprocess_status(
             else:
                 content_state = "pending"
 
+            measured = observed_progress if root_available is True and not metadata_only else None
+            if root_available is not True or metadata_only:
+                progress_age_seconds = None
+            no_step = {"state": "idle" if activity_observed else "unknown", "phase": None,
+                       "admission_lane": None, "started_at": None, "age_seconds": None}
+            step = activity_rows.get(str(row["root"]), no_step) if activity_observed else no_step
             projects.append({
                 "root": row["root"], "project": Path(row["root"]).name, "workspace": row["workspace"],
                 "root_available": root_available,
@@ -943,14 +1147,20 @@ def derive_preprocess_status(
                 "git_common_dir": git_common_dir, "is_worktree": is_worktree,
                 "status": status_str, "phase": phase_str,
                 "paused": is_paused_row, "waiting": is_waiting_row,
-                "error_class": error_class, "error_age_seconds": error_age_seconds,
+                "error_class": error_class, "error_code": error_code, "error_age_seconds": error_age_seconds,
                 "retry_after": retry_after_val, "waiting_reason": waiting_reason,
+                "retry_in_seconds": _delay_seconds(row["retry_after"], status_sampled_at),
+                "updated_at": _wall_timestamp(row["updated_at"]),
+                "next_check_at": _wall_timestamp(row["next_check_at"]),
+                "next_check_in_seconds": _delay_seconds(row["next_check_at"], status_sampled_at),
+                "step_activity": step,
                 "active_detail": active_detail,
                 "phase_index": phase_index, "total_phases": total_phases,
                 "phase_progress_pct": phase_pct, "overall_progress_pct": overall_progress,
-                "phase_progress_measured": phase_str in {"hash", "code_index", "deterministic", "lexical", "rag", "files", "complete"} and (total_files > 0 or phase_str == "complete"),
+                "phase_progress_measured": phase_str == "complete" or (measured is not None and total_files > 0),
+                "phase_progress_counts": measured,
                 "speed_str": speed_str, "eta_str": eta_str, "last_complete_at": row["last_complete_at"],
-                "progress_age_seconds": round(progress_age_seconds, 1),
+                "progress_age_seconds": round(progress_age_seconds, 1) if progress_age_seconds is not None else None,
                 "files": total_files, "file_cards": file_cards, "hashed_files": hashed_files, "rag_files": rag_files,
                 "rag_indexed_files": rag_indexed_files,
                 "rag_chunked_files": rag_chunked_files, "rag_chunks": rag_chunks,
@@ -997,9 +1207,36 @@ def derive_preprocess_status(
     reuse_rate_fn = getattr(preprocessor, "ingestion_reuse_rate", None)
     reuse_rate = reuse_rate_fn() if callable(reuse_rate_fn) else 0.0
 
+    maintenance_reader = getattr(preprocessor, "storage_maintenance_status", None)
+    try:
+        maintenance = _storage_maintenance_projection(maintenance_reader()) if callable(maintenance_reader) else None
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        maintenance = None
+
     res = {
         "success": True, "enabled": enabled, "paused": is_paused or mode_paused,
+        **({"storage_maintenance": maintenance} if maintenance is not None else {}),
         "phases": list(phases), "projects": projects, "status_counts": status_counts,
+        "snapshot_at": status_sampled_at,
+        "max_preprocessing_projects": project_limit,
+        "activity_snapshot": {
+            "state": "observed" if activity_observed else "unknown",
+            "sampled_at": activity.get("sampled_at") if activity_observed else None,
+            "executing_projects": sum(p["step_activity"]["state"] == "executing" for p in projects) if activity_observed else None,
+            "reserved_projects": sum(p["step_activity"]["state"] == "reserved" for p in projects) if activity_observed else None,
+        },
+        "queue_summary": {
+            "scope": "single_project" if root is not None else "all_registered",
+            "registered_projects": len(projects),
+            "queued_projects": sum(p["status"] == "queued" and not p["paused"] for p in projects),
+            "running_slots": sum(p["status"] == "running" and not p["paused"] for p in projects),
+            "waiting_projects": sum(p["status"] == "waiting" and not p["paused"] for p in projects),
+            "waiting_indicator_projects": sum(bool(p["waiting"]) for p in projects),
+            "paused_projects": sum(bool(p["paused"]) for p in projects),
+            "error_projects": status_counts.get("error", 0),
+            "retry_cooldown_projects": sum(not p["paused"] and (p["retry_in_seconds"] or 0) > 0 for p in projects),
+            "recheck_scheduled_projects": sum(not p["paused"] and (p["next_check_in_seconds"] or 0) > 0 for p in projects),
+        },
         "scheduler_background_allowed": scheduler_background_allowed,
         "cpu_background_allowed": bool(enabled and not is_paused and bg_allowed),
         "global_diagnostic": global_diagnostic,

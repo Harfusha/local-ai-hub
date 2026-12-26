@@ -304,7 +304,11 @@ class LosslessTokenRouter:
         if not self.enabled or not lines:
             return {"success": True, "context": clean_text, "evidence": [], "routed": False, "estimated_tokens": estimate_tokens(clean_text)}
         mode = self._infer_mode(text, path)
-        fast_model = str(self.config.get("models", {}).get("fast_code", "qwen2.5-coder:3b"))
+        models = self.config.get("models", {})
+        fast_model = models.get("primary") or models.get("fast_code")
+        if not isinstance(fast_model, str) or not fast_model.strip():
+            return {"success": True, "context": clean_text, "evidence": [], "routed": False,
+                    "reason": "model_not_configured", "estimated_tokens": estimate_tokens(clean_text)}
         scope = stable_hash({
             "text": stable_hash(text), "query": query, "path": path,
             "cache_namespace": cache_namespace,
@@ -396,14 +400,19 @@ class LosslessTokenRouter:
     def route_file(
         self, root: str, path: str, query: str, *, force_local: bool = False
     ) -> dict[str, Any]:
-        repo = Path(root).resolve()
-        candidate = (repo / path).resolve()
+        if not isinstance(root, str) or not isinstance(path, str) or not path or "\x00" in root or "\x00" in path:
+            return {"success": False, "error": "invalid root or path", "status_code": 400}
+        try:
+            repo = Path(root).resolve()
+            candidate = (repo / path).resolve()
+        except (OSError, RuntimeError, ValueError):
+            return {"success": False, "error": "invalid root or path", "status_code": 400}
         try:
             candidate.relative_to(repo)
         except ValueError:
-            return {"success": False, "error": "path escapes root"}
+            return {"success": False, "error": "path escapes root", "status_code": 403}
         if not candidate.is_file():
-            return {"success": False, "error": f"file not found: {path}"}
+            return {"success": False, "error": f"file not found: {path}", "status_code": 404}
         try:
             text = candidate.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:

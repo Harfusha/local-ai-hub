@@ -486,6 +486,12 @@ def execution_projection(
     if (len(preferred_blockers) != len(blocking_criteria)
             or any(type(criterion) is not str or criterion not in units for criterion in blocking_criteria)):
         raise ValueError("blocking criteria must be unique members of the execution contract")
+    declared = set(criteria)
+    for criterion, dependencies in (confirmation_dependencies or {}).items():
+        if criterion not in declared or set(dependencies) - declared or criterion in dependencies:
+            raise ValueError("invalid persisted problem confirmation dependencies")
+        metadata = units.get(criterion, {})
+        units[criterion] = {**metadata, "depends_on": list(dict.fromkeys((*metadata.get("depends_on", []), *dependencies)))}
     pending_dependencies = [dependency for criterion in preferred_blockers
                             for dependency in units[criterion]["depends_on"]]
     while pending_dependencies:
@@ -493,12 +499,6 @@ def execution_projection(
         if dependency not in preferred_blockers:
             preferred_blockers.add(dependency)
             pending_dependencies.extend(units[dependency]["depends_on"])
-    declared = set(criteria)
-    for criterion, dependencies in (confirmation_dependencies or {}).items():
-        if criterion not in declared or set(dependencies) - declared or criterion in dependencies:
-            raise ValueError("invalid persisted problem confirmation dependencies")
-        metadata = units.get(criterion, {})
-        units[criterion] = {**metadata, "depends_on": list(dict.fromkeys((*metadata.get("depends_on", []), *dependencies)))}
     inventory = normalized.get("inventory")
     resource_checks = {
         f"{check['name']}: {resource}": (resource, check["name"])

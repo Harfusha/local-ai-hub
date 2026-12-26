@@ -2,6 +2,13 @@
 from typing import Any
 
 
+def confirmed_no_dispatch(cache_hit: Any, coalesced: Any, cache_layer: Any) -> bool:
+    """A stale fallback may follow an actual failed inference attempt."""
+    return bool((cache_flag_measured(coalesced) and bool(coalesced)) or (
+        cache_flag_measured(cache_hit) and bool(cache_hit) and cache_layer != "stale-on-error"
+    ))
+
+
 def http_cache_observation(data: Any) -> dict[str, Any]:
     if not isinstance(data, dict):
         return {"cache_hit": None, "coalesced": None, "cache_layer": ""}

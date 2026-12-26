@@ -283,6 +283,9 @@ def operational_mode_gate_error(
     mode = snapshot.mode if snapshot is not None else "maintenance"
     degraded = snapshot is None or snapshot.degraded
     clean_action = action if type(action) is str else ""
+    # Bounded metadata-only inventories remain available without admitting work.
+    if not requires_heavy_work and clean_action in {"plan_catalog", "operations_inventory"}:
+        return None
     # Existing async jobs must remain inspectable and cancellable in every
     # mode, including when mode state is unavailable. These actions admit no work.
     if not requires_heavy_work and clean_action in {

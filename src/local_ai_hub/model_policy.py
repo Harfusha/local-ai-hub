@@ -311,7 +311,7 @@ class ModelExecutionPolicy:
         self, model: str, *, role: str = "", task_strategy: str | None = None,
         complexity: str = "", background: bool = False,
     ) -> str:
-        """Request intent wins over identity; only unique worker models imply a tier."""
+        """Resolve task intent independently of the selected model identity."""
         explicit = _clean_str(task_strategy).strip().lower()
         if explicit:
             return explicit
@@ -324,13 +324,9 @@ class ModelExecutionPolicy:
             return "smart"
         if complexity_key in {"fast", "simple", "low"}:
             return "fast"
-        if role_key in {"worker", "worker-refine", "explorer", "explorer-fallback"}:
-            tiers = self.identity_tiers(model)
-            if len(tiers) == 1 and tiers[0] in {"fast", "smart", "opencode"}:
-                return tiers[0]
         if role_key:
             return role_strategy
-        return self.tier_for(model)
+        return "generic"
 
     def _tier_cfg(self, tier: str) -> dict[str, Any]:
         raw = self.cfg.get(tier, {})
@@ -656,39 +652,10 @@ class ModelExecutionPolicy:
             explicit_native_context_limit=explicit_native_context_limit if is_basalt else None,
             explicit_plain_native_context_limit=explicit_plain_native_context_limit if mini else None,
         )
-        llama_options = self.config.get("llama_cpp", {})
-        llama_models = llama_options.get("models", {}) if isinstance(llama_options, Mapping) else {}
-        llama_entry = llama_models.get(str(model or "").strip()) if isinstance(llama_models, Mapping) else None
-        runner_adaptive_moe_fit = (
-            not cpu_only
-            and isinstance(llama_options, Mapping)
-            and llama_options.get("mode") == "on"
-            and llama_options.get("backend") == "cuda"
-            and isinstance(llama_entry, Mapping)
-            and llama_entry.get("moe_cache_fit") is True
-            and (llama_entry.get("n_cpu_moe") is None or llama_entry.get("moe_cache_mib") is None)
-        )
-        if not runner_adaptive_moe_fit:
-            if safe_vram is not None:
-                resident_reusable = (safe_vram >= 2048 and type(resident_context_tokens) is int
-                                     and resident_context_tokens >= profile.num_ctx)
-                if safe_vram < 2048 or (safe_vram < 8192 and not self._is_small_model(model)
-                                        and not resident_reusable):
-                    # Preserve existing low-memory unload behavior for fixed
-                    # placements. Adaptive MoE fit is excluded above because a
-                    # per-request 0s keep-alive would force repeated cold reloads.
-                    clean["keep_alive"] = "0s"
-                elif safe_vram < 4096:
-                    clean["keep_alive"] = "1m"
-            safe_host_memory = _safe_optional_nonnegative_int(host_memory_free_mb)
-            if safe_host_memory is None:
-                from .hardware import available_memory_mb
-
-                safe_host_memory = _safe_optional_nonnegative_int(available_memory_mb())
-            if safe_host_memory is not None and safe_host_memory < 4096:
-                # Finish the current request, then release its resident weights so
-                # Ollama's process does not pin host RAM under sustained pressure.
-                clean["keep_alive"] = "0s"
+        # Free RAM/VRAM alone cannot establish reclaimable model memory.
+        # The scheduler owns admission and safe unloading of its own idle
+        # workers. Preserve the requested lifetime without model-specific
+        # evidence, including for CPU and hybrid placements.
         options["num_ctx"] = profile.num_ctx
         if self._is_small_model(model) or "qwen2.5-coder:7b" in _clean_str(model).lower():
             if "repeat_penalty" not in options:

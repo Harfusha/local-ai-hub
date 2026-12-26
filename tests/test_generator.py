@@ -159,25 +159,23 @@ class TestSkillGeneration:
         assert "deepseek-coder:33b" in skill
         assert "qwen2.5-coder:7b" not in skill
 
-    def test_default_model_tiers_match_generated_routing_policy(self):
+    def test_default_models_do_not_pin_legacy_tiers(self):
         cfg = tomllib.loads((ROOT / "defaults.toml").read_text(encoding="utf-8"))
         features = FeatureSet(cfg)
         skill = generate_skill_markdown(cfg)
         policy = generate_global_policy(cfg)
 
-        assert features.background_model == "qwen2.5-coder:3b"
-        assert features.fast_model == "qwen2.5-coder:3b"
-        assert features.general_model == "qwen2.5-coder:7b"
-        assert features.smart_model == "qwen2.5-coder:7b"
-        assert features.reasoning_model == "mimo-v2.6:9b-q4_K_M"
+        assert not any((features.background_model, features.fast_model, features.general_model,
+                        features.smart_model, features.reasoning_model))
+        assert "qwen2.5-coder:3b" not in policy
         assert "local_ai_task" in skill
         assert "qwen2.5-coder:" not in policy
         assert "for ordinary local reasoning" not in skill
         assert "for ordinary local reasoning" not in policy
 
-    def test_general_model_falls_back_to_smart_tier(self):
+    def test_general_model_matches_router_fallback(self):
         features = FeatureSet({"models": {"fast_code": "fast", "heavy_code": "smart"}})
-        assert features.general_model == "smart"
+        assert features.general_model == "fast"
 
     def test_skill_without_coord(self):
         cfg = {"features": {"coord": False}}
@@ -329,9 +327,10 @@ class TestGlobalPolicyGeneration:
             ASSIST_PROMPT_CONTRACT_ID, ASSIST_OUTPUT_SCHEMAS, REPOSITORY_SEARCH_PURPOSE,
         )
 
-        low = generate_skill_markdown({"hardware": {"profile": "low"}})
+        low = generate_skill_markdown({"ollama": {"enabled": True}, "hardware": {"profile": "low"}})
         low_with_model = generate_skill_markdown({"ollama": {"enabled": True}, "hardware": {"profile": "low"}})
         balanced = generate_skill_markdown({
+            "ollama": {"enabled": True},
             "features": {"search_summaries": True, "local_semantic_analysis": True},
             "hardware": {"profile": "balanced"},
             "_assist_manifest": {"tasks": {"summarize": {"state": "green", "routes": [{
@@ -340,7 +339,7 @@ class TestGlobalPolicyGeneration:
                 "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
             }]}}},
         })
-        high = generate_skill_markdown({"features": {"local_semantic_analysis": True, "local_code_generation": True, "bounded_local_work": True}, "hardware": {"profile": "high"}})
+        high = generate_skill_markdown({"ollama": {"enabled": True}, "features": {"local_semantic_analysis": True, "local_code_generation": True, "bounded_local_work": True}, "hardware": {"profile": "high"}})
 
         assert 'local_ai_task(action="reason", problem="...")' in low
         assert 'local_ai_task(action="reason", problem="...")' in low_with_model
@@ -354,7 +353,7 @@ class TestGlobalPolicyGeneration:
         assert "explicit feature opt-in" not in high
         assert "quality gates apply" not in high
         assert "Model evaluation describes response quality" in high
-        gated_high = generate_skill_markdown({"hardware": {"profile": "high"}})
+        gated_high = generate_skill_markdown({"ollama": {"enabled": True}, "hardware": {"profile": "high"}})
         assert 'local_ai_task(action="reason", problem="...")' in gated_high
         assert 'local_ai_work(action="submit"' in gated_high
         disabled = generate_skill_markdown({"features": {"bounded_local_work": False}})
@@ -489,7 +488,7 @@ class TestMcpSchemasGeneration:
             "candidate_create", "candidate_advance", "candidate_promote", "transcribe", "browser",
         }
         work = set(schemas["local_ai_work"]["parameters"]["properties"]["action"]["enum"])
-        assert work == {"status", "wait", "get", "cancel"}
+        assert work == {"submit", "continue", "status", "wait", "get", "cancel"}
         assert "local_ai_repo" in schemas
 
     def test_schemas_omit_disabled_tools(self):
@@ -547,9 +546,9 @@ class TestMcpSchemasGeneration:
         assert properties["forbidden_phrases"]["items"]["maxLength"] == 512
 
     def test_task_schema_tiers_semantic_and_generation_actions(self):
-        low = generate_mcp_tool_schemas({"hardware": {"profile": "low"}})["local_ai_task"]["parameters"]["properties"]["action"]["enum"]
-        balanced = generate_mcp_tool_schemas({"features": {"local_semantic_analysis": True}, "hardware": {"profile": "balanced"}})["local_ai_task"]["parameters"]["properties"]["action"]["enum"]
-        high = generate_mcp_tool_schemas({"features": {"local_semantic_analysis": True, "local_code_generation": True},
+        low = generate_mcp_tool_schemas({"ollama": {"enabled": True}, "hardware": {"profile": "low"}})["local_ai_task"]["parameters"]["properties"]["action"]["enum"]
+        balanced = generate_mcp_tool_schemas({"ollama": {"enabled": True}, "features": {"local_semantic_analysis": True}, "hardware": {"profile": "balanced"}})["local_ai_task"]["parameters"]["properties"]["action"]["enum"]
+        high = generate_mcp_tool_schemas({"ollama": {"enabled": True}, "features": {"local_semantic_analysis": True, "local_code_generation": True},
             "automation": {"enabled": True}, "hardware": {"profile": "high"}})["local_ai_task"]["parameters"]["properties"]["action"]["enum"]
 
         assert {"compress", "reason", "review", "second_opinion"}.issubset(low)
@@ -557,6 +556,7 @@ class TestMcpSchemasGeneration:
         assert {"vision", "scaffold", "complete_code", "automation"}.issubset(high)
 
         schemas_trimmed = generate_mcp_tool_schemas({
+            "ollama": {"enabled": True},
             "hardware": {"profile": "high"},
             "code_intelligence": {"enabled": False},
             "features": {"preprocessing": False, "agent_os": False, "local_semantic_analysis": True},
@@ -779,3 +779,11 @@ def test_configuration_without_any_inference_keeps_explicit_disabled_guidance():
                      generate_mcp_tool_schemas(cfg)["local_ai_repo"]["description"]):
         assert "Local model inference is disabled" in rendered or "local inference disabled)" in rendered
         assert "Foreground text-model inference is disabled" not in rendered
+
+
+def test_model_guidance_preserves_all_roles_for_shared_identity():
+    from local_ai_hub.generator import _model_capability_guidance
+
+    guidance = _model_capability_guidance({"models": {"fast_code": "shared", "reasoning": "shared", "vision": "shared"}})
+    assert guidance.count("`shared`") == 1
+    assert "reasoning" in guidance and "vision" in guidance

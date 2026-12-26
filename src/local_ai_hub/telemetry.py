@@ -1067,6 +1067,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
             "inference_events": 0,
             "inference_attempts_observed": 0,
             "cache_or_coalesced_events": 0,
+            "confirmed_no_dispatch_events": 0,
             "errors_total": 0,
             "tokens_total": 0,
             "input_tokens_total": 0,

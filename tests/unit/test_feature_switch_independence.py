@@ -143,7 +143,7 @@ def test_mcp_browser_capture_does_not_require_a_text_model(mcp_diagnostics_enabl
 
 @pytest.mark.parametrize("disabled", ["local_models", "commands", "coord", "tasks"])
 def test_work_order_management_survives_execution_opt_out(disabled):
-    snapshot = FeatureSet({"features": {disabled: False}})
+    snapshot = FeatureSet({"features": {disabled: False}, "models": {"fast_code": "fixture"}})
     assert {"status", "wait", "get", "cancel"} <= set(snapshot.supported_work_actions())
     if disabled in {"local_models", "tasks"}:
         assert not {"submit", "continue"} & set(snapshot.supported_work_actions())

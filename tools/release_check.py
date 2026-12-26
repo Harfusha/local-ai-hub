@@ -95,8 +95,9 @@ def candidate_identity(
             return
         add_file(str(stat.S_IMODE(info.st_mode)).encode("ascii"))
         if stat.S_ISLNK(info.st_mode):
-            add_file(b"symlink")
-            add_file(os.fsencode(os.readlink(path)))
+            # Checks can follow a file link to content outside the Git-visible
+            # inventory. Binding only the link text would miss target changes.
+            raise ValueError(f"candidate file link is unsupported: {os.fsdecode(name)}")
         elif stat.S_ISREG(info.st_mode):
             content = hashlib.sha256()
             with path.open("rb") as stream:
@@ -320,7 +321,7 @@ def _iter_release_hygiene_violations(
         found_files: set[str] = set()
         for dp, dns, fns in os.walk(agents_dir, topdown=True, followlinks=False):
             dp_path = Path(dp)
-            dns[:] = sorted(d for d in dns if d != ".git")
+            dns[:] = sorted(dns)
             for d in dns:
                 sub = dp_path / d
                 rel_d = sub.relative_to(root).as_posix()

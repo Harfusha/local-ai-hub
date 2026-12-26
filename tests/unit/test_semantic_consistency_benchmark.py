@@ -8,6 +8,17 @@ from pathlib import Path
 import pytest
 
 
+def test_quality_metrics_leave_undefined_denominators_unknown():
+    from tools.benchmark_semantic_consistency import _metric
+
+    assert _metric(0, 0, 0)["precision_ppm"] is None
+    assert _metric(0, 0, 0)["recall_ppm"] is None
+    assert _metric(0, 0, 2)["precision_ppm"] is None
+    assert _metric(0, 0, 2)["recall_ppm"] == 0
+    assert _metric(0, 2, 0)["precision_ppm"] == 0
+    assert _metric(0, 2, 0)["recall_ppm"] is None
+
+
 def test_semantic_consistency_benchmark_is_reproducible_and_marks_unmeasured_metrics():
     spec = importlib.util.find_spec("tools.benchmark_semantic_consistency")
     assert spec is not None, "seeded semantic consistency benchmark is missing"
@@ -128,7 +139,13 @@ def test_critic_benchmark_measures_service_generation_with_stub_postprocessor(tm
     service.config = {"models": {"semantic_critic_model": "qwen3.5:9b-nvfp4"}}
     service.consistency_guard = Guard()
     service.scheduler = SimpleNamespace(pending_count=lambda: 0)
-    service.runtime = SimpleNamespace(model_digest=lambda _model: "a" * 64)
+    digest_reads = []
+
+    def model_digest(model, *, force_refresh=False):
+        digest_reads.append((model, force_refresh))
+        return "a" * 64
+
+    service.runtime = SimpleNamespace(model_digest=model_digest)
     service._repo_cached = lambda _op, _root, _params, compute: compute()
     calls = []
     semantic_prompts = []
@@ -247,10 +264,24 @@ def test_critic_benchmark_measures_service_generation_with_stub_postprocessor(tm
         "recall_ppm": 1_000_000,
     }
     assert result["metadata"]["model_digest"] == "a" * 64
+    assert [call for call in digest_reads if call[1]] == [("qwen3.5:9b-nvfp4", True)] * 2
     assert result["metadata"]["review_independence"] == "same_model_refinement"
     assert result["metadata"]["critic_identity_policy"].startswith("Only successful reviews")
     assert "Paired scope or frontend/backend paths do not prove a relationship" in semantic_prompts[0]
     assert "cross-file findings require a shared route, operation ID, DTO/type reference, or import proven by source" in semantic_prompts[0]
+
+    import pytest
+
+    refreshed = iter(["a" * 64, "b" * 64])
+    original_digest = service.runtime.model_digest
+
+    def changed_digest(model, *, force_refresh=False):
+        return next(refreshed) if force_refresh else original_digest(model)
+
+    service.runtime.model_digest = changed_digest
+    with pytest.raises(RuntimeError, match="model digest changed"):
+        run_critic_benchmark(service=service, root=str(Path(__file__).resolve().parents[2]), cases=cases, revision="revision-1", seed=17)
+    service.runtime.model_digest = original_digest
 
     def unverified_generate(*args, **kwargs):
         return {**generate(*args, **kwargs), "_lah_provider": "unverified"}
@@ -304,7 +335,7 @@ def test_critic_benchmark_rejects_unverifiable_model_digest():
     service = SimpleNamespace(
         config={"models": {"semantic_critic_model": "critic-model"}},
         consistency_guard=object(),
-        runtime=SimpleNamespace(model_digest=lambda _model: "unknown"),
+        runtime=SimpleNamespace(model_digest=lambda _model, **_kwargs: "unknown"),
         _semantic_critic=lambda *_args: {},
     )
 

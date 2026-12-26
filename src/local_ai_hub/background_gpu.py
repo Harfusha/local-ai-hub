@@ -19,6 +19,20 @@ from .ollama import OllamaRuntime
 from .telemetry_attempts import inference_attempt_callback
 
 
+def _fit_compact_source(prefix: str, source: str, budget: int):
+    """Fit complete numbered lines without changing their citation IDs."""
+    lines = source.splitlines()
+    low, high = 0, len(lines)
+    while low < high:
+        middle = (low + high + 1) // 2
+        candidate = fit_text(prefix + "\n".join(lines[:middle]), budget)
+        if candidate.truncated:
+            high = middle - 1
+        else:
+            low = middle
+    return fit_text(prefix + "\n".join(lines[:low]), budget) if low else None
+
+
 def _background_outcome_uncertain(result: dict[str, Any]) -> bool:
     return (any(result.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed",
                                             "in_progress", "waiting", "_lah_partial_response"))
@@ -764,7 +778,7 @@ class IdleGPUWorker:
 
     def _igpu_task_fits(self, task: dict[str, Any], model: str) -> bool:
         """Route oversized cards to the CPU before loading or sending a GPU request."""
-        config = getattr(self, "_bg_config", {})
+        config = getattr(self, "_bg_config", None) or {}
         if not config.get("_preprocessing_igpu"):
             return True
         try:
@@ -1536,6 +1550,49 @@ class IdleGPUWorker:
         prepared = fit_text(prompt, prompt_budget)
         original_tokens = prepared.original_tokens
         source_excerpt = False
+        if (prepared.truncated and preprocessing and task.get("source") == "preprocess:file-card"
+                and task.get("_compact_semantic")):
+            path = task.get("_file_card_path")
+            source = task.get("_file_card_source")
+            marker = "\n\nCURRENT SOURCE (authority):\n"
+            if (isinstance(path, str) and path and isinstance(source, str) and source.strip()
+                    and prompt == f"FILE: {path}{marker}{source}"):
+                # Keep whole numbered lines so the card validator can resolve
+                # every citation against the original source without renumbering.
+                prefix = f"FILE: {path}{marker}"
+                # Reserve the schema's citation bounds before choosing lines.
+                # The final policy also counts the serialized schema.
+                if isinstance(schema, dict):
+                    old_schema_tokens = estimate_tokens(json.dumps(schema, ensure_ascii=False, separators=(",", ":")))
+                    schema = copy.deepcopy(schema)
+                    properties = schema.get("properties", {})
+                    last_id = source.splitlines()[-1].partition(": ")[0]
+                    if last_id.isdecimal():
+                        for claim_schema in (properties.get("purpose", {}),
+                                             properties.get("business_rules", {}).get("items", {}),
+                                             properties.get("process_flow", {})):
+                            for field in ("start_line", "end_line"):
+                                span = claim_schema.get("properties", {}).get(field)
+                                if isinstance(span, dict):
+                                    span["maximum"] = int(last_id)
+                    extra = estimate_tokens(json.dumps(schema, ensure_ascii=False, separators=(",", ":"))) - old_schema_tokens
+                    fixed_input_tokens += extra
+                    prompt_budget -= max(0, extra)
+                packed = _fit_compact_source(prefix, source, prompt_budget)
+                if packed is not None:
+                    prepared = packed
+                    source_excerpt = True
+                    # Restrict citations to lines actually supplied to the model.
+                    last_line = prepared.text.splitlines()[-1].partition(": ")[0]
+                    if last_line.isdecimal() and isinstance(schema, dict):
+                        properties = schema.get("properties", {})
+                        for claim_schema in (properties.get("purpose", {}),
+                                             properties.get("business_rules", {}).get("items", {}),
+                                             properties.get("process_flow", {})):
+                            for field in ("start_line", "end_line"):
+                                span = claim_schema.get("properties", {}).get(field)
+                                if isinstance(span, dict):
+                                    span["maximum"] = int(last_line)
         if (prepared.truncated and preprocessing and task.get("source") == "preprocess:file-card"
                 and not task.get("_compact_semantic")):
             # Compact line IDs must refer to the exact complete numbered source

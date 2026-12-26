@@ -12,6 +12,7 @@ from .request_budget import BudgetExceededError, ExecutionBudget, current_execut
 from .scheduler import QueueFullError, shared_admission_rejection
 from .monotonic_deadline import MonotonicDeadline
 import copy
+import json
 import math
 import re
 import sqlite3
@@ -64,6 +65,24 @@ from typing import (
 )
 
 
+def _missing_basalt_before_dispatch(response: Any) -> bool:
+    from .basalt_profiles import UNAVAILABLE_BASALT_FILES
+    if (not isinstance(response, dict) or response.get("operation_not_started") is not True
+            or response.get("success") is True):
+        return False
+    admission = response.get("admission")
+    return (
+        isinstance(admission, dict) and admission.get("state") == "rejected"
+        and isinstance(admission.get("reason"), str)
+        and admission.get("reason") in UNAVAILABLE_BASALT_FILES
+        and response.get("error_code") == admission.get("reason")
+        and not any(response.get(key) for key in (
+            "outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response",
+            "partial", "incomplete", "request_sent", "generation_dispatched", "cancelled", "preempted", "timed_out",
+        ))
+    )
+
+
 def _completed_generation_cache_result(value: Any) -> bool:
     """Only reuse actual completed generation products."""
     return (isinstance(value, dict) and value.get("success") is True
@@ -92,6 +111,41 @@ def _record_generation_telemetry(telemetry: Any, method: str, *args: Any, **kwar
         getattr(telemetry, method)(*args, **kwargs)
     except Exception as exc:
         logger.debug("Generation telemetry failed: %s", type(exc).__name__)
+
+def _requested_output_validator(schema: Any) -> Any:
+    """Build a local-only validator for an explicitly supplied JSON schema."""
+    if not isinstance(schema, dict):
+        return None
+    from jsonschema.validators import Draft202012Validator
+    from referencing import Registry
+
+    def local_references(value: Any) -> None:
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if key in {"$ref", "$dynamicRef", "$recursiveRef"} and isinstance(child, str) and not child.startswith("#"):
+                    raise ValueError("external schema references are unavailable")
+                local_references(child)
+        elif isinstance(value, list):
+            for child in value:
+                local_references(child)
+
+    local_references(schema)
+    Draft202012Validator.check_schema(schema)
+    # Never retrieve remote schemas from a caller-controlled reference.
+    return Draft202012Validator(schema, registry=Registry())
+
+
+def _requested_output_matches(validator: Any, text: str) -> bool:
+    if validator is None:
+        return True
+    try:
+        def reject_constant(_value: str) -> None:
+            raise ValueError("non-finite JSON number")
+        value = json.loads(text, parse_constant=reject_constant)
+        return validator.is_valid(value)
+    except Exception:
+        return False
+
 
 class ServiceGenerationMixin:
     @request_budgeted
@@ -125,10 +179,20 @@ class ServiceGenerationMixin:
         raw: bool = False,
         stop: list[str] | None = None,
         resident_basalt_only: bool = False,
+        validate_output_schema: bool = False,
     ) -> dict[str, Any]:
         if type(raw) is not bool or (stop is not None and (not isinstance(stop, list) or len(stop) > 16
                                     or any(type(value) is not str or not 1 <= len(value) <= 256 for value in stop))):
             raise ValueError("raw must be boolean and stop must contain at most 16 bounded strings")
+        output_validator = None
+        if validate_output_schema and (isinstance(format, dict) or format == "json") and not source.startswith("preprocess:") and source != "context-relevance":
+            try:
+                output_validator = _requested_output_validator(format if isinstance(format, dict) else {})
+            except Exception:
+                return {"success": False, "terminal": True, "retryable": False,
+                        "operation_not_started": True, "request_not_sent": True,
+                        "error_code": "invalid_output_schema", "error": "Requested JSON schema is invalid.",
+                        "_cacheable": False}
         selected_relevance = explicit_relevance_model(self.config) if source == "context-relevance" else None
         basalt_ids = configured_basalt_model_ids(self.config) if source == "context-relevance" else frozenset()
         basalt_relevance = (source == "context-relevance" and isinstance(model, str)
@@ -207,7 +271,14 @@ class ServiceGenerationMixin:
         if (model == "" and allow_model_fallback
                 and not (isinstance(route, Mapping) and route.get("model_override") is True)):
             router = getattr(self, "router", None)
-            if router is not None:
+            if source == "context-relevance":
+                model = selected_relevance or ""
+            elif source.startswith("preprocess:"):
+                preprocessing = self.config.get("preprocessing", {})
+                models = self.config.get("models", {})
+                model = ((preprocessing.get("model") if isinstance(preprocessing, Mapping) else None)
+                         or (models.get("background_code") if isinstance(models, Mapping) else None) or "")
+            elif router is not None:
                 role_hint = project_role or (
                     "reasoning" if admission_action == "reason" else
                     "heavy_code" if admission_action in {"review", "review_diff", "second_opinion"} else
@@ -670,7 +741,7 @@ class ServiceGenerationMixin:
                         resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate_model),
                         fixed_resident_context_tokens=resident_context,
                     )
-                    if format:
+                    if format is not None:
                         payload["format"] = format
                     cpu_resource = candidate_state.get("cpu_resource")
                     if cpu_resource is not None:
@@ -895,12 +966,13 @@ class ServiceGenerationMixin:
                             ) if type(response.get(key)) is bool},
                         }
                     if "error" in response:
+                        missing_basalt = _missing_basalt_before_dispatch(response)
                         retryable = (response["retryable"] if type(response.get("retryable")) is bool
                                      else completed_repetition(response) or is_retryable_local_backend_error(response["error"]))
                         return {
                             "success": False, "error": response["error"], "model": candidate_model,
                             "retryable": retryable, "terminal": not retryable,
-                            "_lah_model_load_failed": (
+                            "_lah_model_load_failed": missing_basalt or (
                                 "model failed to load before generation started" in str(response["error"]).lower()
                                 and not any(response.get(key) for key in (
                                     "outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response",
@@ -967,6 +1039,12 @@ class ServiceGenerationMixin:
                             "_lah_retry_count": int(response.get("_lah_retry_count", 0) or 0),
                             **_backend_completion_metadata(response),
                         }
+                    if not _requested_output_matches(output_validator, clean_text):
+                        return {"success": False, "terminal": True, "retryable": False, "incomplete": True,
+                                "error_code": "output_schema_mismatch", "error": "Model output does not match the requested JSON schema.",
+                                "model": candidate_model, "requested_model": requested_model,
+                                "text": clean_text, "_cacheable": False,
+                                **_backend_completion_metadata(response)}
                     return {
                         "success": True, "model": candidate_model, "requested_model": requested_model,
                         "text": clean_text, "thinking": thinking,
@@ -1119,6 +1197,9 @@ class ServiceGenerationMixin:
                         result["admission"] = exc.admission
                     if isinstance(exc, QueueFullError):
                         result["operation_not_started"] = True
+                # Preparation can fail in the scheduler before run() is called.
+                if _missing_basalt_before_dispatch(result):
+                    result["_lah_model_load_failed"] = True
                 if mode_pause_result is not None:
                     if probe_generation is not None:
                         self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
@@ -1145,6 +1226,12 @@ class ServiceGenerationMixin:
                 if result.get("error_code") == "model_response_incomplete":
                     if probe_generation is not None:
                         self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
+                    record_attempt_failures(recovered=False)
+                    return result
+                if result.get("error_code") == "output_schema_mismatch":
+                    # The backend completed; its output failed the caller's
+                    # contract. Preserve it without retrying or tripping transport.
+                    self.breakers.success(breaker_key, probe_generation=probe_generation)
                     record_attempt_failures(recovered=False)
                     return result
                 if result.get("cancelled") is True:
@@ -1466,6 +1553,11 @@ class ServiceGenerationMixin:
         if mode_pause_result is not None:
             return mode_pause_result
         raw = unresolved_result(raw) or raw
+        if (output_validator is not None and isinstance(raw, dict) and raw.get("success") is True
+                and not _requested_output_matches(output_validator, raw.get("text", ""))):
+            raw = {**raw, "success": False, "terminal": True, "retryable": False, "incomplete": True,
+                   "error_code": "output_schema_mismatch", "error": "Model output does not match the requested JSON schema.",
+                   "_cacheable": False}
         uncertain = isinstance(raw, dict) and any(
             raw.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response")
         )

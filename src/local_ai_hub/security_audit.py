@@ -6,6 +6,8 @@ import time as _time
 from pathlib import Path, Path as _Path
 from typing import Any
 
+from .repo_tools_inventory import security_file_extension
+
 
 _SECURITY_AUDIT_BUDGET_SECONDS = 60.0
 _SECURITY_AUDIT_TOTAL_BYTES = 64 * 1024 * 1024
@@ -38,6 +40,7 @@ def run_security_audit(
     max_file_bytes = _SECURITY_AUDIT_MAX_FILE_BYTES
     raw_files, inventory = engine.repo_tools.security_inventory(
         str(resolved_root), deadline=deadline, max_file_bytes=max_file_bytes,
+        audit_extensions=_SECURITY_AUDIT_SUFFIXES,
     )
     def _sec_priority(p: Path) -> int:
         try:
@@ -63,6 +66,7 @@ def run_security_audit(
     limit_reached = False
     scanned_bytes = 0
     scan_errors: list[dict[str, str]] = []
+    scan_error_count = 0
     stop_reason = "" if scan_complete else "inventory_incomplete"
 
 
@@ -80,7 +84,7 @@ def run_security_audit(
             scan_complete = False
             stop_reason = "byte_budget"
             break
-        suffix = f.suffix.lower()
+        suffix = security_file_extension(f)
         if suffix not in _SECURITY_AUDIT_SUFFIXES:
             skipped_files += 1
             key = suffix or "(no extension)"
@@ -154,6 +158,7 @@ def run_security_audit(
                     python_tree = ast_module.parse(txt)
                 except (SyntaxError, ValueError):
                     scan_complete = False
+                    scan_error_count += 1
                     if len(scan_errors) < 20:
                         scan_errors.append({"path": rel, "error_type": "ASTParseError"})
 
@@ -213,6 +218,7 @@ def run_security_audit(
                         break
         except Exception as exc:
             scan_complete = False
+            scan_error_count += 1
             skipped_files += 1
             if len(scan_errors) < 20:
                 scan_errors.append({
@@ -227,6 +233,7 @@ def run_security_audit(
     if scan_complete:
         _final_files, final_inventory = engine.repo_tools.security_inventory(
             str(resolved_root), deadline=deadline, max_file_bytes=max_file_bytes,
+            audit_extensions=_SECURITY_AUDIT_SUFFIXES,
         )
         initial_identity = inventory.get("_identity")
         final_identity = final_inventory.get("_identity")
@@ -294,6 +301,11 @@ def run_security_audit(
         "eligible_files": eligible_files,
         "eligible_files_total": None,
         "skipped_files": skipped_files,
+        "ignored_files": inventory.get("ignored_files", 0),
+        "ignored_directories": inventory.get("ignored_directories", 0),
+        "out_of_scope_files": inventory.get("out_of_scope_files", 0),
+        "excluded_link_paths": inventory.get("excluded_link_paths", 0),
+        "scan_error_count": scan_error_count,
         "unsupported_files": sum(unsupported_types.values()),
         "unsupported_file_types": unsupported_types,
         "scanned_bytes": scanned_bytes,

@@ -14,7 +14,7 @@ def _canonical_project_memory(
     from .repo_knowledge import RepoKnowledgeStore
     from .repo_project_memory import list_project_memory, load_project_memory
 
-    store = RepoKnowledgeStore(root)
+    store = RepoKnowledgeStore(root, read_only=True)
     epoch = store.read_epoch()
     manifest, _ = store.manifest()
     if record_id:

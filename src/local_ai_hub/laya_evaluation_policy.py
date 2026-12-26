@@ -89,6 +89,8 @@ def assess_evaluation_policy(policy: dict[str, Any], coverage: dict[str, Any],
         review_reasons.append("thresholds_not_met")
     if not required:
         review_reasons.append("required_categories_not_predeclared")
+    if not policy.get("required_languages"):
+        review_reasons.append("required_languages_not_predeclared")
     if not rows:
         review_reasons.append("no_paired_runtime_evidence")
     elif any(not isinstance(row.get("runtime_identity"), dict)

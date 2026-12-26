@@ -125,6 +125,9 @@ def test_candidate_check_reports_bounded_identity_failure(tmp_path, monkeypatch)
     assert result["success"] is False
     assert result["candidate_after"] is None
     assert result["candidate_after_error"] == {"type": "FileNotFoundError", "path": "src/changed.py"}
+    assert candidate_check._identity_error(ValueError("candidate file link is unsupported: private/path"), tmp_path) == {
+        "type": "ValueError", "reason": "candidate file link is unsupported",
+    }
     assert candidate_check._identity_error(ValueError("candidate file changed during hashing"), tmp_path) == {
         "type": "ValueError", "reason": "candidate file changed during hashing",
     }

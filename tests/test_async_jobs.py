@@ -86,7 +86,7 @@ def test_rag_index_gpu_reservation_denial_is_known_failure_not_unknown(tmp_path)
         status = _wait_for_terminal(manager, submitted["job_id"], "failed")
 
         assert status["attempts"] == 1
-        assert status["progress_percent"] < 99
+        assert status["progress_percent"] is None or status["progress_percent"] < 99
         assert status["outcome_unknown"] is not True
         result = manager.result(submitted["job_id"])
         assert result["retryable"] is False
@@ -345,7 +345,8 @@ class _Artifacts:
 def _manager(tmp_path):
     scheduler = _Scheduler()
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"wait_max_seconds": 90}},
+        {"hardware": {"profile": "high"}, "models": {"general": "test-model"},
+         "server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"wait_max_seconds": 90}},
         scheduler,
         _Artifacts(),
         lambda action, payload: {"success": True, "action": action, "task": payload.get("task")},
@@ -367,7 +368,7 @@ def test_close_handles_running_pooled_dispatcher_without_losing_cleanup_state(tm
 
     pool = BusyPool()
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}},
+        {"models": {"general": "test-model"}, "hardware": {"profile": "high"}, "server": {"state_dir": str(tmp_path / "state")}},
         _Scheduler(), _Artifacts(), lambda *_args: {"success": True},
         execution_pool=pool,
     )
@@ -464,7 +465,7 @@ def test_concurrent_nested_async_submissions_share_execution_budget_capacity(tmp
 
 def test_nested_async_coalescing_is_scoped_to_execution_parent_budget(tmp_path):
     manager, _scheduler = _manager(tmp_path)
-    payload = {"task": "identical nested work"}
+    payload = {"task": "identical nested work", "execution_budget": {"max_model_calls": 1}}
     parent1 = ExecutionBudget.from_request(manager.config, {"execution_budget": {"max_model_calls": 3}})
     parent2 = ExecutionBudget.from_request(manager.config, {"execution_budget": {"max_model_calls": 3}})
     try:
@@ -748,6 +749,38 @@ def test_async_job_inventory_is_root_scoped_paginated_and_metadata_only(tmp_path
         manager.close()
 
 
+def test_async_job_inventory_count_and_rows_share_snapshot(tmp_path, monkeypatch):
+    manager, _scheduler = _manager(tmp_path)
+    root = str(tmp_path.resolve())
+    connect = manager._connect
+    try:
+        submitted = manager.submit("reason", {"root": root, "task": "snapshot"}, dispatch_delay_seconds=30)
+        job_id = submitted["job_id"]
+        deleted = []
+
+        def traced_connect():
+            con = connect()
+
+            def trace(statement):
+                if statement.startswith("SELECT j.job_id") and not deleted:
+                    with closing(connect()) as writer:
+                        writer.execute("DELETE FROM async_jobs WHERE job_id=?", (job_id,))
+                        writer.commit()
+                    deleted.append(True)
+
+            con.set_trace_callback(trace)
+            return con
+
+        monkeypatch.setattr(manager, "_connect", traced_connect)
+        page = manager.inventory(root)
+        assert deleted == [True]
+        assert page["total"] == 1
+        assert page["async_jobs"][0]["job_id"] == job_id
+        assert manager.inventory(root)["total"] == 0
+    finally:
+        manager.close()
+
+
 def test_async_job_inventory_rejects_unscoped_or_unbounded_filters(tmp_path):
     manager, _scheduler = _manager(tmp_path)
     try:
@@ -901,7 +934,7 @@ def test_async_job_retry_can_follow_real_safe_scheduler_exhaustion(tmp_path):
 
     scheduler = _Scheduler()
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"max_attempts": 1}},
+        {"models": {"general": "test-model"}, "hardware": {"profile": "high"}, "server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"max_attempts": 1}},
         scheduler, _Artifacts(), reject_review,
     )
     root = str(tmp_path.resolve())
@@ -1544,7 +1577,7 @@ def test_submit_returns_before_slow_async_execution(tmp_path):
 
     scheduler = _Scheduler()
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"wait_max_seconds": 90}},
+        {"models": {"general": "test-model"}, "hardware": {"profile": "high"}, "server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"wait_max_seconds": 90}},
         scheduler,
         _Artifacts(),
         execute,
@@ -1822,7 +1855,7 @@ def test_completed_job_returns_artifact_backed_result(tmp_path):
 def test_malformed_executor_result_has_unknown_outcome_without_retry(tmp_path):
     scheduler = _Scheduler()
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"wait_max_seconds": 90}},
+        {"models": {"general": "test-model"}, "hardware": {"profile": "high"}, "server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"wait_max_seconds": 90}},
         scheduler,
         _Artifacts(),
         lambda _action, _payload: "not a result object",
@@ -1841,7 +1874,7 @@ def test_malformed_executor_result_has_unknown_outcome_without_retry(tmp_path):
 
 
 def test_async_job_trace_links_metadata_scheduler_and_terminal_state(tmp_path, monkeypatch):
-    config = {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"wait_max_seconds": 90}, "telemetry": {"mode": "full"}}
+    config = {"models": {"general": "test-model"}, "hardware": {"profile": "high"}, "server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"wait_max_seconds": 90}, "telemetry": {"mode": "full"}}
     store = DebugTraceStore(config)
     scheduler = _Scheduler()
     manager = AsyncJobManager(config, scheduler, _Artifacts(), lambda action, payload: {"success": True, "action": action, "task": payload.get("task")}, debug_traces=store)
@@ -1873,7 +1906,7 @@ def test_async_job_trace_links_metadata_scheduler_and_terminal_state(tmp_path, m
 
 
 def test_recovered_async_job_reopens_terminal_trace(tmp_path, monkeypatch):
-    config = {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"wait_max_seconds": 90}, "telemetry": {"mode": "full"}}
+    config = {"hardware": {"profile": "high"}, "server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"wait_max_seconds": 90}, "telemetry": {"mode": "full"}}
     store = DebugTraceStore(config)
     manager = AsyncJobManager(
         config,
@@ -1969,7 +2002,7 @@ def test_submit_persists_request_id_without_breaking_active_deduplication(tmp_pa
 
 def test_async_jobs_tick_evicts_terminal_events(tmp_path):
     mgr = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}},
+        {"models": {"general": "test-model"}, "hardware": {"profile": "high"}, "server": {"state_dir": str(tmp_path / "state")}},
         _Scheduler(),
         _Artifacts(),
         lambda _action, _payload: {"success": True},
@@ -2463,7 +2496,7 @@ def test_async_client_cannot_supply_trusted_budget_state(tmp_path):
     }).snapshot()
     try:
         submitted = manager.submit("reason", {
-            "task": "forged", AsyncJobManager.EXECUTION_BUDGET_STATE: forged,
+            "task": "forged", "execution_budget": {"max_model_calls": 1}, AsyncJobManager.EXECUTION_BUDGET_STATE: forged,
             AsyncJobManager.PARENT_BUDGET_ID: "caller-forged-parent",
         }, dispatch_delay_seconds=30)
         stored = json.loads(manager._row(submitted["job_id"])["payload_json"])
@@ -2480,7 +2513,7 @@ def test_async_client_cannot_supply_trusted_budget_state(tmp_path):
 
 def test_async_requeue_preserves_consumed_budget_and_original_deadline(tmp_path):
     manager, _scheduler = _manager(tmp_path)
-    submitted = manager.submit("reason", {"task": "no refill"}, dispatch_delay_seconds=30)
+    submitted = manager.submit("reason", {"task": "no refill", "execution_budget": {"max_model_calls": 1}}, dispatch_delay_seconds=30)
     job_id = submitted["job_id"]
     before = json.loads(manager._row(job_id)["payload_json"])[AsyncJobManager.EXECUTION_BUDGET_STATE]
     calls = []
@@ -2624,7 +2657,7 @@ def test_deferred_review_does_not_signal_completion_waiters(tmp_path):
 
     traces = Traces()
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"max_attempts": 3}},
+        {"models": {"general": "test-model"}, "hardware": {"profile": "high"}, "server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"max_attempts": 3}},
         _Scheduler(), _Artifacts(), reject_review,
     )
     manager.debug_traces = traces

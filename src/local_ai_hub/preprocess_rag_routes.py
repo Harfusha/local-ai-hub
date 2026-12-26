@@ -56,15 +56,23 @@ def _update(preprocessor: Any, request: dict[str,Any], **values: Any) -> bool:
 STRUCTURAL_RAG_OPERATOR_ACTIONS = frozenset({"rag_route_stage", "rag_route_activate", "rag_route_rollback"})
 
 
-def structural_rag_request_status(preprocessor: Any, con: Any, root: str, workspace: str) -> dict[str,Any] | None:
+_STRUCTURAL_STATUS_REQUEST_UNSET = object()
+
+
+def structural_rag_request_status(preprocessor: Any, con: Any, root: str, workspace: str, *,
+                                  request: Any = _STRUCTURAL_STATUS_REQUEST_UNSET) -> dict[str,Any] | None:
     """Read the durable request, not a new verification or native model probe."""
     reader = getattr(preprocessor, "_structural_rag_route", None)
     if reader is None:
         return None
     try:
-        request = reader(con, root)
+        preloaded = request is not _STRUCTURAL_STATUS_REQUEST_UNSET
+        if not preloaded:
+            request = reader(con, root)
         if request is None:
             return {"active_profile": "legacy", "route_epoch": 0, "recorded_status": "not_requested"}
+        if preloaded and (not isinstance(request, dict) or request.get("root") != root):
+            return {"recorded_status": "unknown"}
         request_id = request["request_id"]
         profile, recorded = request["active_profile"], request["status"]
         epoch = request.get("route_epoch", 0)
@@ -93,6 +101,25 @@ def structural_rag_request_status(preprocessor: Any, con: Any, root: str, worksp
                 "target_files": request["target_files"], "error_code": request["error_code"]}
     except (sqlite3.Error, KeyError, TypeError, ValueError, AttributeError):
         return {"recorded_status": "unknown"}
+
+
+def structural_rag_request_statuses(preprocessor: Any, con: Any,
+                                    projects: list[tuple[str, str]]) -> dict[str, dict[str, Any] | None]:
+    """One bounded route-row read; keep every requested root's existing checks."""
+    if not projects:
+        return {}
+    batch_reader = getattr(preprocessor, "_structural_rag_routes_for_roots", None)
+    if not callable(batch_reader):
+        return {root: structural_rag_request_status(preprocessor, con, root, workspace)
+                for root, workspace in projects}
+    try:
+        requests = batch_reader(con, [root for root, _ in projects])
+        if not isinstance(requests, dict):
+            raise TypeError("invalid structural status rows")
+    except (sqlite3.Error, KeyError, TypeError, ValueError, AttributeError):
+        return {root: {"recorded_status": "unknown"} for root, _ in projects}
+    return {root: structural_rag_request_status(preprocessor, con, root, workspace, request=requests.get(root))
+            for root, workspace in projects}
 
 
 def request_structural_rag_stage(preprocessor: Any, root: str, *, backend: str, device: str) -> dict[str,Any]:

@@ -43,6 +43,7 @@ def _qualified_local_capability_profile(monkeypatch):
     monkeypatch.setitem(globals(), "FEATURES", features)
     for name, value in {
         "tasks": True,
+        "code_generation_enabled": True,
         "hardware_profile": "high",
         "vision": True,
         "automation_enabled": True,
@@ -606,7 +607,7 @@ def test_task_compress_and_review_use_canonical_inputs():
         assert payload_rev["code"] == "def buggy(): return 1/0"
 
 
-def test_search_falls_back_when_optional_features_are_unavailable(tmp_path):
+def test_search_falls_back_when_enrichment_is_unavailable(tmp_path):
     from types import SimpleNamespace
     from unittest.mock import patch
     from local_ai_hub import mcp_server
@@ -618,7 +619,7 @@ def test_search_falls_back_when_optional_features_are_unavailable(tmp_path):
         client.post.return_value = {"success": True, "results": [{"path": "src/a.py"}]}
         result = mcp_server._local_ai_repo_impl(
             action="search", root=str(tmp_path), query="needle",
-            include_code=True, summarize_results=True,
+            include_code=True, summarize_results=False,
         )
 
     assert result["success"] is True

@@ -165,15 +165,20 @@ class FeatureSet:
         def valid_model(value: Any) -> bool:
             return isinstance(value, str) and bool(value) and value == value.strip() and "\x00" not in value
 
-        selected_text = {mdl[role] for role in text_roles if valid_model(mdl.get(role))}
-        roles_declared = any(role in mdl for role in text_roles)
-        if not roles_declared:
-            # Unmerged legacy callers use these implicit default roles.
-            selected_text = {"qwen2.5-coder:3b", "qwen2.5-coder:7b", "qwen2.5-coder:0.5b"}
+        selected_text = {mdl[role] for role in (*text_roles, "primary") if valid_model(mdl.get(role))}
         # A registered unrelated model does not make the selected role usable.
         self._text_route_configured = bool(selected_text and (
             self.ollama or selected_text.intersection(llama_routes | basalt_routes)))
-        self.tasks: bool = self.task_tools_enabled and self._text_route_configured
+        # MCP transport may defer host inventory and model selection to the Hub.
+        # Keep manual advisory actions discoverable for those explicit profiles.
+        deferred_text_profile = (
+            detected_hardware.get("inventory_deferred") is True
+            and str(hardware.get("profile", "")).lower() in {"auto", "cpu", "integrated", "low", "balanced", "medium", "high", "max"}
+        )
+        # An explicitly enabled Ollama accepts caller-selected models even when
+        # no default is configured. Dispatch still requires an exact model.
+        explicit_provider = ollama_table.get("enabled") is True and not detected_hardware
+        self.tasks: bool = self.task_tools_enabled and (self._text_route_configured or deferred_text_profile or explicit_provider)
         vision_model = mdl.get("vision", "" if "models" in clean_cfg else "qwen3-vl:4b")
         vision_model_is_valid = (
             type(vision_model) is str
@@ -226,9 +231,9 @@ class FeatureSet:
         self.hardware_profile: str = profile if type(profile) is str and profile in HARDWARE_PROFILE_ORDER else "low"
         self.semantic_capability: dict[str, Any] = {"state": "grey", "routes": []}
         self.semantic_qualified_actions: tuple[str, ...] = ()
-        self.code_generation_enabled: bool = self.tasks and capability_profile_available(
-            self.hardware_profile, capability_minimum_profile("local_ai_task", "complete_code")
-        )
+        # These actions return proposals. The serving runtime handles actual
+        # model availability and resource admission for each request.
+        self.code_generation_enabled: bool = self.tasks
         self.code_generation_actions: tuple[str, ...] = (
             ("complete_code", "scaffold", "speculative_draft") if self.code_generation_enabled else ()
         )
@@ -268,9 +273,8 @@ class FeatureSet:
         # per-request scope/permissions still apply when the flag is absent.
         self.bounded_work_allowed: bool = feature_allowed(clean_cfg, "bounded_local_work")
         self.bounded_work_enabled: bool = False
-        self.search_summaries: bool = self.repo and self.tasks and capability_profile_available(
-            self.hardware_profile, capability_minimum_profile("local_ai_repo", "search_summaries")
-        )
+        # Optional summaries are requested per search; no separate global gate.
+        self.search_summaries: bool = self.repo
 
         # Explicit requests can use these features unless the operator disabled
         # them. Mutation authorization is still checked by the write service.
@@ -300,8 +304,7 @@ class FeatureSet:
             dict(execution_manifest) if isinstance(execution_manifest, dict) else None
         )
         self.bounded_work_enabled = bool(
-            self.work_orchestrator and self.tasks and self.bounded_work_allowed
-            and capability_profile_available(self.hardware_profile, capability_minimum_profile("local_ai_work", "submit"))
+            self.work_orchestrator and self.bounded_work_allowed and feat.get("local_models", True) is not False
         )
         self.capability_generation = (
             str(self.execution_manifest.get("generation_id", ""))
@@ -314,11 +317,14 @@ class FeatureSet:
                 self.assist_manifest = self.execution_manifest
 
         # Model names — used in descriptions and routing
-        self.fast_model: str = _model_str(mdl.get("fast_code"), "" if isinstance(clean_cfg.get("models"), dict) else "qwen2.5-coder:3b")
-        self.smart_model: str = _model_str(mdl.get("heavy_code"), "" if isinstance(clean_cfg.get("models"), dict) else "qwen2.5-coder:3b")
-        self.reasoning_model: str = _model_str(mdl.get("reasoning"), "" if isinstance(clean_cfg.get("models"), dict) else "qwen2.5-coder:7b")
-        self.general_model: str = _model_str(mdl.get("general"), self.smart_model)
-        self.background_model: str = _model_str(mdl.get("background_code"), "" if isinstance(clean_cfg.get("models"), dict) else "qwen2.5-coder:0.5b")
+        from .router import ModelRouter
+
+        router = ModelRouter(clean_cfg)
+        self.fast_model = router.model_for_role("fast_code")
+        self.smart_model = router.model_for_role("heavy_code")
+        self.reasoning_model = router.model_for_role("reasoning")
+        self.general_model = router.model_for_role("general")
+        self.background_model = router.model_for_role("background_code")
         self.vision_model: str = vision_model if self.vision and vision_model_is_valid else ""
         self.embedding_model: str = _model_str(mdl.get("embedding"), "" if "embedding" in mdl else "BAAI/bge-small-en-v1.5")
         self.reranker_model: str = _model_str(mdl.get("reranker"), "" if "reranker" in mdl else "BAAI/bge-reranker-v2-m3")
@@ -598,11 +604,11 @@ class FeatureSet:
             available=self.tasks and bool(advisory_actions),
             state="grey",
             operational_state="available" if advisory_actions and self.tasks else "feature_disabled",
-            minimum_profile="balanced",
+            minimum_profile="cpu",
             eligible_actions=advisory_actions,
             feature_gate=None,
             provider_readiness="not_checked",
-            reason=None if self.tasks and advisory_actions else "hardware_profile_below_minimum" if self.tasks and not capability_profile_available(self.hardware_profile, "balanced") else "tasks_disabled",
+            reason=None if self.tasks and advisory_actions else "tasks_disabled",
         )
         bounded = result["bounded_local_work"]
         bounded.update(

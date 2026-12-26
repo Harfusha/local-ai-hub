@@ -3,6 +3,7 @@ import sqlite3
 import threading
 
 from local_ai_hub.preprocess_registry import PreprocessRegistryMixin
+from local_ai_hub.service_review import ServiceReviewMixin
 
 
 class Registry(PreprocessRegistryMixin):
@@ -73,3 +74,15 @@ def test_regular_resume_does_not_reindex_completed_projects(tmp_path):
     registry.resume()
     with closing(sqlite3.connect(registry.path)) as con:
         assert con.execute("SELECT status, phase FROM projects").fetchone() == ("complete", "complete")
+
+
+def test_recheck_all_service_rejects_scoped_requests():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    service = SimpleNamespace(config={}, preprocessor=SimpleNamespace(start_exclusive=Mock(return_value={"success": True})))
+    assert ServiceReviewMixin.preprocess(service, {"action": "recheck_all"})["status_code"] == 403
+    assert ServiceReviewMixin.preprocess(service, {"action": "recheck_all", "root": "project"}, local_operator=True)["success"] is False
+    service.preprocessor.start_exclusive.assert_not_called()
+    assert ServiceReviewMixin.preprocess(service, {"action": "recheck_all"}, local_operator=True)["success"] is True
+    service.preprocessor.start_exclusive.assert_called_once_with()

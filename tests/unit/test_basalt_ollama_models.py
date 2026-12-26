@@ -1,6 +1,8 @@
 import threading
 import time
+from types import SimpleNamespace
 import pytest
+from local_ai_hub.basalt_provider import BasaltProviderRouter
 from local_ai_hub.ollama_models import OllamaModelsMixin, ModelPreparationAdmissionRejected
 
 
@@ -12,6 +14,8 @@ class FakeBasalt:
         self.stuck = False
     def supports(self, model):
         return model == "basalt-model"
+    def preparation_blocker(self, model):
+        return None
     def inventory(self, **kwargs):
         rows = [{"name": "basalt-model", "model": "basalt-model", "backend": "basalt-cuda", "status": "loaded",
                  "endpoint_id": "http://127.0.0.1:9988", "endpoint_url": "http://127.0.0.1:9988",
@@ -51,6 +55,27 @@ class Runtime(OllamaModelsMixin):
     def _prepare_model_impl(self, model, **kwargs):
         self.events.append("ordinary prepare")
         return []
+
+
+def test_missing_basalt_pack_rejected_before_inventory_or_eviction(tmp_path):
+    router = BasaltProviderRouter.__new__(BasaltProviderRouter)
+    pack, executable, python = tmp_path / "model.basalt", tmp_path / "basalt.exe", tmp_path / "python.exe"
+    router._providers = {"basalt-model": SimpleNamespace(route=SimpleNamespace(
+        native=SimpleNamespace(pack=pack, executable=executable, python=python)))}
+    r = Runtime()
+    r.basalt.preparation_blocker = router.preparation_blocker
+    r.basalt.inventory = lambda **kwargs: pytest.fail("inventory must not be queried")
+    with pytest.raises(ModelPreparationAdmissionRejected) as error:
+        r.prepare_model("basalt-model", post_unload_admission=lambda: pytest.fail("admission"))
+    assert error.value.admission["reason"] == "basalt_model_pack_missing"
+    assert error.value.admission["operation_not_started"] is True
+    assert r.events == [] and r.other
+    pack.touch()
+    assert router.preparation_blocker("basalt-model") == "basalt_executable_missing"
+    executable.touch()
+    assert router.preparation_blocker("basalt-model") == "basalt_python_missing"
+    python.touch()
+    assert router.preparation_blocker("basalt-model") is None
 
 
 def test_basalt_fresh_prepare_after_exact_other_unload_and_admission():

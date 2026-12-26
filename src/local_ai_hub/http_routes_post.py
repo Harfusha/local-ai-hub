@@ -6,7 +6,7 @@ from uuid import uuid4
 from .delivery import transient_request
 from .http_server_proxy import services_module
 from .search_modes import (RAG_CALLER_TIMEOUT_HEADER, adaptive_rag_search_timeout, rag_search_deadlines,
-                           run_rag_search_with_fallback)
+                           rag_failure_metadata, run_rag_search_with_fallback)
 
 
 # These POST routes read state without mutating user data. They do not need
@@ -28,6 +28,31 @@ _READ_ONLY_POST_WITHOUT_JOURNAL = frozenset({
     "/api/security_audit", "/api/db/query",
     "/api/bundle/export",
 })
+
+
+def _proxy_result_status(result: Any) -> int:
+    """Keep operation failures distinct from a successful HTTP exchange."""
+    if not isinstance(result, dict):
+        return 502
+    code = result.get("error_code")
+    identity_status = {
+        "model_identity_invalid": 400, "model_identity_changed": 409, "model_identity_unknown": 503,
+        "resident_general_scope_invalid": 400, "resident_context_mismatch": 409, "resident_basalt_unavailable": 503,
+    }.get(code) if isinstance(code, str) else None
+    if identity_status is not None:
+        return identity_status
+    status = result.get("status_code")
+    if type(status) is int and 400 <= status <= 599:
+        return status
+    if result.get("in_progress") is True:
+        return 202
+    if result.get("cancelled") is True or result.get("preempted") is True:
+        return 409
+    if any(result.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "_lah_partial_response")):
+        return 503
+    if result.get("success") is False or result.get("error") or result.get("done") is False:
+        return 503 if result.get("retryable") is True else 502
+    return 200
 
 
 def _post_needs_recovery_claim(path: str, payload: Any) -> bool:
@@ -232,7 +257,7 @@ def _business_logic_page_groups(draft: dict[str, Any]) -> tuple[str, ...]:
     groups = ("rules", "processes", "entities", "relationships")
     # Test observations are intentionally never promoted to rules. When there
     # is no synthesis, the fresh evidence itself is the navigable result.
-    if (not draft.get("summary") and not any(draft.get(key) for key in groups)
+    if (not any(draft.get(key) for key in groups)
             and isinstance(draft.get("evidence"), list) and draft["evidence"]):
         return (*groups, "evidence")
     return groups
@@ -302,6 +327,12 @@ def _limit_business_logic_draft(
                 if isinstance(item, dict) and isinstance(item.get("evidence_ids"), list):
                     used_evidence_ids.update(value for value in item["evidence_ids"] if isinstance(value, str))
         summary_ids = draft.get("summary_evidence_ids", []) if include_summary and offset == 0 else []
+        if "evidence" in groups and isinstance(summary_ids, list):
+            visible_ids = {item.get("id") for item in selected_by_group["evidence"]
+                           if isinstance(item, dict) and isinstance(item.get("id"), str)}
+            if any(isinstance(value, str) and value not in visible_ids for value in summary_ids):
+                include_summary = False
+                summary_ids = []
         if isinstance(summary_ids, list):
             used_evidence_ids.update(value for value in summary_ids if isinstance(value, str))
         if not include_summary or offset > 0:
@@ -710,6 +741,8 @@ class HTTPPostRoutesMixin:
             return
         if path == "/api/route" and payload.get("path") and not self._bind_repository_root_payload(payload):
             return
+        if path == "/api/query/expand" and payload.get("root", "") != "" and not self._bind_repository_root_payload(payload):
+            return
         if (
             path in root_scoped_repo_paths
             or path.startswith("/api/coord/plan_")
@@ -1090,13 +1123,14 @@ class HTTPPostRoutesMixin:
                 hold_action = action in {"hold_admissions", "release_admissions", "admission_hold_status"}
                 route_action = action in STRUCTURAL_RAG_OPERATOR_ACTIONS
                 loopback = services_module._is_loopback_client_address(getattr(self, "client_address", None))
-                if ((hold_action or route_action) and not loopback) or (route_action and getattr(self, "_authorization_actor", None) != "local"):
+                operator_action = route_action or action == "recheck_all"
+                if ((hold_action or operator_action) and not loopback) or (operator_action and getattr(self, "_authorization_actor", None) != "local"):
                     self._send(403, {"success": False, "error_code": "loopback_operator_required"}); return
-                if route_action:
+                if operator_action:
                     result = services_module.APP.services.preprocess(payload, local_operator=True)
                 else:
                     result = services_module.APP.services.preprocess(payload)
-                self._send(int(result.get("status_code", 200)) if hold_action or route_action else 200, result); return
+                self._send(int(result.get("status_code", 200)) if hold_action or operator_action else 200, result); return
             if 'post_dead_code_1' in post_route_ids:
                 root = str(payload.get("root", "."))
                 limit = int(payload.get("limit", 50))
@@ -1105,22 +1139,18 @@ class HTTPPostRoutesMixin:
             if 'post_symbol_callgraph_1' in post_route_ids:
                 root = str(payload.get("root", "."))
                 sym = payload.get("symbol")
-                limit = int(payload.get("limit", 50))
-                self._send(200, services_module.APP.services.symbol_callgraph(root, str(sym) if sym else None, limit))
+                result = services_module.APP.services.symbol_callgraph(root, str(sym) if sym else None, payload.get("limit", 50))
+                self._send(result.get("status_code", 200), result)
                 return
             if 'post_cross_project_graph_1' in post_route_ids:
-                roots = payload.get("roots")
-                if not isinstance(roots, list) or not roots:
-                    roots = [str(p.get("root")) for p in services_module.APP.preprocessor.status().get("projects", []) if p.get("root")]
+                roots = payload["roots"]  # Bound and authorized before dispatch.
                 if services_module.APP.deterministic is not None:
                     self._send(200, services_module.APP.deterministic.cross_project_graph([str(r) for r in roots]))
                 else:
                     self._send(200, {"success": False, "error": "deterministic engine disabled"})
                 return
             if 'post_cross_project_symbols_1' in post_route_ids:
-                roots = payload.get("roots")
-                if not isinstance(roots, list) or not roots:
-                    roots = [str(p.get("root")) for p in services_module.APP.preprocessor.status().get("projects", []) if p.get("root")]
+                roots = payload["roots"]  # Bound and authorized before dispatch.
                 query = str(payload.get("query", ""))
                 limit = int(payload.get("limit", 50))
                 if services_module.APP.deterministic is not None:
@@ -1129,9 +1159,7 @@ class HTTPPostRoutesMixin:
                     self._send(200, {"success": False, "error": "deterministic engine disabled"})
                 return
             if 'post_cross_project_impact_1' in post_route_ids:
-                roots = payload.get("roots")
-                if not isinstance(roots, list) or not roots:
-                    roots = [str(p.get("root")) for p in services_module.APP.preprocessor.status().get("projects", []) if p.get("root")]
+                roots = payload["roots"]  # Bound and authorized before dispatch.
                 symbol = str(payload.get("symbol", ""))
                 origin_root = payload.get("origin_root")
                 if services_module.APP.deterministic is not None:
@@ -1418,6 +1446,11 @@ class HTTPPostRoutesMixin:
                         payload,
                         connection=connection,
                     )
+                diagnostic = rag_failure_metadata(result)
+                logger = getattr(services_module.APP, "logger", None)
+                if diagnostic is not None and logger is not None:
+                    logger.info("RAG search failed metadata=%s elapsed_seconds=%.3f",
+                                diagnostic, services_module.time.perf_counter() - search_started)
                 self._send(200, result); return
             if 'post_speculative_draft_1' in post_route_ids:
                 connection = getattr(self, "connection", None) if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1" else None
@@ -1657,11 +1690,11 @@ class HTTPPostRoutesMixin:
             if path == "/api/coord/pubsub_poll":
                 poll_kwargs: dict[str, Any] = {}
                 if "after_seq" in payload:
-                    poll_kwargs["after_seq"] = int(payload["after_seq"])
+                    poll_kwargs["after_seq"] = payload["after_seq"]
                 if "after_ts" in payload:
-                    poll_kwargs["since_timestamp"] = float(payload["after_ts"])
+                    poll_kwargs["since_timestamp"] = payload["after_ts"]
                 if "limit" in payload:
-                    poll_kwargs["limit"] = int(payload["limit"])
+                    poll_kwargs["limit"] = payload["limit"]
                 self._send(200, services_module.APP.services.pubsub_poll(str(payload.get("topic", "default")), **poll_kwargs)); return
             if path == "/api/coord/simulate_merge":
                 bound_root = self._bind_root(payload.get("root"))
@@ -1669,7 +1702,7 @@ class HTTPPostRoutesMixin:
                     return
                 self._send(200, services_module.APP.services.simulate_merge(bound_root, str(payload.get("source_branch", "")), target_branch=str(payload.get("target_branch", "HEAD")))); return
             if path == "/api/coord/wait_for_event":
-                timeout_val = float(payload.get("timeout", 60.0))
+                timeout_val = payload.get("timeout", 60.0)
                 self._send(200, services_module.APP.services.wait_for_event(
                     str(payload.get("topic", "default")),
                     timeout=timeout_val,
@@ -1790,15 +1823,7 @@ class HTTPPostRoutesMixin:
                     path, payload, source=f"proxy:{path}", repository_root=repository_root,
                     **({"repository_evidence_ids": evidence} if evidence is not None else {}),
                 )
-                identity_status = {
-                    "model_identity_invalid": 400,
-                    "model_identity_changed": 409,
-                    "model_identity_unknown": 503,
-                    "resident_general_scope_invalid": 400,
-                    "resident_context_mismatch": 409,
-                    "resident_basalt_unavailable": 503,
-                }.get(result.get("error_code")) if isinstance(result, dict) else None
-                self._send(identity_status if identity_status is not None else (200 if "error" not in result else 500), result); return
+                self._send(_proxy_result_status(result), result); return
 
             self._send(404, {"error": "not found"})
         except services_module.QueueFullError as exc:

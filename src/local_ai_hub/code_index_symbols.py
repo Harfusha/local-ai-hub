@@ -4,7 +4,7 @@ import ast
 from contextlib import closing
 import copy
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import sqlite3
 import time
 from typing import Any, Iterable
@@ -20,6 +20,10 @@ from .sqlite_support import is_busy_error, write_transaction
 
 
 CodeIndex = None
+
+
+def _literal_like(value: str) -> str:
+    return value.replace("!", "!!").replace("%", "!%").replace("_", "!_")
 
 
 class CodeIndexSymbolMixin:
@@ -113,7 +117,11 @@ class CodeIndexSymbolMixin:
         substring_matching: bool = False,
         relative_path: str | None = None,
         limit: int = 30,
+        exact_matching: bool = False,
     ) -> dict[str, Any]:
+        bounds_error = pagination_bounds_error(limit, 0)
+        if bounds_error:
+            return {"success": False, "terminal": True, "retryable": False, "error": bounds_error}
         resolved_root = canonical_root(root)
         pat = name_path_pattern.strip()
         if not pat:
@@ -132,9 +140,10 @@ class CodeIndexSymbolMixin:
             "substring_matching": substring_matching,
             "relative_path": relative_path,
             "limit": limit,
+            "exact_matching": exact_matching,
             "generation": cache_generation,
         })
-        cached = None if eviction_coverage is not None else self._symbol_l1.get(cache_key)
+        cached = None if include_body or eviction_coverage is not None else self._symbol_l1.get(cache_key)
         if isinstance(cached, dict):
             return copy.deepcopy(cached)
 
@@ -142,13 +151,16 @@ class CodeIndexSymbolMixin:
         args: list[Any] = [resolved_root]
 
         if relative_path:
-            norm_path = relative_path.replace("\\", "/").strip("/")
-            if "." in Path(norm_path).name:
-                where.append("path = ?")
-                args.append(norm_path)
-            else:
-                where.append("path LIKE ?")
-                args.append(f"{norm_path}/%")
+            raw_path = relative_path.replace("\\", "/")
+            scoped = PurePosixPath(raw_path)
+            if scoped.is_absolute() or ".." in scoped.parts or ":" in raw_path:
+                return {"success": False, "terminal": True, "retryable": False,
+                        "error": "relative_path must stay within the project"}
+            norm_path = scoped.as_posix().rstrip("/")
+            if norm_path != ".":
+                prefix = norm_path + "/"
+                where.append("(path = ? OR substr(path, 1, ?) = ?)")
+                args.extend((norm_path, len(prefix), prefix))
 
         if include_kinds:
             where.append("kind IN (SELECT value FROM json_each(?))")
@@ -158,24 +170,35 @@ class CodeIndexSymbolMixin:
             where.append("kind NOT IN (SELECT value FROM json_each(?))")
             args.append(json_dumps(list(exclude_kinds)))
 
-        if substring_matching:
-            where.append("(name_path LIKE ? OR name LIKE ?)")
-            args.extend([f"%{pat}%", f"%{pat}%"])
+        literal = _literal_like(pat)
+        if pat == "*" and not exact_matching:
+            pass  # The overview adapter requests an unfiltered, bounded listing.
+        elif exact_matching:
+            where.append("(lower(name) = lower(?) OR lower(name_path) = lower(?))")
+            args.extend((pat, pat))
+        elif substring_matching:
+            where.append("(name_path LIKE ? ESCAPE '!' OR name LIKE ? ESCAPE '!')")
+            args.extend([f"%{literal}%", f"%{literal}%"])
         elif "/" in pat:
-            where.append("(name_path = ? OR name_path LIKE ?)")
-            args.extend([pat, f"%/{pat}"])
+            where.append("(name_path = ? OR name_path LIKE ? ESCAPE '!')")
+            args.extend([pat, f"%/{literal}"])
         else:
-            where.append("(lower(name) = lower(?) OR name_path LIKE ? OR lower(name) LIKE ?)")
-            args.extend([pat, f"%/{pat}", f"%{pat.lower()}%"])
+            where.append("(lower(name) = lower(?) OR name_path LIKE ? ESCAPE '!' OR lower(name) LIKE ? ESCAPE '!')")
+            args.extend([pat, f"%/{literal}", f"%{literal.lower()}%"])
 
-        sql = f"SELECT path, name, kind, line, end_line, container, name_path, signature, access, docstring FROM symbols WHERE {' AND '.join(where)} ORDER BY path, line LIMIT ?"
-        args.append(limit)
+        hash_column = (", (SELECT content_hash FROM files WHERE files.root=symbols.root "
+                       "AND files.path=symbols.path) AS indexed_hash") if include_body else ""
+        sql = f"SELECT path, name, kind, line, end_line, container, name_path, signature, access, docstring{hash_column} FROM symbols WHERE {' AND '.join(where)} ORDER BY path, line LIMIT ?"
+        args.append(limit + 1)
 
         with self._lock, closing(self._connect()) as con:
             rows = con.execute(sql, args).fetchall()
+        has_more = len(rows) > limit
+        rows = rows[:limit]
 
         results: list[dict[str, Any]] = []
         base_path = Path(resolved_root)
+        bodies: dict[str, tuple[str, list[str]]] = {}
 
         for r in rows:
             p, name, kind, line = str(r["path"]), str(r["name"]), str(r["kind"]), int(r["line"])
@@ -201,15 +224,23 @@ class CodeIndexSymbolMixin:
                 item["access"] = str(r["access"] or "public")
 
             if include_body:
-                file_full = base_path / p
-                if file_full.is_file():
+                if p not in bodies:
                     try:
-                        _digest, flines = self.repo_tools._read_snapshot(
-                            file_full, max_bytes=self.repo_tools.max_file_bytes,
+                        file_full = (base_path / p).resolve(strict=True)
+                        file_full.relative_to(base_path)
+                        digest, flines = self.repo_tools._read_snapshot(
+                            file_full, force=True, max_bytes=self.repo_tools.max_file_bytes,
                         )
-                        item["body"] = "\n".join(flines[max(0, line - 1):min(len(flines), end_line)])
-                    except Exception:
-                        item["body"] = ""
+                        bodies[p] = (digest, flines)
+                    except (OSError, ValueError, RuntimeError):
+                        bodies[p] = ("", [])
+                digest, flines = bodies[p]
+                if digest and digest == r["indexed_hash"]:
+                    item["body"] = "\n".join(flines[max(0, line - 1):min(len(flines), end_line)])
+                    item["body_status"] = "verified"
+                else:
+                    item["body"] = ""
+                    item["body_status"] = "stale_or_unavailable"
 
             if depth > 0 and kind in {"class", "interface", "struct"}:
                 with self._lock, closing(self._connect()) as con:
@@ -237,10 +268,12 @@ class CodeIndexSymbolMixin:
             "pattern": pat,
             "returned_count": len(results),
             "symbols": results,
+            "has_more": has_more,
+            "truncated": has_more,
         }
         if eviction_coverage is not None:
             result["coverage"] = eviction_coverage
-        else:
+        elif not include_body:
             self._symbol_l1.set(cache_key, copy.deepcopy(result))
         return result
 
@@ -254,10 +287,15 @@ class CodeIndexSymbolMixin:
                 "error_code": "invalid_symbol",
                 "error": "symbol cannot be empty",
             }
-        res = self.find_symbol(root, symbol_name, depth=0, include_body=True, include_info=True, relative_path=path, limit=5)
+        res = self.find_symbol(root, symbol_name, depth=0, include_body=True, include_info=True,
+                               relative_path=path, limit=5, exact_matching=True)
         if res.get("success") is not True:
             return res
         symbols = res.get("symbols", [])
+        if symbols and symbols[0].get("body_status") != "verified":
+            return {"success": False, "terminal": True, "retryable": False,
+                    "error_code": "declaration_stale", "error": "Indexed declaration source changed or is unavailable",
+                    "freshness": {"status": "stale_or_unavailable"}}
         if not symbols:
             return {
                 "success": False,
@@ -284,8 +322,8 @@ class CodeIndexSymbolMixin:
             return {"success": False, "status_code": 400, "terminal": True, "retryable": False, "error": "symbol cannot be empty"}
         resolved_root = canonical_root(root)
         eviction_coverage = self._eviction_coverage(resolved_root)
-        where = f"root=? AND {_root_archive_path_sql('path')} AND (lower(dst)=lower(?) OR dst LIKE ?) AND kind IN ('inherits', 'implements')"
-        args: list[Any] = [resolved_root, symbol_name, f"%{symbol_name}%"]
+        where = f"root=? AND {_root_archive_path_sql('path')} AND (lower(dst)=lower(?) OR dst LIKE ? ESCAPE '!') AND kind IN ('inherits', 'implements')"
+        args: list[Any] = [resolved_root, symbol_name, f"%{_literal_like(symbol_name)}%"]
         if path:
             where += " AND path=?"
             args.append(path.replace("\\", "/").strip("/"))
@@ -347,8 +385,8 @@ class CodeIndexSymbolMixin:
     def find_referencing_symbols(self, root: str, symbol_name: str, path: str | None = None) -> dict[str, Any]:
         resolved_root = canonical_root(root)
         eviction_coverage = self._eviction_coverage(resolved_root)
-        where = f"root=? AND {_root_archive_path_sql('path')} AND (lower(name)=lower(?) OR name LIKE ?)"
-        args: list[Any] = [resolved_root, symbol_name, f"%{symbol_name}%"]
+        where = f"root=? AND {_root_archive_path_sql('path')} AND (lower(name)=lower(?) OR name LIKE ? ESCAPE '!')"
+        args: list[Any] = [resolved_root, symbol_name, f"%{_literal_like(symbol_name)}%"]
         if path:
             where += " AND path=?"
             args.append(path.replace("\\", "/").strip("/"))

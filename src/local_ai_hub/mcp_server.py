@@ -219,6 +219,7 @@ def _classify_mcp_operation(tool_name: str, arguments: dict[str, Any]) -> tuple[
         return f"async_job_{action}", False
     lightweight_read = (
         tool_name == "local_ai_artifact"
+        or (tool_name == "local_ai_coord" and action in {"plan_catalog", "operations_inventory"})
         or (tool_name == "local_ai_status" and action == "brief")
         or (tool_name == "local_ai_repo" and action in {"map", "code_index", "search"})
     )
@@ -506,7 +507,7 @@ def _tier_repo_description(description: str) -> str:
         ):
             description = description.replace(phrase, "")
     description = description.replace(
-        "Actions: search, code_index, context, solve, review_diff, callers, dead_code, preprocess (idempotent registration of a stable repository root; do not force-refresh or poll).",
+        "Actions: search, code_index, context, solve, review_diff, callers, dead_code, preprocess (idempotent registration of a stable repository root; do not force-refresh or poll). Cross-project actions accept project_roots with explicit absolute roots including root.",
         "The current MCP schema action enum lists available actions.",
     )
     return description + " The current MCP schema action enum is authoritative."
@@ -669,6 +670,7 @@ _SECURITY_PROTECTED_KEYS = (
     "is_clean", "findings_present", "release_blocking_findings", "triage_complete",
     "scan_complete", "limit_reached", "findings_count", "scanned_files", "eligible_files",
     "eligible_files_total", "skipped_files", "unsupported_files", "unsupported_file_types",
+    "ignored_files", "ignored_directories", "out_of_scope_files", "excluded_link_paths", "scan_error_count",
     "scanned_bytes", "coverage_scope", "stop_reason",
     "findings_returned", "findings_truncated",
 )

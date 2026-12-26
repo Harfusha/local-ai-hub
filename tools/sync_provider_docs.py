@@ -37,6 +37,10 @@ PROVIDER_GENERATOR_CONTRACT = 2
 def portable_provider_skills(root: Path) -> dict[str, bytes]:
     """Render the shipped skill files from repository defaults and static sources."""
     cfg = tomllib.loads((root / "defaults.toml").read_text(encoding="utf-8"))
+    # Portable bundles cannot inspect the target host. Discover model actions
+    # through its live schema instead of claiming the raw empty routes disable them.
+    if cfg.get("hardware", {}).get("profile", "auto") == "auto":
+        cfg["_hardware"] = {"inventory_deferred": True}
     orchestrator = generate_skill_markdown(cfg).rstrip() + "\n"
     references = generate_skill_references(cfg)
     shared = {

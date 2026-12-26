@@ -177,7 +177,7 @@ class LayaActiveGateway:
         if any(pat in p_lower for pat in reasoning_patterns) or context_token_count > 24000:
             return ModelRouteRecommendation(
                 tier=ModelTier.REASONING,
-                model_name=self._model_for("reasoning", "qwen2.5-coder:7b"),
+                model_name=self._model_for("reasoning", ""),
                 confidence=0.92,
                 reasons=("Complex reasoning or large context requirements detected",),
                 speculative_window=2,
@@ -192,7 +192,7 @@ class LayaActiveGateway:
         if any(pat in p_lower for pat in fast_patterns) and context_token_count < 4000:
             return ModelRouteRecommendation(
                 tier=ModelTier.FAST,
-                model_name=self._model_for("fast_code", "qwen2.5-coder:3b"),
+                model_name=self._model_for("fast_code", ""),
                 confidence=0.94,
                 reasons=("Task matched low-complexity localized code transform pattern",),
                 speculative_window=6,
@@ -202,7 +202,7 @@ class LayaActiveGateway:
         # Default standard coding & refactoring uses the active heavy_code route.
         return ModelRouteRecommendation(
             tier=ModelTier.SMART,
-            model_name=self._model_for("heavy_code", "qwen2.5-coder:7b"),
+            model_name=self._model_for("heavy_code", ""),
             confidence=0.90,
             reasons=("Standard software engineering implementation and validation",),
             speculative_window=4,

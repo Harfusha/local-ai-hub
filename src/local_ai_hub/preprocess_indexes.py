@@ -16,18 +16,21 @@ class PreprocessIndexesMixin:
         try:
             with self._db_lock, services_module.closing(self._connect()) as con:
                 rows = con.execute(
-                    """SELECT root,backend FROM external_index_state
-                       WHERE status IN ('unavailable','degraded')"""
+                    """SELECT s.root,s.backend FROM external_index_state AS s
+                       JOIN projects AS p ON p.root=s.root
+                       WHERE s.status IN ('unavailable','degraded') AND p.paused=0 AND p.phase='complete'"""
                 ).fetchall()
                 desired: dict[str, str] = {}
+                available_backends: dict[str, bool] = {}
                 for row in rows:
                     root = str(row["root"])
                     backend = str(row["backend"])
-                    try:
-                        available = bool(checker(backend))
-                    except Exception:
-                        available = False
-                    if not available:
+                    if backend not in available_backends:
+                        try:
+                            available_backends[backend] = bool(checker(backend))
+                        except Exception:
+                            available_backends[backend] = False
+                    if not available_backends[backend]:
                         continue
                     # Serena is the earlier phase, so it wins when both cached
                     # backend states need to be retried for the same project.
@@ -38,7 +41,7 @@ class PreprocessIndexesMixin:
                     con.execute(
                         """UPDATE projects SET phase=?,status='waiting',retry_after=0,
                            next_check_at=0,updated_at=?
-                           WHERE root=? AND phase='complete'""",
+                           WHERE root=? AND phase='complete' AND paused=0""",
                         (phase, now, root),
                     )
                 con.commit()

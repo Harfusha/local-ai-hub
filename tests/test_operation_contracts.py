@@ -33,6 +33,7 @@ TOOL = "local_ai_artifact"
 
 
 def test_task_route_rejects_ignored_prompt_before_dispatch(monkeypatch):
+    monkeypatch.setattr(local_ai_mcp, "FEATURES", FeatureSet({"ollama": {"enabled": True}}))
     tool = "local_ai_task"
     assert validate_operation_arguments(tool, "route", {"task": "classify", "context": "blue"}) is None
     assert "prompt" not in operation_input_schema(tool, "route")["properties"]
@@ -1603,6 +1604,7 @@ def test_semantic_task_actions_use_canonical_inputs():
 def test_assist_schema_keeps_generic_contract_independent_of_route_manifest():
     config = _config()
     config["features"]["tasks"] = True
+    config["models"] = {"primary": "model-a"}
     config["_assist_manifest"] = _qualified_assist_manifest("compact", "classify", "model-a")
     features = FeatureSet.from_config(config)
 
@@ -1891,6 +1893,8 @@ def test_registered_mcp_dispatch_accepts_handler_inputs(
 ) -> None:
     import asyncio
     import local_ai_hub.mcp_server as mcp_server
+
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet({"ollama": {"enabled": True}}))
 
     monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **_kwargs: False)
     result: dict[str, Any] = {"success": True}

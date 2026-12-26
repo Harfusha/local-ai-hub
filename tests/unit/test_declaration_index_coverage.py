@@ -21,7 +21,7 @@ def test_index_failure_is_not_replaced_by_not_found():
 
 
 def test_existing_declaration_is_preserved():
-    symbol = {"name": "normalize_path", "path": "module.py", "line": 2}
+    symbol = {"name": "normalize_path", "path": "module.py", "line": 2, "body_status": "verified"}
     index = SimpleNamespace(find_symbol=lambda *args, **kwargs: {"success": True, "symbols": [symbol]})
     result = CodeIndex.find_declaration(index, "/fixture", "normalize_path")
     assert result == {"success": True, "declaration": symbol}

@@ -83,6 +83,7 @@ def running_http_hub(tmp_path):
                 "",
                 "[server]",
                 'bind = "127.0.0.1"',
+                'ollama_url = "http://127.0.0.1:1"',
                 "port = 11435",
                 f'state_dir = "{state_dir.as_posix()}"',
                 "[security]",
@@ -105,6 +106,8 @@ def running_http_hub(tmp_path):
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))
+    # Route tests supply mocked services. Keep the provider endpoint inert.
+    app.config["ollama"] = {"enabled": True}
     app.agent_tasks.create(
         GoalContract(
             goal="HTTP route acceptance",
@@ -173,6 +176,8 @@ def test_http_configured_capabilities_reach_only_enabled_services(running_http_h
 
 def test_http_review_diff_returns_context_budget_error_before_provider_dispatch(running_http_hub, monkeypatch):
     base_url, app = running_http_hub
+    # This test supplies a mocked route and never dispatches inference.
+    monkeypatch.setitem(app.config, "ollama", {"enabled": True})
     profile_calls = []
     provider_calls = []
 
@@ -493,7 +498,9 @@ def test_benchmark_http_route_runs_configured_service_without_model_inference(
     import asyncio
     from local_ai_hub import mcp_server
     from local_ai_hub.client import HubClient
+    from local_ai_hub.features import FeatureSet
 
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet(app.config))
     client = HubClient(config_path=str(tmp_path / "config.toml"), auto_start=False)
     client.base_url = base_url
     client._http_port = int(base_url.rsplit(":", 1)[1])
@@ -3670,8 +3677,10 @@ def test_http_supplied_task_without_replay_key_does_not_require_journal(
 def test_mcp_direct_supplied_without_journal(running_http_hub, monkeypatch, tmp_path, mcp_diagnostics_enabled, action, method, field, arguments):
     import asyncio
     from local_ai_hub import mcp_server
+    from local_ai_hub.features import FeatureSet
 
     base_url, app = running_http_hub
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet(app.config))
     calls = []
 
     def unavailable(*_args, **_kwargs):
@@ -3793,6 +3802,32 @@ def test_http_structural_route_operator_dispatch_is_explicit_local_and_scoped(ru
         assert code==200 and result['route_request_id']=='a'*32 and result.get('request_id')!='a'*32,(code,result)
     assert calls==[('stage',str(root),{'backend':'openvino','device':'NPU.0'}),('mutate',str(root),{'request_id':'a'*32}),('mutate',str(root),{'request_id':'a'*32})]
 
+
+
+def test_http_preprocessing_failure_code_reaches_live_projection(running_http_hub, tmp_path):
+    from contextlib import closing
+    from urllib.parse import urlencode
+
+    base, app = running_http_hub
+    root = tmp_path / "failed-project"
+    root.mkdir()
+    pre = app.preprocessor
+    workspace = app.rag.workspace_id(str(root))
+    with closing(pre._connect()) as con, con:
+        con.execute(
+            "INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at,paused,last_error,stats_json) "
+            "VALUES(?,?,'error','rag',0,0,1,?,?)",
+            (str(root), workspace, "synthetic failure", json.dumps({"last_error_code": "rag_outcome_unknown"})),
+        )
+    pre._invalidate_status_cache()
+    with urllib_request.urlopen(base + "/api/preprocess/status?" + urlencode({"root": str(root)}), timeout=10) as response:
+        project = json.load(response)["projects"][0]
+    assert project["paused"] and project["error_code"] == "rag_outcome_unknown"
+    with urllib_request.urlopen(base + "/api/live/status?light=1", timeout=20) as response:
+        projects = json.load(response)["preprocessing"]["projects"]
+    project = next(row for row in projects if row["root"] == str(root))
+    assert project["paused"] and project["error_code"] == "rag_outcome_unknown"
+    assert "stats" not in project
 
 
 def test_http_structural_route_status_reports_recorded_not_verified_and_stale(running_http_hub,tmp_path):

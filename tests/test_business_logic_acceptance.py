@@ -209,6 +209,12 @@ def test_extract_requires_current_citations_and_preserves_claim_identity():
     assert "if late: reject_refund()\n" in packet["cases"][0]["source"]
     assert "Paid orders ship." not in repr(packet)
     assert extract_candidate(bundle) == candidate
+    draft["rules"].append(dict(draft["rules"][0]))
+    repeated = extract_candidate(bundle)["cases"][0]["predictions"]
+    assert len(repeated) == 3
+    assert len({claim["id"] for claim in repeated}) == 3
+    assert repeated[1]["statement"] == repeated[2]["statement"]
+    draft["rules"].pop()
     del entry["source_files"]
     with pytest.raises(ValueError, match="independently scoped"):
         extract_candidate(bundle)

@@ -7,7 +7,12 @@ from typing import Any
 
 def resident_model_snapshot(runtime: Any, *, deadline: float | None = None) -> dict[str, Any]:
     # A reachable backend can confirm rows even when the inventory as a whole is incomplete.
-    inventory = runtime.loaded_model_inventory(deadline=deadline if deadline is not None else time.monotonic() + 2.0)
+    try:
+        inventory = runtime.loaded_model_inventory(deadline=deadline if deadline is not None else time.monotonic() + 2.0)
+    except Exception:
+        inventory = {}
+    if not isinstance(inventory, dict):
+        inventory = {}
     observed_rows = inventory.get("models")
     observed = inventory.get("backend_available") is True and isinstance(observed_rows, list)
     available = observed and inventory.get("complete") is True
@@ -15,9 +20,13 @@ def resident_model_snapshot(runtime: Any, *, deadline: float | None = None) -> d
     if observed:
         for entry in observed_rows:
             if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not entry["name"].strip():
+                available = False
                 continue
             backend = entry.get("backend")
             if backend != "ollama" and entry.get("status") != "loaded":
+                # A transitional or malformed row cannot establish that no
+                # models are resident, even if the provider marked it complete.
+                available = False
                 continue
             placement_observed = entry.get("placement_observed") is True
             placement_source = entry.get("placement_source")

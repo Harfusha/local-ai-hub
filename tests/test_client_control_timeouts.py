@@ -3,6 +3,22 @@ from unittest.mock import patch
 from local_ai_hub.client import HubClient
 
 
+def test_task_page_preserves_scope_and_continuation():
+    from urllib.parse import parse_qs, urlsplit
+    import pytest
+
+    client = HubClient.__new__(HubClient)
+    with patch.object(client, "get", return_value={"next_offset": 25}) as get:
+        assert client.list_task_page("C:/project with spaces", offset=20, limit=5, query="a&b") == {"next_offset": 25}
+        path = urlsplit(get.call_args.args[0])
+        assert path.path == "/api/agent-state/tasks"
+        assert parse_qs(path.query) == {"root": ["C:/project with spaces"], "offset": ["20"],
+                                       "limit": ["5"], "include_counts": ["false"], "query": ["a&b"]}
+        with pytest.raises(ValueError):
+            client.list_task_page("")
+        assert get.call_count == 1
+
+
 def test_short_control_calls_use_control_timeout():
     client = HubClient.__new__(HubClient)
     with patch.object(client, "post", return_value={"success": True}) as post:

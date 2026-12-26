@@ -18,6 +18,17 @@ def test_console_scripts_require_declared_functions_without_importing():
         files, {"cli": "pkg.cli:main"}, "wheel", files.__getitem__)[0]
 
 
+def test_console_script_rejects_later_module_scope_rebinding():
+    for suffix in ("main = None", "from other import main", "if flag:\n    main = None", "del main",
+                   "try:\n    run()\nexcept Exception as main:\n    pass",
+                   "match value:\n    case [*main]:\n        pass"):
+        files = {"pkg/cli.py": ("def main(): pass\n" + suffix + "\n").encode()}
+        errors = _check_script_modules(files, {"cli": "pkg.cli:main"}, "wheel", files.__getitem__)
+        assert "may be rebound" in errors[0]
+    files = {"pkg/cli.py": b"def main(): pass\ndef helper():\n    main = None\n"}
+    assert _check_script_modules(files, {"cli": "pkg.cli:main"}, "wheel", files.__getitem__) == []
+
+
 def test_entrypoint_import_closure_checks_transitive_internal_modules_without_importing():
     files = {
         "pkg/__init__.py": b"",

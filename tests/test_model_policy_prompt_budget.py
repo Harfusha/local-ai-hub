@@ -92,7 +92,7 @@ def test_reasoning_effort_and_caveman_preserve_payloads():
     assert profile.think and profile.reasoning_effort == "low"
     assert fast["messages"][1:] == original["messages"] and fast["format"] == original["format"]
     assert "Caveman style" in fast["messages"][0]["content"] and "brief" in fast["messages"][0]["content"]
-    smart, profile = policy.apply_payload("qwen3", original, role="worker", host_memory_free_mb=8192)
+    smart, profile = policy.apply_payload("qwen3", original, role="worker", task_strategy="smart", host_memory_free_mb=8192)
     assert profile.think and profile.reasoning_effort == "medium"
     heavy, profile = policy.apply_payload("gpt-oss", original, role="opencode", host_memory_free_mb=8192)
     assert profile.think and heavy["think"] == "high"

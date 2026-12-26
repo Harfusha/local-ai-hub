@@ -64,7 +64,7 @@ def compress(
 
     models = services.config.get("models", {})
     models = models if isinstance(models, dict) else {}
-    general_model = str(models.get("general", models.get("fast_code", "qwen2.5-coder:7b")))
+    general_model = models.get("primary") or models.get("general") or models.get("fast_code") or ""
     profile = str(services.config.get("_hardware", {}).get("profile", "auto")).strip().lower()
     fast_model = models.get("fast_code")
     if profile in {"cpu", "integrated", "low"} and isinstance(fast_model, str) and fast_model.strip():
@@ -199,6 +199,9 @@ def compress(
                         record_laya_usage(services, "context_budget", "accepted_unchanged", "same_as_baseline")
             except Exception:
                 laya_context_budget = None
+    if not isinstance(general_model, str) or not general_model.strip():
+        return {"success": False, "terminal": True, "retryable": False,
+                "error_code": "model_not_configured", "operation_not_started": True}
     # Reserve room for the prompt and output against the configured model
     # context. The fallback must fit the same chunks as the primary.
     policy = getattr(services, "model_policy", None)
@@ -393,7 +396,7 @@ def complete_code(
         return {"success": False, "error_code": "invalid_model", "error": "model must be a valid model name",
                 "terminal": True, "retryable": False, "validated": False}
     models = services.config.get("models", {})
-    model = selected or (models.get("fast_code", "qwen2.5-coder:3b") if isinstance(models, dict) else "")
+    model = selected or ((models.get("primary") or models.get("fast_code")) if isinstance(models, dict) else "")
     if not isinstance(model, str) or not model.strip() or model != model.strip() or chr(0) in model:
         return {"success": False, "error_code": "completion_model_not_configured",
                 "error": "Configure a code model or select one explicitly.", "terminal": True,
@@ -657,7 +660,10 @@ def generate_tests(
         "- Use proper assertions\n"
         "- Return ONLY the executable test code inside markdown code blocks\n"
     )
-    model = str(services.config.get("models", {}).get("fast_code", "qwen2.5-coder:7b"))
+    models = services.config.get("models", {})
+    model = models.get("primary") or models.get("fast_code")
+    if not isinstance(model, str) or not model.strip():
+        return {"success": False, "error_code": "model_not_configured", "operation_not_started": True}
     laya_model_route = None
     classifier = getattr(getattr(services, "router", None), "classify", None)
     if callable(classifier) and isinstance(payload.get("root"), str) and payload.get("root", "").strip():

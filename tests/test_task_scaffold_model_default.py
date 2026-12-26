@@ -6,7 +6,7 @@ from unittest.mock import patch
 from local_ai_hub import mcp_server
 
 
-def test_scaffold_omits_empty_model_override():
+def test_scaffold_omits_empty_model_override(configured_mcp_text_route):
     captured: dict[str, object] = {}
 
     def fake_post(*args, **kwargs):

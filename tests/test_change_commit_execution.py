@@ -1301,6 +1301,34 @@ def test_publication_guard_excludes_receipt_revocation(tmp_path, monkeypatch):
     assert journal.current_tree_checks(**scope) is None
 
 
+def test_publication_rejects_policy_changed_after_journal_prepare(tmp_path, monkeypatch):
+    import json
+    import sys
+
+    from local_ai_hub.change_commit_journal import CommitJournal
+
+    engine, leases, parent, tree = _fixture(tmp_path)
+    journal = CommitJournal(tmp_path / ".git" / "hub-state")
+    kwargs = _verified_publish_inputs(tmp_path, engine, leases, parent, tree, ["a"], journal=journal)
+    prepare = journal.prepare
+
+    def change_policy_after_prepare(**values):
+        prepare(**values)
+        argv = [str(Path(sys.executable).absolute()), "-c", "assert True"]
+        (tmp_path / ".local-ai.toml").write_text(
+            "[commands.check]\nargv = " + json.dumps(argv)
+            + '\n[verification_rules]\ngit_commit = ["check"]\n', encoding="utf-8",
+        )
+
+    monkeypatch.setattr(journal, "prepare", change_policy_after_prepare)
+    result = execute_staged_commit({}, engine, leases, **kwargs, approved=True)
+    assert not result["success"]
+    assert "policy changed" in result["error"]
+    assert result["outcome_unknown"] is False
+    assert _git(tmp_path, "rev-parse", "HEAD") == parent
+    assert _git(tmp_path, "write-tree") == tree
+
+
 def test_local_commit_sequence_needs_no_verification_when_not_configured(tmp_path):
     from local_ai_hub.change_tree_verification import require_sequence_receipts, sequence_receipt_status
 

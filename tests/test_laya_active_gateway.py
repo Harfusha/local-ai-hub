@@ -7,6 +7,16 @@ from src.local_ai_hub.laya_active_gateway import (
 )
 
 
+def test_missing_model_roles_do_not_select_legacy_models():
+    gateway = LayaActiveGateway()
+    assert gateway.route_model("add type annotation to helper function", context_token_count=1200).model_name == ""
+    assert gateway.route_model("refactor the module and review the related tests").model_name == ""
+    assert gateway.route_model("design architecture for distributed consensus protocol").model_name == ""
+    for role in ("fast_code", "heavy_code", "reasoning"):
+        assert gateway._model_for(role, "") == ""
+    assert LayaActiveGateway(model_roles={"fast_code": "configured"})._model_for("fast_code", "") == "configured"
+
+
 def test_laya_retrieval_routing():
     gateway = LayaActiveGateway()
 
@@ -32,7 +42,9 @@ def test_laya_retrieval_routing():
 
 
 def test_laya_model_routing_and_pruning():
-    gateway = LayaActiveGateway()
+    gateway = LayaActiveGateway(model_roles={"fast_code": "qwen2.5-coder:3b",
+                                             "reasoning": "qwen2.5-coder:7b",
+                                             "heavy_code": "qwen2.5-coder:7b"})
 
     # Fast tier
     fast_rec = gateway.route_model("add type annotation to helper function", context_token_count=1200)

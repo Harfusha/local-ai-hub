@@ -160,7 +160,8 @@ def _git_origin_identity(root: Path) -> str:
     except (OSError, subprocess.TimeoutExpired):
         return ""
     value = result.stdout.strip()
-    if result.returncode != 0 or not value or len(value) > 2048 or any(not char.isprintable() for char in value):
+    if (result.returncode != 0 or not value or len(value) > 2048
+            or any(not char.isprintable() for char in value) or "\\" in value):
         return ""
     if "://" in value:
         try:
@@ -168,17 +169,27 @@ def _git_origin_identity(root: Path) -> str:
             if parsed.scheme.casefold() not in {"http", "https", "ssh", "git"} or not parsed.hostname:
                 return ""
             host = parsed.hostname.casefold()
+            if ":" in host:
+                host = f"[{host}]"
             if parsed.port is not None:
                 host += f":{parsed.port}"
             path = parsed.path.strip("/")
         except ValueError:
             return ""
     else:
+        if "?" in value or "#" in value:
+            return ""
         # Git's SCP-style SSH syntax is user@host:owner/repository.git.
-        match = re.fullmatch(r"(?:[^@/:]+@)?([^:/]+):(.+)", value)
+        match = re.fullmatch(r"(?:(git)@)?([^:/@]+):(.+)", value)
         if match is None:
             return ""
-        host, path = match.group(1).casefold(), match.group(2).strip("/")
+        host, path = match.group(2).casefold(), match.group(3).strip("/")
+        if len(host) == 1 and host.isalpha():
+            return ""  # Windows drive paths are not remote origins.
+    from urllib.parse import unquote
+
+    if any(part in {".", "..", ""} for part in unquote(path).split("/")):
+        return ""
     if path.casefold().endswith(".git"):
         path = path[:-4]
     return f"{host}:{path}" if host and path else ""

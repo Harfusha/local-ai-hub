@@ -113,3 +113,11 @@ def test_missing_profile_can_use_managed_default_without_ollama_listing():
     assert profile.model == "managed"
     assert profile.model_fallback
     assert profile.model_fallback_reason == "declared_model_unavailable"
+def test_explicit_override_works_with_empty_profile_model():
+    from types import SimpleNamespace
+    from local_ai_hub.ollama_subagents import OllamaSubagentCatalog
+
+    catalog = OllamaSubagentCatalog({"ollama_subagents": {"profiles": {"qwen-explorer": {"model": ""}}}})
+    runtime = SimpleNamespace(installed_models=lambda: ["explicit"])
+    profile, _ = catalog.resolve_for_runtime("qwen-explorer", runtime, model_override="explicit")
+    assert profile.model == "explicit" and not profile.model_fallback

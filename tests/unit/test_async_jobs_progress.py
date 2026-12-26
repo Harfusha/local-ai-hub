@@ -8,7 +8,7 @@ from local_ai_hub.async_jobs import AsyncJobManager, report_job_progress
 
 def _manager(tmp_path, executor=None):
     return AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}},
+        {"server": {"state_dir": str(tmp_path / "state")}, "models": {"general": "fake"}},
         SimpleNamespace(config={"models": {"heavy_code": "fake"}}),
         SimpleNamespace(put=lambda *_args, **_kwargs: "artifact-progress"),
         executor or (lambda *_args: {"success": True}),

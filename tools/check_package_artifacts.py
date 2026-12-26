@@ -98,6 +98,60 @@ def _check_console_scripts(names: Iterable[str], read: Callable[[str], bytes],
     return []
 
 
+def _later_binding(statement: ast.stmt, name: str) -> bool:
+    """Detect possible module-scope rebinding without entering function bodies."""
+    class BindingVisitor(ast.NodeVisitor):
+        found = False
+
+        def visit_Name(self, node: ast.Name) -> None:
+            if node.id == name and isinstance(node.ctx, (ast.Store, ast.Del)):
+                self.found = True
+
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+            if node.name == name:
+                self.found = True
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+        def visit_ClassDef(self, node: ast.ClassDef) -> None:
+            if node.name == name:
+                self.found = True
+
+        def visit_Import(self, node: ast.Import) -> None:
+            if any((alias.asname or alias.name.split(".")[0]) == name for alias in node.names):
+                self.found = True
+
+        def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+            if any(alias.name == "*" or (alias.asname or alias.name) == name for alias in node.names):
+                self.found = True
+
+        def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+            if node.name == name:
+                self.found = True
+            self.generic_visit(node)
+
+        def visit_MatchAs(self, node: ast.MatchAs) -> None:
+            if node.name == name:
+                self.found = True
+            self.generic_visit(node)
+
+        def visit_MatchStar(self, node: ast.MatchStar) -> None:
+            if node.name == name:
+                self.found = True
+
+        def visit_MatchMapping(self, node: ast.MatchMapping) -> None:
+            if node.rest == name:
+                self.found = True
+            self.generic_visit(node)
+
+        def visit_Lambda(self, node: ast.Lambda) -> None:
+            pass
+
+    visitor = BindingVisitor()
+    visitor.visit(statement)
+    return visitor.found
+
+
 def _check_script_modules(names: Iterable[str], scripts: dict[str, str], label: str,
                           read: Callable[[str], bytes]) -> list[str]:
     members = set(names)
@@ -114,9 +168,12 @@ def _check_script_modules(names: Iterable[str], scripts: dict[str, str], label: 
         except (SyntaxError, ValueError, UnicodeError) as exc:
             errors.append(f"{label}: invalid console script module for {script}: {exc}")
             continue
-        if not any(isinstance(node, ast.FunctionDef) and node.name == attribute
-                   for node in tree.body):
+        declarations = [i for i, node in enumerate(tree.body)
+                        if isinstance(node, ast.FunctionDef) and node.name == attribute]
+        if not declarations:
             errors.append(f"{label}: console script function not declared for {script}: {target}")
+        elif any(_later_binding(node, attribute) for node in tree.body[declarations[-1] + 1:]):
+            errors.append(f"{label}: console script function may be rebound for {script}: {target}")
     return errors
 
 
@@ -244,15 +301,19 @@ def _check_import_closure(names: Iterable[str], scripts: dict[str, str], label: 
                 if unresolved is not None:
                     unresolved.add(f"{member}:{node.lineno}")
                 continue
-            package_expression = next(
+            package_expression = node.args[1] if len(node.args) > 1 else next(
                 (keyword.value for keyword in node.keywords if keyword.arg == "package"), None
             )
             package_name = static_string(package_expression) if package_expression is not None else None
-            if package_expression is None or (
-                isinstance(package_expression, ast.Name) and package_expression.id == "__package__"
-            ):
+            if isinstance(package_expression, ast.Name) and package_expression.id == "__package__":
                 package_name = package
             if module_name.startswith("."):
+                if package_expression is not None and package_name is None and not (
+                    isinstance(package_expression, ast.Constant) and package_expression.value is None
+                ):
+                    if unresolved is not None:
+                        unresolved.add(f"{member}:{node.lineno}")
+                    continue
                 if not package_name:
                     errors.append(f"{label}: relative dynamic import lacks package in {member}:{node.lineno}")
                     continue

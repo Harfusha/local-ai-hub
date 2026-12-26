@@ -213,6 +213,10 @@ def test_test_result_cache_invalidation_and_guards(tmp_path: Path) -> None:
     shutil.copyfile(root / "tests" / "offline_support.py", tests_dir / "offline_support.py")
     (tests_dir / "__init__.py").write_text("", encoding="utf-8")
     (child_dir / "pyproject.toml").write_text("[project]\nname='test'\nversion='1.0'\n", encoding="utf-8")
+    fixture_dir = tests_dir / "fixtures"
+    fixture_dir.mkdir()
+    fixture_file = fixture_dir / "expected.txt"
+    fixture_file.write_text("10", encoding="utf-8")
     (src_dir / "__init__.py").write_text("", encoding="utf-8")
     (src_dir / "shared_feature.py").write_text("VALUE = 10\n", encoding="utf-8")
 
@@ -220,8 +224,10 @@ def test_test_result_cache_invalidation_and_guards(tmp_path: Path) -> None:
     test_file.write_text(
         textwrap.dedent("""
             from local_ai_hub.shared_feature import VALUE
+            from pathlib import Path
             def test_val():
                 assert VALUE == 10
+                assert Path(__file__).with_name('fixtures').joinpath('expected.txt').read_text() == '10'
         """),
         encoding="utf-8",
     )
@@ -277,4 +283,9 @@ def test_test_result_cache_invalidation_and_guards(tmp_path: Path) -> None:
     assert code5 == 0, out5
     assert "1 passed" in out5
     assert "deselected" not in out5
+
+    # A non-Python fixture change must also invalidate a previously passed test.
+    fixture_file.write_text("11", encoding="utf-8")
+    code6, out6 = run_pytest("--test-result-cache")
+    assert code6 != 0 and "1 failed" in out6, out6
 

@@ -273,6 +273,7 @@ class LlamaCppManagedRuntime:
         self._vision_preset_proof: dict[str, Any] | None = None
         self._retry_after = 0.0
         self._last_error = ""
+        self._moe_ram_cache_plan: dict[str, Any] | None = None
         self._startup_failure_reason: str | None = None
         self._startup_attempted = False
         self._startup_cleanup_confirmed = False
@@ -549,14 +550,13 @@ class LlamaCppManagedRuntime:
                     raise RuntimeError("The configured managed model is missing or has the wrong SHA-256 digest")
             elif self.model_path.name == DEFAULT_MANAGED_MODEL_FILENAME:
                 if not self.model_path.is_file() or not self._verify_model_asset_once(self.model_path, MODEL_SHA256):
-                    if not allow_download:
-                        raise RuntimeError("Default managed model is not provisioned")
-                    self._download(MODEL_URL, self.model_path, MODEL_SHA256, MAX_MODEL_BYTES, timeout=60)
+                    raise RuntimeError("Default managed model is not provisioned; configure a model route")
             elif not self.model_path.is_file():
                 raise RuntimeError(f"The configured local managed model is missing: {self.model_path.name}")
         if allow_download:
             self._provision_catalog_models()
-        self._write_preset()
+        if self._configured_routes()[1]:
+            self._write_preset()
         return binary
 
     def _provision_catalog_models(self) -> None:
@@ -704,8 +704,6 @@ class LlamaCppManagedRuntime:
                 alias = str(entry.get("served_model", logical)).strip()
                 if alias and alias not in {item[0] for item in rows}:
                     rows.append((alias, str(logical)))
-        if not rows:
-            rows.append(("hub-qwen-15", "qwen2.5-coder:1.5b"))
         return port, rows
 
     def _uses_global_model_file(self) -> bool:
@@ -730,6 +728,8 @@ class LlamaCppManagedRuntime:
     ) -> None:
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         _, aliases = self._configured_routes()
+        if not aliases:
+            raise RuntimeError("No managed llama.cpp model route is configured")
         cache_types = {"f16", "q4_0", "q4_1", "iq4_nl"}
         cache_options: list[str] = []
         for key, option in (("cache_type_k", "cache-type-k"), ("cache_type_v", "cache-type-v")):
@@ -838,7 +838,7 @@ class LlamaCppManagedRuntime:
         } if isinstance(configured, dict) else set()
         recoveries: dict[str, dict[str, Any]] = {}
         alias_contexts: dict[str, int] = {}
-        fast_model = str((self.config.get("models", {}) or {}).get("fast_code", "qwen2.5-coder:3b"))
+        fast_model = str((self.config.get("models", {}) or {}).get("fast_code") or "").strip()
         if isinstance(configured, dict) and isinstance(configured.get(fast_model), dict) and any(logical == fast_model for _, logical in aliases):
             default_alias = str(configured[fast_model].get("served_model", fast_model))
         for alias, logical in aliases:
@@ -988,6 +988,20 @@ class LlamaCppManagedRuntime:
                 rendered = "true" if value is True else str(value)
                 resolved_model_options[preset_key] = rendered
                 sections.append(f"{preset_key} = {rendered}")
+            if (entry.get("moe_cache_fit") is True and (device is None or device.startswith("CUDA"))
+                    and entry.get("fit") != "off" and context_length > 0):
+                # Native fit samples free device memory at model load. Keep
+                # the declared context as its floor and leave desktop headroom.
+                fit_options = {"--fit-target", "--fit-ctx"}
+                if fit_options.issubset(available_options):
+                    reserve = entry.get("moe_vram_reserve_mib", 2048)
+                    if type(reserve) is not int or not 1 <= reserve <= 262144:
+                        raise ValueError(f"Invalid llama.cpp moe_vram_reserve_mib for {logical}")
+                    for key, value in (("fit-target", reserve), ("fit-ctx", context_length)):
+                        resolved_model_options[key] = str(value)
+                        sections.append(f"{key} = {value}")
+                elif entry.get("moe_vram_reserve_mib") is not None and require_capabilities:
+                    raise ValueError(f"llama.cpp runner requires --fit-target and --fit-ctx for {logical}")
             batch_size, ubatch_size = entry.get("batch_size"), entry.get("ubatch_size")
             if (type(batch_size) is int and type(ubatch_size) is int
                     and ubatch_size > batch_size):
@@ -1031,6 +1045,8 @@ class LlamaCppManagedRuntime:
                 if gpu_layers is not None:
                     sections.append(f"n-gpu-layers = {gpu_layers}")
                 for preset_key, value in resolved_model_options.items():
+                    if preset_key == "fit-ctx":
+                        value = str(fallback["context_length"])
                     sections.append(f"{preset_key} = {value}")
                 sections.extend([f"ctx-size = {fallback['context_length']}", ""])
                 recoveries[logical] = fallback
@@ -1090,8 +1106,10 @@ class LlamaCppManagedRuntime:
 
     def _default_alias(self) -> str:
         _port, aliases = self._configured_routes()
+        if not aliases:
+            raise RuntimeError("No managed llama.cpp model route is configured")
         configured = self.llama_config.get("models", {})
-        fast_model = str((self.config.get("models", {}) or {}).get("fast_code", "qwen2.5-coder:3b"))
+        fast_model = str((self.config.get("models", {}) or {}).get("fast_code") or "").strip()
         if isinstance(configured, dict) and isinstance(configured.get(fast_model), dict) and any(logical == fast_model for _, logical in aliases):
             return str(configured[fast_model].get("served_model", fast_model))
         return aliases[0][0]
@@ -1170,9 +1188,12 @@ class LlamaCppManagedRuntime:
             if type(model_bytes) is not int or model_bytes <= 0:
                 return False
             from .hardware import _windows_commit_available_bytes, available_memory_mb
-            commit_available = _windows_commit_available_bytes()
         except Exception:
             return False
+        try:
+            commit_available = _windows_commit_available_bytes()
+        except Exception:
+            commit_available = None
         if self._memory_budget_requires_direct_io(model_bytes, commit_available):
             return True
         try:
@@ -1259,6 +1280,7 @@ class LlamaCppManagedRuntime:
         self, device: str, supported_options: frozenset[str] | None = None,
     ) -> dict[str, str] | None:
         """Apply narrowly scoped backend environment requirements to the child."""
+        self._moe_ram_cache_plan = None
         child_env: dict[str, str] | None = None
         if device.startswith("SYCL"):
             child_env = os.environ.copy()
@@ -1280,16 +1302,43 @@ class LlamaCppManagedRuntime:
                         child_env = os.environ.copy()
                     child_env.pop("LLAMA_MOE_CACHE_DIRECT_IO", None)
         ram_cache_mib = self._configured_moe_ram_cache_mib()
-        if ram_cache_mib == 0:
+        if (ram_cache_mib is not None and ram_cache_mib > 0 and device.startswith("CUDA")
+                and supported_options is not None
+                and "env:LLAMA_MOE_RAM_CACHE_MIB" in supported_options):
+            plan = self._plan_moe_ram_cache(ram_cache_mib)
+            self._moe_ram_cache_plan = plan
+            if child_env is None:
+                child_env = os.environ.copy()
+            child_env["LLAMA_MOE_RAM_CACHE_MIB"] = str(plan["effective_mib"])
+        elif ram_cache_mib == 0 or "LLAMA_MOE_RAM_CACHE_MIB" in os.environ:
             if child_env is None:
                 child_env = os.environ.copy()
             child_env["LLAMA_MOE_RAM_CACHE_MIB"] = "0"
-        elif (ram_cache_mib is not None and device.startswith("CUDA") and supported_options is not None
-                and "env:LLAMA_MOE_RAM_CACHE_MIB" in supported_options):
-            if child_env is None:
-                child_env = os.environ.copy()
-            child_env["LLAMA_MOE_RAM_CACHE_MIB"] = str(ram_cache_mib)
         return child_env
+
+    @staticmethod
+    def _plan_moe_ram_cache(requested_mib: int) -> dict[str, Any]:
+        """Bound the optional cache by both physical and commit headroom at startup."""
+        from .hardware import _windows_commit_available_bytes, available_memory_mb
+
+        try:
+            physical = available_memory_mb()
+        except Exception:
+            physical = None
+        try:
+            commit = _windows_commit_available_bytes()
+        except Exception:
+            commit = None
+        reserve_mib = 4096  # Same headroom retained by the native MoE auto-pin policy.
+        if type(physical) is not int or physical < 0 or type(commit) is not int or commit < 0:
+            effective, reason = 0, "memory_headroom_unknown"
+        else:
+            headroom = max(0, min(physical, commit // (1024 ** 2)) - reserve_mib)
+            effective = min(requested_mib, headroom)
+            reason = "memory_headroom" if effective < requested_mib else "requested"
+        return {"requested_mib": requested_mib, "effective_mib": effective,
+                "physical_available_mib": physical, "commit_available_bytes": commit,
+                "reserve_mib": reserve_mib, "reason": reason, "phase": "startup"}
 
     def _explicit_vision_loads_selected(self) -> bool:
         llama = getattr(self, "llama_config", {})
@@ -2136,4 +2185,4 @@ class LlamaCppManagedRuntime:
         selected = llama_cpp_managed_selected(self.config) or self.llama_config.get("managed_with_ollama") is True
         mode = self.mode_path.read_text(encoding="utf-8").strip() if self.mode_path.exists() else ""
         _, url = self._port_and_url()
-        return {"selected": selected, "online": self.is_online() if selected else False, "mode": mode, "last_error": self._last_error, "url": url, "runtime_dir": str(self.runtime_dir), "model_path": str(self.model_path)}
+        return {"selected": selected, "online": self.is_online() if selected else False, "mode": mode, "last_error": self._last_error, "url": url, "runtime_dir": str(self.runtime_dir), "model_path": str(self.model_path), "moe_ram_cache_plan": self._moe_ram_cache_plan}

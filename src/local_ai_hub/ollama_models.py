@@ -62,6 +62,51 @@ class ModelPreparationAdmissionRejected(RuntimeError):
 
 
 class OllamaModelsMixin:
+    def moe_replan_reserve_mib(self, model: str) -> int | None:
+        return self.llama_cpp.moe_replan_reserve_mib(model)
+
+    def replan_moe_model(self, model: str, *, post_unload_admission: Any,
+                         should_stop: Any, deadline: float | None = None,
+                         task_strategy: str | None = None) -> list[str]:
+        """Refit an owned native model between requests, retaining its exact context."""
+        router = self.llama_cpp
+        if router.moe_replan_reserve_mib(model) is None:
+            raise ModelPreparationNotStarted("native MoE replan unavailable")
+        limit = min(time.monotonic() + 300, deadline) if deadline is not None else time.monotonic() + 300
+        with router._managed_slot(limit, should_stop) as acquired:
+            if not acquired or _stop_requested(should_stop):
+                raise ModelPreparationCancelled("MoE replan cancelled", operation_not_started=True)
+            selected = router._entry(model)
+            managed = router.managed_runtime
+            def keep_existing() -> list[str]:
+                # Refitting is optional. Verify the ordinary preparation path when
+                # ownership or placement cannot be established for a refit.
+                return self.prepare_model(model, unload_others=False, should_stop=should_stop,
+                                          deadline=limit, task_strategy=task_strategy)
+
+            if selected is None or managed.current_device() != "CUDA0" or not router._owned_exclusive_inventory_route(selected[1]):
+                return keep_existing()
+            snapshot = router.loaded_model_inventory(should_stop=should_stop, deadline=limit, force_refresh=True)
+            rows = snapshot.get("models") if isinstance(snapshot, dict) and snapshot.get("complete") is True else None
+            from .llama_cpp import measured_cuda_resident_bytes
+            row = next((r for r in rows if isinstance(r, dict) and r.get("name") == model
+                        and r.get("endpoint_url") == selected[1] and r.get("status") == "loaded"), None) if isinstance(rows, list) else None
+            if row is None or not measured_cuda_resident_bytes(row, selected[0].get("context_length")):
+                return keep_existing()
+            if not router._quiesce_for_recovery(model, selected[1], limit, should_stop):
+                raise RuntimeError("native MoE unload unconfirmed")
+            admission = post_unload_admission()
+            if not isinstance(admission, dict) or admission.get("state") != "admitted":
+                raise ModelPreparationAdmissionRejected(
+                    {**(admission if isinstance(admission, dict) else {}), "state": "rejected",
+                     "reason": "moe_refit_admission_rejected"}, [model])
+            if _stop_requested(should_stop) or time.monotonic() >= limit:
+                raise ModelPreparationCancelled("MoE replan cancelled after unload")
+            if not router.ensure_model(model, timeout=max(0.05, limit - time.monotonic()),
+                                       should_stop=should_stop, deadline=limit):
+                raise RuntimeError("native MoE refit load unconfirmed")
+            return [model]
+
     def _prepare_runtime_cpu_model(
         self, model: str, admission: Mapping[str, Any], *,
         should_stop: Any | None, deadline: float | None,
@@ -454,6 +499,9 @@ class OllamaModelsMixin:
         check()
         selected = basalt.supports(model)
         if selected:
+            blocker = basalt.preparation_blocker(model)
+            if blocker:
+                reject(blocker)
             from .basalt_profiles import experimental_mini
             if experimental_mini(model):
                 if task_strategy not in {"fast", "generic", None}:

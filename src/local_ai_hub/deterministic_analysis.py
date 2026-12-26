@@ -26,6 +26,7 @@ from .source_facts import (
     SQL_RE,
 )
 from .sqlite_support import sqlite_batches
+from .search_pagination import pagination_bounds_error
 from .unified_diff_parser import parse_unified_diff
 
 
@@ -632,6 +633,12 @@ class DeterministicAnalysisMixin:
 
     def symbol_callgraph(self, root: str, symbol_name: str | None = None, limit: int = 50) -> dict[str, Any]:
         """Compute caller/callee callgraph for a specific symbol or top symbols in the project."""
+        bounds_error = pagination_bounds_error(limit, 0)
+        if bounds_error:
+            return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
+                    "error": bounds_error, "nodes": [], "edges": []}
+        if self.code_index is None:
+            return {"success": False, "error": "code index unavailable", "nodes": [], "edges": []}
         resolved = self._root(root)
         nodes: list[dict[str, Any]] = []
         edges: list[dict[str, Any]] = []

@@ -10,8 +10,17 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from local_ai_hub.features import FeatureSet
+from local_ai_hub.features import FeatureSet as _FeatureSet
 from local_ai_hub.generator import generate_global_policy
+
+
+class FeatureSet(_FeatureSet):
+    def __init__(self, config):
+        # Policy fixtures assume configured routes unless explicitly supplied.
+        super().__init__({"models": {"fast_code": "qwen2.5-coder:3b",
+                                     "heavy_code": "qwen2.5-coder:7b",
+                                     "reasoning": "qwen2.5-coder:7b",
+                                     "background_code": "qwen2.5-coder:0.5b"}, **config})
 
 
 class TestFeatureSetDefaults:
@@ -24,8 +33,8 @@ class TestFeatureSetDefaults:
         assert fs.subagents is False
 
     def test_default_model_names(self):
-        fs = FeatureSet({})
-        assert fs.fast_model == "qwen2.5-coder:3b"
+        fs = _FeatureSet({})
+        assert fs.fast_model == ""
 
     def test_codegraph_is_not_a_feature_toggle(self):
         fs = FeatureSet({"code_intelligence": {"codegraph_enabled": True}})
@@ -46,7 +55,7 @@ class TestFeatureSetDefaults:
 def test_bounded_work_submit_action_needs_no_model_qualification(profile):
     fs = FeatureSet({"features": {"bounded_local_work": True}, "hardware": {"profile": profile}})
 
-    assert ("submit" in fs.supported_work_actions()) == (profile in {"high", "max"})
+    assert "submit" in fs.supported_work_actions()
 
 
 def test_bounded_work_defaults_to_orchestrator_setting_and_respects_opt_out():
@@ -68,10 +77,10 @@ def test_hardware_capabilities_use_detected_effective_profile():
     assert "submit" in fs.supported_work_actions()
 
 
-def test_search_summary_is_available_without_toggle_profile_or_eval_receipt():
+def test_search_summary_needs_no_retired_global_gate_or_eval_receipt():
     from local_ai_hub.operation_contracts import HARDWARE_PROFILE_ORDER
 
-    assert {profile for profile in HARDWARE_PROFILE_ORDER if FeatureSet({"hardware": {"profile": profile}}).search_summaries} == {"balanced", "medium", "high", "max"}
+    assert {profile for profile in HARDWARE_PROFILE_ORDER if FeatureSet({"hardware": {"profile": profile}}).search_summaries} == set(HARDWARE_PROFILE_ORDER)
     disabled_toggle = FeatureSet({
         "features": {"search_summaries": False}, "hardware": {"profile": "balanced"},
     })
@@ -97,19 +106,18 @@ def test_task_async_job_controls_require_known_job_id_and_use_status_for_readine
     )
 
 
-def test_advisory_local_task_actions_respect_hardware_tier():
+def test_advisory_local_task_actions_are_independent_of_hardware_label():
     low = FeatureSet({"hardware": {"profile": "low"}}).supported_task_actions()
     balanced = FeatureSet({"hardware": {"profile": "balanced"}}).supported_task_actions()
     high = FeatureSet({"automation": {"enabled": True}, "hardware": {"profile": "high"}}).supported_task_actions()
     unknown = FeatureSet({"hardware": {"profile": "mystery"}})
 
     assert "compress" in low
-    assert not ({"delegate", "explore", "reason", "review", "second_opinion", "continue", "batch"} & set(low))
-    assert {"explore", "review"}.issubset(balanced)
-    assert not ({"delegate", "reason", "second_opinion", "continue", "batch"} & set(balanced))
-    assert "vision" not in low and "vision" in balanced and "vision" in high
+    actions = {"delegate", "explore", "reason", "review", "second_opinion", "continue", "batch"}
+    assert actions.issubset(low) and actions.issubset(balanced)
+    assert "vision" in low and "vision" in balanced and "vision" in high
     assert "automation" in high
-    assert "scaffold" not in balanced and "complete_code" not in balanced
+    assert {"scaffold", "complete_code"}.issubset(balanced)
     assert unknown.hardware_profile == "low"
 
 
@@ -164,11 +172,11 @@ def test_capability_status_reports_profile_ceiling_and_non_quality_gates():
         "hardware": {"profile": "low"},
     }).capability_status()["bounded_local_work"]
 
-    assert low["search_summaries"]["available"] is False
-    assert low["search_summaries"]["minimum_profile"] == "balanced"
-    assert low["search_summaries"]["reason"] == "hardware_profile_below_minimum"
+    assert low["search_summaries"]["available"] is True
+    assert low["search_summaries"]["minimum_profile"] == "cpu"
+    assert low["search_summaries"]["reason"] is None
     assert low["search_summaries"]["state"] == "grey"
-    assert low["search_summaries"]["operational_state"] != "available"
+    assert low["search_summaries"]["operational_state"] == "available"
     assert low["search_summaries"]["authority"] == "advisory"
     assert "quality_gate" not in low["search_summaries"]
     assert balanced["search_summaries"]["available"] is True
@@ -187,26 +195,25 @@ def test_capability_status_reports_profile_ceiling_and_non_quality_gates():
     assert "qualified" not in balanced["semantic_analysis"]
     assert balanced["semantic_analysis"]["provider_readiness"] == "not_checked"
     assert balanced["semantic_analysis"]["feature_gate"] is None
-    assert balanced["semantic_analysis"]["minimum_profile"] == "medium"
+    assert balanced["semantic_analysis"]["minimum_profile"] == "cpu"
     assert "quality_gate" not in balanced["semantic_analysis"]
     assert balanced["repository_review"]["available"] is True
     assert "qualified" not in balanced["repository_review"]
     assert "quality_gate" not in balanced["repository_review"]
-    assert bounded_work["available"] is False
-    assert bounded_work["minimum_profile"] == "high"
-    assert bounded_work["reason"] is not None
+    assert bounded_work["available"] is True
+    assert bounded_work["minimum_profile"] == "cpu"
+    assert bounded_work["reason"] is None
     assert "qualified" not in bounded_work
 
 
-def test_repository_semantic_actions_use_shared_tier_registry():
+def test_repository_semantic_actions_do_not_require_hardware_tiers():
     low = FeatureSet({"hardware": {"profile": "low"}}).supported_repo_actions()
     balanced = FeatureSet({"hardware": {"profile": "balanced"}}).supported_repo_actions()
     high = FeatureSet({"hardware": {"profile": "high"}}).supported_repo_actions()
 
     assert {"investigate", "diagnose"}.issubset(low)
-    assert not ({"delegate", "review_diff", "solve"} & set(low))
-    assert "review_diff" in balanced
-    assert not ({"delegate", "solve"} & set(balanced))
+    assert {"delegate", "review_diff", "solve"}.issubset(low)
+    assert {"delegate", "review_diff", "solve"}.issubset(balanced)
     assert {"delegate", "review_diff", "solve"}.issubset(high)
 
 
@@ -761,6 +768,7 @@ class TestBuildGlobalPolicy:
     def test_work_submission_guidance_respects_operator_opt_out(self):
         base = {
             "ollama": {"enabled": True},
+            "models": {"fast_code": "fixture"},
             "commands": {"enabled": True},
             "coord": {"enabled": True},
             "work_orchestrator": {"enabled": True},
@@ -775,9 +783,8 @@ class TestBuildGlobalPolicy:
         ]
 
         assert 'local_ai_work(action="submit"' not in disabled
-        assert 'local_ai_work(action="submit"' not in default
-        assert all('local_ai_work(action="submit"' not in policy for policy in enabled[:3])
-        assert all('local_ai_work(action="submit"' in policy for policy in enabled[3:])
+        assert 'local_ai_work(action="submit"' in default
+        assert all('local_ai_work(action="submit"' in policy for policy in enabled)
         assert all("current qualified bounded-work route" not in policy for policy in enabled)
 
     def test_search_summary_guidance_is_profile_aware(self):
@@ -785,8 +792,9 @@ class TestBuildGlobalPolicy:
             ASSIST_PROMPT_CONTRACT_ID, ASSIST_OUTPUT_SCHEMAS, REPOSITORY_SEARCH_PURPOSE,
         )
 
-        low = generate_global_policy({"hardware": {"profile": "low"}})
+        low = generate_global_policy({"hardware": {"profile": "low"}, "models": {"fast_code": "fixture"}})
         balanced = generate_global_policy({
+            "models": {"fast_code": "fixture"},
             "features": {"search_summaries": True}, "hardware": {"profile": "balanced"},
             "_assist_manifest": {"tasks": {"summarize": {"state": "green", "routes": [{
                 "purpose": REPOSITORY_SEARCH_PURPOSE, "language": "*",
@@ -795,7 +803,7 @@ class TestBuildGlobalPolicy:
             }]}}},
         })
 
-        assert "summarize_results" not in low
+        assert "summarize_results" in low
         assert "summarize_results" in balanced
 
 
@@ -831,7 +839,8 @@ enabled = true
         from local_ai_hub.agent_routing import RoutingEngine, RouteRequest
         engine = RoutingEngine()
         dec = engine.select(RouteRequest(needs_model=True))
-        assert dec.target == "qwen2.5-coder:3b"
+        assert dec.target == ""
+        assert dec.reason == "local model route not configured"
 
     def test_custom_model_from_cfg(self):
         from local_ai_hub.agent_routing import RoutingEngine, RouteRequest

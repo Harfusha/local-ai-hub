@@ -186,6 +186,7 @@ def local_ai_coord(
     swarm_action: str = "submit_patch",
     payload: dict[str, Any] | None = None,
     state: str = "",
+    inventory_filters: dict[str, Any] | None = None,
     source_branch: str = "",
     target_branch: str = "HEAD",
     worktree_path: str = "",
@@ -221,6 +222,8 @@ def local_ai_coord(
     accountable_role: str | None = None,
     tasks: dict[str, Any] | None = None,
     task_offset: int = 0,
+    plan_offset: int = 0,
+    plan_revision: str | None = None,
     task_limit: int = 64,
     plan_task_id: str = "",
     steering_id: str = "",
@@ -282,6 +285,38 @@ def local_ai_coord(
             # A lost response may follow a committed release; never replay it here.
             return {"success": False, "outcome_unknown": True,
                     "error": "GPU reservation operation response unavailable; inspect status before retrying"}
+    if action in {"plan_catalog", "operations_inventory"}:
+        options = services_module._CURRENT_RESPONSE_OPTIONS.get() or {}
+        raw_call = services_module._CURRENT_MCP_CALL_ARGUMENTS.get()
+        supplied = (raw_call[1] if raw_call is not None and raw_call[0] == "local_ai_coord"
+                    else options.get("arguments") if options.get("tool") == "local_ai_coord" else None)
+        if not isinstance(supplied, dict):
+            supplied = {"action": action}
+            if offset is not None:
+                supplied["offset"] = offset
+            if action == "plan_catalog" and state_revision:
+                supplied["state_revision"] = state_revision
+            if action == "plan_catalog" and plan_offset:
+                supplied["plan_offset"] = plan_offset
+            if action == "plan_catalog" and plan_revision is not None:
+                supplied["plan_revision"] = plan_revision
+            if action == "operations_inventory":
+                supplied["kind"] = kind
+                if inventory_filters is not None:
+                    supplied["inventory_filters"] = inventory_filters
+                if limit is not None:
+                    supplied["limit"] = limit
+            if root != ".":
+                supplied["root"] = root
+        else:
+            supplied = dict(supplied)
+            supplied.pop("changed_paths", None)
+        error = services_module.validate_operation_arguments("local_ai_coord", action, supplied)
+        if error:
+            return services_module.contract_error(error, status_code=400)
+        arguments = {key: value for key, value in supplied.items()
+                     if key in {"offset", "state_revision", "plan_offset", "plan_revision", "kind", "limit", "inventory_filters"}}
+        return services_module.CLIENT.coord(action=action, **arguments)
     if isinstance(action, str) and action.startswith("plan_"):
         # Preserve omission versus explicit null; do not inject other actions' defaults.
         options = services_module._CURRENT_RESPONSE_OPTIONS.get() or {}

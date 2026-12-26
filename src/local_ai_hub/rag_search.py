@@ -657,7 +657,7 @@ class RAGSearchMixin:
                            FROM chunk_fts
                            JOIN chunks c ON c.workspace=chunk_fts.workspace AND c.path=chunk_fts.path AND c.chunk_no=chunk_fts.chunk_no
                            WHERE chunk_fts.workspace=? AND (chunk_fts.path=? OR chunk_fts.path LIKE ? ESCAPE '!'){space_filter}{path_filter} AND chunk_fts MATCH ?
-                           ORDER BY bm25(chunk_fts) LIMIT ?""",
+                           ORDER BY chunk_fts.rank LIMIT ?""",
                         (workspace, *scope_params, *space_params, fts_expr, limit),
                     ).fetchall()
                 else:
@@ -666,7 +666,7 @@ class RAGSearchMixin:
                            FROM chunk_fts
                            JOIN chunks c ON c.workspace=chunk_fts.workspace AND c.path=chunk_fts.path AND c.chunk_no=chunk_fts.chunk_no
                            WHERE chunk_fts.workspace=?{space_filter}{path_filter} AND chunk_fts MATCH ?
-                           ORDER BY bm25(chunk_fts) LIMIT ?""",
+                           ORDER BY chunk_fts.rank LIMIT ?""",
                         (workspace, *space_params, fts_expr, limit),
                     ).fetchall()
                 candidates = [

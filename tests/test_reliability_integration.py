@@ -122,6 +122,27 @@ class _FailingRuntime:
         raise exc
 
 
+def test_missing_basalt_pack_rejection_preserves_not_started_admission():
+    from local_ai_hub.ollama_models import ModelPreparationAdmissionRejected
+
+    class MissingPack(_FailingRuntime):
+        def prepare_model(self, *_args, **_kwargs):
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "basalt_model_pack_missing",
+                                                     "operation_not_started": True})
+
+    config = {"scheduler": {"max_parallel": 1, "max_queue": 8, "max_loaded_models": 1},
+              "preprocessing": {"idle_grace_seconds": 0, "model_switch_idle_seconds": 0},
+              "models": {}, "model_execution": {}}
+    scheduler = AffinityScheduler(MissingPack(None), config)
+    try:
+        result = scheduler.submit("broken", source="test", execute=lambda: pytest.fail("dispatched"), wait_timeout=2)
+        assert result["error_code"] == "basalt_model_pack_missing"
+        assert result["operation_not_started"] and result["terminal"] and not result["retryable"]
+        assert result["admission"]["reason"] == "basalt_model_pack_missing"
+    finally:
+        scheduler.close()
+
+
 @pytest.mark.parametrize(("detail", "stage", "reason"), [
     (None, "model_preparation", "unclassified_failure"),
     (("native_readiness", "owned_ram_cap_exceeded"), "native_readiness", "owned_ram_cap_exceeded"),

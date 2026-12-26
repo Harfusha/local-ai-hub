@@ -59,6 +59,39 @@ def test_candidate_rejects_nested_root(checkout):
         release_check.candidate_identity(nested)
 
 
+def test_candidate_rejects_file_links_to_unbound_content(checkout, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("unbound") / "source.py"
+    outside.write_text("original", encoding="utf-8")
+    link = checkout / "linked.py"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("file symlink creation requires platform permission")
+    with pytest.raises(ValueError, match="candidate file link"):
+        release_check.candidate_identity(checkout)
+    outside.write_text("changed", encoding="utf-8")
+    with pytest.raises(ValueError, match="candidate file link"):
+        release_check.candidate_identity(checkout)
+
+
+def test_candidate_rejects_link_metadata_without_following_target(checkout, monkeypatch):
+    import stat
+    from types import SimpleNamespace
+
+    link = checkout / "linked.py"
+    link.write_text("placeholder", encoding="utf-8")
+    original_lstat = Path.lstat
+
+    def lstat(path, *args, **kwargs):
+        if path == link:
+            return SimpleNamespace(st_mode=stat.S_IFLNK | 0o777)
+        return original_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    with pytest.raises(ValueError, match="candidate file link"):
+        release_check.candidate_identity(checkout)
+
+
 def test_candidate_binding_failure_is_machine_readable(checkout, capsys):
     import json
     nested = checkout / "nested"

@@ -13,8 +13,24 @@ import pytest
 from local_ai_hub import http_server
 from local_ai_hub.http_ollama_compat import ps_response, show_response, tags_response
 from local_ai_hub.http_routes_post import services_module
+from local_ai_hub.http_routes_post import _proxy_result_status
 from local_ai_hub.http_route_registry import select_http_routes
 from local_ai_hub.ollama import OllamaRuntime
+
+
+@pytest.mark.parametrize("result,status", [
+    ({"success": False, "error_code": "model_not_configured", "operation_not_started": True}, 502),
+    ({"success": False, "retryable": True}, 503),
+    ({"success": False, "in_progress": True}, 202),
+    ({"success": False, "outcome_unknown": True}, 503),
+    ({"cancelled": True}, 409),
+    ({"error_code": "model_identity_changed"}, 409),
+    ({"done": False}, 502),
+    ({"done": True, "message": {"tool_calls": [{}]}}, 200),
+    (None, 502),
+])
+def test_proxy_http_status_preserves_operation_outcome(result, status):
+    assert _proxy_result_status(result) == status
 
 
 class _Runtime:
@@ -55,6 +71,9 @@ class _Runtime:
     def model_listing_digest(self, model: str) -> str | None:
         return self.digests.get(model)
 
+    def model_digest(self, model: str, *, force_refresh: bool = False) -> str | None:
+        return self.digests.get(model)
+
     def loaded_model_inventory(self, **_kwargs: object) -> dict[str, object]:
         return {
             "complete": True,
@@ -64,6 +83,27 @@ class _Runtime:
     def request(self, path: str, payload: dict[str, str], *, timeout: float) -> MappingProxyType:
         self.show_calls.append((path, payload, timeout))
         return MappingProxyType({"details": {"format": "gguf"}})
+
+
+def test_show_binds_metadata_to_current_installed_identity() -> None:
+    runtime = _Runtime()
+    status, result = show_response(runtime, "exact-model:latest")
+    assert status == 200 and result["digest"] == "a" * 64
+    assert result["identity_available"] is True
+
+    def changed_show(*_args, **_kwargs):
+        runtime.digests["exact-model:latest"] = "b" * 64
+        return {"details": {"format": "gguf"}}
+
+    runtime.request = changed_show
+    status, result = show_response(runtime, "exact-model:latest")
+    assert status == 409 and result["error_code"] == "model_identity_changed"
+
+
+def test_show_never_invents_digest_for_unknown_identity() -> None:
+    runtime = _Runtime()
+    status, result = show_response(runtime, "unknown")
+    assert status == 200 and not result.get("digest")
 
 
 def test_tags_preserves_known_identity_and_unknown_metadata() -> None:
@@ -251,7 +291,8 @@ def test_generation_digest_change_is_rejected_before_provider_dispatch() -> None
     assert calls == [("alias:latest", True)]
 
 
-def test_ollama_dispatch_rejects_stale_worker_after_alias_moves() -> None:
+@pytest.mark.parametrize("requested", ["alias:latest", "alias"])
+def test_ollama_dispatch_rejects_stale_worker_after_alias_moves(requested) -> None:
     runtime = OllamaRuntime.__new__(OllamaRuntime)
     runtime.config = {"ollama": {"enabled": True}, "llama_cpp": {"mode": "off"}}
     runtime.timeout = 1.0
@@ -268,7 +309,7 @@ def test_ollama_dispatch_rejects_stale_worker_after_alias_moves() -> None:
     runtime.model_digest = lambda model, *, force_refresh=False, single_attempt=False: "a" * 64
 
     result = runtime._request_stream_impl("/api/chat", {
-        "model": "alias:latest",
+        "model": requested,
         "messages": [{"role": "user", "content": "fixture"}],
     }, None, timeout=1.0)
 
@@ -380,7 +421,7 @@ def test_show_delegates_to_native_provider_and_reports_unsupported() -> None:
     status, result = show_response(runtime, "exact-model:latest")
 
     assert status == 200
-    assert result == {"details": {"format": "gguf"}}
+    assert result == {"details": {"format": "gguf"}, "digest": "a" * 64, "identity_available": True}
     assert runtime.show_calls[0][0:2] == ("/api/show", {"model": "exact-model:latest"})
 
     unsupported_status, unsupported = show_response(object(), "exact-model:latest")
@@ -410,8 +451,20 @@ def test_post_show_route_reaches_selected_runtime_native_metadata(monkeypatch) -
 
     handler.do_POST()
 
-    assert responses == [(200, {"details": {"format": "gguf"}})]
+    assert responses == [(200, {"details": {"format": "gguf"}, "digest": "a" * 64, "identity_available": True})]
     assert runtime.show_calls[0][0:2] == ("/api/show", {"model": "exact-model:latest"})
+
+
+def test_show_accepts_ollama_name_and_rejects_conflicting_identity(monkeypatch) -> None:
+    runtime = _Runtime()
+    monkeypatch.setattr(services_module, "APP", SimpleNamespace(runtime=runtime))
+    handler = http_server.Handler.__new__(http_server.Handler)
+    responses = []
+    handler._send = lambda status, body: responses.append((status, body))
+    handler._handle_post_ollama_show({"name": "exact-model:latest"})
+    handler._handle_post_ollama_show({"name": "other", "model": "exact-model:latest"})
+    assert [status for status, _ in responses] == [200, 400]
+    assert len(runtime.show_calls) == 1
 
 
 @pytest.mark.parametrize("path", ["/api/tags", "/api/ps"])
@@ -463,7 +516,7 @@ def test_alias_tags_show_ps_rebind_execution_identity_by_digest() -> None:
     runtime.model_listing_inventory = lambda: {"complete": True, "models": runtime.details}
     runtime.model_listing_digest = lambda model: runtime.digests.get(model)
     runtime.loaded_model_inventory = lambda **_kwargs: {"complete": True, "models": runtime.loaded_rows}
-    runtime.model_digest = lambda model: runtime.digests.get(model)
+    runtime.model_digest = lambda model, **_kwargs: runtime.digests.get(model)
     native_responses = {
         "/api/show": {"template": "actual template", "model_info": {},
                       "details": {"quantization_level": "Q4_K_M"}},

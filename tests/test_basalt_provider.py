@@ -56,6 +56,28 @@ def test_incompatible_hardware_never_creates_route(monkeypatch):
     assert BasaltRoute.from_config({"basalt": {"enabled": True}}) is None
 
 
+def test_missing_pack_does_not_disable_other_configured_routes(tmp_path, monkeypatch):
+    from local_ai_hub.basalt_provider import BasaltProviderRouter
+
+    monkeypatch.setattr("local_ai_hub.basalt_provider.detect_hardware",
+                        lambda *a, **k: {"basalt": {"compatible": True, "candidate": True}})
+    executable, python, present = (tmp_path / name for name in ("engine.exe", "python.exe", "present.basalt"))
+    for path in (executable, python, present):
+        path.touch()
+    config = {"basalt": {"enabled": True, "executable": str(executable), "python": str(python),
+                         "models": {"missing": {"pack": str(tmp_path / "missing.basalt"), "alias": "missing"},
+                                    "present": {"pack": str(present), "alias": "present"}}}}
+    router = BasaltProviderRouter.from_config(config)
+    assert router is not None
+    assert router.preparation_blocker("missing") == "basalt_model_pack_missing"
+    metadata = router.model_capability_metadata("missing")
+    assert metadata["capabilities"] == [] and metadata["capabilities_complete"] is False
+    assert metadata["unavailable_reason"] == "basalt_model_pack_missing"
+    assert router.preparation_blocker("present") is None
+    assert router.model_capability_metadata("present")["capabilities"] == ["completion"]
+    assert [row["name"] for row in router.listing()] == ["present"]
+
+
 def test_router_two_explicit_packs_exclusive_and_exact_dispatch(tmp_path):
     from local_ai_hub.basalt_provider import BasaltProviderRouter
     paths = [tmp_path / f"model-{index}.basalt" for index in range(2)]
@@ -122,10 +144,13 @@ def test_router_config_legacy_and_multiple_pack_inheritance(tmp_path, monkeypatc
     assert BasaltProviderRouter.from_config({"basalt": {"enabled": False}}) is None
 
 
-def test_model_capability_metadata_never_promotes_configured_image_permission():
+def test_model_capability_metadata_never_promotes_configured_image_permission(tmp_path):
     from local_ai_hub.basalt_provider import BasaltProviderRouter
     fake = Fake()
-    route = BasaltRoute("vision", BasaltConfig(Path("exe"),Path("py"),Path("pack"),"native",vision=True),allow_images=True)
+    exe, py, pack = (tmp_path / name for name in ("exe", "py", "pack"))
+    for path in (exe, py, pack):
+        path.touch()
+    route = BasaltRoute("vision", BasaltConfig(exe, py, pack,"native",vision=True),allow_images=True)
     provider = BasaltProvider(route,runtime=fake)
     router = BasaltProviderRouter([provider])
     assert router.model_capability_metadata("missing") is None

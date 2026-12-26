@@ -135,6 +135,31 @@ def test_live_overflow_accounts_for_dropped_queue_tasks():
     assert queue.unfinished_tasks == 0
 
 
+def test_repeated_durable_overflow_preserves_gap_and_replay(tmp_path):
+    bus = SwarmPubSub(AgentStateStore(tmp_path / "events.sqlite3"))
+    sub_id, queue = bus.subscribe("topic", maxsize=10)
+    try:
+        for number in range(25):
+            assert bus.publish("topic", {"n": number})["success"]
+        remaining = []
+        while not queue.empty():
+            remaining.append(queue.get_nowait())
+            queue.task_done()
+        markers = [item for item in remaining if item["kind"] == "pubsub.gap"]
+        assert markers
+        assert all(item["payload"]["replay_required"] for item in markers)
+        covered = {item["sequence"] for item in remaining if item["kind"] != "pubsub.gap"}
+        for marker in markers:
+            for gap in marker["gap_ranges"]:
+                covered.update(range(gap["from_seq"], gap["to_seq"] + 1))
+        assert covered == set(range(1, 26))
+        replay = bus.poll("topic", after_seq=0, limit=100)
+        assert [item["payload"]["n"] for item in replay["messages"]] == list(range(25))
+        assert queue.unfinished_tasks == 0
+    finally:
+        bus.unsubscribe("topic", sub_id)
+
+
 @pytest.mark.parametrize("payload", [{"value": float("nan")}, {"value": "x" * 1000}, {1: "bad key"}])
 def test_invalid_payload_is_rejected_before_durable_append(payload):
     class Store:

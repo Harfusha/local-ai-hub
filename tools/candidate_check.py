@@ -90,6 +90,8 @@ def _identity_error(exc: Exception, root: Path) -> dict[str, str]:
     }
     if isinstance(exc, ValueError) and str(exc) in known_reasons:
         result["reason"] = str(exc)
+    if isinstance(exc, ValueError) and str(exc).startswith("candidate file link is unsupported: "):
+        result["reason"] = "candidate file link is unsupported"
     if isinstance(exc, OSError) and isinstance(exc.filename, str):
         path = Path(exc.filename)
         if path.is_absolute():

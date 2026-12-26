@@ -1,8 +1,78 @@
 from __future__ import annotations
 
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
 import pytest
 
 from local_ai_hub.ollama import OllamaRuntime
+
+
+@pytest.mark.parametrize("final_digest,context,accepted", [
+    ("a" * 64, 4096, True),
+    ("b" * 64, 4096, False),
+    ("a" * 64, 2048, False),
+])
+def test_native_http_identity_rebinds_only_stable_matching_alias(final_digest, context, accepted):
+    calls = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def respond(self, value):
+            body = json.dumps(value).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            calls.append(self.path)
+            if self.path == "/api/tags":
+                digest = "a" * 64 if calls.count(self.path) == 1 else final_digest
+                self.respond({"models": [{"name": "requested:latest", "digest": digest}]})
+            elif self.path == "/api/version":
+                self.respond({"version": "fixture"})
+            elif self.path == "/api/ps":
+                self.respond({"models": [{"name": "warm:latest", "digest": "a" * 64,
+                                          "context_length": context, "size": 100, "size_vram": 0}]})
+            else:
+                self.send_error(404)
+
+        def do_POST(self):
+            calls.append(self.path)
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path != "/api/show" or body.get("model") != "requested:latest":
+                self.send_error(404)
+                return
+            self.respond({"template": "fixture template", "model_info": {"tokenizer.ggml.model": "fixture"},
+                          "details": {"quantization_level": "Q4_K_M"}})
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        runtime = object.__new__(OllamaRuntime)
+        runtime.config = {"ollama": {"enabled": True, "request_attempts": 1}}
+        runtime.base_url = f"http://127.0.0.1:{server.server_port}"
+        runtime.timeout = 3
+        runtime._meta_cache = {}
+        runtime._meta_cache_at = {}
+        identity = runtime.execution_identity("requested:latest", provider="ollama",
+                                              payload={"options": {"num_ctx": 4096}})
+        assert (identity is not None) is accepted
+        assert calls[:4] == ["/api/tags", "/api/show", "/api/version", "/api/tags"]
+        if accepted:
+            assert identity["model_digest"] == "a" * 64
+            assert identity["device_kind"] == "cpu"
+            assert calls[-1] == "/api/ps"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
 
 
 @pytest.mark.parametrize("placement,expected", [
@@ -20,7 +90,7 @@ from local_ai_hub.ollama import OllamaRuntime
 def test_cpu_request_intent_cannot_replace_observed_backend_placement(placement, expected):
     runtime = object.__new__(OllamaRuntime)
     runtime.config = {"ollama": {"enabled": True}, "_hardware": {"gpus": [{"name": "observed-gpu"}]}}
-    runtime.model_digest = lambda _: "a" * 64
+    runtime.model_digest = lambda _, **_kwargs: "a" * 64
     responses = {"/api/show": {"template": "actual template", "model_info": {},
                               "details": {"quantization_level": "Q4_K_M"}},
                  "/api/version": {"version": "test-runtime"}, "/api/ps": placement}
@@ -39,7 +109,7 @@ def test_cpu_request_intent_cannot_replace_observed_backend_placement(placement,
 def test_final_context_must_match_the_prepared_allocation(actual_context):
     runtime = object.__new__(OllamaRuntime)
     runtime.config = {"ollama": {"enabled": True}}
-    runtime.model_digest = lambda _: "a" * 64
+    runtime.model_digest = lambda _, **_kwargs: "a" * 64
     responses = {"/api/show": {"template": "actual template", "model_info": {},
                               "details": {"quantization_level": "Q4_K_M"}},
                  "/api/version": {"version": "test-runtime"},
@@ -54,7 +124,13 @@ def test_final_context_must_match_the_prepared_allocation(actual_context):
 def test_execution_identity_rebinds_residency_to_same_digest_alias():
     runtime = object.__new__(OllamaRuntime)
     runtime.config = {"ollama": {"enabled": True}, "_hardware": {"gpus": [{"name": "observed-gpu"}]}}
-    runtime.model_digest = lambda model: "a" * 64 if model == "requested-alias:latest" else None
+    digest_calls = []
+
+    def digest(model, *, force_refresh=False):
+        digest_calls.append((model, force_refresh))
+        return "a" * 64 if model == "requested-alias:latest" else None
+
+    runtime.model_digest = digest
     responses = {
         "/api/show": {"template": "actual template", "model_info": {},
                       "details": {"quantization_level": "Q4_K_M"}},
@@ -73,12 +149,13 @@ def test_execution_identity_rebinds_residency_to_same_digest_alias():
     assert actual is not None
     assert actual["model_digest"] == "a" * 64
     assert actual["device_kind"] == "gpu"
+    assert digest_calls == [("requested-alias:latest", True), ("requested-alias:latest", True)]
 
 
 def test_execution_identity_uses_exact_resident_alias_digest_and_context():
     runtime = object.__new__(OllamaRuntime)
     runtime.config = {"ollama": {"enabled": True}, "_hardware": {"gpus": [{"name": "observed-gpu"}]}}
-    runtime.model_digest = lambda _: "a" * 64
+    runtime.model_digest = lambda _, **_kwargs: "a" * 64
     responses = {
         "/api/show": {"template": "actual template", "model_info": {},
                       "details": {"quantization_level": "Q4_K_M"}},
@@ -102,7 +179,7 @@ def test_execution_identity_uses_exact_resident_alias_digest_and_context():
 def test_execution_identity_rejects_resident_alias_with_stale_digest():
     runtime = object.__new__(OllamaRuntime)
     runtime.config = {"ollama": {"enabled": True}}
-    runtime.model_digest = lambda _model: "a" * 64
+    runtime.model_digest = lambda _model, **_kwargs: "a" * 64
     responses = {
         "/api/show": {"template": "actual template", "model_info": {},
                       "details": {"quantization_level": "Q4_K_M"}},
@@ -117,3 +194,34 @@ def test_execution_identity_rejects_resident_alias_with_stale_digest():
     assert runtime.execution_identity(
         "requested-alias:latest", provider="ollama", payload={"options": {"num_ctx": 4096}},
     ) is None
+
+
+@pytest.mark.parametrize("final_digest", [None, "b" * 64])
+def test_execution_identity_rejects_alias_rebound_during_show(final_digest):
+    runtime = object.__new__(OllamaRuntime)
+    runtime.config = {"ollama": {"enabled": True}}
+    digests = iter(["a" * 64, final_digest])
+    runtime.model_digest = lambda _model, **_kwargs: next(digests)
+    responses = {
+        "/api/show": {"template": "old template", "model_info": {}, "details": {}},
+        "/api/version": {"version": "test-runtime"},
+    }
+    runtime._request_json_interruptible = lambda endpoint, _payload, **_kwargs: responses[endpoint]
+    assert runtime.execution_identity(
+        "requested:latest", provider="ollama", payload={"options": {"num_ctx": 4096}},
+    ) is None
+
+
+@pytest.mark.parametrize("options", [{}, {"num_ctx": True}, {"num_ctx": 0}, {"num_ctx": 2048}])
+def test_execution_identity_requires_matching_context_for_other_alias(options):
+    runtime = object.__new__(OllamaRuntime)
+    runtime.config = {"ollama": {"enabled": True}}
+    runtime.model_digest = lambda _model, **_kwargs: "a" * 64
+    responses = {
+        "/api/show": {"template": "template", "model_info": {}, "details": {}},
+        "/api/version": {"version": "test-runtime"},
+        "/api/ps": {"models": [{"name": "resident:latest", "digest": "a" * 64,
+                                  "context_length": 4096, "size": 100, "size_vram": 0}]},
+    }
+    runtime._request_json_interruptible = lambda endpoint, _payload, **_kwargs: responses[endpoint]
+    assert runtime.execution_identity("requested:latest", provider="ollama", payload={"options": options}) is None

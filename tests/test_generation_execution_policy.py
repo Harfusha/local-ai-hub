@@ -1152,9 +1152,11 @@ def test_review_schema_keeps_citations_only_in_the_nonempty_verdict(tmp_path):
 @pytest.mark.parametrize("requested", [0, 256])
 def test_mcp_review_reaches_small_context_backend(tmp_path, monkeypatch, requested):
     from local_ai_hub import mcp_server
+    from local_ai_hub.features import FeatureSet
     from local_ai_hub.mcp_tools_task import local_ai_task
 
     service, runtime, _ = _service(tmp_path)
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet({"models": {"general": MODEL}, "ollama": {"enabled": True}}))
 
     def post(path, payload, **kwargs):
         assert path == "/api/review"

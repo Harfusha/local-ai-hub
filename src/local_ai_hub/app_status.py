@@ -5,6 +5,31 @@ from typing import Any
 
 
 
+_PREPROCESS_LIVE_COUNTERS = frozenset({
+    "steps", "gpu_card_steps", "yields", "errors", "file_card_hits", "file_card_generations",
+    "module_generations", "module_failures", "project_generations", "deterministic_card_hits",
+    "deterministic_module_hits", "deterministic_project_hits", "deterministic_hot_query_hits",
+    "rag_steps", "rag_embedded_chunks", "rag_reused_chunks", "hot_queries", "major_invalidations",
+    "code_index_files", "deterministic_files", "external_indexes", "external_index_failures",
+    "project_step_contention", "watcher_restarts", "watcher_errors", "lost_error_count",
+    "db_maintenance_runs",
+})
+
+
+def _preprocessing_live_counters(value: Any) -> dict[str, Any] | None:
+    if (not isinstance(value, dict) or value.get("scope") != "process_local_since_hub_start"
+            or not isinstance(value.get("counters"), dict)):
+        return None
+    sampled = value.get("sampled_at")
+    if type(sampled) not in (int, float) or not 0 < sampled < float("inf"):
+        sampled = None
+    counters = {
+        key: value["counters"][key] for key in _PREPROCESS_LIVE_COUNTERS
+        if key in value["counters"] and type(value["counters"][key]) is int and value["counters"][key] >= 0
+    } if sampled is not None else {}
+    return {"scope": "process_local_since_hub_start", "sampled_at": sampled, "counters": counters}
+
+
 def _status_capability_projections(owner: Any, *, light: bool) -> tuple[dict, dict, str]:
     from copy import deepcopy
     from datetime import datetime
@@ -218,13 +243,20 @@ class AppStatusMixin:
             model_policy = getattr(getattr(self, "services", None), "model_policy", None)
             vram_balancer_obj = getattr(self, "vram_balancer", None)
             benchmark_obj = getattr(self, "benchmark_runner", None)
+            # Light polling uses only the existing process-local counters,
+            # never full SQLite summary counts that it does not display.
+            if light:
+                live_counters_reader = getattr(self.preprocessor, "live_counters", None)
+                prep_stats_reader = live_counters_reader if callable(live_counters_reader) else lambda: {}
+            else:
+                prep_stats_reader = self.preprocessor.stats
             # The live endpoint is polled by the native desktop and MCP clients. Start
             # its health-critical probes together so one slow store cannot make
             # the whole snapshot stale before runtime readiness is reported.
             core_probes = [
                 ("headless", self._headless_status, {}),
                 ("scheduler", self.scheduler.status, {}),
-                ("preprocessing.stats", self.preprocessor.stats, {}),
+                ("preprocessing.stats", prep_stats_reader, {}),
                 ("preprocessing.status", self.preprocessor.status, {"success": False, "projects": []}),
             ]
             recovery_obj = getattr(self, "recovery", None)
@@ -266,8 +298,9 @@ class AppStatusMixin:
                 ollama_profile = {}
             ollama_status = _online_probe_status(ollama, runtime_healthy)
             scheduler, scheduler_healthy = read("scheduler", self.scheduler.status, {})
-            prep_stats, prep_stats_healthy = read("preprocessing.stats", self.preprocessor.stats, {})
+            prep_stats, prep_stats_healthy = read("preprocessing.stats", prep_stats_reader, {})
             prep_status, prep_status_healthy = read("preprocessing.status", self.preprocessor.status, {"success": False, "projects": []})
+            prep_live_counters = _preprocessing_live_counters(prep_stats) if light else None
             # Keep optional reporting probes off the scarce worker slots until
             # runtime, scheduler, and preprocessing readiness have resolved.
             for key, callback, fallback in optional_probes:
@@ -287,13 +320,18 @@ class AppStatusMixin:
                     for key in (
                         "status", "phase", "overall_progress_pct",
                         "git_common_dir", "is_worktree", "root_available", "paused", "waiting",
-                        "error_class", "error_age_seconds", "waiting_reason", "active_detail",
-                        "phase_index", "total_phases", "phase_progress_pct", "phase_progress_measured",
+                        "error_class", "error_code", "error_age_seconds", "waiting_reason", "active_detail",
+                        "phase_index", "total_phases", "phase_progress_pct", "phase_progress_measured", "phase_progress_counts",
                         "speed_str", "eta_str", "progress_age_seconds", "last_complete_at",
+                        "step_activity", "updated_at", "next_check_at", "next_check_in_seconds",
+                        "retry_after", "retry_in_seconds",
                         "files", "hashed_files", "code_index_files", "rag_files",
                         "rag_indexed_files", "rag_chunked_files", "rag_chunks", "file_cards",
                         "rag_read_uncertain_files", "rag_coverage_state", "rag_active_profile", "rag_route_epoch", "rag_route_request",
-                        "pending_file_card_enrichment",
+                        "pending_file_card_enrichment", "failed_file_card_enrichment",
+                        "unknown_file_card_enrichment", "terminal_file_card_enrichment",
+                        "lexical_files", "deterministic_files", "module_cards", "project_cards",
+                        "content_state", "content_ready",
                     ):
                         if key in item:
                             row[key] = item[key]
@@ -440,19 +478,19 @@ class AppStatusMixin:
                     **({
                         "success": bool(prep_status.get("success", True)),
                         "enabled": bool(prep_status.get("enabled", True)),
-                        "max_preprocessing_projects": prep_status.get(
-                            "max_preprocessing_projects",
-                            prep_stats.get("max_preprocessing_projects", 1)
-                            if isinstance(prep_stats, dict) else 1,
-                        ),
+                        "max_preprocessing_projects": prep_status.get("max_preprocessing_projects"),
+                        **{key: prep_status[key] for key in (
+                            "phases", "status_counts", "snapshot_at", "activity_snapshot", "queue_summary", "storage_maintenance",
+                        ) if key in prep_status},
                     } if light and isinstance(prep_status, dict) else (prep_status if isinstance(prep_status, dict) else {})),
                     **({} if light else prep_stats),
+                    **({"live_counters": prep_live_counters} if prep_live_counters is not None else {}),
                     "projects": projects,
                     "paused": bool(prep_status.get("paused", False)) if isinstance(prep_status, dict) else False,
                     "global_diagnostic": str(prep_status.get("global_diagnostic", "")) if isinstance(prep_status, dict) else "",
                     "scheduler_background_allowed": prep_status.get("scheduler_background_allowed", True) if isinstance(prep_status, dict) else True,
                     "cpu_background_allowed": prep_status.get("cpu_background_allowed") if isinstance(prep_status, dict) else None,
-                    "query_hit_rate": observability.get("preprocessed_query_hit_rate", 0.0),
+                    "query_hit_rate": observability.get("preprocessed_query_hit_rate"),
                 },
                 "runtime_stats": runtime_stats,
                 "circuit_breakers": circuit_breakers,

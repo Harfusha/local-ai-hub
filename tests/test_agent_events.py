@@ -3,6 +3,8 @@ from __future__ import annotations
 import sqlite3
 import asyncio
 import json
+import subprocess
+import sys
 import threading
 import time
 from http.server import ThreadingHTTPServer
@@ -12,6 +14,42 @@ import pytest
 
 from local_ai_hub.agent_events import AgentEvent, AgentStateStore, SwarmPubSub
 from local_ai_hub.token_accounting import json_tokens
+
+
+def test_durable_pubsub_replays_message_from_another_process(tmp_path):
+    db_path = tmp_path / "cross-process-pubsub.sqlite3"
+    publish_script = """
+import json, sys
+from local_ai_hub.agent_events import AgentStateStore, SwarmPubSub
+store = AgentStateStore(sys.argv[1])
+result = SwarmPubSub(store).publish(
+    "cross-process", {"n": 7}, sender="fixture", idempotency_key="published-once",
+)
+print(json.dumps(result))
+"""
+    completed = subprocess.run(
+        [sys.executable, "-B", "-c", publish_script, str(db_path)],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    published = json.loads(completed.stdout)
+    assert published["success"] is True and published["durable"] is True
+
+    replay = SwarmPubSub(AgentStateStore(db_path)).poll("cross-process", after_seq=0)
+    assert replay["durable"] is True
+    assert replay["count"] == 1
+    message = replay["messages"][0]
+    assert (message["id"], message["topic"], message["sender"]) == (
+        published["message_id"], "cross-process", "fixture",
+    )
+    assert message["payload"] == {"n": 7}
+    assert message["sequence"] == published["cursor"]
 
 
 def test_agent_event_schema_initialization_uses_bounded_transaction(tmp_path, monkeypatch):

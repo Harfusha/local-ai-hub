@@ -54,6 +54,16 @@ def checked_get(control: Any, path: str) -> dict[str, Any]:
         client.close()
 
 
+def registered_operations_request(control: Any, args: dict[str, Any]) -> dict[str, Any]:
+    if set(args) != {"kind", "offset", "limit"}:
+        raise ValueError("Invalid registered operations request")
+    kind, offset, limit = args["kind"], args["offset"], args["limit"]
+    if (not isinstance(kind, str) or kind not in {"async_jobs", "work_orders", "swarms"} or type(offset) is not int
+            or not 0 <= offset <= 100_000 or type(limit) is not int or not 1 <= limit <= 100):
+        raise ValueError("Invalid registered operations scope or page")
+    return checked_get(control, "/api/operations/inventory?" + urlencode(args))
+
+
 def inventory_offset(args: dict[str, Any]) -> int:
     value = args.get("offset", 0)
     if type(value) is not int or not 0 <= value <= 100_000:
@@ -91,6 +101,8 @@ def validate_inventory_page(
 
 
 def dispatch_observability(bridge: Any, control: Any, op: str, args: dict[str, Any]) -> dict[str, Any]:
+    if op == "registered_operations":
+        return registered_operations_request(control, args)
     if op == "log_sources":
         result = checked_get(control, "/api/logs/sources")
         rows = result.get("sources")

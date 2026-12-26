@@ -1505,9 +1505,10 @@ class SwarmPubSub:
         filter_payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         clean_topic = bounded_name(topic, "topic").lower()
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout < 0:
-            raise ValueError("pubsub timeout must be a non-negative number")
-        timeout_val = min(float(timeout), 600.0)
+        if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                or (isinstance(timeout, float) and not math.isfinite(timeout)) or timeout < 0):
+            raise ValueError("pubsub timeout must be a finite non-negative number")
+        timeout_val = float(min(timeout, 600.0))
         deadline = time.monotonic() + timeout_val
         sub_id, q = self.subscribe(clean_topic)
         try:
@@ -1782,9 +1783,14 @@ class SwarmPubSub:
         clean_topic = bounded_name(topic, "topic").lower()
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
             raise ValueError("pubsub limit must be an integer between 1 and 1000")
+        if isinstance(after_seq, bool) or not isinstance(after_seq, int) or not 0 <= after_seq <= 2**63 - 1:
+            raise ValueError("pubsub after_seq must be a non-negative SQLite integer")
         if isinstance(since_timestamp, bool) or not isinstance(since_timestamp, (int, float)):
             raise ValueError("pubsub since_timestamp must be finite and non-negative")
-        since_ts = float(since_timestamp)
+        try:
+            since_ts = float(since_timestamp)
+        except OverflowError as exc:
+            raise ValueError("pubsub since_timestamp must be finite and non-negative") from exc
         if not math.isfinite(since_ts) or since_ts < 0:
             raise ValueError("pubsub since_timestamp must be finite and non-negative")
         page_limit = limit

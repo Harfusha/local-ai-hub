@@ -1373,13 +1373,20 @@ def project_config_file_revision(root: str | os.PathLike[str]) -> str:
     return "missing" if mode is None else hashlib.sha256(raw).hexdigest()
 
 
-def resolve_project_config(root: str | os.PathLike[str]) -> ProjectConfigResolution:
-    """Load all project overlays atomically; invalid overlays select safe defaults."""
+def resolve_project_config(root: str | os.PathLike[str], *,
+                           expected_canonical_root: Path | None = None) -> ProjectConfigResolution:
+    """Load overlays, checking an authorized root before reading its layers."""
     try:
         project_root = Path(root).expanduser().resolve(strict=True)
+        if expected_canonical_root is not None and project_root != expected_canonical_root:
+            raise ProjectConfigError("root_identity_changed")
         if not project_root.is_dir():
             raise ProjectConfigError("invalid_root")
-    except (OSError, RuntimeError, ProjectConfigError):
+    except (OSError, RuntimeError, ProjectConfigError) as exc:
+        if expected_canonical_root is not None:
+            if isinstance(exc, ProjectConfigError):
+                raise
+            raise ProjectConfigError("invalid_root") from None
         settings = ProjectSettings()
         return ProjectConfigResolution(settings, ("defaults",), ("invalid_root",), _digest(settings))
 

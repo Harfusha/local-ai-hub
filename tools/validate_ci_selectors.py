@@ -171,7 +171,7 @@ def validate_selectors(
         failures.extend(duplicates)
 
     collected_total = 0
-    node_checks = 0
+    node_checks = sum("::" in token for token in all_tokens)
     if collect and not missing_files and all_tokens:
         # 1) Batch-collect all explicit file & node_id tokens cleanly in one pass.
         code, count, nodeids, out = _run_collect_only(root, all_tokens)
@@ -179,8 +179,6 @@ def validate_selectors(
         if code != 0 or count == 0:
             failures.append(f"BATCH_COLLECT_FAILED (exit={code}, collected={count}): {out[-600:]}")
         else:
-            node_tokens = [t for t in all_tokens if "::" in t]
-            node_checks = len(node_tokens)
             # Ensure every single token (file or ::node_id) matched at least 1 collected test!
             for tok in all_tokens:
                 if "::" in tok:

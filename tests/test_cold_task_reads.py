@@ -275,6 +275,17 @@ def test_scoped_task_pages_reuse_warm_projection_generation(tmp_path, monkeypatc
         assert after_rearm_scan > still_failed_scan
         tasks.list_tasks(repo_root=str(root), limit=1, offset=1, include_counts=False)
         assert len(observed) == after_rearm_scan
+
+        callbacks["watcher"].callback(SimpleNamespace(path=str(metadata), action="rescan_required"))
+        tasks.list_tasks(repo_root=str(root), limit=1, offset=0, include_counts=False)
+        overflow_scan = len(observed)
+        tasks.list_tasks(repo_root=str(root), limit=1, offset=1, include_counts=False)
+        assert len(observed) > overflow_scan
+        callbacks["watcher"].callback(SimpleNamespace(path=str(metadata), action="watcher_rearmed"))
+        tasks.list_tasks(repo_root=str(root), limit=1, offset=0, include_counts=False)
+        recovered_scan = len(observed)
+        tasks.list_tasks(repo_root=str(root), limit=1, offset=1, include_counts=False)
+        assert len(observed) == recovered_scan
     finally:
         state = repo_agent_state._PROJECTION_WATCHERS.pop(key, None)
         if state is not None and state.watcher is not None:

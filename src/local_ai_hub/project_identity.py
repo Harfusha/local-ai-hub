@@ -40,7 +40,7 @@ def read_git_project_id(repo_root: str | Path) -> str | None:
 
     try:
         result = run_hidden(
-            ["git", "-C", str(root), "config", "--local", "--get", _GIT_PROJECT_ID_KEY],
+            ["git", "-C", str(root), "config", "--local", "--get-all", _GIT_PROJECT_ID_KEY],
             capture_output=True, timeout=GIT_METADATA_TIMEOUT_SECONDS,
             max_output_bytes=1024, env=clean_git_env(), **hidden_run_kwargs(text=True),
         )
@@ -53,7 +53,10 @@ def read_git_project_id(repo_root: str | Path) -> str | None:
     if getattr(result, "stdout_truncated", False):
         raise ValueError("Git project identity is invalid")
     try:
-        project_id = result.stdout.strip()
+        values = result.stdout.splitlines()
+        if len(values) != 1:
+            raise ValueError
+        project_id = values[0].strip()
         if str(uuid.UUID(project_id)) != project_id.lower():
             raise ValueError
     except (TypeError, ValueError) as exc:
@@ -104,23 +107,41 @@ def persist_git_project_id(repo_root: str | Path, project_id: str) -> None:
         raise ValueError("project_id must be a UUID") from exc
     if project_id.lower() != canonical_id:
         raise ValueError("project_id must be a canonical UUID")
-    existing = read_git_project_id(root)
-    if existing is not None:
-        if existing != canonical_id:
-            raise ValueError("Git project identity conflicts with project manifest")
-        return
     from .process_utils import GIT_METADATA_TIMEOUT_SECONDS, clean_git_env, hidden_run_kwargs
+    from .file_locks import exclusive_file_update
+
+    # Linked worktrees share the common Git directory and must share this lock.
+    from .process_utils import run_hidden
+    try:
+        common = run_hidden(
+            ["git", "-C", str(root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True, timeout=GIT_METADATA_TIMEOUT_SECONDS, max_output_bytes=8192,
+            env=clean_git_env(), **hidden_run_kwargs(text=True),
+        )
+        if common.returncode != 0 or getattr(common, "stdout_truncated", False):
+            raise ValueError("Git common directory could not be resolved")
+        common_dir = Path(common.stdout.strip()).resolve(strict=True)
+        if not common_dir.is_dir():
+            raise ValueError("Git common directory could not be resolved")
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("Git common directory could not be resolved") from exc
 
     try:
-        subprocess.run(
-            ["git", "-C", str(root), "config", "--local", "--replace-all", _GIT_PROJECT_ID_KEY, canonical_id],
-            capture_output=True, text=True, timeout=GIT_METADATA_TIMEOUT_SECONDS,
-            env=clean_git_env(), **hidden_run_kwargs(),
-        )
+        with exclusive_file_update(common_dir / "local-ai-hub-project-id.lock"):
+            existing = read_git_project_id(root)
+            if existing is not None:
+                if existing != canonical_id:
+                    raise ValueError("Git project identity conflicts with project manifest")
+                return
+            result = subprocess.run(
+                ["git", "-C", str(root), "config", "--local", "--add", _GIT_PROJECT_ID_KEY, canonical_id],
+                capture_output=True, text=True, timeout=GIT_METADATA_TIMEOUT_SECONDS,
+                env=clean_git_env(), **hidden_run_kwargs(),
+            )
+            if result.returncode != 0 or read_git_project_id(root) != canonical_id:
+                raise ValueError("Git project identity could not be saved")
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError("Git project identity could not be saved") from exc
-    if read_git_project_id(root) != canonical_id:
-        raise ValueError("Git project identity could not be saved")
 
 def project_scope_id(repo_root: str | Path, *, reuse_git_config: bool = False) -> str:
     """Return the stable manifest identity; non-project workspaces stay path-local."""

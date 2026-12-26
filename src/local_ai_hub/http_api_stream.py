@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from .http_event_cursor import encode_agent_event_cursor, parse_agent_event_cursor
@@ -71,9 +72,15 @@ class HttpStreamMixin:
                 except (TypeError, ValueError, OverflowError):
                     pass
 
+        # Non-finite durations cannot reach the deadline comparison below.
+        if not math.isfinite(timeout):
+            raise ValueError("timeout must be finite")
+
         # Validate duration before acquiring a subscription that needs cleanup.
         app_cfg = getattr(services_module.APP, "config", {}) or {}
         max_duration = float(app_cfg.get("server", {}).get("max_stream_duration_seconds", 300.0) if isinstance(app_cfg, dict) else 300.0)
+        if not math.isfinite(max_duration) or max_duration <= 0:
+            raise ValueError("maximum stream duration must be finite and positive")
         if timeout <= 0.0 or timeout > max_duration:
             timeout = max_duration
 

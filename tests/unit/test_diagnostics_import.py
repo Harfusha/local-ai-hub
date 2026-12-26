@@ -23,6 +23,27 @@ def test_import_cleanup_preserves_foreign_files_and_replacements(tmp_path):
     assert root.exists()
 
 
+def test_import_does_not_claim_a_replaced_output_path(tmp_path, monkeypatch):
+    import local_ai_hub.diagnostics_import as diagnostics_import
+
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "hub.log").write_text("synthetic event", encoding="utf-8")
+    destination = tmp_path / "imported"
+    original_identity = diagnostics_import._identity
+
+    def replaced_identity(path):
+        identity = original_identity(path)
+        return (identity[0], identity[1] + 1) if path.is_file() else identity
+
+    with create_diagnostics_archive(state, source_root=tmp_path / "missing") as export:
+        monkeypatch.setattr(diagnostics_import, "_identity", replaced_identity)
+        with pytest.raises(ValueError, match="Import file changed after opening"):
+            inspect_archive(export.path, export.password, destination=destination)
+    # An unconfirmed pathname must never be removed by cleanup.
+    assert any(path.is_file() for path in destination.rglob("*"))
+
+
 def test_import_rejects_duplicate_manifest_entries(tmp_path):
     path = tmp_path / "duplicate.zip"
     entry = {"name": "state/log", "bytes": 1, "status": "included"}
@@ -81,3 +102,70 @@ def test_support_import_rejects_manifest_mismatch_and_expansion_limit(tmp_path):
     with pytest.raises(ValueError, match="Expanded archive"):
         inspect_archive(archive_path, "test", max_source_bytes=1)
     assert not (tmp_path / "output").exists()
+
+
+def test_archive_limit_checks_opened_file_before_zip_parsing(tmp_path, monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    path = tmp_path / "oversized.zip"
+    path.write_bytes(b"x" * 100)
+    original_stat = Path.stat
+
+    def stale_stat(self, *args, **kwargs):
+        return SimpleNamespace(st_size=0) if self == path else original_stat(self, *args, **kwargs)
+
+    def unexpected_zip(*args, **kwargs):
+        pytest.fail("archive parsing must not start before the open-file size check")
+
+    monkeypatch.setattr(Path, "stat", stale_stat)
+    monkeypatch.setattr(pyzipper, "AESZipFile", unexpected_zip)
+    with pytest.raises(ValueError, match="size limit"):
+        inspect_archive(path, "test", max_archive_bytes=10)
+
+
+def test_import_rejects_fifo_without_blocking(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    if not hasattr(os, "mkfifo") or not hasattr(os, "O_NONBLOCK"):
+        pytest.skip("Nonblocking FIFOs unavailable")
+    fifo = tmp_path / "archive.fifo"
+    os.mkfifo(fifo)
+    script = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from local_ai_hub.diagnostics_import import inspect_archive\n"
+        "try: inspect_archive(Path(sys.argv[1]), 'test')\n"
+        "except ValueError as exc:\n"
+        "    assert 'regular file' in str(exc)\n"
+        "else: raise AssertionError('FIFO accepted')\n"
+    )
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(sys.path)
+    subprocess.run([sys.executable, "-B", "-c", script, str(fifo)], env=env, timeout=5, check=True)
+
+
+def test_import_rejects_linked_destination_ancestor_before_creating_root(tmp_path, monkeypatch):
+    import local_ai_hub.diagnostics_import as diagnostics_import
+
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    destination = parent / "nested" / "output"
+    destination.parent.mkdir()
+    original_identity = diagnostics_import._identity
+
+    def identity(path):
+        if path == parent:
+            raise ValueError("Linked import paths are not permitted")
+        return original_identity(path)
+
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "hub.log").write_text("synthetic event", encoding="utf-8")
+    with create_diagnostics_archive(state, source_root=tmp_path / "missing") as export:
+        monkeypatch.setattr(diagnostics_import, "_identity", identity)
+        with pytest.raises(ValueError, match="Linked import paths"):
+            inspect_archive(export.path, export.password, destination=destination)
+    assert not destination.exists()

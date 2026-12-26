@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from local_ai_hub.rag import RAGStore
@@ -57,3 +58,22 @@ def test_fts_failure_classifier_preserves_failure_category() -> None:
     assert RAGStore._fts_error_status(sqlite3.OperationalError("database is locked")) == "FTS_TIMEOUT/LOCKED"
     assert RAGStore._fts_error_status(sqlite3.DatabaseError("database disk image is malformed")) == "FTS_INDEX_CORRUPT"
     assert RAGStore._fts_error_status(sqlite3.OperationalError("fts5 syntax error")) == "FTS_QUERY_INVALID"
+
+
+def test_fts_candidates_use_rank_order_without_temporary_sort(tmp_path: Path) -> None:
+    db = tmp_path / "rank.sqlite"
+    store = _store(db, with_fts=True)
+    statements = []
+
+    def connect():
+        connection = sqlite3.connect(db)
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    store._connect = connect
+    store._search_fts_candidates("alpha beta", "workspace", limit=3)
+    query = next(sql for sql in statements if sql.lstrip().startswith("SELECT c.path"))
+    with closing(sqlite3.connect(db)) as connection:
+        plan = list(connection.execute("EXPLAIN QUERY PLAN " + query))
+    assert "ORDER BY chunk_fts.rank" in query
+    assert not any("TEMP B-TREE FOR ORDER BY" in row[3] for row in plan)

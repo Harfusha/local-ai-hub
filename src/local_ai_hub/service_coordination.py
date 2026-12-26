@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import time
 from .search_pagination import (
+    MAX_PAGE_WINDOW,
     pagination_bounds_error,
 )
 from pathlib import (
@@ -166,14 +167,22 @@ class ServiceCoordinationMixin:
         if lifecycle is not None:
             arguments["lifecycle"] = lifecycle
         ws = self._plan_workspace(root, "plan_list", arguments)
-        plans = ws.list_plans(**{**arguments, "limit": limit + 1})
-        has_more = len(plans) > limit
+        # The workspace permits one lookahead row beyond the public window.
+        # At its last slot that row cannot be requested. A full page there
+        # cannot establish completeness, so report the boundary explicitly.
+        at_window_end = offset + limit == MAX_PAGE_WINDOW + 1
+        plans = ws.list_plans(**{**arguments, "limit": limit if at_window_end else limit + 1})
+        has_more = len(plans) > limit or (at_window_end and len(plans) == limit)
         plans = plans[:limit]
-        next_offset = offset + len(plans) if has_more else None
+        # A caller continuing with the same page size must not receive a
+        # cursor that the workspace will reject on the next request.
+        window_exhausted = has_more and offset + len(plans) + limit > MAX_PAGE_WINDOW + 1
+        next_offset = offset + len(plans) if has_more and not window_exhausted else None
         return {
             "success": True, "root": str(ws.repo_root), "plans": plans, "count": len(plans),
             "offset": offset, "limit": limit, "has_more": has_more,
             "next_offset": next_offset, "partial": has_more, "complete": not has_more,
+            "window_exhausted": window_exhausted,
         }
 
     def plan_get(self, root: str = "", plan_id: str = "") -> dict[str, Any]:
@@ -305,13 +314,15 @@ class ServiceCoordinationMixin:
     def code_find_symbol(self, root: str, pattern: str, depth: int = 0, include_body: bool = False, include_info: bool = True, relative_path: str | None = None, limit: int = 30) -> dict[str, Any]:
         if self.code_index is None:
             return {"success": False, "error": "code index disabled"}
+        if include_body:
+            return self.code_index.find_symbol(root, pattern, depth=depth, include_body=True, include_info=include_info, relative_path=relative_path, limit=limit)
         params = {"pattern": pattern, "depth": depth, "include_body": include_body, "include_info": include_info, "path": relative_path, "limit": limit, "index_generation": self._code_index_generation()}
         return self._repo_cached("ci:find_symbol", root, params, lambda: self.code_index.find_symbol(root, pattern, depth=depth, include_body=include_body, include_info=include_info, relative_path=relative_path, limit=limit))
 
     def code_find_declaration(self, root: str, symbol: str, path: str | None = None) -> dict[str, Any]:
         if self.code_index is None:
             return {"success": False, "error": "code index disabled"}
-        return self._repo_cached("ci:find_declaration", root, {"symbol": symbol, "path": path, "index_generation": self._code_index_generation()}, lambda: self.code_index.find_declaration(root, symbol, path=path))
+        return self.code_index.find_declaration(root, symbol, path=path)
 
     def code_find_implementations(self, root: str, symbol: str, path: str | None = None, limit: int = 50, offset: int = 0) -> dict[str, Any]:
         if self.code_index is None:
@@ -346,9 +357,17 @@ class ServiceCoordinationMixin:
         return self.deterministic_operation("audit-dependencies", root, {}, lambda: self.deterministic.audit_dependencies(root))
 
     def symbol_callgraph(self, root: str, symbol: str | None = None, limit: int = 50) -> dict[str, Any]:
+        bounds_error = pagination_bounds_error(limit, 0)
+        if bounds_error:
+            return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
+                    "error": bounds_error, "nodes": [], "edges": []}
         if self.deterministic is None:
             return {"success": False, "error": "deterministic engine disabled"}
-        return self.deterministic_operation("symbol-callgraph", root, {"symbol": symbol, "limit": limit}, lambda: self.deterministic.symbol_callgraph(root, symbol, limit))
+        return self.deterministic_operation(
+            "symbol-callgraph", root,
+            {"symbol": symbol, "limit": limit, "index_generation": self._code_index_generation()},
+            lambda: self.deterministic.symbol_callgraph(root, symbol, limit),
+        )
 
     def repo_impact(self, root: str, base: str = "HEAD", staged: bool = False, max_symbols: int = 48, max_dependents: int = 30) -> dict[str, Any]:
         diff_result = None

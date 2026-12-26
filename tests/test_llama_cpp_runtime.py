@@ -1260,6 +1260,7 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             "batch_size": 128, "ubatch_size": 32, "lazy_mode": "auto",
             "spec_type": "draft-mtp", "spec_draft_n_max": 4,
             "moe_cache_fit": True, "moe_cache_cpu_share": 0.25, "moe_ram_cache_mib": 1024,
+            "moe_vram_reserve_mib": 3072,
         }}}}))
         validate_config(canonical({"llama_cpp": {**base, "models": {"candidate": {
             "url": "http://127.0.0.1:12438", "spec_type": "draft-eagle3",
@@ -1281,6 +1282,11 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             with self.subTest(key=key, value=invalid), self.assertRaises(ConfigError):
                 validate_config(canonical({"llama_cpp": {**base, "models": {"candidate": {
                     "url": "http://127.0.0.1:12438", key: invalid,
+                }}}}))
+        for invalid in (False, 0, -1, 262145, "2048"):
+            with self.subTest(reserve=invalid), self.assertRaises(ConfigError):
+                validate_config(canonical({"llama_cpp": {**base, "models": {"candidate": {
+                    "url": "http://127.0.0.1:12438", "moe_cache_fit": True, "moe_vram_reserve_mib": invalid,
                 }}}}))
         with self.assertRaisesRegex(ConfigError, "must not exceed"):
             validate_config(canonical({"llama_cpp": {**base, "models": {"candidate": {
@@ -1671,11 +1677,15 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                     "--cache-type-k", "--cache-type-v", "--batch-size", "--ubatch-size",
                     "--lazy-mode", "--spec-type", "--spec-draft-n-max",
                     "--model-draft", "--moe-cache-fit", "--moe-cache-cpu-share",
+                    "--fit-target", "--fit-ctx",
                 }), require_capabilities=True,
             )
             preset = (runtime.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
             self.assertIn("moe-cache-fit = true", preset)
             self.assertIn("moe-cache-cpu-share = 0.25", preset)
+            self.assertIn("fit-target = 2048", preset)
+            self.assertIn("fit-ctx = 8192", preset)
+            self.assertIn("fit-ctx = 4096", preset)
             self.assertIn("model-draft = ", preset)
             for expected in ("load-mode = dio", "no-repack = true", "cache-type-k = q4_0",
                              "cache-type-v = q4_0", "batch-size = 128", "ubatch-size = 32",
@@ -1919,6 +1929,10 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                   patch("local_ai_hub.hardware.available_memory_mb", return_value=None)):
                 self.assertFalse(runtime._adaptive_moe_prefers_direct_io())
 
+            with (patch("local_ai_hub.hardware._windows_commit_available_bytes", side_effect=OSError),
+                  patch("local_ai_hub.hardware.available_memory_mb", return_value=3072)):
+                self.assertTrue(runtime._adaptive_moe_prefers_direct_io())
+
             # A large Windows page file is not free physical memory. Choose DIO,
             # rather than reject the request, while the user is using RAM.
             with (patch("local_ai_hub.hardware._windows_commit_available_bytes", return_value=commit_threshold * 8),
@@ -1936,13 +1950,27 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                 }},
             })
             capability = frozenset({"env:LLAMA_MOE_RAM_CACHE_MIB"})
-            with patch.dict("os.environ", {"LLAMA_MOE_RAM_CACHE_MIB": "7"}):
+            with (patch.dict("os.environ", {"LLAMA_MOE_RAM_CACHE_MIB": "7"}),
+                  patch("local_ai_hub.hardware.available_memory_mb", return_value=8192),
+                  patch("local_ai_hub.hardware._windows_commit_available_bytes", return_value=8192 * 1024**2)):
                 child_env = runtime._child_environment("CUDA0", capability)
                 self.assertIsNotNone(child_env)
                 self.assertEqual(child_env["LLAMA_MOE_RAM_CACHE_MIB"], "1024")
                 self.assertEqual(os.environ["LLAMA_MOE_RAM_CACHE_MIB"], "7")
-                self.assertIsNone(runtime._child_environment("CUDA0", frozenset()))
-                self.assertIsNone(runtime._child_environment("none", capability))
+                self.assertEqual(runtime._child_environment("CUDA0", frozenset())["LLAMA_MOE_RAM_CACHE_MIB"], "0")
+                self.assertEqual(runtime._child_environment("none", capability)["LLAMA_MOE_RAM_CACHE_MIB"], "0")
+
+    def test_moe_ram_cache_plan_respects_physical_commit_and_unknown(self):
+        with (patch("local_ai_hub.hardware.available_memory_mb", return_value=6000),
+              patch("local_ai_hub.hardware._windows_commit_available_bytes", return_value=5000 * 1024**2)):
+            plan = LlamaCppManagedRuntime._plan_moe_ram_cache(2048)
+            self.assertEqual(plan["effective_mib"], 904)
+            self.assertEqual(plan["reason"], "memory_headroom")
+        with (patch("local_ai_hub.hardware.available_memory_mb", return_value=6000),
+              patch("local_ai_hub.hardware._windows_commit_available_bytes", return_value=None)):
+            plan = LlamaCppManagedRuntime._plan_moe_ram_cache(2048)
+            self.assertEqual(plan["effective_mib"], 0)
+            self.assertEqual(plan["reason"], "memory_headroom_unknown")
 
     def test_moe_ram_cache_rejects_mixed_multi_route_values(self):
         with tempfile.TemporaryDirectory() as temp:

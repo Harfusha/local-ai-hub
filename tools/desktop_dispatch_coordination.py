@@ -249,6 +249,30 @@ def dispatch_coordination(bridge: Any, control: Any, op: str, args: dict[str, An
                 op = "plan_task_edit"
         return bridge.checked_post(control, "/api/coord/" + op, payload)
 
+    if op == "plan_catalog":
+        from tools.desktop_dispatch_observability import checked_get
+        from urllib.parse import urlencode
+
+        if ("root_offset" not in args or set(args) - {"root_offset", "registry_revision", "plan_offset", "plan_revision"}):
+            raise ValueError("Invalid plan catalog request; no root or arbitrary fields allowed")
+        offset = args["root_offset"]
+        if type(offset) is not int or not 0 <= offset <= MAX_PAGE_WINDOW:
+            raise ValueError("Invalid plan catalog project offset")
+        revision = args.get("registry_revision")
+        plan_offset = args.get("plan_offset", 0)
+        plan_revision = args.get("plan_revision")
+        if (type(plan_offset) is not int or not 0 <= plan_offset <= 4096
+                or bool(plan_offset) != bool(plan_revision)
+                or (plan_revision is not None and (not isinstance(plan_revision, str)
+                    or re.fullmatch(r"[a-f0-9]{64}", plan_revision) is None))):
+            raise ValueError("Invalid plan catalog continuation")
+        if offset == 0 and not plan_offset:
+            if "registry_revision" in args:
+                raise ValueError("Start a fresh plan catalog without a previous inventory revision")
+        elif not isinstance(revision, str) or re.fullmatch(r"[a-f0-9]{64}", revision) is None:
+            raise ValueError("A later plan catalog page requires the observed registry revision")
+        return checked_get(control, "/api/coord/plan-catalog?" + urlencode(args))
+
     if op in {"plans", "plan_board", "plan_detail", "plan_validate", "worktrees", "project_config"}:
         root = bridge.explicit_root(args.get("root"))
         if op in {"plans", "plan_board"}:

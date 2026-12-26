@@ -286,15 +286,17 @@ def test_repository_context_does_not_fake_a_semantic_user_intent():
     assert route["semantic_required"] is False
 
 
-def test_low_and_cpu_profiles_keep_foreground_quality_targets():
+def test_low_and_cpu_profiles_require_explicit_foreground_models():
     from local_ai_hub.hardware import PROFILE_OVERRIDES
 
     cpu_models = PROFILE_OVERRIDES["cpu"]["models"]
     low_models = PROFILE_OVERRIDES["low"]["models"]
     assert cpu_models == low_models
-    assert low_models["fast_code"] == "qwen2.5-coder:3b"
-    assert low_models["heavy_code"] == "qwen2.5-coder:7b"
-    assert low_models["reasoning"] == "mimo-v2.6:9b-q4_K_M"
+    assert all(not low_models[role] for role in ("fast_code", "heavy_code", "reasoning"))
+    from local_ai_hub.router import ModelRouter
+
+    router = ModelRouter({"models": {**low_models, "fast_code": "operator-picked"}})
+    assert router.model_for_role("fast_code") == "operator-picked"
 
 
 @pytest.mark.parametrize("profile", ["cpu", "low", "integrated", "balanced", "medium", "high", "max"])

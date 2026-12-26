@@ -549,6 +549,7 @@ class AffinityScheduler:
         self._active_execution_resource: dict[str, Any] | None = None
         self._preparing_execution_resource: dict[str, Any] | None = None
         self._preparing_gpu_job: Job | None = None
+        self._moe_replan_latch: str | None = None
         self._cpu_sample_lock = threading.Lock()
         self._cpu_sample_previous: tuple[float, float, float] | None = None
         self._cpu_sample_usage: tuple[float, float] | None = None
@@ -973,7 +974,7 @@ class AffinityScheduler:
     def _post_unload_vram_admission(
         self, model: str, *, background: bool = False,
         should_stop: Callable[[], bool] | None = None, deadline: float | None = None,
-        task_strategy: str | None = None,
+        task_strategy: str | None = None, adaptive_refit: bool = False,
     ) -> dict[str, Any]:
         def check_cancelled() -> None:
             if should_stop is not None and should_stop():
@@ -1023,9 +1024,23 @@ class AffinityScheduler:
         measured, configured, _ = self._admission_estimates(
             model_key, background=background, task_strategy=task_strategy,
         )
-        adaptive_fit = self._adaptive_moe_fit_enabled(model or "", task_strategy=task_strategy) and measured is None
+        runner_fit_available = self._adaptive_moe_fit_enabled(model or "", task_strategy=task_strategy)
+        if adaptive_refit and runner_fit_available:
+            # The old placement is being discarded. Its measured allocation
+            # cannot describe the new native fit at the same context.
+            measured = None
+        adaptive_fit = runner_fit_available and measured is None
         if adaptive_fit:
             configured = None
+        if adaptive_refit and adaptive_fit and not _fresh_host_memory_headroom(resource):
+            # The old residency is about to be discarded. Native fit can choose
+            # its new GPU/RAM placement, but it still needs a current host RAM
+            # sample and (on Windows) commit headroom after the unload.
+            return {
+                "state": "rejected", "reason": "host_memory_headroom_unavailable",
+                "vram_admission": "unknown", "vram_admission_phase": "post_unload",
+                "vram_estimate_source": "runner_adaptive_moe_fit",
+            }
         required_values = [value for value in (measured, configured) if value is not None]
         required = max(required_values) if required_values else None
         estimate_source = (
@@ -1042,6 +1057,20 @@ class AffinityScheduler:
                 "vram_estimate_source": estimate_source,
             }
         total_bytes, available_bytes = capacity
+        store = getattr(self, "_external_gpu_store", None)
+        if store is not None:
+            try:
+                snapshot, detail = store.capacity_snapshot_with_reason(
+                    expected_internal_digest=self._owned_internal_gpu_digest(),
+                )
+                if snapshot is None:
+                    return {"state": "rejected", "reason": "gpu_capacity_unknown", "detail": detail,
+                            "vram_admission": "unknown", "vram_admission_phase": "post_unload"}
+                leased = sum(item["requested_bytes"] for item in snapshot["leases"])
+                available_bytes = min(available_bytes, max(0, total_bytes - leased))
+            except (OSError, KeyError, TypeError, ValueError):
+                return {"state": "rejected", "reason": "gpu_capacity_unknown",
+                        "vram_admission": "unknown", "vram_admission_phase": "post_unload"}
         result: dict[str, Any] = {
             "state": "rejected", "reason": "target_vram_estimate_unavailable",
             "vram_admission": "rejected", "vram_admission_phase": "post_unload",
@@ -1050,7 +1079,7 @@ class AffinityScheduler:
             "vram_estimate_source": estimate_source,
         }
         if required is None:
-            if adaptive_fit:
+            if adaptive_fit and available_bytes > 0:
                 result.update(
                     state="admitted", reason="runner_adaptive_moe_fit_after_unload",
                     vram_admission="adaptive",
@@ -1244,35 +1273,23 @@ class AffinityScheduler:
             resident_basalt_context is not None and background and not cpu_route
             and vram_fields and not shared_capacity_enforced and active_key == model_key
             and self._resident_basalt_idle_locked(model or "")
-            and host_pressure in {"nominal", "moderate"} and _fresh_host_memory_headroom(resource)
-            and pressure in {"nominal", "moderate", "high"}
+            and _fresh_host_memory_headroom(resource)
             and self._resident_basalt_capacity_available(model or "", resident_basalt_context)
         )
         if resident_basalt_context is not None and not verified_warm:
             return {"state": "rejected", "reason": "battery_saver" if (resource.get("battery_saver") is True or is_battery_saver_active(resource)) else "resource_pressure",
                     "pressure_level": pressure, "queue_age_ms": 0, "retryable": True, **vram_fields,
                     "vram_admission": "rejected", "vram_estimate_source": "unknown"}
-        estimates = getattr(self, "_model_vram_bytes", {})
         incremental_required: int | None = None
         admission_budget: int | None = None
         vram_admission_state: str | None = None
         vram_estimate_source = "unknown"
         if vram_fields:
-            reclaimable = 0
-            if (
-                bool(getattr(self, "unload_others", False))
-                and active_key
-                and (active_key != model_key or strategy_changed)
-                and isinstance(estimates, dict)
-            ):
-                active_size = estimates.get(active_key)
-                if isinstance(active_size, int) and not isinstance(active_size, bool) and active_size > 0:
-                    # Configured sizes are upper bounds, not observed bytes that
-                    # unloading is guaranteed to return to the device.
-                    reclaimable = active_size
+            # Unload may reclaim less than the configured estimate. Admit a
+            # switch only after unloading and sampling capacity again.
             admission_budget = min(
                 vram_fields.get("vram_admission_budget_bytes", vram_fields["vram_budget_bytes"]),
-                vram_fields["vram_available_bytes"] + reclaimable,
+                vram_fields["vram_available_bytes"],
             )
             measured, configured_estimate, short_context = self._admission_estimates(
                 model_key, background=background, task_strategy=task_strategy,
@@ -1438,6 +1455,11 @@ class AffinityScheduler:
                 pass
             physical_available = available
             commit_available = _windows_commit_available_bytes()
+            if os.name == "nt" and commit_available is None:
+                # Windows can have free physical pages while its commit limit
+                # is exhausted. A cold allocation cannot be admitted from
+                # physical availability alone.
+                raise ValueError("Windows commit headroom unavailable")
             if commit_available is not None:
                 if type(commit_available) is not int or commit_available < 0:
                     raise ValueError("invalid Windows commit telemetry")
@@ -1449,7 +1471,11 @@ class AffinityScheduler:
                     "cpu_memory_admission": "unknown", "operation_not_started": True}
         # A resident model is already included in the live available-RAM sample.
         # Only check a small generation reserve for repeated use of that model.
-        active = str(getattr(self, "_active_model", "") or "").casefold() == model.casefold()
+        active = (
+            str(getattr(self, "_active_model", "") or "").casefold() == model.casefold()
+            and str(getattr(self, "_verified_resident_model", "") or "").casefold() == model.casefold()
+            and getattr(self, "_active_execution_resource", None) is None
+        )
         model_bytes = 0 if active else required
         reserved = sum(
             lease.get("required_memory_bytes", 0) for lease in self._background_cpu_leases.values()
@@ -3451,6 +3477,41 @@ class AffinityScheduler:
         self._active_dispatched += 1
         self._stats["affinity_dispatches"] += 1
 
+    def _moe_replan_needed(self, model: str) -> bool:
+        """One native refit per sustained, freshly observed VRAM pressure episode."""
+        reserve_reader = getattr(self.runtime, "moe_replan_reserve_mib", None)
+        if not callable(reserve_reader) or not callable(getattr(self.runtime, "replan_moe_model", None)):
+            return False
+        try:
+            reserve = reserve_reader(model)
+            if type(reserve) is not int or reserve <= 0:
+                return False
+            resource = self._resource_status()
+            if (resource.get("available") is not True or _gpu_telemetry_freshness_reason(resource) is not None
+                    or str(resource.get("vendor", "")).casefold() != "nvidia"
+                    or resource.get("integrated") is True or resource.get("shared_memory") is True):
+                return False
+            hardware = self.config.get("_hardware", {})
+            gpus = hardware.get("gpus", []) if isinstance(hardware, dict) else []
+            cuda = [g for g in gpus if isinstance(g, dict) and str(g.get("vendor", "")).casefold() == "nvidia"]
+            name = lambda value: " ".join(str(value or "").casefold().split())
+            if (len(cuda) != 1 or not name(cuda[0].get("name"))
+                    or name(cuda[0].get("name")) != name(resource.get("gpu_name"))):
+                return False
+            free = resource.get("vram_available_mb")
+            if isinstance(free, bool) or not isinstance(free, (int, float)) or not math.isfinite(free) or free < 0:
+                return False
+            if self._moe_replan_latch == model:
+                if free >= reserve + max(1, reserve // 4):
+                    self._moe_replan_latch = None
+                return False
+            if free < reserve:
+                self._moe_replan_latch = model
+                return True
+        except Exception:
+            return False
+        return False
+
     def _dispatch_loop(self) -> None:
         pending_initial_inventory: set[str] | None = None
         next_idle_maintenance = 0.0
@@ -3463,6 +3524,7 @@ class AffinityScheduler:
             idle_unload: str | None = None
             selected: Job | None = None
             preparation_job: Job | None = None
+            replan_moe = False
             with self._cond:
                 while self._running:
                     now = time.monotonic()
@@ -3562,6 +3624,17 @@ class AffinityScheduler:
                             break
 
                     if eligible and self._active_model is not None:
+                        if (self._inflight == 0 and not self._capacity_sharing_active()
+                                and not self._external_gpu_reserved()):
+                            candidate = self._choose_job_for_active_model(now, eligible)
+                            if candidate is not None and not candidate.background and self._moe_replan_needed(self._active_model):
+                                preparation_job = candidate
+                                target_switch = candidate.model
+                                replan_moe = True
+                                self._preparing_gpu_job = candidate
+                                self._switching = self._gpu_prepare_in_progress = True
+                                self._switch_not_started = False
+                                break
                         if self._should_switch(now, eligible) and self._inflight == 0:
                             preparation_job = self._choose_next_job(
                                 eligible, exclude=self._active_model, now=now,
@@ -3640,6 +3713,7 @@ class AffinityScheduler:
                         preparation_context=preparation_job.context.copy() if preparation_job is not None else None,
                         required_inference_device=required_device,
                         task_strategy=preparation_job.task_strategy if preparation_job is not None else None,
+                        replan_moe=replan_moe,
                     )
                     # Preparation can record an uncertain failure internally.
                     with self._cond:
@@ -3926,6 +4000,7 @@ class AffinityScheduler:
         preparation_context: contextvars.Context | None = None,
         required_inference_device: str | None = None,
         task_strategy: str | None = None,
+        replan_moe: bool = False,
     ) -> bool:
         evicted: list[str] = []
         vram_before_bytes: int | None = None
@@ -3985,7 +4060,7 @@ class AffinityScheduler:
                 )
                 required_check = getattr(self.runtime, "requires_post_unload_admission", None)
                 requires_admission = False
-                if execution_resource is None and callable(required_check) and not shared_capacity:
+                if execution_resource is None and callable(required_check):
                     try:
                         requires_admission = bool(required_check(target, task_strategy=task_strategy))
                     except TypeError:
@@ -4016,6 +4091,15 @@ class AffinityScheduler:
                 try:
                     def prepare_model_with_route() -> Any:
                         with scoped_required_inference_device(required_inference_device):
+                            if replan_moe:
+                                replan = getattr(self.runtime, "replan_moe_model", None)
+                                if not callable(replan):
+                                    raise RuntimeError("native MoE replan unavailable")
+                                return replan(target, should_stop=should_stop, deadline=deadline,
+                                    task_strategy=task_strategy,
+                                    post_unload_admission=lambda: self._post_unload_vram_admission(
+                                        target, background=False, should_stop=should_stop, deadline=deadline,
+                                        task_strategy=task_strategy, adaptive_refit=True))
                             prepare_for_strategy = getattr(self.runtime, "prepare_model_for_strategy", None)
                             if task_strategy is not None and callable(prepare_for_strategy):
                                 return prepare_for_strategy(target, task_strategy=task_strategy, **prepare_kwargs)
@@ -4059,7 +4143,7 @@ class AffinityScheduler:
                     from .basalt_runtime import _PREPARATION_REASONS, _RESOURCE_REASONS
                     stage = getattr(exc, "preparation_stage", None)
                     reason = getattr(exc, "preparation_reason", None)
-                    valid_stages = {"native_plan", "resource_admission", "native_launch", "native_readiness", "cleanup"}
+                    valid_stages = {"configuration", "native_plan", "resource_admission", "native_launch", "native_readiness", "cleanup"}
                     valid_reasons = {*_PREPARATION_REASONS.values(), *_RESOURCE_REASONS,
                                      "cancelled", "deadline_expired", "os_error", "invalid_configuration",
                                      "unclassified_failure"}
@@ -4162,6 +4246,9 @@ class AffinityScheduler:
                 for job in failed:
                     self._pending.remove(job)
                     reason = str((post_unload_admission or {}).get("reason", "post-unload admission rejected"))
+                    from .basalt_profiles import UNAVAILABLE_BASALT_FILES
+                    if reason in UNAVAILABLE_BASALT_FILES and post_unload_admission.get("operation_not_started") is True:
+                        job.admission.update(post_unload_admission, retryable=False)
                     job.error = f"model preparation admission rejected: {reason}"
                     if execution_resource is not None:
                         job.cpu_outcome_unknown = bool(self._cpu_model_leases.get(resource_key, {}).get("outcome_unknown"))
@@ -4345,10 +4432,6 @@ class AffinityScheduler:
                 reason = "vram_telemetry_unavailable"
             elif not _fresh_host_memory_headroom(resource):
                 reason = "host_memory_telemetry_unavailable"
-            elif _host_resource_pressure_level(resource) not in {"nominal", "moderate"}:
-                reason = "host_pressure_unavailable_or_high"
-            elif resource.get("pressure_level") not in {"nominal", "moderate", "high"}:
-                reason = "gpu_pressure_unavailable_or_critical"
             elif resource.get("battery_saver") is True or is_battery_saver_active(resource):
                 reason = "battery_saver"
             else:

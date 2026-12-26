@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 from types import SimpleNamespace
 from urllib.error import HTTPError
@@ -129,6 +130,40 @@ def test_public_http_baseline_loopback_route_needs_no_hub_token(
     assert status == 200
     assert response["success"] is True
     assert calls
+
+
+def test_public_http_git_status_reports_real_temporary_repository_state(public_http_hub):
+    base_url, _app, root = public_http_hub
+    repository = root / "git-status-repository"
+    repository.mkdir()
+    subprocess.run(["git", "init", str(repository)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repository), "config", "user.name", "Hub Test"], check=True)
+    subprocess.run(["git", "-C", str(repository), "config", "user.email", "hub-test@example.invalid"], check=True)
+    tracked = repository / "tracked.txt"
+    tracked.write_text("initial\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repository), "add", "tracked.txt"], check=True)
+    subprocess.run(["git", "-C", str(repository), "commit", "-m", "initial"], check=True, capture_output=True)
+    tracked.write_text("modified\n", encoding="utf-8")
+    staged = repository / "staged.txt"
+    staged.write_text("staged\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repository), "add", "staged.txt"], check=True)
+    (repository / "untracked.txt").write_text("untracked\n", encoding="utf-8")
+
+    status, response = _post(base_url, "/api/git/status", {"root": str(repository)})
+
+    assert status == 200
+    assert response["success"] is True and response["is_git"] is True
+    assert response["status_complete"] is True
+    assert response["modified"] == ["tracked.txt"]
+    assert response["staged"] == ["staged.txt"]
+    assert response["untracked"] == ["untracked.txt"]
+
+    plain_directory = root / "plain-directory"
+    plain_directory.mkdir()
+    status, response = _post(base_url, "/api/git/status", {"root": str(plain_directory)})
+    assert status == 200
+    assert response["success"] is True and response["is_git"] is False
+    assert response["status_complete"] is True and response["branch"] == "none"
 
 
 def test_repo_git_status_preserves_explicit_service_http_error_status(

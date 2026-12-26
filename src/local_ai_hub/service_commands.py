@@ -375,7 +375,10 @@ class ServiceCommandMixin:
         # needs a verified deterministic fix.
         if confidence >= 0.50 or not artifact_id or not preview or not self._is_bounded_diagnostic_command(command):
             return None
-        model = self.config.get("models", {}).get("heavy_code", "qwen2.5-coder:7b")
+        models = self.config.get("models", {})
+        model = models.get("primary") or models.get("heavy_code")
+        if not isinstance(model, str) or not model.strip():
+            return None
         prompt = (
             f"Investigate this low-confidence command failure in {cwd}:\nCommand: {command}\n"
             f"Failure summary: {json_dumps(summary, sort_keys=True)}\n"
@@ -461,7 +464,10 @@ class ServiceCommandMixin:
             return {"success": False, "error": "streaming is intentionally disabled through the affinity queue"}
         explicit_model = str(payload.get("model") or "").strip()
         model_load = _pure_model_load(endpoint, payload)
-        model = explicit_model or str(self.config.get("models", {}).get("general", "qwen2.5-coder:7b"))
+        models = self.config.get("models", {})
+        model = explicit_model or models.get("primary") or models.get("general")
+        if not isinstance(model, str) or not model.strip():
+            return {"success": False, "error_code": "model_not_configured", "operation_not_started": True}
         clean = dict(payload)
         clean.pop("_hub_timeout_seconds", None)
         clean.pop("execution_budget", None)

@@ -30,6 +30,7 @@ from typing import Any, Mapping, Protocol, Sequence
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+
 from .config import load_config
 from .http_route_registry import (
     DESKTOP_MONITOR_GET_PATHS,
@@ -37,6 +38,20 @@ from .http_route_registry import (
     DESKTOP_MONITOR_REQUEST_VALUE,
 )
 from .operation_contracts import normalize_transport_error, operation_actions, validate_operation_arguments
+
+
+def _valid_timeout_seconds(value: Any) -> bool:
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
+
+
+def _invalid_timeout_response() -> dict[str, Any]:
+    return {"success": False, "error": "timeout must be a finite nonnegative number",
+            "terminal": True, "retryable": False, "preflight": True}
 
 
 CURRENT_REQUEST_CANCEL_EVENT: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
@@ -1006,6 +1021,8 @@ class HubClient:
     ) -> dict[str, Any]:
         if cancel_event is None:
             cancel_event = CURRENT_REQUEST_CANCEL_EVENT.get()
+        if not _valid_timeout_seconds(timeout):
+            return _invalid_timeout_response()
         explicit_request_id = request_id is not None
         if request_id is not None and not self._valid_request_id(request_id):
             return {
@@ -1214,6 +1231,8 @@ class HubClient:
         cancel_event: threading.Event | None = None,
         startup_preflight_complete: bool = False,
     ) -> dict[str, Any]:
+        if timeout is not None and not _valid_timeout_seconds(timeout):
+            return _invalid_timeout_response()
         query = parse_qs(urlsplit(path).query, keep_blank_values=True)
         identity_error = self._request_scope(path, None, query=query)
         if identity_error is not None:
@@ -1860,6 +1879,27 @@ class HubClient:
                 "include": kwargs.get("include"),
                 "root": kwargs.get("root", ""),
             })
+        if act in {"plan_catalog", "operations_inventory"}:
+            error = validate_operation_arguments("local_ai_coord", act, kwargs)
+            if error:
+                return {"success": False, "status_code": 400, "terminal": True,
+                        "retryable": False, "error": error}
+            if act == "plan_catalog":
+                query = {"root_offset": kwargs.get("offset", 0)}
+                if kwargs.get("state_revision"):
+                    query["registry_revision"] = kwargs["state_revision"]
+                if kwargs.get("plan_offset"):
+                    query["plan_offset"] = kwargs["plan_offset"]
+                    query["plan_revision"] = kwargs["plan_revision"]
+                path = "/api/coord/plan-catalog"
+            else:
+                query = {"kind": kwargs["kind"], "offset": kwargs.get("offset", 0),
+                         "limit": kwargs.get("limit", 50)}
+                from .registered_operation_inventory import inventory_filter_query
+                filters = inventory_filter_query(kwargs["kind"], kwargs.get("inventory_filters"))
+                query.update({key: value[0] for key, value in filters.items() if key != "kind"})
+                path = "/api/operations/inventory"
+            return self.get(path + "?" + urlencode(query), timeout=15.0, requires_heavy_work=False)
         if act.startswith("plan_"):
             error = validate_operation_arguments("local_ai_coord", act, kwargs)
             if error:
@@ -2046,6 +2086,27 @@ class HubClient:
             payload["query"] = query
         return self.post("/api/agent-state/tasks", payload, timeout=15.0)
 
+    def list_task_page(
+        self, root: str, *, offset: int = 0, limit: int = 100,
+        status: str | None = None, query: str | None = None, include_counts: bool = False,
+    ) -> dict[str, Any]:
+        """Read one repository-scoped page with server-provided continuation."""
+        if not isinstance(root, str) or not root.strip():
+            raise ValueError("root is required")
+        if type(offset) is not int or not 0 <= offset <= (1 << 31) - 1:
+            raise ValueError("invalid task offset")
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise ValueError("invalid task limit")
+        if type(include_counts) is not bool:
+            raise TypeError("include_counts must be boolean")
+        params = {"root": root, "offset": offset, "limit": limit,
+                  "include_counts": str(include_counts).lower()}
+        if status is not None:
+            params["status"] = status
+        if query is not None:
+            params["query"] = query
+        return self.get("/api/agent-state/tasks?" + urlencode(params), timeout=15.0)
+
     def complete_task(self, task_id: str, reason: str = "completed by agent", root: str | None = None) -> dict[str, Any]:
         payload = {"action": "complete", "task_id": task_id, "reason": reason}
         if root is not None:
@@ -2224,6 +2285,8 @@ class HubClient:
     ):
         """Yield parsed SSE events (event_type, data_dict) from /api/agent-state/events/stream."""
         import urllib.parse
+        if not _valid_timeout_seconds(timeout):
+            raise ValueError("timeout must be a finite nonnegative number")
         requested_timeout = max(0.0, float(timeout))
         max_request_timeout = float(getattr(self, "max_request_timeout", 1800.0))
         stream_timeout = min(max_request_timeout, requested_timeout)

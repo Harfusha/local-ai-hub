@@ -1063,6 +1063,21 @@ class LlamaCppRouter:
         except Exception:
             return False
 
+    def moe_replan_reserve_mib(self, model: str) -> int | None:
+        """Only native, partially automatic CUDA placements can be refitted."""
+        if not self.adaptive_moe_fit_for_model(model):
+            return None
+        selected = self._entry(model)
+        if selected is None:
+            return None
+        entry = selected[0]
+        reserve = entry.get("moe_vram_reserve_mib", 2048)
+        if (entry.get("fit") == "off" or type(reserve) is not int or reserve <= 0
+                or type(entry.get("context_length")) is not int or entry["context_length"] <= 0
+                or (entry.get("n_cpu_moe") is not None and entry.get("moe_cache_mib") is not None)):
+            return None
+        return reserve
+
     def _healthy(
         self,
         url: str,

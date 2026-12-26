@@ -71,6 +71,7 @@ def live_client(tmp_path, monkeypatch, request):
         f'state_dir = "{state_dir.as_posix()}"\n'
         '[agent_state]\nenabled = true\n'
         '[code_intelligence]\nenabled = false\nserena_enabled = false\n'
+        '[ollama]\nenabled = true\n'
         '[setup]\ninstall_optional_tools = false\n'
         f'[agent_output]\ndetailed_diagnostics = {str(detailed_diagnostics).lower()}\n'
         f'[hardware]\nprofile = "{hardware_profile}"\n'

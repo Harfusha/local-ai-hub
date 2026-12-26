@@ -551,11 +551,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         "local_pipeline": {
             "same_model_worker_passes": 1,
         },
-        "ollama_subagents": {"profiles": {
-            "qwen-explorer": {"model": "qwen2.5-coder:3b"},
-            "qwen-drafter": {"model": "qwen2.5-coder:3b"},
-            "qwen-critic": {"model": "qwen2.5-coder:7b"},
-        }},
+        "ollama_subagents": _advisory_profiles(""),
     },
     "integrated": {
         "models": _text_roles(""),
@@ -589,13 +585,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
             "smart": {"parallel": 1, "context_tokens": 8192, "max_context_tokens": 12288, "max_prompt_tokens": 7000},
             "generic": {"parallel": 1, "context_tokens": 8192, "max_context_tokens": 12288, "max_prompt_tokens": 7000},
         },
-        "ollama_subagents": {
-            "profiles": {
-                "qwen-explorer": {"model": "qwen2.5-coder:3b"},
-                "qwen-drafter": {"model": "qwen2.5-coder:3b"},
-                "qwen-critic": {"model": "qwen2.5-coder:7b"},
-            }
-        },
+        "ollama_subagents": _advisory_profiles(""),
         "features": {"reranker": True, "vision": False},
         "preprocessing": {
             "model": _GEMMA_E2B_PREPROCESS,
@@ -634,11 +624,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
             "fast": {"parallel": 1, "context_tokens": 24576, "max_context_tokens": 32768, "max_prompt_tokens": 22000},
             "smart": {"parallel": 1, "context_tokens": 24576, "max_context_tokens": 32768, "max_prompt_tokens": 22000},
         },
-        "ollama_subagents": {"profiles": {
-            "qwen-explorer": {"model": "qwen2.5-coder:3b"},
-            "qwen-drafter": {"model": "qwen2.5-coder:3b"},
-            "qwen-critic": {"model": "qwen2.5-coder:7b"},
-        }},
+        "ollama_subagents": _advisory_profiles(""),
     },
     "balanced": {
         "features": {"reranker": True, "vision": False},
@@ -649,11 +635,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         "llama_cpp": {"cache_type_k": "q4_0", "cache_type_v": "q4_0"},
         "background_gpu": {"parallel": 4, "file_batch_size": 2, "module_batch_size": 2},
         "cpu_retrieval": {"embedding_batch_size": 12, "reranker_batch_size": 4},
-        "ollama_subagents": {"profiles": {
-            "qwen-explorer": {"model": "qwen2.5-coder:3b"},
-            "qwen-drafter": {"model": "qwen2.5-coder:3b"},
-            "qwen-critic": {"model": "qwen2.5-coder:7b"},
-        }},
+        "ollama_subagents": _advisory_profiles(_QWEN_4, _QWEN_4, _QWEN_4),
     },
     "medium": {
         "models": _text_roles(_QWEN_9, _QWEN_9, _QWEN_9, draft=_QWEN_9, vision=_QWEN_9),
@@ -685,13 +667,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         "resilience": {
             "max_model_fallbacks": 2,
         },
-        "ollama_subagents": {
-            "profiles": {
-                "qwen-explorer": {"model": "qwen2.5-coder:7b-instruct-q4_K_M", "timeout_seconds": 180},
-                "qwen-drafter": {"model": "qwen2.5-coder:7b-instruct-q4_K_M", "timeout_seconds": 300},
-                "qwen-critic": {"model": "mimo-v2.6:9b-q4_K_M", "timeout_seconds": 420},
-            }
-        },
+        "ollama_subagents": _advisory_profiles(_QWEN_9, _QWEN_9, _QWEN_9),
         "model_execution": {
             "background": {"parallel": 1, "context_tokens": 16384, "max_context_tokens": 24576, "max_prompt_tokens": 14000},
             "fast": {"parallel": 2, "context_tokens": 32768, "max_context_tokens": 32768, "max_prompt_tokens": 28000},
@@ -730,13 +706,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         "resilience": {
             "max_model_fallbacks": 2,
         },
-        "ollama_subagents": {
-            "profiles": {
-                "qwen-explorer": {"model": "qwen2.5-coder:7b", "timeout_seconds": 180},
-                "qwen-drafter": {"model": "qwen2.5-coder:14b", "timeout_seconds": 300},
-                "qwen-critic": {"model": "qwen2.5-coder:14b", "timeout_seconds": 420},
-            }
-        },
+        "ollama_subagents": _advisory_profiles(_GEMMA_12, _GEMMA_12, _GEMMA_12),
         "model_execution": {
             "background": {"parallel": 1, "context_tokens": 32768, "max_context_tokens": 32768, "max_prompt_tokens": 28000},
             "fast": {"parallel": 2, "context_tokens": 65536, "large_context_tokens": 65536, "max_context_tokens": 131072, "max_prompt_tokens": 120000},
@@ -757,13 +727,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         "llama_cpp": {"cache_type_k": "q4_0", "cache_type_v": "q4_0"},
         "background_gpu": {"parallel": 12, "file_batch_size": 12, "module_batch_size": 8},
         "cpu_retrieval": {"embedding_batch_size": 32, "reranker_batch_size": 8},
-        "ollama_subagents": {
-            "profiles": {
-                "qwen-explorer": {"model": "qwen2.5-coder:7b-instruct-q4_K_M", "timeout_seconds": 180},
-                "qwen-drafter": {"model": "qwen2.5-coder:14b-instruct-q4_K_M", "timeout_seconds": 300},
-                "qwen-critic": {"model": "qwen2.5-coder:14b-instruct-q4_K_M", "timeout_seconds": 420},
-            }
-        },
+        "ollama_subagents": _advisory_profiles(_GEMMA_12, _GEMMA_12, _GEMMA_12),
         "model_execution": {
             "background": {"parallel": 1, "context_tokens": 16384, "max_context_tokens": 24576, "max_prompt_tokens": 14000},
             "fast": {"parallel": 2, "context_tokens": 65536, "large_context_tokens": 65536, "max_context_tokens": 131072, "max_prompt_tokens": 120000},

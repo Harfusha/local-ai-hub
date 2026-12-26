@@ -12,6 +12,7 @@ Separates estimated heuristic speedup from authentic measured speedup.
 from __future__ import annotations
 
 import time
+import math
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
 
@@ -32,13 +33,13 @@ class CascadeStepResult:
     fallback_reason: str | None = None
 
 
-def _validate_tokens(tokens: Any) -> list[int]:
+def _validate_tokens(tokens: Any, limit: int | None = None) -> list[int]:
     """Ensure token sequences consist of valid non-negative integers."""
     if not isinstance(tokens, (list, tuple)):
         return []
     valid: list[int] = []
-    for tok in tokens:
-        if isinstance(tok, int) and tok >= 0:
+    for tok in tokens[:limit] if limit is not None else tokens:
+        if type(tok) is int and tok >= 0:
             valid.append(tok)
         else:
             break
@@ -68,6 +69,12 @@ class HierarchicalSpeculativeCascade:
         Strictly enforces that accepted tokens are a valid prefix of refined tokens.
         """
         start_time = time.perf_counter()
+        try:
+            baseline = float(measured_baseline_latency_ms) if type(measured_baseline_latency_ms) in (int, float) else None
+        except OverflowError:
+            baseline = None
+        if baseline is not None and (not math.isfinite(baseline) or baseline <= 0):
+            baseline = None
         k = max(1, min(int(window_k if window_k is not None else self.default_window_k), self.max_window_k))
         clean_prefix = _validate_tokens(prefix_tokens)
         execution_mode = "native_speculative_decoding" if native_speculative else "sequential_draft_refinement"
@@ -75,7 +82,7 @@ class HierarchicalSpeculativeCascade:
         # 1. Tier 1: Draft model generates up to K candidate tokens
         try:
             raw_draft = draft_model_fn(clean_prefix, k)
-            draft_tokens = _validate_tokens(raw_draft)[:k]
+            draft_tokens = _validate_tokens(raw_draft, k)
         except Exception:
             draft_tokens = []
 
@@ -83,13 +90,13 @@ class HierarchicalSpeculativeCascade:
             # Fallback to single target model forward pass
             try:
                 raw_accepted, raw_bonus = target_model_fn(clean_prefix, [])
-                bonus = raw_bonus if (isinstance(raw_bonus, int) and raw_bonus >= 0) else None
+                bonus = raw_bonus if (type(raw_bonus) is int and raw_bonus >= 0) else None
             except Exception:
                 bonus = None
             elapsed_ms = (time.perf_counter() - start_time) * 1000.0
             measured_speedup = (
-                round(measured_baseline_latency_ms / max(0.001, elapsed_ms), 3)
-                if measured_baseline_latency_ms is not None else None
+                round(baseline / max(0.001, elapsed_ms), 3)
+                if baseline is not None else None
             )
             return CascadeStepResult(
                 draft_tokens=(),
@@ -109,7 +116,7 @@ class HierarchicalSpeculativeCascade:
         # 2. Tier 2: Refiner model filters / refines draft tokens
         try:
             raw_refined = refiner_model_fn(clean_prefix, draft_tokens)
-            refined_tokens = _validate_tokens(raw_refined)
+            refined_tokens = _validate_tokens(raw_refined, k)
         except Exception:
             refined_tokens = draft_tokens
 
@@ -119,8 +126,8 @@ class HierarchicalSpeculativeCascade:
         # 3. Tier 3: Target model verifies refined tokens
         try:
             raw_accepted, raw_bonus = target_model_fn(clean_prefix, refined_tokens)
-            cand_accepted = _validate_tokens(raw_accepted)
-            bonus_token = raw_bonus if (isinstance(raw_bonus, int) and raw_bonus >= 0) else None
+            cand_accepted = _validate_tokens(raw_accepted, len(refined_tokens))
+            bonus_token = raw_bonus if (type(raw_bonus) is int and raw_bonus >= 0) else None
         except Exception:
             cand_accepted = []
             bonus_token = None
@@ -145,8 +152,8 @@ class HierarchicalSpeculativeCascade:
 
         elapsed_ms = (time.perf_counter() - start_time) * 1000.0
         measured_speedup = (
-            round(measured_baseline_latency_ms / max(0.001, elapsed_ms), 3)
-            if measured_baseline_latency_ms is not None else None
+            round(baseline / max(0.001, elapsed_ms), 3)
+            if baseline is not None else None
         )
 
         return CascadeStepResult(

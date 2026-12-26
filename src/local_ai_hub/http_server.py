@@ -375,7 +375,7 @@ MONITOR_PATHS = {
     "/api/agent-state/daemons",
     "/api/config", "/api/logs/sources", "/api/logs/tail", "/api/hardware/system", "/api/hardware/gpu",
     "/api/mode", "/api/admin/mode",
-    "/api/debug-traces",
+    "/api/debug-traces", "/api/coord/plan-catalog", "/api/operations/inventory",
 }
 READINESS_COMPONENTS = (
     "artifacts",
@@ -471,6 +471,7 @@ def _public_gaming_unload_status(value: dict[str, Any]) -> dict[str, Any]:
 HTTP_MODE_OPERATOR_GET_PATHS = frozenset({
     "/api/adoption", "/api/audit/tail", "/api/capabilities", "/api/config",
     "/api/debug-traces", "/api/hardware/gpu", "/api/hardware/system",
+    "/api/coord/plan-catalog", "/api/operations/inventory",
     "/api/live/status", "/api/logs/sources", "/api/logs/tail", "/api/metrics", "/api/mode",
     "/api/models/manage", "/api/models/resident", "/api/ps", "/api/tags", "/api/preprocess/projects", "/api/preprocess/status", "/api/status",
     "/api/telemetry/report", "/api/telemetry/timeline", "/api/repair-priorities",
@@ -502,6 +503,8 @@ def _http_admin_action(method: str, path: str) -> str | None:
             "/api/audit/tail": "audit.read",
             "/api/capabilities": "status.read",
             "/api/config": "config.read",
+            "/api/coord/plan-catalog": "status.read",
+            "/api/operations/inventory": "status.read",
             "/api/db/query": "db.query",
             "/api/hardware/gpu": "hardware.read",
             "/api/hardware/system": "hardware.read",
@@ -811,7 +814,7 @@ def _http_hardware_capability_error(
     feature_set = FeatureSet(dict(config or {}))
     required_feature = capability_feature_gate(*capability)
     if path == "/api/assist" and isinstance(payload, Mapping) and payload.get("purpose") == "repository_search.v1":
-        enabled = feature_set.search_summaries and feature_set.operation_enabled("local_ai_task", "assist")
+        enabled = feature_set.repo and feature_set.operation_enabled("local_ai_task", "assist")
     elif (capability == ("local_ai_repo", "generate_tests") and isinstance(payload, Mapping)
             and (payload.get("template_only") is True or payload.get("deterministic") is True)):
         enabled = feature_set.repo

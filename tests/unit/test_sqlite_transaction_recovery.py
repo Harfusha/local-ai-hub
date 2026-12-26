@@ -8,10 +8,13 @@ import sys
 from contextlib import closing
 from pathlib import Path
 
+import pytest
+
 from local_ai_hub.sqlite_support import connect_sqlite
 
 
-def test_process_interruption_rolls_back_uncommitted_write(tmp_path: Path) -> None:
+@pytest.mark.parametrize("commit_before_exit", [False, True])
+def test_process_interruption_preserves_only_committed_writes(tmp_path: Path, commit_before_exit: bool) -> None:
     database = tmp_path / "interrupted.sqlite3"
     with closing(connect_sqlite(database, timeout_seconds=0.2)) as connection:
         assert connection.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
@@ -26,7 +29,9 @@ from local_ai_hub.sqlite_support import begin_write_transaction, connect_sqlite
 
 connection = connect_sqlite(sys.argv[1], timeout_seconds=0.2)
 begin_write_transaction(connection, rollback_label="crash recovery test")
-connection.execute("INSERT INTO events VALUES (?)", ("uncommitted",))
+connection.execute("INSERT INTO events VALUES (?)", ("pending",))
+if sys.argv[2] == "commit":
+    connection.commit()
 os._exit(73)
 """
     source_root = str(Path(__file__).resolve().parents[2] / "src")
@@ -35,7 +40,7 @@ os._exit(73)
         part for part in (source_root, child_env.get("PYTHONPATH", "")) if part
     )
     result = subprocess.run(
-        [sys.executable, "-c", child_script, str(database)],
+        [sys.executable, "-c", child_script, str(database), "commit" if commit_before_exit else "rollback"],
         env=child_env,
         capture_output=True,
         text=True,
@@ -47,7 +52,9 @@ os._exit(73)
     with closing(connect_sqlite(database, timeout_seconds=0.5)) as recovered:
         assert recovered.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
         assert recovered.execute("PRAGMA quick_check").fetchone()[0] == "ok"
-        assert recovered.execute(
-            "SELECT value FROM events ORDER BY value"
-        ).fetchall() == [("committed",)]
+        expected = [("committed",), ("pending",)] if commit_before_exit else [("committed",)]
+        assert recovered.execute("SELECT value FROM events ORDER BY value").fetchall() == expected
         assert not recovered.in_transaction
+        recovered.execute("INSERT INTO events VALUES (?)", ("after recovery",))
+        recovered.commit()
+        assert recovered.execute("PRAGMA quick_check").fetchone()[0] == "ok"

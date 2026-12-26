@@ -28,6 +28,18 @@ from .repo_tools_path_helpers import (
 RepositoryTools = None
 
 
+def security_file_extension(path: Path) -> str:
+    # Environment files commonly have no suffix or use a deployment name.
+    name = path.name.lower()
+    return ".env" if name == ".env" or name.startswith(".env.") else path.suffix.lower()
+
+
+def _inventory_extension_allowed(path: Path, extensions: Any, special_names: set[str], audit: bool) -> bool:
+    if audit:
+        return security_file_extension(path) in extensions
+    return not extensions or path.suffix.lower() in extensions or path.name.lower() in special_names
+
+
 class RepoToolsInventoryMixin:
     def __init__(self, config: dict[str, Any]):
         self.config = config
@@ -474,10 +486,17 @@ class RepoToolsInventoryMixin:
                 if max_files is not None:
                     relative = Path(rel)
                     if any(part.lower() in self.ignore_dirs for part in relative.parts[:-1]):
+                        if inventory_status is not None:
+                            inventory_status["ignored_files"] = inventory_status.get("ignored_files", 0) + 1
                         return True
                     if relative.suffix.lower() in self.ignore_extensions:
+                        if inventory_status is not None:
+                            inventory_status["ignored_files"] = inventory_status.get("ignored_files", 0) + 1
                         return True
-                    if self.extensions and relative.suffix.lower() not in self.extensions and relative.name.lower() not in self.special_filenames:
+                    extensions = inventory_status.get("audit_extensions", self.extensions) if inventory_status is not None else self.extensions
+                    if not _inventory_extension_allowed(relative, extensions, self.special_filenames, inventory_status is not None and "audit_extensions" in inventory_status):
+                        if inventory_status is not None:
+                            inventory_status["out_of_scope_files"] = inventory_status.get("out_of_scope_files", 0) + 1
                         return True
                     if inventory_status is not None and not self._inventory_path_safe(root, root / rel):
                         try:
@@ -595,6 +614,7 @@ class RepoToolsInventoryMixin:
 
     def security_inventory(
         self, root: str, *, deadline: float | None = None, max_file_bytes: int | None = None,
+        audit_extensions: frozenset[str] | None = None,
     ) -> tuple[list[Path], dict[str, Any]]:
         """Return a bounded audit inventory together with explicit coverage."""
         status: dict[str, Any] = {
@@ -602,6 +622,8 @@ class RepoToolsInventoryMixin:
             "excluded_link_paths": 0, "ignored_files": 0, "out_of_scope_files": 0,
             "ignored_directories": 0,
         }
+        if audit_extensions is not None:
+            status["audit_extensions"] = audit_extensions
         bound = max(0, self.max_files)
         entries = list(self._iter_files_with_stat(
             root, max_files=bound + 1, inventory_status=status, inventory_deadline=deadline,
@@ -789,7 +811,7 @@ class RepoToolsInventoryMixin:
                     and not is_root_archive_path(relative_dir / d)
                 ), key=lambda name: (name.casefold(), name))
                 if inventory_status is not None:
-                    inventory_status["ignored_directories"] += len(original_dirnames) - len(dirnames)
+                    inventory_status["ignored_directories"] = inventory_status.get("ignored_directories", 0) + len(original_dirnames) - len(dirnames)
                 try:
                     rel_parts = Path(dirpath).relative_to(base).parts
                     if len(rel_parts) >= max_depth:
@@ -826,11 +848,12 @@ class RepoToolsInventoryMixin:
                         continue
                     if p.suffix.lower() in self.ignore_extensions:
                         if inventory_status is not None:
-                            inventory_status["ignored_files"] += 1
+                            inventory_status["ignored_files"] = inventory_status.get("ignored_files", 0) + 1
                         continue
-                    if self.extensions and p.suffix.lower() not in self.extensions and p.name.lower() not in self.special_filenames:
+                    extensions = inventory_status.get("audit_extensions", self.extensions) if inventory_status is not None else self.extensions
+                    if not _inventory_extension_allowed(p, extensions, self.special_filenames, inventory_status is not None and "audit_extensions" in inventory_status):
                         if inventory_status is not None:
-                            inventory_status["out_of_scope_files"] += 1
+                            inventory_status["out_of_scope_files"] = inventory_status.get("out_of_scope_files", 0) + 1
                         continue
                     if max_files is not None:
                         try:
@@ -860,13 +883,17 @@ class RepoToolsInventoryMixin:
                 continue
             # `git ls-files -co --exclude-standard` can return ignored paths from
             # other worktrees; configured exclusions apply to every inventory path.
-            if self._is_ignored_relative_path(relative):
+            extensions = inventory_status.get("audit_extensions", self.extensions) if inventory_status is not None else self.extensions
+            ignored = (is_root_archive_path(relative) or any(part.lower() in self.ignore_dirs for part in relative.parts[:-1])
+                       or relative.suffix.lower() in self.ignore_extensions
+                       or not _inventory_extension_allowed(relative, extensions, self.special_filenames, inventory_status is not None and "audit_extensions" in inventory_status))
+            if ignored:
                 if inventory_status is not None:
                     if (is_root_archive_path(relative) or any(part.lower() in self.ignore_dirs for part in relative.parts[:-1])
                             or relative.suffix.lower() in self.ignore_extensions):
-                        inventory_status["ignored_files"] += 1
+                        inventory_status["ignored_files"] = inventory_status.get("ignored_files", 0) + 1
                     else:
-                        inventory_status["out_of_scope_files"] += 1
+                        inventory_status["out_of_scope_files"] = inventory_status.get("out_of_scope_files", 0) + 1
                 continue
             if not safe(path):
                 continue

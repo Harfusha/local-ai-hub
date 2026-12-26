@@ -110,7 +110,7 @@ class ModelPolicySamplingFloorTests(unittest.TestCase):
         self.assertEqual(profile.max_ctx, 32768)
         self.assertLessEqual(profile.prompt_budget_tokens + 1800 + 2048, 32768)
 
-    def test_low_vram_releases_large_model_after_the_request(self):
+    def test_low_vram_alone_preserves_model_lifetime(self):
         payload, _ = self.policy.apply_payload(
             "qwen3.5:9b",
             {"keep_alive": "10m", "options": {"num_predict": 8}},
@@ -120,9 +120,9 @@ class ModelPolicySamplingFloorTests(unittest.TestCase):
             vram_free_mb=1024,
         )
 
-        self.assertEqual(payload["keep_alive"], "0s")
+        self.assertEqual(payload["keep_alive"], "10m")
 
-    def test_low_host_ram_releases_large_model_without_rejecting_the_request(self):
+    def test_low_host_ram_alone_preserves_model_lifetime(self):
         payload, profile = self.policy.apply_payload(
             "qwen3.5:9b",
             {"keep_alive": "10m", "options": {"num_predict": 8}},
@@ -132,7 +132,7 @@ class ModelPolicySamplingFloorTests(unittest.TestCase):
             host_memory_free_mb=2048,
         )
 
-        self.assertEqual(payload["keep_alive"], "0s")
+        self.assertEqual(payload["keep_alive"], "10m")
         self.assertGreater(profile.num_ctx, 0)
         self.assertEqual(payload["options"]["num_ctx"], profile.num_ctx)
 
@@ -146,13 +146,13 @@ class ModelPolicySamplingFloorTests(unittest.TestCase):
 
         self.assertEqual(payload["keep_alive"], "10m")
 
-    def test_policy_samples_cached_host_ram_when_caller_does_not_supply_it(self):
+    def test_policy_does_not_probe_host_ram_just_to_force_unload(self):
         with patch("local_ai_hub.hardware.available_memory_mb", return_value=2048):
             payload, _ = self.policy.apply_payload(
                 "qwen3.5:9b", {"keep_alive": "10m"}, role="tool_agent",
             )
 
-        self.assertEqual(payload["keep_alive"], "0s")
+        self.assertEqual(payload["keep_alive"], "10m")
 
     def test_unavailable_or_invalid_host_ram_does_not_override_keep_alive(self):
         with patch("local_ai_hub.hardware.available_memory_mb", return_value=None):
@@ -218,7 +218,7 @@ class ModelPolicySamplingFloorTests(unittest.TestCase):
             vram_free_mb=1024,
         )
 
-        self.assertEqual(payload["keep_alive"], "0s")
+        self.assertEqual(payload["keep_alive"], "10m")
 
 
 if __name__ == "__main__":

@@ -8,6 +8,48 @@ from local_ai_hub.repo_tools import RepositoryTools
 
 
 @pytest.mark.parametrize('prefer_git', [False, True])
+def test_security_scope_handles_environment_variants_without_search_special_files(tmp_path, prefer_git):
+    import subprocess
+
+    if prefer_git:
+        subprocess.run(['git', 'init', '-q'], cwd=tmp_path, check=True, timeout=10)
+    (tmp_path / '.env').write_text('safe=1\n', encoding='utf-8')
+    (tmp_path / '.env.production').write_text('api_key="' + 'fixture-value' + '"\n', encoding='utf-8')
+    (tmp_path / 'Dockerfile').write_text('FROM scratch\n', encoding='utf-8')
+    tools = RepositoryTools({'search': {'max_files': 20, 'prefer_git_files': prefer_git},
+                             'rag': {'extensions': ['.json']}})
+    engine = SimpleNamespace(_root=lambda value: value, repo_tools=tools)
+    result = DeterministicEngine.security_audit(engine, str(tmp_path))
+    assert result['scan_complete'] is True, result
+    assert result['scanned_files'] == 2 and result['out_of_scope_files'] == 1, result
+    assert any(item['path'] == '.env.production' for item in result['findings']), result
+
+
+@pytest.mark.parametrize('prefer_git', [False, True])
+def test_security_audit_uses_its_own_source_scope_for_php(tmp_path, prefer_git):
+    import subprocess
+    if prefer_git:
+        subprocess.run(['git', 'init', '-q'], cwd=tmp_path, check=True, timeout=10)
+    source = tmp_path / 'src' / 'Services' / 'Security'
+    source.mkdir(parents=True)
+    (source / 'one.php').write_text('<?php\n$value = 1;\n', encoding='utf-8')
+    (source / 'two.php').write_text('<?php\neval($input);\n', encoding='utf-8')
+    (tmp_path / 'config.json').write_text('{}', encoding='utf-8')
+    (tmp_path / 'notes.txt').write_text('fixture', encoding='utf-8')
+    tools = RepositoryTools({'search': {'max_files': 20, 'prefer_git_files': prefer_git},
+                             'rag': {'extensions': ['.json']}})
+    engine = SimpleNamespace(_root=lambda value: value, repo_tools=tools)
+    result = DeterministicEngine.security_audit(engine, str(source))
+    assert result['scan_complete'] is True, result
+    assert result['scanned_files'] == 2, result
+    assert any(item['path'].endswith('two.php') and item['title'] == 'Unsafe eval/exec'
+               for item in result['findings']), result
+    result = DeterministicEngine.security_audit(engine, str(tmp_path))
+    assert result['scan_complete'] is True and result['scanned_files'] == 3, result
+    assert result['out_of_scope_files'] == 1, result
+
+
+@pytest.mark.parametrize('prefer_git', [False, True])
 def test_security_scan_does_not_claim_complete_when_inventory_is_capped(tmp_path, prefer_git):
     import subprocess
     if prefer_git:

@@ -173,13 +173,13 @@ def _seeded_critic_cases(seed: int) -> list[dict[str, Any]]:
     return cases
 
 
-def _metric(tp: int, fp: int, fn: int) -> dict[str, int]:
+def _metric(tp: int, fp: int, fn: int) -> dict[str, int | None]:
     return {
         "true_positive": tp,
         "false_positive": fp,
         "false_negative": fn,
-        "precision_ppm": round(1_000_000 * tp / (tp + fp)) if tp + fp else 0,
-        "recall_ppm": round(1_000_000 * tp / (tp + fn)) if tp + fn else 0,
+        "precision_ppm": round(1_000_000 * tp / (tp + fp)) if tp + fp else None,
+        "recall_ppm": round(1_000_000 * tp / (tp + fn)) if tp + fn else None,
     }
 
 
@@ -327,7 +327,7 @@ def run_critic_benchmark(
         or ""
     ).strip()
     runtime = getattr(service, "runtime", None)
-    digest = runtime.model_digest(model) if model and callable(getattr(runtime, "model_digest", None)) else None
+    digest = runtime.model_digest(model, force_refresh=True) if model and callable(getattr(runtime, "model_digest", None)) else None
     if guard is None or not callable(getattr(service, "_semantic_critic", None)):
         raise RuntimeError("production semantic critic is unavailable")
     if (not model or not isinstance(digest, str) or len(digest) != 64
@@ -515,7 +515,7 @@ def run_critic_benchmark(
     if any(hashlib.sha256((Path(root) / path).read_bytes()).hexdigest() != digest_value
            for path, digest_value in source_sha256.items()):
         raise RuntimeError("benchmark source changed during evaluation")
-    if str(runtime.model_digest(model) or "").lower() != digest:
+    if str(runtime.model_digest(model, force_refresh=True) or "").lower() != digest:
         raise RuntimeError("benchmark model digest changed during evaluation")
 
     total_cases = len(raw_cases)
@@ -545,7 +545,7 @@ def run_critic_benchmark(
     paired_quality = [row for row in raw_cases
                       if row["baseline_defect"] is not None and row["critic_identity_verified"]]
 
-    def quality_for(field: str) -> dict[str, int]:
+    def quality_for(field: str) -> dict[str, int | None]:
         return _metric(
             sum(row["expected_defect"] and row[field] for row in paired_quality),
             sum(not row["expected_defect"] and row[field] for row in paired_quality),

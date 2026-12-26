@@ -334,7 +334,7 @@ def test_multidigit_model_size_uses_large_model_vram_admission() -> None:
     small_payload, _ = policy.apply_payload("model:3b", {}, vram_free_mb=6144, host_memory_free_mb=8192)
     large_payload, _ = policy.apply_payload("model:13b", {}, vram_free_mb=6144, host_memory_free_mb=8192)
     assert "keep_alive" not in small_payload
-    assert large_payload["keep_alive"] == "0s"
+    assert "keep_alive" not in large_payload
 
 
 def test_model_mapping_selects_default_tier_without_overriding_explicit_strategy() -> None:

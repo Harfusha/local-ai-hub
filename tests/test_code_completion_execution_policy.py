@@ -7,6 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
+
+pytestmark = pytest.mark.usefixtures("configured_mcp_text_route")
+
 from local_ai_hub.service_code_assist import complete_code
 from local_ai_hub.services import LocalAIServices
 

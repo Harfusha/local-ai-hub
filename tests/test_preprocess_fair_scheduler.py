@@ -133,6 +133,8 @@ def test_project_failure_is_recorded_before_releasing_step_owner(retryable):
 @pytest.mark.parametrize("progressed", [True, False])
 def test_recovery_is_recorded_only_for_progress_under_step_owner(progressed):
     worker = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    worker._stats_lock = threading.Lock()
+    worker._speed_tracker = {}
     worker._paused = threading.Event()
     worker._background_work_allowed = lambda: True
     worker._step_locks_guard = threading.Lock()

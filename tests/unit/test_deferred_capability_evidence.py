@@ -3,6 +3,19 @@ import pytest
 from local_ai_hub.client import HubClient
 from local_ai_hub.config import load_config, load_mcp_config
 from local_ai_hub import model_capability_matrix as matrix
+from local_ai_hub.features import FeatureSet
+
+
+@pytest.mark.parametrize("disabled", ["tasks", "local_models"])
+def test_deferred_profile_respects_explicit_opt_out(disabled):
+    features = FeatureSet({
+        "hardware": {"profile": "high"},
+        "_hardware": {"profile": "high", "inventory_deferred": True},
+        "features": {disabled: False},
+    })
+    assert not features.tasks
+    assert not features.has_any_model()
+    assert not features.operation_enabled("local_ai_task", "review")
 
 
 @pytest.mark.parametrize("profile", ["high", "auto"])

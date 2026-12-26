@@ -413,6 +413,21 @@ def local_ai_task(
         )
     if profile and not services_module.PROFILE_CATALOG.enabled:
         return {"success": False, "unsupported": True, "error": "Ollama subagent profiles disabled"}
+    if profile:
+        if profile.strip().lower() not in services_module.PROFILE_CATALOG.PROFILE_NAMES:
+            try:
+                services_module.PROFILE_CATALOG.resolve(profile)
+            except ValueError as exc:
+                return {"success": False, "unsupported": True, "error": str(exc)}
+        if not root or not services_module.is_rooted_path(root):
+            return {"success": False, "unsupported": True,
+                    "error": "Named Ollama profiles require an explicit absolute repository root"}
+        if action not in {"delegate", "explore", "reason", "review", "second_opinion", "submit"}:
+            return {"success": False, "unsupported": True, "error": "Ollama profiles support delegate, explore, reason, review, second_opinion and submit only"}
+        try:
+            services_module.PROFILE_CATALOG.resolve(profile, model_override=model)
+        except ValueError as exc:
+            return {"success": False, "unsupported": True, "error": str(exc)}
     # Async task context must be compiled by the server worker after it binds
     # the durable request budget. Do not spend untracked preprocessing time in
     # the submitting MCP process.
@@ -433,19 +448,6 @@ def local_ai_task(
         if task_id.strip() and not task_context_meta.get("success", False):
             return task_context_meta
     context_evidence_ids = list(task_context_meta.get("evidence_ids") or [])
-    if profile:
-        try:
-            services_module.PROFILE_CATALOG.resolve(profile)
-        except ValueError as exc:
-            return {"success": False, "unsupported": True, "error": str(exc)}
-        if not root or not services_module.is_rooted_path(root):
-            return {
-                "success": False,
-                "unsupported": True,
-                "error": "Named Ollama profiles require an explicit absolute repository root",
-            }
-        if action not in {"delegate", "explore", "reason", "review", "second_opinion", "submit"}:
-            return {"success": False, "unsupported": True, "error": "Ollama profiles support delegate, explore, reason, review, second_opinion and submit only"}
     if action == "submit":
         submit_payload: dict[str, Any] = {
             "action": action, "job_action": job_action, "job_id": job_id, "timeout_seconds": timeout_seconds,
@@ -560,8 +562,8 @@ def local_ai_task(
             "root": root or None, "workspace": workspace or None,
             "evidence_ids": context_evidence_ids,
         }
-        if format or json_schema:
-            payload["format"] = format or json_schema
+        if format is not None or json_schema is not None:
+            payload["format"] = json_schema if json_schema is not None else format
         if conversation:
             payload["conversation"] = True
         return services_module._compact(services_module._attach_task_context_receipt(services_module._quality_check_semantic_result(_post("/api/delegate", payload, timeout=services_module._timeout("model")), task=task, context=context, changed_paths=changed_paths), task_context_meta), "explore" if action == "explore" else "delegate")
@@ -574,8 +576,8 @@ def local_ai_task(
             "root": root or None, "workspace": workspace or None,
             "evidence_ids": context_evidence_ids,
         }
-        if format or json_schema:
-            payload["format"] = format or json_schema
+        if format is not None or json_schema is not None:
+            payload["format"] = json_schema if json_schema is not None else format
         if conversation:
             payload["conversation"] = True
         return services_module._compact(services_module._attach_task_context_receipt(services_module._quality_check_semantic_result(_post("/api/reason", payload, timeout=services_module._timeout("model")), task=problem_input, context=context, changed_paths=changed_paths), task_context_meta), "reason")
@@ -590,9 +592,9 @@ def local_ai_task(
             "root": root or None, "workspace": workspace or None,
             "evidence_ids": context_evidence_ids,
         }
-        if format or json_schema:
-            payload["format"] = format or json_schema
-        return services_module._compact(services_module._attach_task_context_receipt(services_module._quality_check_semantic_result(_post("/api/review", payload, timeout=services_module._timeout("model")), task=task, context=code_input, changed_paths=changed_paths, review_source=code_input, allow_text_review=(format == "text" and json_schema is None), custom_review_format=isinstance(format or json_schema, dict)), task_context_meta), "review")
+        if format is not None or json_schema is not None:
+            payload["format"] = json_schema if json_schema is not None else format
+        return services_module._compact(services_module._attach_task_context_receipt(services_module._quality_check_semantic_result(_post("/api/review", payload, timeout=services_module._timeout("model")), task=task, context=code_input, changed_paths=changed_paths, review_source=code_input, allow_text_review=(format == "text" and json_schema is None), custom_review_format=(isinstance(format, dict) or isinstance(json_schema, dict))), task_context_meta), "review")
     if action == "second_opinion":
         question_input = question
         candidate_input = candidate

@@ -306,6 +306,9 @@ def validate_config(data: dict[str, Any]) -> None:
     models = data.get("models", {})
     if not isinstance(models, dict):
         raise ConfigError("models must be a TOML table")
+    primary = models.get("primary", "")
+    if not isinstance(primary, str) or primary != primary.strip() or "\x00" in primary:
+        raise ConfigError("models.primary must be a trimmed model identifier or an empty string")
     if not isinstance(models.get("allow_hf_downloads", False), bool):
         raise ConfigError("models.allow_hf_downloads must be boolean")
     profile = str(hardware.get("profile", "auto") or "auto").lower()
@@ -537,6 +540,10 @@ def validate_config(data: dict[str, Any]) -> None:
                 raise ConfigError(f"llama_cpp.models.{model}.{spec_type} requires spec_draft_model_filename")
             if "moe_cache_fit" in entry and type(entry["moe_cache_fit"]) is not bool:
                 raise ConfigError(f"llama_cpp.models.{model}.moe_cache_fit must be a boolean")
+            reserve = entry.get("moe_vram_reserve_mib")
+            if reserve is not None and (type(reserve) is not int or not 1 <= reserve <= 262144
+                                        or entry.get("moe_cache_fit") is not True or entry.get("fit") == "off"):
+                raise ConfigError(f"llama_cpp.models.{model}.moe_vram_reserve_mib requires MoE fit and 1 through 262144 MiB")
             cpu_share = entry.get("moe_cache_cpu_share")
             if cpu_share is not None and (
                 type(cpu_share) not in {int, float} or not 0 <= cpu_share <= 1
@@ -911,6 +918,12 @@ def load_config(
                         if "context_relevance_model" not in configured.get("models", {}):
                             native["models"]["context_relevance_model"] = selected.get("fast_code", "")
                             selected["context_relevance_model"] = native["models"]["context_relevance_model"]
+                        primary = selected.get("primary")
+                        if isinstance(primary, str) and primary and primary == primary.strip() and "\x00" not in primary:
+                            for role in ("fast_code", "heavy_code", "reasoning", "general"):
+                                selected[role] = primary
+                            if selected.get("opencode"):
+                                selected["opencode"] = primary
                         used = {value for value in selected.values() if isinstance(value, str) and value}
                         profiles = native.get("ollama_subagents", {}).get("profiles", {})
                         for name, role in (("qwen-explorer", "fast_code"), ("qwen-drafter", "heavy_code"),
@@ -969,6 +982,15 @@ def load_config(
             for key in pin_keys - applicable_pins:
                 effective_models.pop(key, None)
     validate_config(data)
+    # An explicit primary model supplies foreground text identities. Task
+    # strategy remains independent; vision, background and auxiliary models
+    # retain their configured routes.
+    primary = data.get("models", {}).get("primary", "")
+    if primary:
+        for role in ("fast_code", "heavy_code", "reasoning", "general"):
+            data["models"][role] = primary
+        if data["models"].get("opencode"):
+            data["models"]["opencode"] = primary
     # Separate explicit operator budget limits from shipped defaults for measured fixed native contexts.
     data["_explicit_execution_budget_limits"] = sorted({key for layer in (user, runtime)
         if isinstance(layer.get("execution_budget", {}), dict)

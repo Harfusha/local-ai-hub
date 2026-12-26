@@ -43,7 +43,7 @@ _QUERY_PARAMETER_HEAD = re.compile(r"[?&]([^=?&#\s]+)=")
 _QUERY_PARAMETER_BOUNDARY = re.compile(r"[&\s]")
 _PRIVATE_KEY_HEADER = re.compile(rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----(?:\r?\n|\\n)")
 _PRIVATE_SOURCE_NAMES = re.compile(
-    r"^(?:\.env|\.netrc|\.local-ai|config\.toml|credentials?|secrets?|private[_-]?key|"
+    r"^(?:\.env|\.netrc|\.local-ai|config(?:\.[^.]+)*\.toml|credentials?|secrets?|private[_-]?key|"
     r"service[_-]?account|id_(?:rsa|dsa|ecdsa|ed25519))(?:\.|$)", re.IGNORECASE,
 )
 

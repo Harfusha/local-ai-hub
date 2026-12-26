@@ -464,13 +464,16 @@ def test_compact_dispatch_uses_only_complete_citable_lines(tmp_path, monkeypatch
         prep.close()
 
 
-def test_compact_background_rejects_context_excerpt_instead_of_sending_partial_lines(monkeypatch):
+def test_compact_background_packs_whole_lines_before_final_budget_check(monkeypatch):
     from local_ai_hub import background_gpu
+    from local_ai_hub.preprocess_contract import compact_file_card_schema
     monkeypatch.setattr(background_gpu, "_host_memory_admission", lambda: None)
     source = "\n".join(f"{n}: " + "x" * 80 for n in range(1, 200))
     packed = []
+    schemas = []
     def apply(_model, payload, **_kwargs):
         packed.append(payload["prompt"])
+        schemas.append(payload["format"])
         return payload, SimpleNamespace(prompt_budget_tokens=1)
     worker = SimpleNamespace(config={}, _bg_config={}, model="fixture", runtime=SimpleNamespace(),
                              supports_preprocessing_model=lambda _model: True,
@@ -481,10 +484,18 @@ def test_compact_background_rejects_context_excerpt_instead_of_sending_partial_l
         "model": "fixture", "source": "preprocess:file-card", "_compact_semantic": True,
         "_file_card_path": "fixture.py", "_file_card_source": source,
         "prompt": "FILE: fixture.py\n\nCURRENT SOURCE (authority):\n" + source,
-        "system": "Cite only whole source lines.", "schema": {"type": "object"}, "max_tokens": 128,
+        "system": "Cite only whole source lines.",
+        "schema": compact_file_card_schema({}),
+        "max_tokens": 128,
     }, preprocessing=True)
-    assert not packed
-    assert result["success"] is False and result["error_code"] == "context_budget_exceeded"
+    assert len(packed) == 1
+    excerpt = packed[0].removeprefix("FILE: fixture.py\n\nCURRENT SOURCE (authority):\n")
+    lines = excerpt.splitlines()
+    assert 0 < len(lines) < len(source.splitlines())
+    assert lines == source.splitlines()[:len(lines)]
+    assert schemas[0]["properties"]["purpose"]["properties"]["end_line"]["maximum"] == len(lines)
+    # The deliberately smaller final policy budget still prevents dispatch.
+    assert result["success"] is False
 
 
 def test_compact_evidence_range_keeps_exact_500_character_limit():

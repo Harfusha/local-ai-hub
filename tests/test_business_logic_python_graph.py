@@ -182,6 +182,23 @@ def test_project_synthesis_receives_complete_verified_call_groups(tmp_path):
     assert len(inventory["evidence"]) == 4
     assert inventory["coverage"]["python_link_scan"] == "available"
     assert len({item["source_relation_id"] for item in inventory["evidence"]}) == 1
+    from local_ai_hub.preprocess_cards import _source_business_logic_candidates
+
+    candidates = _source_business_logic_candidates(inventory)
+    assert candidates["status"] == "source_candidates"
+    relation = candidates["relationships"][0]
+    assert relation["source_entity"] == "shop/orders.py:create"
+    assert relation["target_entity"] == "shop/rules.py:eligible"
+    assert relation["source_candidate"] is True
+    assert set(relation["evidence_ids"]) == {item["id"] for item in inventory["evidence"]}
+    assert {entity["title"] for entity in candidates["entities"]} == {
+        relation["source_entity"], relation["target_entity"],
+    }
+    limited = _source_business_logic_candidates(inventory, per_kind_limit=1)
+    assert not limited.get("relationships") and not limited.get("entities")
+    malformed = {**inventory, "evidence": [dict(item) for item in inventory["evidence"]]}
+    malformed["evidence"][0]["source_relation"] = {"source_entity": "different", "target_entity": "target"}
+    assert not _source_business_logic_candidates(malformed).get("relationships")
     prompt, ids = _project_generation_prompt({}, {}, [], inventory)
     assert len(ids) == 4
     assert '"source_relation"' in prompt
@@ -199,6 +216,13 @@ def test_project_synthesis_receives_complete_verified_call_groups(tmp_path):
     stale = _refresh_project_business_logic_freshness(str(root), complete)
     assert stale["freshness"] == "stale_or_unavailable"
     assert not stale["summary"]
+    assert not stale["evidence"]
+    assert not _source_business_logic_candidates(stale).get("relationships")
+    order_excerpt = next(item for item in complete["evidence"] if item["source"]["path"] == "shop/orders.py")
+    independent = {"id": "independent", "source": order_excerpt["source"]}
+    mixed = {**complete, "evidence": [*complete["evidence"], independent]}
+    refreshed = _refresh_project_business_logic_freshness(str(root), mixed)
+    assert [item["id"] for item in refreshed["evidence"]] == ["independent"]
 
 
 def test_project_inventory_rechecks_source_before_persistence(tmp_path):

@@ -1050,6 +1050,31 @@ def test_activation_rejects_same_version_different_source(tmp_path, monkeypatch,
         update_install.start_service(tmp_path, tmp_path / "python", "8.2.1")
 
 
+def test_activation_rejects_other_install_with_matching_source(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    fingerprint = _test_runtime_fingerprint(tmp_path)
+    (tmp_path / "config.toml").write_text("", encoding="utf-8")
+    monkeypatch.setattr(update_install, "read_install_identity", lambda _: SimpleNamespace(install_id="expected"))
+    monkeypatch.setattr(update_install, "_wait_for_rebind", lambda *_a, **_kw: None)
+    monkeypatch.setattr(update_install, "run", lambda *_a, **_kw: None)
+
+    class Client:
+        def __init__(self, **_kwargs):
+            pass
+
+        def get(self, *_args, **_kwargs):
+            return {"ready": True, "version": "8.2.1", "install_id": "other",
+                    "runtime_source_sha256": fingerprint}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(update_install, "HubClient", Client)
+    with pytest.raises(RuntimeError, match="readiness"):
+        update_install.start_service(tmp_path, tmp_path / "python", "8.2.1")
+
+
 @pytest.mark.parametrize("grace,expected_timeout", [(120, 160.0), (180, 220.0), (999, 340.0)])
 @pytest.mark.parametrize("ready", [True, False])
 def test_activation_allows_configured_cold_start_and_closes_client(tmp_path, monkeypatch, grace, expected_timeout, ready):
