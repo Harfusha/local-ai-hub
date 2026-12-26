@@ -1,5 +1,7 @@
+from contextlib import closing
 import json
 import logging
+import sqlite3
 import threading
 from types import SimpleNamespace
 from urllib.error import HTTPError
@@ -8,7 +10,8 @@ from urllib.request import Request, urlopen
 from local_ai_hub import http_server
 from local_ai_hub.app_runtime import LocalAIApp
 from local_ai_hub.async_jobs import AsyncJobManager
-from local_ai_hub.repository_scope import authorize_async_repository_payload
+from local_ai_hub.repository_scope import RepositoryScopeError, authorize_async_repository_payload
+import pytest
 
 
 def test_async_submit_and_dispatch_recheck_repository_scope(tmp_path, monkeypatch):
@@ -61,3 +64,20 @@ def test_async_submit_and_dispatch_recheck_repository_scope(tmp_path, monkeypatc
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_stored_job_access_rechecks_scope_without_reading_result(tmp_path):
+    root = tmp_path / "allowed"
+    root.mkdir()
+    database = tmp_path / "jobs.db"
+    with closing(sqlite3.connect(database)) as con, con:
+        con.execute("CREATE TABLE async_jobs(job_id TEXT, action TEXT, payload_json TEXT)")
+        con.execute("INSERT INTO async_jobs VALUES(?,?,?)",
+                    ("job", "review_diff", json.dumps({"root": str(root)})))
+    manager = AsyncJobManager.__new__(AsyncJobManager)
+    manager.config = {"security": {"allowed_roots": [str(root)]}}
+    manager._connect = lambda: sqlite3.connect(database)
+    manager.authorize_job_repository_access("job")
+    manager.config["security"]["allowed_roots"] = []
+    with pytest.raises(RepositoryScopeError, match="no repository roots"):
+        manager.authorize_job_repository_access("job")

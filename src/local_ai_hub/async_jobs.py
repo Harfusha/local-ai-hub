@@ -1537,6 +1537,27 @@ class AsyncJobManager:
             self._dispatch_background(job_id)
         return {"success": True, "job_id": job_id, "trace_id": trace_id, "task_id": task_id, "state": "queued", "coalesced": False, "durability": "sqlite_committed", "admission": admission, "admission_state": admission["state"]}
 
+    def authorize_job_repository_access(self, job_id: str) -> None:
+        """Check the stored scope without loading the job result."""
+        from .repository_scope import RepositoryScopeError, authorize_async_repository_payload
+
+        def read():
+            with closing(self._connect()) as con:
+                return con.execute(
+                    "SELECT action,payload_json FROM async_jobs WHERE job_id=?", (job_id,)
+                ).fetchone()
+
+        row = retry_busy(read, retries=3)
+        if row is None:
+            return  # The operation reports the ordinary not-found result.
+        try:
+            payload = json.loads(row[1])
+            if not isinstance(payload, dict):
+                raise ValueError("invalid stored payload")
+        except (TypeError, ValueError) as exc:
+            raise RepositoryScopeError("stored job scope is unavailable", "job_scope_unknown", 403) from exc
+        authorize_async_repository_payload(self.config, str(row[0]), payload)
+
     def _row(self, job_id: str) -> sqlite3.Row | None:
         def read() -> sqlite3.Row | None:
             with closing(self._connect()) as con:

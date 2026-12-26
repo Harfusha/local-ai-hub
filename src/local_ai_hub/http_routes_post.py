@@ -755,6 +755,23 @@ class HTTPPostRoutesMixin:
             payload.update(bound)
             if bound.get("root"):
                 self._authorization_root = bound["root"]
+        if path == "/api/async-jobs" and str(payload.get("action", "")).strip().lower() in {
+            "status", "wait", "result", "cancel", "retry", "inventory"
+        }:
+            from .repository_scope import RepositoryScopeError, authorized_repository_root
+            action = str(payload["action"]).strip().lower()
+            try:
+                if action in {"inventory", "retry"}:
+                    payload["root"] = authorized_repository_root(services_module.APP.config, payload.get("root"))
+                if action != "inventory":
+                    check = getattr(services_module.APP.async_jobs, "authorize_job_repository_access", None)
+                    if not callable(check):
+                        raise RepositoryScopeError("job scope is unavailable", "job_scope_unknown", 503)
+                    check(str(payload.get("job_id", "")).strip())
+            except RepositoryScopeError as exc:
+                self._send(exc.status_code, {"success": False, "error": str(exc), "error_code": exc.code,
+                                             "terminal": True, "retryable": False})
+                return
         if path == "/api/query/expand" and payload.get("root", "") != "" and not self._bind_repository_root_payload(payload):
             return
         if (
