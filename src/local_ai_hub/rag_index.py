@@ -791,31 +791,62 @@ class RAGIndexMixin:
                         "project policy identity changed during RAG policy synchronization",
                         retryable=True,
                     )
+                removed_paths: set[str] = set()
                 if rejected:
-                    # Project path policy applies to repository files, never to
-                    # separately ingested documents sharing the same workspace.
-                    tables = ("chunks", "files")
+                    # Recheck the bounded rejected paths inside the writer CAS.
+                    # A file may now be a separately ingested document or no
+                    # longer exist. Foreign ownership is an inconsistent binding,
+                    # not authority to delete another root's retained data.
+                    owner_root = str(root_path)
                     paths = sorted(set(rejected))
                     for offset in range(0, len(paths), 400):
                         batch = paths[offset : offset + 400]
                         placeholders = ",".join("?" for _ in batch)
-                        params = (workspace, *batch)
-                        for table in tables:
-                            con.execute(
-                                f"DELETE FROM {table} WHERE workspace=? AND path IN ({placeholders})",
-                                params,
+                        observed = con.execute(
+                            f"""SELECT f.path,
+                                EXISTS (SELECT 1 FROM rag_documents d WHERE d.workspace=f.workspace AND d.path=f.path),
+                                EXISTS (SELECT 1 FROM project_file_owners o WHERE o.workspace=f.workspace
+                                        AND o.path=f.path AND o.root IS NOT ?)
+                                FROM files f WHERE f.workspace=? AND f.path IN ({placeholders})""",
+                            (owner_root, workspace, *batch),
+                        ).fetchall()
+                        if any(row[2] for row in observed):
+                            raise ProjectPolicySyncError(
+                                "RAG policy synchronization found conflicting workspace ownership; existing rows were preserved",
+                                retryable=False,
                             )
-                        self._delete_chunk_fts_paths(con, workspace, batch)
-                    self._update_workspace_read_uncertainty(
-                        con, workspace, clear_paths=set(rejected), bump_generation=False
-                    )
+                        current_paths = [str(row[0]) for row in observed if not row[1]]
+                        if not current_paths:
+                            continue
+                        current_marks = ",".join("?" for _ in current_paths)
+                        params = (workspace, *current_paths)
+                        con.execute(
+                            f"DELETE FROM chunks WHERE workspace=? AND path IN ({current_marks})", params,
+                        )
+                        removed = con.execute(
+                            f"DELETE FROM files WHERE workspace=? AND path IN ({current_marks})", params,
+                        )
+                        if removed.rowcount != len(current_paths):
+                            raise ProjectPolicySyncError(
+                                "RAG indexed paths changed during policy synchronization", retryable=True,
+                            )
+                        con.execute(
+                            f"DELETE FROM project_file_owners WHERE workspace=? AND root=? AND path IN ({current_marks})",
+                            (workspace, owner_root, *current_paths),
+                        )
+                        self._delete_chunk_fts_paths(con, workspace, current_paths)
+                        removed_paths.update(current_paths)
+                    if removed_paths:
+                        self._update_workspace_read_uncertainty(
+                            con, workspace, clear_paths=removed_paths, bump_generation=False
+                        )
                 con.execute(
                     "INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)",
                     (root_key, root_identity),
                 )
                 con.execute("INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)", (key, digest))
                 self._bump_workspace_index_generation(con, workspace)
-            return len(set(rejected))
+            return len(removed_paths)
 
         return retry_busy(
             persist_identity,
