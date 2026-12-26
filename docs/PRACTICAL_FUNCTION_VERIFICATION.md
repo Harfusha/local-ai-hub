@@ -4082,3 +4082,76 @@ actual Git stdout and matching text/structured MCP digests. The focused
 repository-stream and registered-MCP delta regressions also passed 2/2.
 The returned diff remains truncated; statistics are explicitly incomplete and
 path inventory complete for this fixture. Installed Hub was not redeployed.
+
+## Continuing acceptance scope and handoff (2026-12-27)
+
+The native goal remains active. Its objective cannot be edited by the exposed
+native goal API, which only changes status. Preserve the existing unified plan
+`plan_e2840d6c5f47` and its open acceptance work. The plan board was previously
+blocked in gaming mode; no direct plan-storage edits were made.
+
+Prioritize real native UI interaction, model routing and unavailable-Hub fallback,
+process-local model hash lifetime, and the remaining unverified operations.
+Distinguish source, isolated HTTP/MCP, native renderer, installed UI and production
+proof. Reuse existing evidence. Keep fine-tuned embeddings, reranker and
+preprocessing unchanged. No automatic deployment, model substitution or service
+restart. Serialize heavy checks and preserve other owners' work.
+
+UI/catalog/operations_inventory handoff has terminal isolated result 17/17
+(LAH-391), with installed work-order inventory scoped to 56 of 62 roots
+(LAH-381), and desktop bridge/renderer evidence in LAH-407. No complete native
+interaction or all-root inventory was established. No desktop source was changed
+by that slice and no test process from it remains active. Later desktop edits
+belong to the desktop owner. The prior source inventory is not runtime coverage.
+
+## Basalt inventory proof invalidation (LAH-434)
+
+The resident inventory previously trusted the worker-bound receipt digest even
+when the underlying weights or encoder sources had changed. It now uses the
+same stat-bound identity observation as execution identity before advertising
+`identity_verified`. No model file is rehashed on this path. Two isolated
+regressions replace weights and Qwen4 renderer sources independently and verify
+that the inventory withdraws the digest. The focused provider, identity,
+switching and MiniCPM tests passed 51/51. No live model or installation changed.
+The same stat-bound proof validation now also runs before native admission.
+A changed Qwen4 encoder bundle invalidates the prelaunch proof as well as the
+resident inventory identity. The 51-test cohort above passed after this change.
+
+## Basalt admission before eviction (LAH-435)
+
+Configured Basalt receipts now invalidate admission for every pinned route
+when weights, engine or renderer change. Unpinned ordinary routes retain their
+existing behavior. The mixed-provider preparation path checks identity before
+unloading another resident model. Regression fixtures verify changed weights and
+renderer prevent dispatch, and invalid admission leaves the other resident
+untouched. Focused serial tests passed 67/67. No production model was loaded or
+unloaded; no service was restarted.
+
+## Installed asset receipt inspection (LAH-436)
+
+Added the opt-in `tools/audit_model_routes.py --verify-receipts` check. On the
+current merged configuration, STQ3 pack, executable, Python and receipt were
+present. The existing receipt matched current file identities, including the
+Qwen4 renderer, and its stored digests and runtime version matched the pinned
+reference. This is a stat-bound receipt check. It did not hash the weights,
+start a runtime, establish physical placement or run inference. The report
+keeps `identity_verified=false` and `runtime_verified=false` for those reasons.
+The focused audit tests passed 7/7, including mismatched and oversized receipts.
+
+## Resident role observation (LAH-437)
+
+One installed read-only `GET /api/models/resident?role=general` returned
+success with configured STQ3, `eligible=false`, `reason=resident_unavailable`
+and no resident model projection. Request `5d8011bd819447d7b3b6fc043e1768e0`.
+The installed response cannot distinguish an empty inventory from an incomplete
+one. The checkout now reports `resident_not_loaded` for a complete empty
+inventory and `resident_inventory_incomplete` for an incomplete or malformed
+inventory. Focused HTTP projection and blocker tests passed 27/27. No model
+was started and the installed service was not changed.
+Installed vision role observation (LAH-438): one read-only
+`GET /api/models/resident?role=vision` returned success, configured
+`qwen3.5:9b-nvfp4-vision`, `eligible=false`, `reason=explicit_load_policy_disabled`,
+and both explicit-load generation and resident-model verification false.
+Request `70632959f14a4c6cb0ca104955c05a8f`. This identifies the installed policy
+limit. It does not establish model absence or vision quality. No load or
+configuration change was requested.

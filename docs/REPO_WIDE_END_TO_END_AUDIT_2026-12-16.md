@@ -8364,6 +8364,16 @@ The native goal API exposes status updates only. Its original objective stays
 active. Expanded acceptance and model-routing boundaries are recorded in the
 existing canonical plan description and task updates.
 
+Paused project cards now show that the current checkpoint is finishing when
+the backend reports an executing step. Idle, reserved and unknown observations
+do not claim a running checkpoint. The compiled English/Czech egui fixture
+test `paused_project_shows_only_observed_finishing_checkpoint` passed 1/1.
+Installed interactive behavior remains unverified.
+
+SHA-256 at verification:
+- `desktop/src/views/projects.rs`: `562A53331A4DDA9086A873DB64C2FF3E3AC633AF7DA1A9137130077D4248405A`
+- `desktop/src/views/i18n/projects.rs`: `D14F0E2CE20E8FD224C6F0AB6BD2B40B877DFE9EFD8E039CDC2CE57F00699C40`
+
 The selected-project indexing menu now exposes Cancel indexing (keep cache).
 The desktop adapter requires confirmation and forwards only the explicit root
 to the existing cancellation endpoint. The compiled egui click test passed
