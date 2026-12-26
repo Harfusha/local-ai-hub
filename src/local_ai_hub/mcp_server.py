@@ -228,6 +228,8 @@ def _classify_mcp_operation(tool_name: str, arguments: dict[str, Any]) -> tuple[
         # Vector coverage explicitly scans stored embeddings. Ordinary status
         # and the paged project inventory do not.
         return action, arguments.get("mode") not in (None, "adaptive", "all_projects")
+    if tool_name == "local_ai_repo" and action == "generate_tests" and arguments.get("template_only") is True:
+        return action, False
     lightweight_read = (
         tool_name == "local_ai_artifact"
         or (tool_name == "local_ai_coord" and action in {"plan_catalog", "operations_inventory"})

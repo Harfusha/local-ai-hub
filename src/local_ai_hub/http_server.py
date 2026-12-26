@@ -496,6 +496,7 @@ HTTP_MODE_ACTION_POST_PATHS = frozenset({
     "/api/work-orders",
     "/api/recovery-journal",
     "/api/speculative-lint",
+    "/api/generate_tests",
 })
 
 
@@ -709,6 +710,9 @@ def _http_mode_policy(method: str, path: str, payload: Mapping[str, Any] | None 
     if path == "/api/task/prompt_eval":
         # Template substitution and token estimation never invoke a model.
         return "gaming_read"
+    if path == "/api/generate_tests":
+        data = payload or {}
+        return "gaming_read" if data.get("template_only") is True or data.get("deterministic") is True else "blocked"
     if path == "/api/preprocess":
         # Ordinary status is cached and does not scan stored vector payloads.
         # Explicit coverage and every mutation remain outside restricted mode.
