@@ -577,3 +577,13 @@ missing-root errors, with zero checkpoint errors at the first read. The
 62-root pre-update snapshot and wheel are in
 C:/AI/benchmarks/hub-master-1f4a3d5d. This does not prove full indexing or
 successful Basalt generation.
+
+### Live RAG after the update
+
+DRD-OS semantic search `req_311893b1285e` returned
+`source_read_uncertain`, no results and `fully_indexed=false` while the
+project was in code indexing. The durable RAG metadata lists three uncertain
+paths. All three existed at the subsequent filesystem check, including two
+actively edited plan documents. Existence alone does not establish a successful
+index read. The normal RAG index path retries uncertain paths and clears them
+only after publication. No duplicate search or forced reindex was issued.
