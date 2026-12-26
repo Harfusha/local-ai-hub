@@ -823,6 +823,9 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
         protected = (*protected, *services_module._SECURITY_PROTECTED_KEYS)
     if name == "local_ai_repo" and action == "complexity":
         protected = (*protected, *services_module._COMPLEXITY_PROTECTED_KEYS)
+    if name == "local_ai_repo" and action == "git_diff":
+        protected = (*protected, "diff_sha256", "stats_complete", "paths_complete", "comparison",
+                     "rev1", "rev2", "resolved_rev1", "resolved_rev2")
     if name == "local_ai_repo" and action == "topology":
         protected = (*protected, *services_module._TOPOLOGY_PROTECTED_KEYS)
     if name == "local_ai_task" and action == "hardware_benchmark":
@@ -1338,6 +1341,13 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
             token_metadata=token_metadata,
             evidence_store=None,
         )
+        if name == "local_ai_repo" and action == "git_diff" and isinstance(value, dict) and isinstance(candidate, dict):
+            digest = value.get("diff_sha256")
+            if isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+                candidate["diff_sha256"] = digest
+            for field in ("stats_complete", "paths_complete", "comparison", "rev1", "rev2", "resolved_rev1", "resolved_rev2"):
+                if field in value:
+                    candidate[field] = value[field]
         if (name == "local_ai_repo" and action == "security_audit"
                 and isinstance(value, dict) and isinstance(candidate, dict)
                 and isinstance(value.get("findings"), list)):
@@ -2265,6 +2275,11 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
     services_module._restore_checkpoint_projection_fields(checkpoint_source, safe)
     def restore_wire_fields(source: dict[str, Any], target: dict[str, Any]) -> None:
         hide_response_budget(target)
+        if name == "local_ai_repo" and arguments.get("action") == "git_diff":
+            for field in ("diff_sha256", "stats_complete", "paths_complete", "comparison",
+                          "rev1", "rev2", "resolved_rev1", "resolved_rev2"):
+                if field in source:
+                    target[field] = source[field]
         if (name == "local_ai_coord" and arguments.get("action") == "plan_update"
                 and source.get("success") is True
                 and isinstance(source.get("mutation_applied"), bool)

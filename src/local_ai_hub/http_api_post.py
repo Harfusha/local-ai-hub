@@ -579,6 +579,8 @@ class HttpPostHelpersMixin:
         config = getattr(services_module.APP, "config", {})
         explicit_detail_request = response_path.startswith("/api/debug-traces") or aggregate_report
         projection_fields = ("request_id",) if response_path == "/api/recovery-journal" else None
+        if response_path == "/api/git/diff":
+            projection_fields = ("diff_sha256", "stats_complete", "paths_complete", "comparison", "rev1", "rev2", "resolved_rev1", "resolved_rev2")
         if response_path == "/api/live/status":
             query = services_module.parse_qs(services_module.urlparse(str(getattr(self, "path", ""))).query)
             explicit_detail_request = explicit_detail_request or any(
@@ -635,6 +637,10 @@ class HttpPostHelpersMixin:
                     include_response_budget=budget_enabled,
                     authorized_opencode_goal_binding=getattr(self, "_authorized_opencode_goal_binding", None),
                 )
+        if response_path == "/api/git/diff" and isinstance(wire_data, dict) and isinstance(data, dict):
+            digest = data.get("diff_sha256")
+            if isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+                wire_data["diff_sha256"] = digest
         if isinstance(wire_data, dict) and isinstance(data, dict) and isinstance(data.get("request_id"), str):
             # Request identity remains protocol metadata; phase timings stay toggle-gated.
             wire_data = {**wire_data, "request_id": data["request_id"]}

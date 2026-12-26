@@ -321,6 +321,10 @@ def project_agent_response(
                     and value["token_count_provenance"].get("scope") == "sum_of_decoded_file_counts"):
                 # Context-budget totals are requested results, not diagnostic accounting.
                 pass
+            elif (_top_level and key in requested_extra
+                  and key in {"diff_sha256", "stats_complete", "paths_complete"}):
+                # Git diff identity and completeness are part of the requested result.
+                pass
             elif key == "request_id" and (recovery_metadata or key in requested_extra):
                 pass
             elif key == "selection_complete" and item is False:

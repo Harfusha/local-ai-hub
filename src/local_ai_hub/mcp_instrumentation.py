@@ -456,6 +456,8 @@ def _agent_output(
                  else services_module.project_wait_event_response if tool == "local_ai_coord" and arguments.get("action") == "wait_for_event"
                  else services_module.project_agent_response)
     extra = arguments.get("extra_fields") or ()
+    if tool == "local_ai_repo" and arguments.get("action") == "git_diff":
+        extra = tuple(dict.fromkeys((*extra, "diff_sha256", "stats_complete", "paths_complete", "comparison", "rev1", "rev2", "resolved_rev1", "resolved_rev2")))
     profile = str(arguments.get("response_profile") or "").strip().lower()
     task_state = tool == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_")
     result = (services_module._task_private_state_projection(value)
@@ -463,6 +465,11 @@ def _agent_output(
               else projector(value, enabled=detail_enabled, extra_fields=extra,
                              include_response_budget=budget_enabled))
     if isinstance(value, dict) and isinstance(result, dict):
+        if tool == "local_ai_repo" and arguments.get("action") == "git_diff":
+            for field in ("diff_sha256", "stats_complete", "paths_complete", "comparison",
+                          "rev1", "rev2", "resolved_rev1", "resolved_rev2"):
+                if field in value:
+                    result[field] = value[field]
         for field in ("request_id", "context_id", "evidence_id", "artifact_id"):
             item = value.get(field)
             if (isinstance(item, str) and len(item) <= (160 if field == "request_id" else 4096)
@@ -847,6 +854,10 @@ def _instrumented_tool(services_module: Any = None):
             )
             if isinstance(identity_source, dict) and isinstance(clean, dict):
                 services_module._restore_checkpoint_projection_fields(identity_source, clean)
+                if fn.__name__ == "local_ai_repo" and arguments.get("action") == "git_diff":
+                    digest = identity_source.get("diff_sha256")
+                    if isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+                        clean["diff_sha256"] = digest
                 if (fn.__name__ == "local_ai_coord" and arguments.get("action") == "plan_update"
                         and identity_source.get("success") is True
                         and isinstance(identity_source.get("mutation_applied"), bool)
