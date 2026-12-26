@@ -563,3 +563,17 @@ successful cleanup. Cleanup failures retain uncertainty. This prevents a
 plan-only failure from fencing a GPU lease as an unknown inference. The focused
 suites passed 55/55 after fixing a temporary-directory cleanup in the test.
 This change is source-only; installed behavior remains unverified.
+
+### Updated installed master 1f4a3d5d
+
+The exact archive wheel SHA-256 is
+`f1646e974e0626bebae49b7b41700903bcb18057af2da961b1b96b82d60ef17c`.
+Offline installation and supervisor restart succeeded. All 681 installed
+Python files matched the archive. Desktop source is unchanged from the
+installed desktop release. Config hashes and both Windows Run entries were
+preserved. The live Hub and Ollama reported online under
+`req_ec5e5afa6b60`. The restart left nine roots queued, four paused and six
+missing-root errors, with zero checkpoint errors at the first read. The
+62-root pre-update snapshot and wheel are in
+C:/AI/benchmarks/hub-master-1f4a3d5d. This does not prove full indexing or
+successful Basalt generation.
