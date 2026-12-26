@@ -455,3 +455,9 @@ Zdroj indexace používá priority 0 a 2. GPU brána dosud odkládala bez čeká
 HTTP podporovalo stav, řazení, směr a časový filtr, MCP je zahazovalo. `registered_operation_inventory.py` nyní převádí typované filtry na stejnou validaci jako HTTP. `operation_contracts.py`, `mcp_tools_coord.py` a `client.py` propojují volitelný `inventory_filters`. Nepovolená pole a typy jsou odmítnuty před dotazem. Bez změny oprávnění nebo výchozího řazení.
 
 Sériově 67 testů katalogu a capability parity prošlo po opravě starých očekávání pevných hardwarových tierů. Dalších 20 testů ověřilo MCP/HTTP propojení a validaci. Kontrola provider snapshotů 67/0 stale. Živý klient ani instalace nebyly spuštěny.
+
+### Kontext podle konkrétního runneru
+
+`model_policy.py` dříve omezoval každý název Qwen2.5-coder na 32K a Qwen3-VL na 8K bez ohledu na build. Nyní respektuje konkrétní nakonfigurovaný limit nativní trasy a rozpočet strategie. Bez údaje o runneru nevydává odhad za prokázaný limit. Skutečné přijetí a kontext ověřuje runtime.
+
+Upraveny cílené testy `test_model_policy_prompt_budget.py`, `test_model_policy_sampling_floor.py` a `test_model_lifecycle_and_policy_edge_cases.py`. Sériově 110 passed po nahrazení starých předpokladů explicitními konfiguracemi. Bez inference; skutečný limit nezměřených modelů zůstává neznámý.

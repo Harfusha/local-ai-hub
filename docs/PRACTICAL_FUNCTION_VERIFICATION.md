@@ -2201,3 +2201,11 @@ The observed desktop process used `bin/desktop/8.2.1/local-ai-hub-desktop.exe`. 
 ## Rootless operation navigation (LAH-080)
 
 Source review found that `read_after_navigation` returned at the repository requirement before calling the global operation refresh. It now routes Async jobs, Work orders and Agent swarms through the same rootless refresh as Plans. A regression test was added to the desktop test module. An isolated Rust harness compiled the actual navigation method with stubbed dependencies and passed 1/1 across all three operations, Plans, a repository-only view and pending-read suppression. Rust parsing and scoped diff checks passed. The full desktop regression test was not run because another serial Cargo build was active. Installed UI behavior after this source fix remains unverified.
+
+## Real swarm store contract (LAH-081)
+
+An isolated test created a swarm through the actual coordinator in a temporary SQLite database, then read the registered inventory with its real `CODING` state filter. The returned identity and state matched, and the private goal was absent. `tests/test_registered_operation_real_store.py` passed 1/1. Repository authorization was stubbed for the temporary root. No live swarm or agent execution was started.
+
+## Real work-order schema (LAH-082)
+
+The same isolated test module now also creates the actual work-order schema with execution disabled and inserts a synthetic row. The inventory returned its ID, state and task ID while excluding private task and result text. After explicitly closing the test SQLite connection, both real-store tests passed with exit code 0. No work was submitted or executed. Scope authorization remains stubbed.
