@@ -1331,7 +1331,9 @@ class Reranker:
             resident, since = self._resident_cuda_storage()
             return claim_shared_capacity(store, requested, self.config, "reranker",
                 resident_bytes=min(weight_bytes or 0, resident), resident_since=since,
-                **({"ordinary_cuda": True} if ordinary_cuda else {}))
+                **({"ordinary_cuda": True,
+                    **({"native_floor": self._native_auxiliary_floor} if callable(getattr(self, "_native_auxiliary_floor", None)) else {}),
+                    **({"native_reclaim": self._native_auxiliary_reclaim} if callable(getattr(self, "_native_auxiliary_reclaim", None)) else {})} if ordinary_cuda else {}))
         digest = hashlib.sha256(os.urandom(32)).hexdigest()
         try:
             from .external_gpu_reservation import conservative_gpu_capacity_budget_bytes

@@ -2459,6 +2459,148 @@ class AffinityScheduler:
         job.capacity_retry_at = time.monotonic() + 1.0
         return False
 
+    def _ready_native_provider(self):
+        from .basalt_provider import BasaltProvider, BasaltProviderRouter
+        try:
+            owner = getattr(self.runtime, "fast", self.runtime) if self._task_strategy_routing() else self.runtime
+            router = owner.basalt
+            if not isinstance(router, BasaltProviderRouter):
+                return None
+            providers = [provider for provider in router._providers.values()
+                         if isinstance(provider, BasaltProvider) and provider.runtime.ready is not None]
+            return providers[0] if len(providers) == 1 else None
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return None
+
+    def native_auxiliary_capacity_floor(self) -> int:
+        """Keep the existing native guard's free reserve; no model/status probe."""
+        condition = getattr(self, "_cond", None)
+        if condition is None:
+            return 0
+        with condition:
+            provider = self._ready_native_provider()
+            if provider is None or provider.route.native.gpu_index != 0:
+                return 0
+            floor = provider.route.native.vram_reserve_mib * 1024**2
+            jobs = list(getattr(self, "_inflight_jobs", {}).values())
+            preparing = getattr(self, "_preparing_gpu_job", None)
+            if preparing is not None:
+                jobs.append(preparing)
+            # Native shared planning leases already include this floor in
+            # requested_bytes; do not charge it again to each auxiliary.
+            if any(getattr(job, "model", None) == provider.route.logical_model
+                   and getattr(job, "gpu_capacity_lease", None) is not None
+                   and getattr(job, "admission", {}).get("native_reserved_free_bytes") == floor for job in jobs):
+                return 0
+            return floor
+
+    def prepare_native_auxiliary_capacity(self, requested_bytes: int) -> dict[str, Any] | None:
+        """Resize only an idle owned elastic native model when real CUDA headroom is short."""
+        if type(requested_bytes) is not int or requested_bytes <= 0:
+            return None
+        from .basalt_resource_guard import sample_resources, ResourceTelemetryError
+        from .gpu_monitor import gpu_capacity_identity
+        from .monotonic_deadline import current_deadline
+        from .request_budget import remaining_request_seconds
+        deadline = time.monotonic() + 6.0
+        request_deadline = current_deadline()
+        if request_deadline is not None:
+            deadline = min(deadline, request_deadline.deadline)
+        remaining = remaining_request_seconds()
+        if remaining is not None:
+            deadline = min(deadline, time.monotonic() + remaining)
+        with self._cond:
+            provider = self._ready_native_provider()
+            store = self._external_gpu_store
+            if (provider is None or store is None or provider.route.logical_model != self._active_model
+                    or provider.route.native.gpu_index != 0 or self._inflight or self._switching
+                    or self._gpu_prepare_in_progress or self._background_gpu_lease or self._internal_gpu_digest
+                    or self._internal_gpu_uncertain or not self._running or time.monotonic() >= deadline
+                    or any(not job.background and not job.done.is_set() for job in self._pending)):
+                return None
+            runtime = provider.runtime
+            if (not getattr(runtime, '_elastic_capacity_requested', False)
+                    or not runtime.resident_capacity_available(provider.route.native.context)):
+                return None
+            ready, model, since, generation = runtime.ready, self._active_model, self._active_since, self._foreground_generation
+            marker = object()
+            self._native_resize_owner = marker
+            self._gpu_prepare_in_progress = True
+        def idle() -> bool:
+            # The dispatcher observes the owned prepare flag under _cond.
+            # Recheck the narrow generation without holding the scheduler lock across native I/O.
+            return (getattr(self, '_native_resize_owner', None) is marker and self._gpu_prepare_in_progress
+                    and not self._inflight and not self._switching and not self._internal_gpu_digest
+                    and not self._background_gpu_lease
+                    and not self._internal_gpu_uncertain and self._running and self._active_model == model
+                    and self._active_since == since and self._foreground_generation == generation
+                    and runtime.ready is ready and time.monotonic() < deadline)
+        def unreserved() -> dict[str, Any] | None:
+            snapshot = store.capacity_snapshot()
+            return snapshot if snapshot is not None and snapshot['reservation'] is None else None
+        def native_idle_unreserved() -> bool:
+            try:
+                return idle() and unreserved() is not None
+            except OSError:
+                return False
+        def sample_wire(sample: Any) -> dict[str, Any] | None:
+            age = time.monotonic() - sample.sampled_at
+            identity = gpu_capacity_identity(sample.gpu_uuid)
+            if not 0 <= age <= 2.0 or identity is None or sample.gpu_index != 0:
+                return None
+            return {'available': True, 'vendor': 'nvidia', 'backend': 'cuda',
+                    'vram_total_mb': sample.vram_total_bytes / 1024**2,
+                    'vram_available_mb': sample.vram_free_bytes / 1024**2,
+                    'sample_age_seconds': age, 'timestamp': time.time() - age,
+                    'capacity_gpu_index': sample.gpu_index, 'capacity_gpu_identity': identity}
+        try:
+            if not native_idle_unreserved():
+                return None
+            before = sample_resources(provider.route.native.gpu_index)
+            guard = getattr(runtime, '_resource_guard', None)
+            baseline = getattr(guard, 'baseline', None)
+            if (baseline is None or (baseline.gpu_index, baseline.gpu_uuid, baseline.vram_total_bytes) !=
+                    (before.gpu_index, before.gpu_uuid, before.vram_total_bytes)):
+                return None
+            wire = sample_wire(before)
+            snapshot = unreserved()
+            if wire is None or snapshot is None or not idle():
+                return None
+            leases = snapshot['leases']
+            leased = sum(item['requested_bytes'] for item in leases)
+            credit = sum(item.get('resident_bytes', 0) for item in leases
+                         if item.get('resident_observed_at', math.inf) <= wire['timestamp'])
+            if credit > before.vram_total_bytes - before.vram_free_bytes:
+                credit = 0
+            desired = provider.route.native.vram_reserve_mib * 1024**2 + requested_bytes + leased - credit
+            if desired <= before.vram_free_bytes:
+                return wire  # Another release already supplied enough; one normal claim retry.
+            reserve_mib = max((desired + 1024**2 - 1) // 1024**2,
+                              getattr(runtime, '_elastic_start_reserve_mib', 0),
+                              getattr(runtime, '_elastic_last_applied_reserve_mib', 0))
+            if reserve_mib * 1024**2 >= before.vram_total_bytes or not native_idle_unreserved():
+                return None
+            receipt = runtime.request_elastic_vram_reserve(reserve_mib, observed_free_bytes=before.vram_free_bytes,
+                                                          deadline=deadline, idle_guard=native_idle_unreserved)
+            if (not isinstance(receipt, dict) or receipt.get('status') != 'applied'
+                    or receipt.get('reserve_mib') != reserve_mib or not native_idle_unreserved()):
+                return None
+            after = sample_resources(provider.route.native.gpu_index)
+            if ((after.gpu_index, after.gpu_uuid, after.vram_total_bytes) !=
+                    (before.gpu_index, before.gpu_uuid, before.vram_total_bytes)
+                    or after.vram_free_bytes < desired or after.vram_free_bytes <= before.vram_free_bytes
+                    or not native_idle_unreserved()):
+                return None
+            return sample_wire(after)
+        except (ResourceTelemetryError, OSError, ValueError, RuntimeError):
+            return None
+        finally:
+            with self._cond:
+                if getattr(self, '_native_resize_owner', None) is marker:
+                    self._native_resize_owner = None
+                    self._gpu_prepare_in_progress = False
+                    self._cond.notify_all()
+
     def _native_cold_shared_config(self, job: Job) -> Any | None:
         if job.execution_resource is not None or getattr(job, "required_inference_device", None) == "none":
             return None
@@ -2784,7 +2926,7 @@ class AffinityScheduler:
                 return False
             if self._background_gpu_lease:
                 return True
-            if self._switching or self._inflight or self._pending:
+            if self._switching or self._inflight or self._pending or getattr(self, '_native_resize_owner', None) is not None:
                 return False
             if now - self._last_foreground_activity < max(0.0, float(min_idle_seconds)):
                 return False
@@ -2927,6 +3069,8 @@ class AffinityScheduler:
             total_bytes, available_bytes = min(budget), budget[1]
             if requested_bytes > available_bytes:
                 denial_reason = "opencode_gpu_headroom"
+        native_floor = (max(0, self.native_auxiliary_capacity_floor() - (device_available_bytes - available_bytes))
+                        if owner.startswith(("preprocess-runtime:", "laya-runtime:")) else 0)
         try:
             internal = self._owned_internal_gpu_digest()
             snapshot, detail = store.capacity_snapshot_with_reason(expected_internal_digest=internal)
@@ -2937,7 +3081,7 @@ class AffinityScheduler:
                 # The native planner gets a bounded current capacity estimate,
                 # never a lease on a rejected full-model placement. Its final
                 # measured plan must still acquire the exact generation lease.
-                fit_budget = min(available_bytes, max(0, total_bytes - sum(
+                fit_budget = min(max(0, available_bytes - native_floor), max(0, total_bytes - native_floor - sum(
                     item["requested_bytes"] for item in snapshot["leases"])))
                 if requested_bytes > fit_budget:
                     return {"state": "rejected", "reason": denial_reason,
@@ -2949,6 +3093,11 @@ class AffinityScheduler:
                     reservation["generation"] if reservation is not None else None
                 ),
                 expected_internal_digest=internal,
+                **({"protected_free_bytes": native_floor} if native_floor else {}),
+                **({"free_sample_timestamp": resource["sample_timestamp"]} if not opencode_shared
+                   and owner.startswith(("preprocess-runtime:", "laya-runtime:"))
+                   and isinstance(resource.get("capacity_gpu_identity"), str)
+                   and type(resource.get("sample_timestamp")) in (int, float) else {}),
             )
         except (OSError, ValueError):
             return {"state": "rejected", "reason": "gpu_capacity_unknown", "detail": "capacity_store_error"}

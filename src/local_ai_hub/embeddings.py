@@ -1617,7 +1617,9 @@ class EmbeddingModel:
             else:
                 weight = local_weight_bytes(cached_snapshot(self.model_name))
             claim = claim_shared_capacity(store, estimate_weight_budget(weight), self.config, "embedding",
-                                          **({"ordinary_cuda": True} if ordinary_cuda else {}))
+                                          **({"ordinary_cuda": True,
+                                              **({"native_floor": self._native_auxiliary_floor} if callable(getattr(self, "_native_auxiliary_floor", None)) else {}),
+                                              **({"native_reclaim": self._native_auxiliary_reclaim} if callable(getattr(self, "_native_auxiliary_reclaim", None)) else {})} if ordinary_cuda else {}))
             return claim if isinstance(claim, tuple) else denied(
                 "gpu_shared_capacity_unavailable" if ordinary_cuda else "opencode_gpu_headroom_or_estimate")
         if store is None:

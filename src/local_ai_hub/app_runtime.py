@@ -85,6 +85,8 @@ class AppRuntimeMixin:
         self.background_gpu = IdleGPUWorker(self.config, self.scheduler)
         self.scheduler.set_foreground_preempt_hook(self.background_gpu.preempt_foreground)
         self.embeddings = EmbeddingModel(self.config)
+        self.embeddings._native_auxiliary_floor = self.scheduler.native_auxiliary_capacity_floor
+        self.embeddings._native_auxiliary_reclaim = self.scheduler.prepare_native_auxiliary_capacity
         training_capture_cfg = self.config.get("training_capture", {})
         training_capture_enabled = bool(training_capture_cfg.get("enabled", False))
         from .laya_training_collector import LayaTrainingCollector
@@ -98,6 +100,8 @@ class AppRuntimeMixin:
             personal_code_roots=training_capture_cfg.get("personal_code_roots", []),
         )
         self.reranker = Reranker(self.config, training_collector=self.training_collector)
+        self.reranker._native_auxiliary_floor = self.scheduler.native_auxiliary_capacity_floor
+        self.reranker._native_auxiliary_reclaim = self.scheduler.prepare_native_auxiliary_capacity
         bundles = self.config.get("bundles") or {}
         self.artifacts = ArtifactStore(
             state_dir,

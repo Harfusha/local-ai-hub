@@ -4,6 +4,7 @@ from __future__ import annotations
 from .monotonic_deadline import resident_relevance_stage
 
 import json
+import math
 import os
 import re
 import secrets
@@ -566,7 +567,11 @@ class BasaltRuntime:
     def _open(self, path: str, body: dict[str, Any] | None, deadline: float, should_stop: Any, on_dispatch: Any = None,
               owner_guard: Callable[[], bool] | None = None):
         control = path == '/v1/answer_now' and owner_guard is not None and isinstance(body, dict) and set(body) == {'request_id'}
-        if not control and path not in ('/health', '/v1/models', '/v1/chat/completions', '/v1/completions'):
+        elastic_control = (owner_guard is not None and getattr(self, '_elastic_capacity_requested', False) is True
+            and ((path == '/v1/status' and body is None) or (path == '/v1/vram' and isinstance(body, dict)
+                and set(body) == {'reserve_mib'} and type(body['reserve_mib']) is int
+                and body['reserve_mib'] >= self.config.vram_reserve_mib)))
+        if not control and not elastic_control and path not in ('/health', '/v1/models', '/v1/chat/completions', '/v1/completions'):
             raise ValueError('Unsupported Basalt endpoint')
         from .monotonic_deadline import current_resident_relevance_deadline
         relevance_deadline = current_resident_relevance_deadline()
@@ -656,6 +661,72 @@ class BasaltRuntime:
                 return 'unconfirmed'  # original SSE remains the authority, never retry control
 
         return answer_now
+
+    def request_elastic_vram_reserve(self, reserve_mib: int, *, observed_free_bytes: int,
+                                     deadline: float, idle_guard: Callable[[], bool]) -> dict[str, Any] | None:
+        """One owned, scheduler-idle shrink; an applied response is not a physical free-memory receipt."""
+        with self._lock:
+            ready = self.ready
+            owner = self._stream_owner()
+            minimum = max(self.config.vram_reserve_mib, getattr(self, '_elastic_start_reserve_mib', 0),
+                          getattr(self, '_elastic_last_applied_reserve_mib', 0))
+            if (ready is None or not getattr(self, '_elastic_capacity_requested', False)
+                    or getattr(self, '_elastic_control_uncertain', False)
+                    or self.config.native_profile != 'stable' or type(reserve_mib) is not int
+                    or reserve_mib < minimum or type(observed_free_bytes) is not int or observed_free_bytes < 0
+                    or time.monotonic() >= deadline):
+                return None
+            previous = getattr(self, '_elastic_last_control_sample', None)
+            if previous is not None and previous[0] == reserve_mib and abs(previous[1] - observed_free_bytes) < MIB:
+                return None  # Same target and physical observation, no repeated control.
+
+            def exact_idle() -> bool:
+                return self.ready is ready and self._same_stream_owner(owner) and idle_guard()
+
+            if not exact_idle():
+                return None
+            sent = False
+            def dispatched(_started: float) -> None:
+                nonlocal sent
+                sent = True
+            def stopped() -> bool:
+                return not exact_idle()
+            try:
+                with self._open('/v1/vram', {'reserve_mib': reserve_mib}, deadline, stopped,
+                                on_dispatch=dispatched, owner_guard=exact_idle) as response:
+                    sent = True
+                    code = getattr(response, 'status', None)
+                    data = response.read(16385)
+                self._elastic_last_control_sample = (reserve_mib, observed_free_bytes)
+                result = json.loads(data) if len(data) <= 16384 else None
+                if code != 200 or not isinstance(result, dict) or result.get('status') != 'ok' or not exact_idle():
+                    # 202 may queue a future effect; asleep/not-loaded do not prove reclamation.
+                    self._elastic_control_uncertain = True
+                    return None
+                figures = {key: result.get(key) for key in ('vram_free_mib', 'expert_cache_mib', 'expert_cache_full_mib', 'expert_slots')}
+                if (any(type(value) not in (int, float) or not math.isfinite(value) or value < 0 for value in figures.values())
+                        or type(figures['expert_slots']) is not int
+                        or figures['expert_cache_mib'] > figures['expert_cache_full_mib']):
+                    self._elastic_control_uncertain = True
+                    return None
+                with self._open('/v1/status', None, deadline, stopped, owner_guard=exact_idle) as response:
+                    code = getattr(response, 'status', None)
+                    data = response.read(65537)
+                status = json.loads(data) if len(data) <= 65536 else None
+                vram = status.get('vram') if isinstance(status, dict) else None
+                applied = vram.get('applied') if isinstance(vram, dict) else None
+                if (code != 200 or not isinstance(vram, dict) or not {'pending', 'error', 'applied'} <= vram.keys()
+                        or vram['pending'] is not None or vram['error'] is not None or not isinstance(applied, dict)
+                        or type(applied.get('reserve_mib')) is not int or applied['reserve_mib'] != reserve_mib
+                        or not exact_idle()):
+                    self._elastic_control_uncertain = True
+                    return None
+                self._elastic_last_applied_reserve_mib = reserve_mib
+                return {'status': 'applied', 'reserve_mib': reserve_mib, **figures}
+            except Exception:
+                if sent:
+                    self._elastic_control_uncertain = True
+                return None
 
     def request_json(self, path: str, body: dict[str, Any] | None = None, timeout: float = 10,
                      should_stop: Any = None) -> dict[str, Any]:
@@ -767,6 +838,7 @@ class BasaltRuntime:
                                 self._verify_native_prefill()
                                 self._check_resource_guard()
                                 self._elastic_capacity_requested = capacity_grant is not None
+                                self._elastic_start_reserve_mib = entry_options.get('reserve_mib', 0)
                                 self._ready = BasaltReadiness(self.config.alias, plan['model'], plan['arch'], self.config.gpu_index,
                                                               self.config.context, plan, health, data[0], time.monotonic()-started,
                                                               self.config.prefill_chunk_tokens)
@@ -802,6 +874,9 @@ class BasaltRuntime:
                 self._guard_stop = None
             self._ready = None
             self._elastic_capacity_requested = False
+            self._elastic_start_reserve_mib = self._elastic_last_applied_reserve_mib = 0
+            self._elastic_last_control_sample = None
+            self._elastic_control_uncertain = False
             process = self._process
             if process is not None and process.poll() is None:
                 if not terminate_tree(process.pid, process_handle=process, grace_seconds=3):

@@ -344,6 +344,7 @@ class ExternalGpuReservationStore:
         expected_internal_digest: str | None = None,
         require_unreserved: bool = False,
         free_sample_timestamp: float | None = None,
+        protected_free_bytes: int = 0,
     ) -> dict[str, Any] | None:
         """Atomically reserve residency budget without unloading another model."""
         if not isinstance(owner, str) or not owner.strip() or len(owner) > 256:
@@ -360,6 +361,8 @@ class ExternalGpuReservationStore:
             _validate_digest(expected_internal_digest)
         if type(require_unreserved) is not bool:
             raise ValueError("require_unreserved must be a boolean")
+        if type(protected_free_bytes) is not int or not 0 <= protected_free_bytes <= total_bytes:
+            raise ValueError("protected_free_bytes must be a non-negative device bound")
 
         with self._locked():
             record = self._read_unlocked()
@@ -397,13 +400,13 @@ class ExternalGpuReservationStore:
                 return None
 
             capacity = self._read_capacity_leases_unlocked()
-            if capacity is None or available_bytes < requested_bytes:
+            if capacity is None or available_bytes < requested_bytes + protected_free_bytes:
                 return None
             if any(item["reservation_generation"] != reservation_generation
                    for item in capacity["leases"]):
                 return None
             lease_total = sum(item["requested_bytes"] for item in capacity["leases"])
-            if lease_total + requested_bytes > total_bytes:
+            if lease_total + requested_bytes + protected_free_bytes > total_bytes:
                 return None
             if free_sample_timestamp is not None:
                 # Full bounds compete for total physical capacity; only not-yet-
@@ -416,7 +419,7 @@ class ExternalGpuReservationStore:
                              if item.get("resident_observed_at", math.inf) <= free_sample_timestamp)
                 if credit > total_bytes - available_bytes:
                     credit = 0  # The device sample cannot account for this residency.
-                if lease_total - credit + requested_bytes > available_bytes:
+                if lease_total - credit + requested_bytes + protected_free_bytes > available_bytes:
                     return None
             lease = {
                 "lease_id": uuid.uuid4().hex,

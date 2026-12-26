@@ -11,7 +11,7 @@ import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from urllib.parse import urlparse
 
 _GIB = 1024**3
@@ -125,7 +125,9 @@ def ollama_weight_bytes(base_url: str, model: str) -> int | None:
 
 def claim_shared_capacity(store: Any, requested: int | None, config: dict[str, Any], kind: str, *,
                           resident_bytes: int = 0, resident_since: float | None = None,
-                          ordinary_cuda: bool = False) -> tuple[str, str] | bool:
+                          ordinary_cuda: bool = False,
+                          native_floor: Callable[[], int] | None = None,
+                          native_reclaim: Callable[[int], dict[str, Any] | None] | None = None) -> tuple[str, str] | bool:
     from .gpu_monitor import get_gpu_telemetry
 
     if store is None or requested is None:
@@ -148,6 +150,10 @@ def claim_shared_capacity(store: Any, requested: int | None, config: dict[str, A
                 if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)) or not math.isfinite(timestamp):
                     return None
                 resource = {**resource, "sample_age_seconds": time.time() - timestamp}
+            if ((callable(native_floor) or callable(native_reclaim))
+                    and (type(resource.get("capacity_gpu_index")) is not int or resource["capacity_gpu_index"] != 0
+                         or not isinstance(resource.get("capacity_gpu_identity"), str))):
+                return None  # The actual wired CUDA0 route must use its own measured device.
             if (resource.get("live_metrics") is False or resource.get("integrated") is True
                     or resource.get("shared_memory") is True
                     or resource.get("policy_measurement_basis") == "shared_unified_observed"
@@ -173,20 +179,32 @@ def claim_shared_capacity(store: Any, requested: int | None, config: dict[str, A
             if budget is None or not recent or not covers_residency(resource):
                 resource = get_gpu_telemetry(refresh=True)
                 budget = capacity_budget(resource)
-        if covers_residency(resource):
-            requested = max(0, requested - resident_bytes)
-        if budget is None or requested > budget[1]:
-            return False
+        initial_requested = requested
         owner_kind = "auxiliary-share" if ordinary_cuda else "opencode-share"
-        timestamp = resource.get("timestamp")
-        measured = ordinary_cuda and type(timestamp) in (int, float) and math.isfinite(timestamp)
-        lease = store.acquire_capacity_lease(owner=f"{owner_kind}:{kind}:{uuid.uuid4().hex}",
-            requested_bytes=requested, total_bytes=budget[0] if measured else min(budget), available_bytes=budget[1],
-            **({"require_unreserved": True} if ordinary_cuda else {}),
-            **({"free_sample_timestamp": timestamp} if measured else {}))
-        if not isinstance(lease, dict):
-            return False
-        return f"{_PREFIX}{lease['lease_id']}:{lease['owner']}", lease["generation"]
+        def attempt(current: dict[str, Any], current_budget: tuple[int, int] | None):
+            effective = max(0, initial_requested - resident_bytes) if covers_residency(current) else initial_requested
+            floor = native_floor() if ordinary_cuda and callable(native_floor) else 0
+            if (current_budget is None or type(floor) is not int or floor < 0
+                    or effective + floor > current_budget[1]):
+                return False, effective
+            timestamp = current.get("timestamp")
+            measured = ordinary_cuda and type(timestamp) in (int, float) and math.isfinite(timestamp)
+            lease = store.acquire_capacity_lease(owner=f"{owner_kind}:{kind}:{uuid.uuid4().hex}",
+                requested_bytes=effective, total_bytes=current_budget[0] if measured else min(current_budget),
+                available_bytes=current_budget[1], **({"require_unreserved": True} if ordinary_cuda else {}),
+                **({"free_sample_timestamp": timestamp} if measured else {}),
+                **({"protected_free_bytes": floor} if floor else {}))
+            if not isinstance(lease, dict):
+                return False, effective
+            return (f"{_PREFIX}{lease['lease_id']}:{lease['owner']}", lease["generation"]), effective
+        claim, effective = attempt(resource, budget)
+        if not claim and ordinary_cuda and budget is not None and callable(native_reclaim) and effective > 0:
+            # Only an exact scheduler-owned idle resize may return a new
+            # physical sample. One atomic retry, never another native control.
+            refreshed = native_reclaim(effective)
+            if isinstance(refreshed, dict):
+                claim, _ = attempt(refreshed, capacity_budget(refreshed))
+        return claim
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
