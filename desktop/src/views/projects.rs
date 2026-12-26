@@ -3170,6 +3170,9 @@ mod project_context_tests {
         for locale in [Locale::English, Locale::Czech] {
             assert!(project_index_error_explanation(locale, "rag_outcome_unknown").is_some());
             assert!(project_index_error_explanation(locale, "rag_embedding_incomplete").is_some());
+            for code in ["storage_full", "storage_busy", "storage_corrupt", "access_denied", "file_not_found", "operation_timeout"] {
+                assert!(project_index_error_explanation(locale, code).is_some());
+            }
             assert!(project_index_error_explanation(locale, "other_error").is_none());
         }
         assert!(project_index_error_explanation(Locale::Czech, "rag_outcome_unknown")
