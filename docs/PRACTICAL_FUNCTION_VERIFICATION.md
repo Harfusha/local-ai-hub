@@ -3520,3 +3520,7 @@ One live `operations_inventory` request with `kind=work_orders`, `limit=1`, `off
 ## Artifact transaction, isolation and expiry (LAH-382)
 
 Serial pytest on `tests/test_artifact_batch_transaction.py`, `tests/test_artifact_tenant_isolation.py`, `tests/test_artifact_ttl_listing.py` and `tests/unit/test_artifact_missing_http_status.py` passed **10/10** in 4.44 s. Temporary storage fixtures cover batch transactions, tenant isolation, expiry listing and missing-artifact HTTP status. Installed storage retention over time remains unverified.
+
+## Live bounded source retrieval (LAH-383)
+
+The live `local_ai_artifact` source action returned the requested slice of `tests/test_artifact_ttl_listing.py` from this checkout. Its SHA-256 `0597481a75b450cc0b4b8d1a9e8c163c6c85cd982323c5367287206d53ff0cff` matched a local file hash. A continuation at offset 256 with the expected hash returned the remaining requested lines. Both responses reported partial/truncated, and the continuation had no next offset for the requested range. This verifies bounded source retrieval and identity for this file only.
