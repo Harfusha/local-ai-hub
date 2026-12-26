@@ -8350,19 +8350,32 @@ SHA-256 at verification:
 
 ### Scoped preprocessing cancellation
 
-The HTTP lifecycle regression now cancels a resumed project, checks its
+The HTTP/MCP lifecycle regression now cancels a resumed project through MCP, checks its
 durable paused state and unchanged inventory generation, verifies the other
 project remains active, and resumes the cancelled project. The focused test
-passed 1/1 in 10.16 s against isolated stores. Cancellation preserves reusable
+passed 1/1 in 9.74 s against isolated stores. Cancellation preserves reusable
 cache and is implemented as a resumable stop. This does not verify installed
 desktop controls or live workers.
 
-Test SHA-256 `E29FDE605CAEC0F2982E627179B50AF3F23BF9212FBC838C41DDD412DC35AEE6`
+Test SHA-256 `AC5AB73E7A5123AA31FD57619AF975BD43CFD743331699526725A7E331A75821`
 for `tests/test_http_preprocess_pause_lifecycle.py`.
 
 The native goal API exposes status updates only. Its original objective stays
 active. Expanded acceptance and model-routing boundaries are recorded in the
 existing canonical plan description and task updates.
+
+The selected-project indexing menu now exposes Cancel indexing (keep cache).
+The desktop adapter requires confirmation and forwards only the explicit root
+to the existing cancellation endpoint. The compiled egui click test passed
+1/1 and the focused adapter test passed 1/1 in 1.20 s. The separate HTTP test
+above verifies the resumable stop. Installed interactive operation remains
+unverified. Seven unrelated Rust warnings remain.
+
+SHA-256 at verification:
+- `desktop/src/views/projects.rs`: `0CFBB992839C8F8E4CF5B8FDECEC2BAC104BD204316CB35B60738FDA2D319844`
+- `desktop/src/views/i18n/projects.rs`: `99B090CFC0F897B0E86792BAA5741FCBA76CE2472A47CB809D6D7147B0438A58`
+- `tools/desktop_dispatch_state.py`: `72F20559ABA3DECDABEF1307E94DBB1A6682F48D9B7E1947874AA43CDD86E319`
+- `tests/test_desktop_control.py`: `5F2FB039A65BBBC71F2E77497875387826EFA0C3F338D3AB4D62F98574872AE3`
 
 The supported `task_runtime` update was acknowledged as `req_cfed91ef4983`;
 the stored next action was read back.
