@@ -1,4 +1,6 @@
 const CATALOG: &[(&str, &str)] = &[
+    ("Indexing was interrupted. Inspect the checkpoint before resuming.", "Indexování bylo přerušeno. Před obnovením zkontrolujte poslední uložený stav."),
+    ("Index write outcome is unconfirmed. Inspect project diagnostics before resuming.", "Výsledek zápisu indexu není potvrzen. Před obnovením zkontrolujte diagnostiku projektu."),
     ("Index storage is full. Free space on the Hub state volume before retrying.", "Úložiště indexu je plné. Před dalším pokusem uvolněte místo na svazku dat Hubu."),
     ("Index storage is busy. Check for competing writers if retries continue.", "Úložiště indexu je zaneprázdněné. Při opakování zkontrolujte souběžné zápisy."),
     ("Index storage may be damaged. Inspect the Hub storage diagnostics before retrying.", "Úložiště indexu může být poškozené. Před dalším pokusem zkontrolujte diagnostiku úložiště Hubu."),

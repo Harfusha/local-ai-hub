@@ -156,6 +156,8 @@ fn project_index_error_explanation(locale: crate::settings::Locale, code: &str) 
         "access_denied" => "Access was denied. Check project and Hub state folder permissions.",
         "file_not_found" => "A required file disappeared. Check project access and refresh the index.",
         "operation_timeout" => "An indexing operation timed out. Check the affected service if retries continue.",
+        "write_outcome_unknown" => "Index write outcome is unconfirmed. Inspect project diagnostics before resuming.",
+        "checkpoint_outcome_unknown" => "Indexing was interrupted. Inspect the checkpoint before resuming.",
         _ => return None,
     };
     Some(translations::text(locale, message))
