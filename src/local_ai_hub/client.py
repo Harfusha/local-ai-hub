@@ -513,12 +513,13 @@ class HubClient:
         return result
 
     @staticmethod
-    def _cancelled_response(request_id: str, *, request_not_sent: bool) -> dict[str, Any]:
+    def _cancelled_response(request_id: str, *, request_not_sent: bool,
+                            terminal: bool = False) -> dict[str, Any]:
         result: dict[str, Any] = {
             "success": False,
             "error": "request cancelled",
             "cancelled": True,
-            "terminal": False,
+            "terminal": terminal,
             "retryable": False,
             "request_id": request_id,
         }
@@ -1264,8 +1265,13 @@ class HubClient:
             return _expired_timeout_response()
         should_autostart = self.auto_start and not startup_preflight_complete and not desktop_monitor
         request_id = f"req_{uuid.uuid4().hex[:12]}"
+        def cancelled(request_not_sent: bool) -> dict[str, Any]:
+            # Cancellation never authorizes a native fallback, even for GETs.
+            # A user stopping the current operation has not approved a new route.
+            return self._cancelled_response(request_id, request_not_sent=request_not_sent)
+
         if cancel_event is not None and cancel_event.is_set():
-            return self._cancelled_response(request_id, request_not_sent=True)
+            return cancelled(request_not_sent=True)
         headers = {
             "X-LocalAI-Agent": self.agent,
             "X-LocalAI-Request-ID": request_id,
@@ -1309,7 +1315,7 @@ class HubClient:
                         or result.get("terminal") or result.get("retryable") is False):
                     return result
                 if cancel_event is not None and cancel_event.is_set():
-                    return self._cancelled_response(request_id, request_not_sent=False)
+                    return cancelled(request_not_sent=False)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return result
@@ -1324,14 +1330,14 @@ class HubClient:
                 delay = min(delay, remaining)
                 if cancel_event is not None:
                     if cancel_event.wait(delay) or cancel_event.is_set():
-                        return self._cancelled_response(request_id, request_not_sent=False)
+                        return cancelled(request_not_sent=False)
                 else:
                     time.sleep(delay)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return result
                 if cancel_event is not None and cancel_event.is_set():
-                    return self._cancelled_response(request_id, request_not_sent=False)
+                    return cancelled(request_not_sent=False)
                 result = once(remaining)
             return result
 
@@ -1346,10 +1352,7 @@ class HubClient:
                 self._drop_connection()
                 all_attempts_unsent = all_attempts_unsent and bool(getattr(exc, "request_not_sent", False))
                 if getattr(exc, "cancelled", False) or (cancel_event is not None and cancel_event.is_set()):
-                    return self._cancelled_response(
-                        request_id,
-                        request_not_sent=all_attempts_unsent,
-                    )
+                    return cancelled(request_not_sent=all_attempts_unsent)
                 retry_attempted = False
                 # A proven pre-write failure can be retried once without
                 # starting a server. An ambiguous write must remain untouched.
@@ -1365,7 +1368,7 @@ class HubClient:
                             self._drop_connection()
                             all_attempts_unsent = bool(getattr(retry_exc, "request_not_sent", False))
                             if getattr(retry_exc, "cancelled", False):
-                                return self._cancelled_response(request_id, request_not_sent=all_attempts_unsent)
+                                return cancelled(request_not_sent=all_attempts_unsent)
                         except Exception:
                             return self._uncertain_response(request_id, retried=True)
                 remaining = deadline - time.monotonic()
@@ -1380,10 +1383,7 @@ class HubClient:
                     # listener changes during the first read after startup.
                     for attempt in range(2):
                         if cancel_event is not None and cancel_event.is_set():
-                            return self._cancelled_response(
-                                request_id,
-                                request_not_sent=all_attempts_unsent,
-                            )
+                            return cancelled(request_not_sent=all_attempts_unsent)
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
                             break
@@ -1396,10 +1396,7 @@ class HubClient:
                             self._drop_connection()
                             all_attempts_unsent = all_attempts_unsent and bool(getattr(transient_exc, "request_not_sent", False))
                             if getattr(transient_exc, "cancelled", False):
-                                return self._cancelled_response(
-                                    request_id,
-                                    request_not_sent=all_attempts_unsent,
-                                )
+                                return cancelled(request_not_sent=all_attempts_unsent)
                             if attempt == 0:
                                 delay = min(0.05, max(0.0, deadline - time.monotonic()))
                                 if cancel_event is not None:
@@ -1439,7 +1436,7 @@ class HubClient:
                 key, timeout, execute, request_id=request_id, cancel_event=cancel_event
             )
         except _SingleflightCancelled:
-            return self._cancelled_response(request_id, request_not_sent=False)
+            return cancelled(request_not_sent=False)
         except TimeoutError as exc:
             return {
                 "success": False,
