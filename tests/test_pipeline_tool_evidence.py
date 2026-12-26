@@ -161,7 +161,7 @@ def test_mcp_compact_solve_retains_evidence_with_budget(tmp_path):
     assert json_tokens(compacted) <= 1200
 
 
-def test_mcp_solve_tool_returns_pipeline_evidence(tmp_path, monkeypatch):
+def test_mcp_solve_tool_returns_pipeline_evidence(tmp_path, monkeypatch, configured_mcp_text_route):
     import asyncio
     from local_ai_hub import mcp_server
 

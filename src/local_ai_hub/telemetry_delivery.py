@@ -20,6 +20,13 @@ def http_delivery_stage(path: str, method: str, status: int, data: Any, *, journ
         return ""
     if journal_replay:
         return "journal_replayed"
+    # A successful envelope may still carry an unresolved or partial product.
+    # Such responses cannot calibrate completed-work delivery latency.
+    if any(data.get(key) is True for key in (
+        "outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response",
+        "partial", "timed_out", "cancelled", "preempted", "output_truncated",
+    )):
+        return ""
     delivery = data.get("delivery")
     if (status in {200, 202} and data.get("success") is True
             and isinstance(delivery, dict) and delivery.get("mode") == "async"):

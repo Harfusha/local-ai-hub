@@ -1706,7 +1706,15 @@ class ServiceGenerationMixin:
             # Provider counters belong to the original dispatch.
             cache_read_tokens = None
         if (not internal) and bool(saving.get("compact_responses", True)):
-            result = self.artifacts.compact(result, kind=source)
+            try:
+                result = self.artifacts.compact(result, kind=source)
+            except (TimeoutError, sqlite3.Error, OSError):
+                # Optional artifact storage must not erase a pending backend's
+                # recovery handle when the request deadline has already elapsed.
+                limit = max(0, int(self.artifacts.max_inline_chars))
+                if isinstance(result.get("text"), str) and len(result["text"]) > limit:
+                    result = {**result, "text": result["text"][:limit], "artifact": None,
+                              "artifact_unavailable": True, "output_truncated": True}
         result["latency"] = {
             "queue_wait_ms": round(queue_wait_ms, 1) if queue_wait_ms is not None else None,
             "service_ms": round(service_ms, 1) if service_ms is not None else None,

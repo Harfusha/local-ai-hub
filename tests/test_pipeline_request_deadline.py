@@ -514,12 +514,17 @@ def test_real_generation_keeps_unresolved_state_without_fallback_or_cache_write(
                                    source="pipeline:worker", priority=5)
     assert result["success"] is False
     assert result["incomplete"] is True
-    assert result["terminal"] is terminal
+    assert result["terminal"] is terminal, result
     assert result["retryable"] is False
     # Generation strips internal cache controls from its public result.
     assert "_cacheable" not in result
     assert result["error_code"] == "backend_result_pending"
-    assert result["artifact"]["id"]
+    if elapsed > 2:
+        assert result["artifact"] is None
+        assert result["artifact_unavailable"] is True
+        assert result["output_truncated"] is True
+    else:
+        assert result["artifact"]["id"]
     assert result["text"].startswith("Unconfirmed evidence.")
     for key, value in recovery.items():
         assert result[key] == value

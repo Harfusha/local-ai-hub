@@ -21,6 +21,14 @@ def test_delivery_stage_requires_completed_work():
     assert http_delivery_stage("/api/status", "POST", 200, {"success": True}) == ""
 
 
+def test_unresolved_success_is_not_a_latency_sample():
+    for flag in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response",
+                 "partial", "timed_out", "cancelled", "preempted", "output_truncated"):
+        for delivery in ({}, {"delivery": {"mode": "async"}}):
+            assert http_delivery_stage("/api/review/diff", "POST", 200,
+                                       {"success": True, flag: True, **delivery}) == ""
+
+
 def test_latency_estimate_excludes_queue_failures_and_unclassified_history(tmp_path):
     path = tmp_path / "events.sqlite"
     with closing(sqlite3.connect(path)) as con, con:

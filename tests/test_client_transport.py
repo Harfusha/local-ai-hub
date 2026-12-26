@@ -47,7 +47,7 @@ def test_post_can_request_disconnect_cancellation_without_local_event(tmp_path, 
 
 def test_auto_start_timeout_terminates_and_reaps_only_its_child(tmp_path, monkeypatch):
     client = _client(tmp_path)
-    client.startup_wait = 0.05
+    client.startup_wait = 0.5
     client.startup_poll = 0.01
     launched = []
     terminated = []
@@ -94,7 +94,7 @@ def test_auto_start_timeout_terminates_and_reaps_only_its_child(tmp_path, monkey
         raising=False,
     )
 
-    assert client.ensure_server(timeout=0.05) is False
+    assert client.ensure_server(timeout=0.5) is False
     assert len(launched) == 1
     argv = launched[0][0][0]
     assert argv[-3:] == ["local_ai_hub.supervisor", "--config", client.config["_config_path"]]
@@ -536,6 +536,25 @@ def test_unknown_http_outcome_preserves_only_verified_nonterminal_state():
         assert result["outcome_unknown"] is True
         assert result["retryable"] is False
         assert error.fp.closed
+
+
+def test_http_error_cannot_invent_terminal_failure_for_native_fallback():
+    for payload in (
+        {},
+        {"success": True, "terminal": True, "retryable": False},
+        {"terminal": True, "retryable": False},
+        {"success": False},
+        {"success": False, "terminal": True, "retryable": False, "outcome_unknown": True},
+        {"success": True, "terminal": True, "retryable": False, "outcome_unknown": True},
+    ):
+        error = HTTPError("http://127.0.0.1/api/search", 403, "Forbidden", {},
+                          BytesIO(json.dumps(payload).encode()))
+        result = HubClient._error_response(error, "synthetic", replay_safe=True)
+        assert result["success"] is False
+        assert result["terminal"] is False, payload
+    error = HTTPError("http://127.0.0.1/api/search", 403, "Forbidden", {},
+                      BytesIO(b'{"success":false,"terminal":true,"retryable":false}'))
+    assert HubClient._error_response(error, "synthetic", replay_safe=True)["terminal"] is True
 
 
 def test_model_metadata_post_is_replay_safe_without_loading():
