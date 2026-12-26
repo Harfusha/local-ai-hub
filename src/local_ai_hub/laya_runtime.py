@@ -371,7 +371,7 @@ def discover_torch_devices(
             device = f"cuda:{index}"
             try:
                 properties = cuda.get_device_properties(index)
-                name = str(getattr(properties, "name", cuda.get_device_name(index)))[:160]
+                name = str(getattr(properties, "name", None) or cuda.get_device_name(index))[:160]
                 # CUDA/ROCm names that identify a discrete product are explicit
                 # enough to distinguish them from a generic "GPU" label.
                 discrete = bool(re.search(r"(?i)(geforce|rtx|quadro|tesla|radeon pro|instinct|firepro)", name))
@@ -397,7 +397,7 @@ def discover_torch_devices(
             device = f"xpu:{index}"
             try:
                 properties = xpu.get_device_properties(index)
-                name = str(getattr(properties, "name", xpu.get_device_name(index)))[:160]
+                name = str(getattr(properties, "name", None) or xpu.get_device_name(index))[:160]
                 integrated_gpu = getattr(properties, "is_integrated_gpu", None)
                 integrated = integrated_gpu is True or (integrated_gpu is None and getattr(properties, "is_integrated", None) is True)
                 discrete = getattr(properties, "is_discrete", None) is True
