@@ -4935,3 +4935,7 @@ Fresh serial rerun after the non-terminal cancellation contract was finalized:
 passed **38/38** in 17.51 seconds. `tests/test_client_retry_cancellation.py`
 separately passed **2/2**. The fixtures are loopback and temporary-service tests;
 no installed provider request was made.
+
+## STQ3 route/catalog reconciliation (LAH-501)
+
+The running desktop's Routing & configuration view reports `basalt:qwen4-35b-a3b-stq3` for high-complexity code, reasoning, general and OpenCode. Installed models lists that variant `On disk`, 26.55 GiB, runtime `basalt-cuda`; Loaded models separately reports `No models in memory`. Read-only inspection of the current checkout's `config.runtime.toml` resolves the pack to `C:/AI/models/research/basalt-20261224/Qwen4-35B-A3B-STQ-3.000bpw-16GB.basalt`. `Resolve-Path`, `File.Exists`, and metadata inspection confirm a regular file of 28,511,192,485 bytes (26.55 GiB). This corrects the older missing-pack note for the current filesystem snapshot. Physical presence and matching catalog size do not prove pack integrity, runner readiness, successful load, inference quality or GPU placement; no weight hash, model load, download, or inference was performed.

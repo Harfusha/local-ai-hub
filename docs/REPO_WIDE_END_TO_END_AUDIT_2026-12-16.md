@@ -9963,13 +9963,21 @@ Source SHA-256: `F34BCCF866E3462CF63477441663519AE22FDB2C8F047F7586DA948EC73A903
 retirement-test SHA-256:
 `5E2733CDA1DC9732BA66626B2AD6FA8CFA90EA776A756C3BDEF44C78761AD25F`.
 The source and test hashes still match at current HEAD
-`52c295efc6c66f17372afcae58b192217b83d7f4`; installed runtime behavior remains
+`d754a8219c424bf90ce106e3cf69d2de39da0ef7`; installed runtime behavior remains
 unverified.
 
 The changed adoption fixture `test_configured_model_overrides_through_mcp_and_http`
 then passed 1/1 against the current source. This is isolated MCP/HTTP contract
 evidence; it does not prove a live provider invocation or installed behavior.
 
-The changed adoption fixture `test_configured_model_overrides_through_mcp_and_http`
-then passed 1/1 against the current source. This is isolated MCP/HTTP contract
-evidence; it does not prove a live provider invocation or installed behavior.
+### Current preprocessing model availability — 26 December
+
+One live Hub status read returned 8.2.1 healthy, high profile, Ollama online,
+GPU admission available, nominal VRAM telemetry, and no active Hub model. A
+read-only `ollama list` showed 14 installed tags, including Qwen3.5 2B and 9B,
+but not the configured exact `qwen3.5:4b-q4_K_M` preprocessing tag. No model was
+loaded or pulled. This confirms a current route-availability blocker; the
+smaller and larger installed variants are not substitutes for the requested 4B
+route. The current native Ollama identity source/test hashes still match the
+previously recorded alias and context regression evidence; this inventory does
+not establish a resident alias or warm inference.
