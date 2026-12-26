@@ -527,3 +527,18 @@ proves a completed local model route. The response did not establish exact
 GPU placement, so no CUDA placement claim is made. A subsequent GPU sample
 showed 13,218 MiB used and 19% utilization, with multiple llama-server processes;
 it cannot attribute those measurements to this request.
+
+### Live vision and Basalt reasoning
+
+Installed MCP vision request `req_acfbb3e5d16d` returned success with
+`qwen3.5:9b-nvfp4-vision` on the versioned overview screenshot. The result
+identified the heading and navigation. Raw output artifact
+`art_fcafefa0ef3f2d6fcf99fbd5` was returned. This verifies the vision request
+and response, not exhaustive UI accessibility or GPU placement.
+
+A separate bounded `reason` request for `basalt:qwen4-35b-a3b-stq3`,
+`req_acb84b0a4b8b`, stopped in native planning with `native_plan_refused`.
+The response reported zero physical calls and `generation_dispatched=false`.
+The safe error category does not identify which native feasibility condition
+failed. No retry or resource-limit override was made. Basalt generation
+remains unverified.
