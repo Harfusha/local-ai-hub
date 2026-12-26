@@ -127,6 +127,29 @@ def test_project_lifecycle_with_lexical_fallback(tmp_path):
         assert refreshed[0] == refreshed[1] and refreshed[0] != ref[0]
         assert row["inventory_completed_generation"] == row["inventory_request_generation"]
 
+        # A temporarily replaced root stays registered and can be reindexed.
+        moved = tmp_path / "temporarily-moved"
+        root.rename(moved)
+        root.write_text("temporarily unavailable", encoding="utf-8")
+        assert prep.cleanup_deleted_projects()["pruned_count"] == 0
+        assert prep._project_row(str(root.resolve()))["status"] == "waiting"
+        root.unlink()
+        moved.rename(root)
+        (root / "example.py").write_text("def answer():\n    return 45\n", encoding="utf-8")
+        assert prep.request_project_inventory(str(root))
+        for _ in range(100):
+            row = prep._project_row(str(root.resolve()))
+            if row["status"] == "complete":
+                break
+            prep._step(dict(row))
+        else:
+            raise AssertionError("restored project did not complete")
+        with closing(prep._connect()) as con:
+            restored_ref = con.execute("SELECT content_hash,rag_hash FROM file_refs WHERE root=? AND path='example.py'",
+                                       (str(root.resolve()),)).fetchone()
+        assert restored_ref[0] == restored_ref[1] and restored_ref[0] != refreshed[0]
+        assert rag.indexed_lexical_paths(workspace=workspace, paths=["example.py"]) == {"example.py"}
+
         # Delete only the file and directory created by this fixture.
         (root / "example.py").unlink()
         root.rmdir()

@@ -331,6 +331,8 @@ def test_status_keeps_missing_folders_registered(tmp_path: Path) -> None:
     assert by_root[roots[0]]["root_available"] is True
     assert by_root[roots[1]]["root_available"] is False
     assert by_root[roots[1]]["status"] == "missing"
+    assert by_root[roots[1]]["paused"] is True
+    assert by_root[roots[1]]["recovery_action"] == "restore_project_access"
     assert by_root[roots[1]]["active_detail"] == "Project folder is unavailable"
     assert "Errors detected" not in result["global_diagnostic"]
     with closing(pre._connect()) as con:
@@ -612,6 +614,7 @@ def test_metadata_only_worktree_alias_is_not_content_ready(tmp_path: Path) -> No
     pre, roots, _ = _status_preprocessor(worktrees, project_count=2)
     (Path(roots[0]) / ".serena").mkdir()
     with closing(pre._connect()) as con:
+        con.execute("UPDATE projects SET paused=1 WHERE root=?", (roots[0],))
         con.execute("UPDATE projects SET status='complete',phase='complete' WHERE root=?", (roots[1],))
         con.execute("DELETE FROM file_refs WHERE root=?", (roots[1],))
         con.commit()
@@ -620,6 +623,8 @@ def test_metadata_only_worktree_alias_is_not_content_ready(tmp_path: Path) -> No
     projects = {item["root"]: item for item in snapshot["projects"]}
     alias, empty = projects[roots[0]], projects[roots[1]]
     assert alias["status"] == "stale"
+    assert alias["paused"] is True
+    assert alias["recovery_action"] == "restore_project_access"
     assert alias["overall_progress_pct"] == 0.0
     assert alias["phase_progress_measured"] is False
     assert alias["is_worktree"] is False
@@ -632,6 +637,7 @@ def test_metadata_only_worktree_alias_is_not_content_ready(tmp_path: Path) -> No
     assert snapshot["content_ready_projects"] == 0
     assert snapshot["empty_projects"] == 1
     assert snapshot["metadata_only_aliases"] == 1
+    assert snapshot["queue_summary"]["paused_projects"] == 1
     assert snapshot["status_counts"] == {"stale": 1, "complete": 1}
     assert "metadata" in snapshot["global_diagnostic"]
 

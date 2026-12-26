@@ -1273,7 +1273,7 @@ def _derive_preprocess_status(
                 status_str, phase_str = "stale", "inventory"
                 phase_index, phase_pct, overall_progress = 1, 0.0, 0.0
                 waiting_reason = active_detail = "Worktree folder contains only metadata; checkout is unavailable"
-                is_paused_row = is_waiting_row = False
+                is_paused_row, is_waiting_row = bool(row["paused"]), False
                 speed_str, eta_str = "idle", "—"
 
             # Root availability and metadata-only worktree checks can replace

@@ -61,6 +61,7 @@ def test_all_projects_keeps_unavailable_and_paused_roots_over_http_mcp(running_h
         assert by_root[str(roots[0])]['status'] != 'missing'
         assert by_root[str(roots[1])]['paused'] is True
         roots[1].rmdir()
+        pre._invalidate_status_cache()  # No filesystem watcher in this fixture.
         missing_page = mcp_server.local_ai_repo(action='preprocess_status', mode='all_projects', limit=2)
         missing = {p['root']: p for p in missing_page['projects']}[str(roots[1])]
         assert missing['status'] == 'missing'
