@@ -75,6 +75,8 @@ def test_all_projects_keeps_unavailable_and_paused_roots_over_http_mcp(running_h
 
 
 def test_http_registration_and_battery_recovery_preserve_project_pause(running_http_hub, tmp_path, monkeypatch):
+    from local_ai_hub import client as client_module, mcp_server
+
     base_url, app = running_http_hub
     roots = [tmp_path / 'first', tmp_path / 'second']
     for root in roots:
@@ -87,6 +89,9 @@ def test_http_registration_and_battery_recovery_preserve_project_pause(running_h
     pre = ProjectPreprocessor(config, None, SimpleNamespace(workspace_id=str), scheduler, None, RepositoryTools(config))
     pre.enabled = True  # No workers or inference in this HTTP fixture.
     monkeypatch.setattr(app.services, 'preprocessor', pre)
+    monkeypatch.setattr(client_module, 'load_config', lambda *a, **k: {'server': {'port': urlsplit(base_url).port}})
+    client = client_module.HubClient(auto_start=False)
+    monkeypatch.setattr(mcp_server, 'CLIENT', client)
 
     def post(action, root=None):
         payload = {'action': action, **({'root': str(root)} if root else {})}
@@ -122,7 +127,8 @@ def test_http_registration_and_battery_recovery_preserve_project_pause(running_h
             assert con.execute('SELECT paused FROM projects WHERE root=?', (str(roots[0]),)).fetchone()[0] == 0
             generation = con.execute('SELECT inventory_request_generation FROM projects WHERE root=?',
                                      (str(roots[0]),)).fetchone()[0]
-        post('cancel', roots[0])
+        cancelled_result = mcp_server.local_ai_repo(action='preprocess_cancel', root=str(roots[0]))
+        assert cancelled_result['success'], cancelled_result
         with closing(pre._connect()) as con:
             cancelled = con.execute('SELECT paused,status,inventory_request_generation FROM projects WHERE root=?',
                                     (str(roots[0]),)).fetchone()
@@ -132,4 +138,5 @@ def test_http_registration_and_battery_recovery_preserve_project_pause(running_h
         with closing(pre._connect()) as con:
             assert con.execute('SELECT paused FROM projects WHERE root=?', (str(roots[0]),)).fetchone()[0] == 0
     finally:
+        client.close()
         pre.close()
