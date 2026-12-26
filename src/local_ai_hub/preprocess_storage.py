@@ -899,7 +899,7 @@ class PreprocessStorageMixin:
                 services_module.logger.warning("Code-index size maintenance skipped (%s)", type(maintenance_exc).__name__)
         # cleanup_deleted_projects also performs the same bounded incremental vacuum.
         try:
-            self._cleanup_deleted_projects_locked()
+            self._cleanup_deleted_projects_locked(prune_missing=False)
         except services_module.sqlite3.DatabaseError as cleanup_exc:
             services_module.logger.warning(
                 "Deleted-project cleanup skipped path=%s error_type=%s sqlite_error=%s error=%s",
@@ -929,16 +929,20 @@ class PreprocessStorageMixin:
             return False
         try:
             with self._db_lock, services_module.closing(self._connect()) as con:
-                rows = con.execute("SELECT root,status,paused,last_error,next_check_at FROM projects").fetchall()
+                rows = con.execute("SELECT root,status,paused,last_error,next_check_at,retry_after FROM projects").fetchall()
             candidates = (
                 row for row in rows
                 if (not row["paused"] or (row["status"] == "error" and row["last_error"] == "project_cleanup_pending"))
                 and not (row["status"] == "waiting" and (row["next_check_at"] or 0) > now)
             )
-            if not any(self._project_root_state(str(row["root"])) in {"missing", "not_directory", "volume_unavailable"}
-                       for row in candidates):
+            if not any(
+                self._project_root_state(str(row["root"])) in {"missing", "not_directory", "volume_unavailable"}
+                or (not row["paused"] and self._project_waits_for_root(row)
+                    and (row["retry_after"] or 0) <= now)
+                for row in candidates
+            ):
                 return False
-            result = self._cleanup_deleted_projects_locked()
+            result = self._cleanup_deleted_projects_locked(prune_missing=False)
             self._last_db_maintenance = now
             if not isinstance(result, dict) or result.get("success") is not True:
                 self._db_maintenance_retry_interval = 300

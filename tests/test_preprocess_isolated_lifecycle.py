@@ -28,7 +28,17 @@ def test_registered_root_replaced_by_file_remains_visible_and_waiting(tmp_path):
         assert row["last_error"] == "project root is not a directory"
         assert row["next_check_at"] > 0
         root.unlink()
+        # A detached checkout must survive idle maintenance as well.
+        assert prep._cleanup_missing_projects_before_interval(time.time() + 301)
+        missing = prep._project_row(str(root.resolve()))
+        assert missing["status"] == "waiting" and missing["last_error"] == "project_root_missing"
         root.mkdir()
+        with closing(prep._connect()) as con, con:
+            con.execute("UPDATE projects SET retry_after=0,next_check_at=0 WHERE root=?", (str(root.resolve()),))
+        assert prep._cleanup_missing_projects_before_interval(time.time())
+        restored = prep._project_row(str(root.resolve()))
+        assert (restored["status"], restored["phase"], restored["force_refresh"]) == ("queued", "inventory", 1)
+        assert restored["inventory_request_generation"] > restored["inventory_completed_generation"]
         maintenance_lock = prep._db_maintenance_lock
         entering = threading.Event()
         results = []

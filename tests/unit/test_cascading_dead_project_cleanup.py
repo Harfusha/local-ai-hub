@@ -352,6 +352,12 @@ def test_startup_repair_keeps_failed_cleanup_discoverable_after_restart(
 
     monkeypatch.setattr(restarted._cpu_wakeup, "wait", stop_after_idle_pass)
     restarted._cpu_loop()
+    # Idle maintenance must retain the interrupted purge until explicitly retried.
+    with closing(sqlite3.connect(restarted.db_path)) as con:
+        assert con.execute(
+            "SELECT last_error FROM projects WHERE root=?", (str(dead_root),)
+        ).fetchone() == ("project_cleanup_pending",)
+    assert restarted.unregister(str(dead_root), purge_data=True)["success"]
     with closing(sqlite3.connect(restarted.db_path)) as con:
         assert con.execute(
             "SELECT 1 FROM projects WHERE root=?", (str(dead_root),)
@@ -682,7 +688,7 @@ def test_direct_deleted_project_cleanup_waits_for_idle_cleanup_lock(
     active_calls = 0
     maximum_active_calls = 0
 
-    def blocked_cleanup() -> dict[str, object]:
+    def blocked_cleanup(**_kwargs) -> dict[str, object]:
         nonlocal total_calls, active_calls, maximum_active_calls
         with call_lock:
             total_calls += 1
