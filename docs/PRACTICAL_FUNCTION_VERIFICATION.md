@@ -4886,3 +4886,23 @@ configured MiniCPM fast route returned terminal HTTP 409
 calls. The request did not reach a provider. Preserve scheduler/resource
 fences; do not retry or bypass them. The 4B CUDA route has no queued enrichment
 job yet, so actual GPU preprocessing remains unverified.
+
+### Registered roots unavailable on disk — resumed audit
+
+A later read-only installed status snapshot still reported 64 registered roots:
+3 running, 23 waiting, 6 queued, 6 paused, 6 missing, and 26 stale. Three
+active rows were in `serena_optional` or `rag`; no root was complete. The six
+missing registered child paths were checked directly with `Test-Path` and all
+returned false:
+
+- `C:/Users/Adam/.codex/worktrees/shpotify-runtime-logs-audio/Shpotify`
+- `C:/Users/Adam/.codex/worktrees/shpotify-goal-main/Shpotify`
+- `C:/Users/Adam/.codex/worktrees/shpotify-goal-czech/Shpotify`
+- `C:/Users/Adam/.codex/worktrees/shpotify-finish-pwa/Shpotify`
+- `C:/Users/Adam/.codex/worktrees/shpotify-finish-integration/Shpotify`
+- `C:/Users/Adam/.codex/worktrees/harfusha-finish/harfusha`
+
+Their parent worktree directories exist, but the registered source roots do
+not. Registrations and any available worktree data were preserved; no roots
+were rebound, recreated, or removed. Full indexing cannot pass while these
+source trees are unavailable.
