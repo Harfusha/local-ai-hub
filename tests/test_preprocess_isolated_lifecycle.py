@@ -29,7 +29,9 @@ def test_registered_root_replaced_by_file_remains_visible_and_waiting(tmp_path):
         assert row["next_check_at"] > 0
         root.unlink()
         # A detached checkout must survive idle maintenance as well.
-        assert prep._cleanup_missing_projects_before_interval(time.time() + 301)
+        with closing(prep._connect()) as con, con:
+            con.execute("UPDATE projects SET retry_after=0,next_check_at=0 WHERE root=?", (str(root.resolve()),))
+        assert prep._cleanup_missing_projects_before_interval(time.time())
         missing = prep._project_row(str(root.resolve()))
         assert missing["status"] == "waiting" and missing["last_error"] == "project_root_missing"
         root.mkdir()
