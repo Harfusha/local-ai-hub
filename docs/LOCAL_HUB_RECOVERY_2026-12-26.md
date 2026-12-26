@@ -614,3 +614,28 @@ C:/AI/benchmarks/hub-master-a2581a1d.
 Source commit a2581a1d defers confirmed unstarted resource refusals without
 spending file-card attempts. Scheduler and deferral tests passed 45/45. Live
 resource recovery and successful new Qwen preprocessing remain unverified.
+
+### Installed master 62b0a659
+
+Built the Python wheel and native release from the exact commit archive. Wheel
+SHA-256 `218181719953191de7985d1c9cc18f5aa66d481eb6bb420d3d60f729fe93b450`.
+Desktop SHA-256 `361b7a573dcffdb5dc73b66b3aa8d731c109965e1c41b530313c0e2cb054bb21`.
+Offline reinstall and supervisor restart succeeded. All 684 installed Python
+files matched the wheel. Both config hashes, both Windows Run entries and all
+62 registered roots were preserved. Previous desktop executable is retained
+as `local-ai-hub-desktop.exe.rollback-62b0a659`. The wheel and pre-update
+registry snapshot are under C:/AI/benchmarks/hub-master-62b0a659.
+
+The installed native window displayed Hub online, Projects with 62 loaded
+registrations and live hashing, and Models overview. At observation time no
+project was content-ready. Four roots paused for unconfirmed RAG embedding
+were resumed individually through the supported API after the prior Hub
+process stopped; all four requests succeeded. Six missing roots remain
+registered and paused. Completion of those resumed indexes is unverified.
+
+The configured Qwen3.5 4B preprocessing route uses the dedicated CUDA policy
+with CPU fallback disabled. The live background worker reported zero completed
+sessions since restart and no server online, so fresh GPU inference is still
+unverified. A real semantic search returned `req_f88e64c856a7`,
+`reranker_outcome_unknown`, `cleanup_unconfirmed` and HTTP 504 after 24 seconds.
+No duplicate search was issued. Reranker completion and release remain unknown.

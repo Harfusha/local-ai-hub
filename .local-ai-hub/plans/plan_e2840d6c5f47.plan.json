@@ -390,7 +390,7 @@
         "Laya device preference follows NPU, GPU, iGPU, CPU where the exact provider supports each device. Embedding/reranker NPU routes and fallback require real capability and same-workload quality evidence; no silent CPU/iGPU promotion.",
         "Hash model/runtime assets at process start or actual same-role artifact replacement, not during ordinary model switching. Process-bound evidence must prove runtime identity and actual device placement."
       ],
-      "blocker": "All-project operation scope continuation wired through desktop and bridge. Python 3/3 passed; native Rust compilation and interaction pending.",
+      "blocker": "Matching release artifact produced; focused Rust partition click 1/1 passed. Native fixture screenshots inspected. Installed-service interaction remains unverified.",
       "clarifications": [],
       "depends_on": [
         {
@@ -400,7 +400,7 @@
       ],
       "description": "Resolve the release-copy/source mismatch using the supported service update path. Preserve state/config/provider and Active mode. Verify actual Hub process identity, background progress, file-card enrichment, RAG embedding space and a fresh query; restore cap 7 only after progress. Recheck Klinika SQLite write-budget/selector findings and endpoint reliability on current runtime.",
       "kind": "code",
-      "next_action": "Compile and verify native operation scope continuation when the shared build slot is free; verify remaining installed runtime contracts.",
+      "next_action": "Continue remaining installed-runtime and model qualification gaps; native fixture evidence recorded in audit.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
