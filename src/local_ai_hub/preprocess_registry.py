@@ -1231,8 +1231,14 @@ class PreprocessRegistryMixin:
             self._deterministic_pruned_generations = {
                 key for key in getattr(self, "_deterministic_pruned_generations", set()) if key[0] != resolved
             }
-        def _register_tx(con: sqlite3.Connection) -> None:
-            row = con.execute("SELECT root,generation,paused FROM projects WHERE root=?", (resolved,)).fetchone()
+        def _register_tx(con: sqlite3.Connection) -> dict[str, Any] | None:
+            row = con.execute("SELECT root,generation,paused,last_error FROM projects WHERE root=?", (resolved,)).fetchone()
+            # Cleanup may have started after the initial read, including in
+            # another process. Never enqueue work across that durable barrier.
+            if row is not None and row["last_error"] == "project_cleanup_pending":
+                return {"success": False, "error_code": "project_cleanup_pending",
+                        "operation_not_started": True, "terminal": True, "retryable": False,
+                        "recovery_action": "inspect_cleanup_pending"}
             if row is None:
                 con.execute(
                     "INSERT INTO projects(root,workspace,status,phase,generation,force_refresh,registered_at,updated_at,next_check_at,paused,last_requested_at,registration_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -1257,7 +1263,10 @@ class PreprocessRegistryMixin:
             # registered root when this request made no scheduling transition.
             if row is None or (force and not row["paused"]):
                 self._rebalance_processing_slots(con, preferred_root=resolved)
-        self._write_retry(_register_tx, actor_priority=0)
+        registration_error = self._write_retry(_register_tx, actor_priority=0)
+        if registration_error is not None:
+            self._invalidate_status_cache()
+            return registration_error
         try:
             if is_worktree or parent_root:
                 p_root = parent_root or (self._related_worktrees(resolved)[0] if self._related_worktrees(resolved) else None)
@@ -1634,11 +1643,11 @@ class PreprocessRegistryMixin:
         try:
             if require_missing and self._project_root_state(resolved) != "missing":
                 return {"success": True, "removed": 0, "skipped": True}
-            return self._unregister_owned(resolved, purge_data)
+            return self._unregister_owned(resolved, purge_data, require_missing=require_missing)
         finally:
             lock.release()
 
-    def _unregister_owned(self, resolved: str, purge_data: bool) -> dict[str, Any]:
+    def _unregister_owned(self, resolved: str, purge_data: bool, *, require_missing: bool = False) -> dict[str, Any]:
         from . import preprocess as services_module
         if purge_data:
             with self._db_lock, services_module.closing(self._connect()) as con:
@@ -1659,9 +1668,25 @@ class PreprocessRegistryMixin:
                     "project": services_module.Path(resolved).name,
                     "purged": False,
                 }
+            # A detached checkout can return while secondary stores are being
+            # purged. Keep its registration and rebuild the now-incomplete index.
+            root_state = self._project_root_state(resolved) if require_missing else "missing"
+            if root_state not in {"missing", "directory"}:
+                self._mark_project_cleanup_pending(resolved)
+                self._wake_all()
+                return {"success": False, "removed": 0, "purged": False,
+                        "error_code": "project_cleanup_pending"}
             try:
                 with self._db_lock, services_module.closing(self._connect()) as con:
-                    cur = con.execute("DELETE FROM projects WHERE root=?", (resolved,))
+                    if root_state == "directory":
+                        cur = con.execute(
+                            "UPDATE projects SET status='queued',phase='inventory',paused=0,force_refresh=1,"
+                            "inventory_request_generation=inventory_request_generation+1,last_error=NULL,"
+                            "retry_after=0,next_check_at=0,updated_at=? WHERE root=?",
+                            (services_module.time.time(), resolved),
+                        )
+                    else:
+                        cur = con.execute("DELETE FROM projects WHERE root=?", (resolved,))
                     con.execute("DELETE FROM file_refs WHERE root=?", (resolved,))
                     con.execute("DELETE FROM source_index WHERE root=?", (resolved,))
                     self._delete_fts_rows(con, "root=?", (resolved,))
@@ -1685,6 +1710,10 @@ class PreprocessRegistryMixin:
                 }
             self._forget_project_runtime(resolved)
             self._wake_all()
+            if root_state == "directory":
+                self._invalidate_status_cache()
+                return {"success": True, "removed": 0, "purged": False, "skipped": True,
+                        "reindex_required": True}
             return {
                 "success": True,
                 "removed": int(cur.rowcount or 0),
