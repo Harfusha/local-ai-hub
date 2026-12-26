@@ -740,9 +740,9 @@ def test_restart_retries_running_job_with_same_request_id(manager_factory, monke
 
 @pytest.mark.parametrize(
     ("request_id", "expected_state"),
-    [(None, "outcome_unknown"), ("t13-stable-request-004", "queued")],
+    [(None, "outcome_unknown"), ("t13-stable-request-004", "outcome_unknown")],
 )
-def test_retryable_executor_failure_requeues_only_with_request_id(manager_factory, request_id, expected_state) -> None:
+def test_uncertain_executor_failure_is_not_replayed_even_with_request_id(manager_factory, request_id, expected_state) -> None:
     executed_payloads: list[dict[str, Any]] = []
 
     def execute(_action: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -780,9 +780,10 @@ def test_retryable_executor_failure_requeues_only_with_request_id(manager_factor
         assert executed_payloads[0]["request_id"] == request_id
 
 
-def test_reason_retry_without_caller_request_id_is_safe(manager_factory) -> None:
+def test_unstarted_reason_can_retry_without_caller_request_id(manager_factory) -> None:
     manager = manager_factory(
-        lambda _action, _payload: {"success": False, "retryable": True, "error": "transient"}
+        lambda _action, _payload: {"success": False, "retryable": True, "safe_to_retry": True,
+                                    "operation_not_started": True, "error": "transient"}
     )
     submitted = manager.submit("reason", {"task": "read-only"}, dispatch_delay_seconds=30)
     _cancel_delayed_dispatch(manager, submitted["job_id"])
@@ -791,7 +792,7 @@ def test_reason_retry_without_caller_request_id_is_safe(manager_factory) -> None
 
     assert result["retryable"] is True
     assert manager.status(submitted["job_id"])["state"] == "queued"
-    assert manager.status(submitted["job_id"])["attempts"] == 1
+    assert manager.status(submitted["job_id"])["attempts"] == 0
 
 def test_worker_exception_retry_limit_counts_started_attempts_once(manager_factory) -> None:
     manager = manager_factory(lambda _action, _payload: {"success": True})
@@ -917,7 +918,7 @@ def test_recovery_does_not_replay_legacy_running_job_without_caller_provenance(m
 
 
 @pytest.mark.parametrize("artifact_failure", ["raises", "empty_id", "unreadable"])
-def test_done_result_without_artifact_is_not_reported_as_success(manager_factory, artifact_failure) -> None:
+def test_durable_inline_result_survives_optional_artifact_failure(manager_factory, artifact_failure) -> None:
     manager = manager_factory(
         lambda _action, _payload: {"success": True, "value": "computed"},
         artifacts=_ArtifactStore(
@@ -932,12 +933,11 @@ def test_done_result_without_artifact_is_not_reported_as_success(manager_factory
 
     status = manager.status(submitted["job_id"])
     result = manager.result(submitted["job_id"])
-    assert status["state"] == "outcome_unknown"
+    assert status["state"] == "done"
     assert status["terminal"] is True
     assert status["retryable"] is False
-    assert result["success"] is False
-    assert result["state"] == "outcome_unknown"
-    assert result["outcome_unknown"] is True
+    assert result["success"] is True
+    assert result["result"]["value"] == "computed"
 
 
 def test_tick_respects_persisted_dispatch_not_before_before_timer_registration(
