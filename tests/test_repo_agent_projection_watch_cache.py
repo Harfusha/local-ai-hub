@@ -2,7 +2,7 @@ import json
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Lock
 
 import pytest
 
@@ -35,6 +35,30 @@ def _create_project(root):
     return record
 
 
+def test_projection_scan_retries_for_bounded_watcher_startup_events():
+    watcher = repo_agent_state._ProjectionGenerationWatch.__new__(repo_agent_state._ProjectionGenerationWatch)
+    watcher.lock = Lock()
+    watcher.scan_lock = Lock()
+    watcher.version = 0
+    watcher.cached_version = -1
+    watcher.cached_at = float("-inf")
+    watcher.checkout = None
+    watcher.generation = None
+    watcher.failed = True
+    scans = []
+
+    def scan():
+        scans.append(len(scans))
+        if len(scans) == 1:
+            watcher._on_event(FileChangeEvent("", "watcher_rearmed", 0.0))
+            watcher._on_event(FileChangeEvent("", "watcher_rearmed", 0.1))
+        return ("stable",)
+
+    assert watcher.get_generation(None, scan) == ("stable",)
+    assert len(scans) == 2
+    assert watcher.failed is False
+
+
 def test_warm_task_pages_reuse_projection_scan_until_watcher_invalidation(tmp_path, monkeypatch):
     root = tmp_path / "repo"
     record = _create_project(root)
@@ -45,6 +69,8 @@ def test_warm_task_pages_reuse_projection_scan_until_watcher_invalidation(tmp_pa
         def __init__(self, callback):
             self.callback = callback
             watcher_handles.append(self)
+            # A real IOCP worker publishes this once its first read is armed.
+            callback(FileChangeEvent(str(root / ".local-ai-hub"), "watcher_rearmed", 0.0))
 
         def stop(self):
             pass

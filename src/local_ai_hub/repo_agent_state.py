@@ -114,7 +114,12 @@ class _ProjectionGenerationWatch:
         self, checkout: tuple[Any, ...] | None, scan: Callable[[], tuple[Any, ...]],
     ) -> tuple[Any, ...]:
         with self.scan_lock:
-            for _ in range(2):
+            # The first IOCP read may publish both its initial arm and a
+            # queued directory notification while this scan is in progress.
+            # Retry a bounded number of times so those startup events do not
+            # fail an otherwise stable projection. Every retry performs a
+            # complete scan and still rejects continuous concurrent changes.
+            for _ in range(4):
                 scan_started = _projection_cache_clock()
                 with self.lock:
                     failed = self.failed
