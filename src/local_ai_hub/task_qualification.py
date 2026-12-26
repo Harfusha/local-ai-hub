@@ -467,13 +467,13 @@ class _PreparedRuntime:
 
         def record_delta(value: Any) -> None:
             nonlocal placement_pending
+            self.raw_text.append(str(value))
+            on_delta(value)
             if placement_pending:
                 # keep_alive=0 can unload before the post-response inventory read.
                 # Observe once while generation still owns the runner.
                 placement_pending = False
                 self._cold_placement = self._observe_ollama_placement()
-            self.raw_text.append(str(value))
-            on_delta(value)
 
         # Reserve in the worker thread that actually invokes the runtime. Its
         # internal retry and OOM paths see this same ledger and cannot silently

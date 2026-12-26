@@ -1007,6 +1007,7 @@ class HardwareBenchmarkRunner:
                 pass
 
         t0: float | None = None
+        generation_end: float | None = None
         first_token_time: float | None = None
         tokens_count = 0
         token_count_estimated = True
@@ -1122,7 +1123,7 @@ class HardwareBenchmarkRunner:
                     return
 
         def execute_generation() -> dict[str, Any]:
-            nonlocal t0
+            nonlocal t0, generation_end
             nonlocal sampler_thread
             nonlocal first_token_time, tokens_count, token_count_estimated, response_text
             nonlocal thinking_chars, generation_duration_ns, load_duration_ns, streaming
@@ -1370,6 +1371,8 @@ class HardwareBenchmarkRunner:
                         {"operation_not_started": True, "request_not_sent": True}),
                         **attempt_observation()}
             finally:
+                # Exclude sampler cleanup and placement metadata from latency.
+                generation_end = time.perf_counter()
                 sampler_stop.set()
                 if sampler_thread is not None:
                     sampler_thread.join(timeout=0.5)
@@ -1485,7 +1488,7 @@ class HardwareBenchmarkRunner:
             tokens_count = len(response_text.split())
             token_count_estimated = True
 
-        t_end = time.perf_counter()
+        t_end = generation_end if generation_end is not None else time.perf_counter()
 
         generation_start = t0 if t0 is not None else t_end
         call_latency_ms = round(max(0.0, (t_end - generation_start) * 1000), 2)
