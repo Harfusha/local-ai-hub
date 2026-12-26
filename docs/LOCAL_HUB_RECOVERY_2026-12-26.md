@@ -435,3 +435,9 @@ A live DRD-OS RAG search returned success (req_7a5a16eba8c7). Its matching
 telemetry records a successful Harfusha/local-ai-hub-bge-small-en-v1-5-code
 auxiliary embedding stage and HTTP search. This verifies one retrieval
 request, without proving complete or single-space index coverage.
+
+The installed native Overview is visible and reports Hub online. Interactive
+navigation was blocked by a Windows Firewall dialog for unrelated auto91.exe
+(unknown publisher). No network permission was granted. Raising the Hub window
+did not remove the overlay, and the click was rejected by the UI controller.
+Full interactive desktop acceptance remains unverified.
