@@ -283,3 +283,34 @@ The two resumed projects later had no current error and were queued or running. 
 ### Live retrieval acceptance
 
 Live RAG search `req_32e46a076943` returned HTTP 504 after 26.1 seconds with `reranker_outcome_unknown` and `cleanup_unconfirmed=true`. No results were returned. Telemetry recorded an auxiliary embedding attempt, and a subsequent status snapshot reported sentence-transformers loaded on CUDA. It reported the reranker unloaded, which does not establish cleanup of the timed-out request. The search was not repeated. The live retrieval path remains unverified until the reranker outcome is reconciled.
+
+### Master installation and live desktop follow-up
+
+After the supported service stop completed, installed the offline wheel built
+from commit `e4337319` (SHA-256
+`c7f791d4a0eead9979481b860dcd55c3a31ec0c53ad937e6af08e54eb39d99cc`).
+Service start reported ready and all 680 installed Python files matched the
+wheel. The desktop source is unchanged since the previously installed build.
+Both local configuration hashes remain at the recorded baseline. No model
+downloads or permission changes were made.
+
+After the old service stopped, a distinct live RAG search
+`req_afa863d74550` returned three results in 19.6 seconds. Telemetry records
+embedding and reranking attempts for the same request. The compact response
+does not prove the contribution of each component to the returned ranking.
+At the subsequent database snapshot, five projects were running, four queued,
+42 waiting, four explicitly paused and seven in error. Six error roots are
+unavailable worktrees; the remaining root reports an embedding-space mismatch.
+No missing roots or paused projects were forcibly reset.
+
+The installed native Overview rendered with Hub online. A click on Projects
+was blocked by an unrelated Windows Firewall permission dialog for
+`map77.exe`. No permission was granted. Interactive project navigation and
+full desktop acceptance remain unverified until that dialog is dismissed by
+the operator.
+
+The installed MCP repository source action also returned a valid bounded
+slice and continuation under the minimal response profile for
+`preprocess_status.py` lines 1270–1278. This verifies the previously failing
+projection on the installed service. The running master wheel does not
+include subsequent uncommitted changes in the shared checkout.
