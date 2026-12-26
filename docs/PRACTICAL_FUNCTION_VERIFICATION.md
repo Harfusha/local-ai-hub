@@ -3943,3 +3943,17 @@ reselection and activation, a fresh click failed with
 was established. This tool/window interaction remains unverified; no service
 was restarted or installed. The running executable is the installed 8.2.1
 build, so this cannot verify uninstalled source changes.
+
+## Repository GET scope and current surface inventory (LAH-420)
+
+A real loopback HTTP fixture with a temporary Git repository checked
+`/api/repo/state`, `/api/repo/topology` and `/api/project/config`. Each
+returned 400 for missing root, 403 for an outside root or conflicting roots,
+and 200 for the authorized root. `tests/test_http_repository_read_scope.py`
+passed 1/1. This is isolated HTTP evidence, with no installed service changes.
+
+The current source inventory was computed in memory: 680 rows, 355 without
+an asserted test linked by the static scanner. These counts describe linkage,
+not execution coverage. The new HTTP test uses a helper and a path loop, so
+its evidence is recorded here independently of scanner linkage. No generated
+inventory files were written.
