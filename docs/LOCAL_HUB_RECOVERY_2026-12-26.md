@@ -333,3 +333,16 @@ root was resumed through `preprocess_resume`, request
 pause cleared. Completion and resolution of the original embedding mismatch
 remain unverified. Six missing worktree registrations and four explicitly
 paused projects were left untouched.
+
+The staging project subsequently reached `queued/deterministic` with no
+current error. This is progress, not a completed full index.
+
+A separate live hardware benchmark explicitly selected
+`qwen3.5:4b-q4_K_M` via the Hub scheduler. Request
+`req_69feae8cc7f1` returned HTTP 502
+`model_preparation_failed` / `model_preparation: unclassified_failure`.
+Inference attempts were reported unknown. No repeat was made. This
+benchmark does not establish a successful current preprocessing inference.
+Earlier CUDA preprocessing logs show Qwen3.5 generation, but predate this
+installation. The current native desktop is still obscured by the unrelated
+`map77.exe` firewall prompt.
