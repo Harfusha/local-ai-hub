@@ -943,6 +943,8 @@ class AppRuntimeMixin:
         if action == "review_diff":
             review_payload = dict(async_payload)
             review_payload["_async_job"] = True
+            if not review_payload.get("instructions") and isinstance(review_payload.get("task"), str):
+                review_payload["instructions"] = review_payload["task"]
             return with_task_context_receipt(self.services.review_diff(review_payload))
         if action == "second_opinion":
             opinion_payload = dict(async_payload)

@@ -15,6 +15,31 @@ from local_ai_hub.http_route_registry import (
 )
 
 
+@pytest.mark.parametrize("result,expected_status", [
+    ({"success": True}, 200),
+    ({"success": False, "error_code": "review_diff_fragment_exceeds_budget"}, 422),
+    ({"success": False, "retryable": True}, 503),
+    ({"success": False, "in_progress": True}, 202),
+])
+def test_cancellable_task_route_preserves_operation_status(monkeypatch, result, expected_status):
+    from local_ai_hub import http_server
+    from local_ai_hub.http_api_post import HttpPostHelpersMixin
+
+    app = SimpleNamespace(services=SimpleNamespace(review_diff=lambda payload: result))
+    monkeypatch.setattr(http_server, "APP", app)
+
+    class Handler(HttpPostHelpersMixin):
+        headers = {}
+
+        def _send(self, status, response):
+            self.response = status, response
+
+    handler = Handler()
+    handler._handle_post_cancellable_task_service({}, route_ids=("post_review_diff_1",))
+    assert handler.response[0] == expected_status
+    assert handler.response[1]["success"] is result["success"]
+
+
 @pytest.mark.parametrize("route_id,service_name", tuple(POST_ROUTE_SERVICE_METHODS.items()))
 def test_cancellable_task_route_uses_registered_service_and_disconnect_contract(
     monkeypatch, route_id: str, service_name: str,

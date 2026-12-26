@@ -186,7 +186,10 @@ class HttpPostHelpersMixin:
             )
         else:
             result = service_method(payload)
-        self._send(200, result); return
+        if isinstance(result, dict) and result.get("in_progress") is True:
+            self._send(202, result); return
+        status, response = services_module._api_result_http_response(result)
+        self._send(status, response); return
 
     def _handle_post_work_orders(self, payload: Any) -> None:
         action = str(payload.get("action", "submit")).strip().lower()

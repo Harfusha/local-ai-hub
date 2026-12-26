@@ -734,7 +734,7 @@ class HTTPPostRoutesMixin:
             "/api/rag/ingest_document", "/api/rag/ingest_diagram",
         }
         if (path == "/api/review/diff" and (
-            payload.get("root") or payload.get("path") or not (
+            payload.get("root") or not (
                 isinstance(payload.get("diff"), str) and payload["diff"].strip()
             )
         ) and not self._bind_repository_root_payload(payload)):

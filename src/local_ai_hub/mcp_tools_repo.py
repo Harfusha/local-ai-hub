@@ -358,7 +358,7 @@ def _local_ai_repo_impl(
         candidate = services_module.Path(root).expanduser()
         if not candidate.is_absolute():
             return {"success": False, "error": "Preprocessing requires an explicit absolute stable project root; do not use MCP process cwd"}
-    elif action == "review_diff" and isinstance(diff, str) and diff.strip() and not path and root == ".":
+    elif action == "review_diff" and isinstance(diff, str) and diff.strip() and root in ("", "."):
         # A supplied diff does not require the MCP process working directory.
         pass
     elif action == "skeletonize":
@@ -713,11 +713,13 @@ def _local_ai_repo_impl(
             "complexity": "auto", "max_tokens": max_tokens or 4096, "mode": mode,
             # Respect the endpoint's telemetry-backed delivery policy so
             # long reviews return a durable job instead of timing out inline.
-            "delivery": "auto", "latency_budget_ms": 30000,
+            "delivery": "sync" if mode == "ast" or (task or "").strip().lower() == "ast" else "auto",
         }
+        if payload["delivery"] == "auto":
+            payload["latency_budget_ms"] = 30000
         if diff:
             payload["diff"] = diff
-            if root == "." and not path:
+            if root in ("", "."):
                 # A supplied diff needs no workspace authorization or local reads.
                 payload.pop("root")
         if path:

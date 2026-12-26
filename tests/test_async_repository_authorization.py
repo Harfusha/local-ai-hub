@@ -26,7 +26,8 @@ def test_async_submit_and_dispatch_recheck_repository_scope(tmp_path, monkeypatc
                            submit=lambda action, payload: submitted.append((action, payload)) or {"success": True})
     telemetry = SimpleNamespace(record_live=lambda **kw: None, record_http=lambda **kw: None,
                                 record_error=lambda **kw: None)
-    app = SimpleNamespace(config=config, async_jobs=jobs, recovery=None, telemetry=telemetry,
+    services = SimpleNamespace(review_diff=lambda payload: {"success": True, "path": payload.get("path")})
+    app = SimpleNamespace(config=config, async_jobs=jobs, services=services, recovery=None, telemetry=telemetry,
                           logger=logging.getLogger(__name__))
     monkeypatch.setattr(http_server, "APP", app)
     monkeypatch.setattr(http_server.Handler, "_claim_recovery", lambda *_: True)
@@ -35,8 +36,8 @@ def test_async_submit_and_dispatch_recheck_repository_scope(tmp_path, monkeypatc
     thread.start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
 
-    def submit(payload):
-        req = Request(base + "/api/async-jobs", data=json.dumps(payload).encode(), method="POST",
+    def submit(payload, endpoint="/api/async-jobs"):
+        req = Request(base + endpoint, data=json.dumps(payload).encode(), method="POST",
                       headers={"Content-Type": "application/json", "Origin": base})
         try:
             with urlopen(req, timeout=5) as response:
@@ -46,6 +47,13 @@ def test_async_submit_and_dispatch_recheck_repository_scope(tmp_path, monkeypatc
                 return exc.code, json.load(exc)
 
     try:
+        supplied = {"diff": "diff --git a/a.py b/a.py\n+change\n", "path": "a.py"}
+        assert submit(supplied, "/api/review/diff")[0] == 200
+        assert submit({**supplied, "root": str(outside)}, "/api/review/diff")[0] == 403
+        assert submit({"path": "a.py"}, "/api/review/diff")[0] == 400
+        assert authorize_async_repository_payload(config, "review_diff", supplied) == supplied
+        assert submit({"action": "submit", "job_action": "review_diff", **supplied})[0] == 200
+        submitted.clear()
         assert submit({"action": "submit", "job_action": "review_diff", "root": str(outside)})[0] == 403
         assert submit({"action": " SUBMIT ", "job_action": "reason", "root": str(outside)})[0] == 403
         assert submit({"action": "submit", "job_action": "route", "path": "note.txt"})[0] == 400
@@ -57,7 +65,20 @@ def test_async_submit_and_dispatch_recheck_repository_scope(tmp_path, monkeypatc
         assert submitted[0][1]["root"] == str(root.resolve())
         scoped = authorize_async_repository_payload(config, "route", {"root": str(root), "path": "note.txt"})
         assert AsyncJobManager._safe_payload(scoped)["path"] == "note.txt"
+        database = tmp_path / "jobs.db"
+        with closing(sqlite3.connect(database)) as con, con:
+            con.execute("CREATE TABLE async_jobs(job_id TEXT, action TEXT, payload_json TEXT)")
+            con.execute("INSERT INTO async_jobs VALUES(?,?,?)",
+                        ("job", "review_diff", json.dumps({"root": str(root)})))
+        manager = AsyncJobManager.__new__(AsyncJobManager)
+        manager.config = config
+        manager._connect = lambda: sqlite3.connect(database)
+        jobs.authorize_job_repository_access = manager.authorize_job_repository_access
+        jobs.result = lambda job_id: {"success": True, "result": "synthetic"}
+        assert submit({"action": "result", "job_id": "job"})[0] == 200
         config["security"]["allowed_roots"] = []
+        assert submit({"action": "result", "job_id": "job"})[0] == 403
+        assert submit({"action": "inventory", "root": str(root)})[0] == 403
         denied = LocalAIApp._execute_async_task_admitted(app, "review_diff", {"root": str(root)})
         assert denied["error_code"] == "root_not_allowed" and denied["operation_not_started"]
     finally:
@@ -81,3 +102,22 @@ def test_stored_job_access_rechecks_scope_without_reading_result(tmp_path):
     manager.config["security"]["allowed_roots"] = []
     with pytest.raises(RepositoryScopeError, match="no repository roots"):
         manager.authorize_job_repository_access("job")
+
+
+def test_global_task_context_does_not_require_a_repository():
+    payload = {"task_id": "global-task", "task": "Explain supplied text"}
+    assert authorize_async_repository_payload({"security": {"allowed_roots": []}}, "reason", payload) == payload
+
+
+def test_async_review_diff_uses_task_as_instructions():
+    calls = []
+    app = SimpleNamespace(config={}, services=SimpleNamespace(
+        review_diff=lambda payload: calls.append(payload) or {"success": True}
+    ))
+    diff = "diff --git a/a b/a\n+change\n"
+    LocalAIApp._execute_async_task_admitted(app, "review_diff", {"diff": diff, "task": "Check races"})
+    assert calls[-1]["instructions"] == "Check races"
+    LocalAIApp._execute_async_task_admitted(
+        app, "review_diff", {"diff": diff, "task": "Check races", "instructions": "Check bounds"}
+    )
+    assert calls[-1]["instructions"] == "Check bounds"

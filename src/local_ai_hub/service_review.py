@@ -170,7 +170,7 @@ class ServiceReviewMixin:
         regressions: list[dict[str, Any]] = []
         from .process_utils import is_rooted_path
         regression_root = args.get("root")
-        if diff.get("changed_files") and isinstance(regression_root, str) and is_rooted_path(regression_root):
+        if not provided_diff and diff.get("changed_files") and isinstance(regression_root, str) and is_rooted_path(regression_root):
             try:
                 from .repo_project_incidents import find_project_incidents
 

@@ -265,6 +265,27 @@ def test_supplied_review_diff_does_not_bind_default_workspace(transport):
     assert calls[0][0] == "/api/review/diff" and "root" not in calls[0][1]
 
 
+def test_supplied_review_diff_with_path_label_does_not_bind_default_workspace(transport):
+    from local_ai_hub.mcp_tools_repo import local_ai_repo
+    _, calls, root = transport
+    result = local_ai_repo(action="review_diff", diff="diff --git a/a b/a\n+change\n", path="a")
+    assert result["success"] is True
+    assert calls[0][0] == "/api/review/diff"
+    assert calls[0][1]["path"] == "a" and "root" not in calls[0][1]
+    local_ai_repo(action="review_diff", root=str(root), diff="diff --git a/a b/a\n+change\n", path="a")
+    assert calls[1][1]["root"] == str(root)
+
+
+@pytest.mark.parametrize("options", [{"mode": "ast"}, {"task": " AST "}])
+def test_deterministic_review_diff_does_not_queue_model_work(transport, options):
+    from local_ai_hub.mcp_tools_repo import local_ai_repo
+    _, calls, root = transport
+    result = local_ai_repo(action="review_diff", root=str(root), **options)
+    assert result["success"] is True
+    assert calls[0][1]["delivery"] == "sync"
+    assert "latency_budget_ms" not in calls[0][1]
+
+
 def test_business_logic_overview_query_uses_wide_default_but_keeps_explicit_limit(transport, monkeypatch):
     from local_ai_hub.mcp_tools_repo import local_ai_repo
 

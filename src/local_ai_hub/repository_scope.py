@@ -141,11 +141,10 @@ def authorize_async_repository_payload(config: Mapping[str, Any], action: str,
                                        payload: Mapping[str, Any]) -> dict[str, Any]:
     """Bind every repository used by an async job before admission or execution."""
     result = dict(payload)
-    needs_root = (bool(result.get("root")) or bool(result.get("cwd")) or bool(result.get("path"))
+    supplied_diff = action == "review_diff" and isinstance(result.get("diff"), str) and bool(result["diff"].strip())
+    needs_root = (bool(result.get("root")) or bool(result.get("cwd")) or bool(result.get("path")) and not supplied_diff
                   or action in {"rag_index", "speculative_lint"}
-                  or action == "review_diff" and not (
-                      isinstance(result.get("diff"), str) and result["diff"].strip())
-                  or bool(result.get("task_id")) and action not in {"route", "compress"})
+                  or action == "review_diff" and not supplied_diff)
     if needs_root:
         result["root"] = authorized_repository_root(config, result.get("root") or result.get("cwd"))
     if result.get("cwd"):

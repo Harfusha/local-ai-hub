@@ -40,6 +40,22 @@ def test_supplied_diff_does_not_trigger_repository_retrieval(tmp_path):
     assert result["error_code"] == "model_unavailable"
 
 
+def test_supplied_diff_does_not_read_project_incidents(tmp_path, monkeypatch):
+    from local_ai_hub import repo_project_incidents
+    from local_ai_hub.deterministic import DeterministicEngine
+
+    calls = []
+    monkeypatch.setattr(repo_project_incidents, "find_project_incidents",
+                        lambda *args, **kwargs: calls.append(args) or [])
+    service = SimpleNamespace(deterministic=object.__new__(DeterministicEngine))
+    result = LocalAIServices.review_diff(service, {
+        "root": str(tmp_path), "diff": "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n",
+        "mode": "ast",
+    })
+    assert result["success"] and result["changed_files"] == ["a.py"]
+    assert not calls
+
+
 def test_review_failure_preserves_safe_http_status_code():
     assert _review_failure_details({"status_code": 422}) == {"status_code": 422}
     assert _review_failure_details({"status_code": True}) == {}
