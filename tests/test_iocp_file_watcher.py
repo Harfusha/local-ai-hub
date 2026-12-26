@@ -78,9 +78,26 @@ def test_callback_only_watcher_does_not_accumulate_events_or_paths(tmp_path):
     assert watcher._recent_events == {}
 
 
+@pytest.mark.parametrize("batch", [
+    b"short",
+    struct.pack("<III", 0, 3, 8) + b"x",
+    struct.pack("<III", 0, 3, 2) + b"\x00\xd8",
+    struct.pack("<III", 0, 99, 2) + "x".encode("utf-16le"),
+    struct.pack("<III", 1, 3, 2) + "x".encode("utf-16le"),
+    struct.pack("<III", 0, 3, 4) + "..".encode("utf-16le"),
+    struct.pack("<III", 16, 3, 2) + "x".encode("utf-16le") + b"\0\0" + b"bad",
+])
+def test_malformed_notification_batch_invalidates_without_partial_delivery(tmp_path, batch):
+    received = []
+    watcher = IOCPFileWatcher(directory=tmp_path, callback=received.append)
+    assert watcher._parse_notifications(batch, len(batch)) is False
+    assert [event.action for event in received] == ["rescan_required"]
+    assert watcher.poll_events() == received
+
+
 @pytest.mark.parametrize(
     ("first_result", "first_count", "invalidation_action"),
-    [(1, 0, "rescan_required"), (0, 0, "watcher_error")],
+    [(1, 0, "rescan_required"), (0, 0, "watcher_error"), (1, 3, "rescan_required")],
 )
 def test_iocp_watcher_lost_completion_invalidates_root_rearms_and_delivers_later_event(
     monkeypatch, tmp_path, first_result, first_count, invalidation_action,
@@ -115,6 +132,8 @@ def test_iocp_watcher_lost_completion_invalidates_root_rearms_and_delivers_later
 
             ctypes.cast(byte_count, ctypes.POINTER(ctypes.c_ulong))[0] = count
             ctypes.cast(overlapped, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.c_void_p(pending)
+            if self.calls == 1 and first_count:
+                ctypes.memmove(arms[-1][1], b"bad", first_count)
             if self.calls == 2:
                 # The worker reads from its active buffer after this completion.
                 args = arms[-1]

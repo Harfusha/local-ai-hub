@@ -12,7 +12,7 @@ from __future__ import annotations
 import collections
 import ctypes
 import logging
-# import os
+import struct
 import sys
 import threading
 import time
@@ -206,7 +206,8 @@ class IOCPFileWatcher:
                 self._publish_control_event("rescan_required")
                 recovery_pending = True
             else:
-                self._parse_notifications(buffer.raw, num_bytes.value)
+                if not self._parse_notifications(buffer.raw, num_bytes.value):
+                    recovery_pending = True
 
             if not self._stop_event.is_set():
                 armed = self._arm_read(k32, buffer, overlapped)
@@ -245,46 +246,51 @@ class IOCPFileWatcher:
             except Exception as exc:
                 logger.warning("Watcher callback error for %s: %s", action, exc)
 
-    def _parse_notifications(self, raw_bytes: bytes, length: int) -> None:
-        """Parse FILE_NOTIFY_INFORMATION linked list records."""
+    def _parse_notifications(self, raw_bytes: bytes, length: int) -> bool:
+        """Validate the entire notification batch before publishing any paths."""
         offset = 0
+        records: list[tuple[str, str]] = []
+        try:
+            if not 0 < length <= len(raw_bytes):
+                raise ValueError("invalid batch length")
+            while True:
+                if offset + 12 > length:
+                    raise ValueError("truncated header")
+                next_offset, action, name_len = struct.unpack_from("<III", raw_bytes, offset)
+                end = offset + 12 + name_len
+                if action not in ACTION_NAMES or not name_len or name_len % 2 or end > length:
+                    raise ValueError("invalid notification")
+                rel_path = raw_bytes[offset + 12:end].decode("utf-16le")
+                parts = rel_path.replace("\\", "/").split("/")
+                if any(part in {"", ".", ".."} for part in parts) or ":" in rel_path or "\0" in rel_path:
+                    raise ValueError("invalid relative path")
+                records.append((rel_path, ACTION_NAMES[action]))
+                if not next_offset:
+                    break
+                if next_offset % 4 or next_offset < 12 + name_len or offset + next_offset >= length:
+                    raise ValueError("invalid next notification offset")
+                offset += next_offset
+        except (ValueError, UnicodeError, struct.error):
+            self._publish_control_event("rescan_required")
+            return False
+
         now = time.time()
-
-        while offset < length:
-            import struct
-            # Header: NextEntryOffset (DWORD=4), Action (DWORD=4), FileNameLength (DWORD=4)
-            if offset + 12 > length:
-                break
-            next_offset, action, name_len = struct.unpack_from("<III", raw_bytes, offset)
-            name_start = offset + 12
-            name_bytes = raw_bytes[name_start : name_start + name_len]
-            try:
-                rel_path = name_bytes.decode("utf-16le")
-            except Exception:
-                rel_path = ""
-
-            if rel_path:
-                action_name = ACTION_NAMES.get(action, "modified")
-                full_path = str(self.directory / rel_path)
-
-                # Debounce check
-                with self._lock:
-                    last_time = self._recent_events.get(full_path, 0.0)
-                    if self.debounce_seconds <= 0 or now - last_time >= self.debounce_seconds:
-                        if self.debounce_seconds > 0:
-                            self._recent_events[full_path] = now
-                        evt = FileChangeEvent(path=full_path, action=action_name, timestamp=now)
-                        if self.queue_events:
-                            self._event_queue.append(evt)
-                        if self.callback:
-                            try:
-                                self.callback(evt)
-                            except Exception as e:
-                                logger.warning("Watcher callback error: %s", e)
-
-            if next_offset == 0:
-                break
-            offset += next_offset
+        for rel_path, action_name in records:
+            full_path = str(self.directory / rel_path)
+            with self._lock:
+                last_time = self._recent_events.get(full_path, 0.0)
+                if self.debounce_seconds <= 0 or now - last_time >= self.debounce_seconds:
+                    if self.debounce_seconds > 0:
+                        self._recent_events[full_path] = now
+                    evt = FileChangeEvent(path=full_path, action=action_name, timestamp=now)
+                    if self.queue_events:
+                        self._event_queue.append(evt)
+                    if self.callback:
+                        try:
+                            self.callback(evt)
+                        except Exception as e:
+                            logger.warning("Watcher callback error: %s", e)
+        return True
 
     def poll_events(self) -> List[FileChangeEvent]:
         """Drain queued filesystem events."""
