@@ -18,17 +18,26 @@ from tests.scheduler_fixture_support import fresh_gpu_resource
 @pytest.mark.parametrize("available_mb, admitted, resize, preloaded", [(6144, True, False, False), (256, False, False, False), (6144, True, True, False), (6144, True, False, True)])
 @pytest.mark.parametrize("client_path", ["runtime", "benchmark", "eval_suite"])
 def test_scheduler_prepares_fallback_before_inference_and_releases_on_unload(tmp_path, available_mb, admitted, resize, preloaded, client_path):
-    state = {"loaded": resize or preloaded, "context": 512 if resize else 131072, "calls": [], "unprotected": False, "admission_loaded": []}
+    state = {"loaded": resize or preloaded, "context": 512 if resize else 16384 if preloaded else 131072,
+             "calls": [], "unprotected": False, "admission_loaded": []}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args):
             pass
 
         def do_GET(self):
+            if self.path == "/api/tags":
+                body = json.dumps({"models": [{"name": "candidate", "digest": "a" * 64}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.path != "/api/ps":
                 self.send_error(404)
                 return
-            rows = [{"name": "candidate", "context_length": state["context"]}] if state["loaded"] else []
+            rows = [{"name": "candidate", "digest": "a" * 64, "context_length": state["context"],
+                     "size": 100, "size_vram": 0}] if state["loaded"] else []
             body = json.dumps({"models": rows}).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
@@ -657,8 +666,10 @@ def test_scheduler_routes_cuda_only_after_ollama_unload_and_admission(tmp_path, 
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.server.kind == "ollama" and self.path == "/api/ps":
-                models = [{"name": "other", "context_length": 4096}] if state["ollama_loaded"] else []
+            if self.server.kind == "ollama" and self.path == "/api/tags":
+                self.respond(json.dumps({"models": [{"name": "other", "digest": "b" * 64}]}).encode())
+            elif self.server.kind == "ollama" and self.path == "/api/ps":
+                models = [{"name": "other", "digest": "b" * 64, "context_length": 4096}] if state["ollama_loaded"] else []
                 self.respond(json.dumps({"models": models}).encode())
             elif self.server.kind == "cuda" and self.path == "/health":
                 self.respond(b'{}')
