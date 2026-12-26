@@ -8,7 +8,7 @@ from local_ai_hub.ollama_benchmark import OllamaBenchmarkMixin
 from local_ai_hub.service_code_assist import compress
 from local_ai_hub.service_code_assist import generate_tests
 from local_ai_hub.token_router import LosslessTokenRouter
-from local_ai_hub.router import ModelRouter
+from local_ai_hub.router import ModelRouter, benchmark_models
 from local_ai_hub.services import LocalAIServices
 from types import SimpleNamespace
 
@@ -21,6 +21,15 @@ def adam_host(monkeypatch):
 def test_other_hosts_can_select_supported_benchmark_models(monkeypatch):
     monkeypatch.setenv("COMPUTERNAME", "OTHERPC")
     assert _retired_benchmark_response("qwen2.5-coder:3b") is None
+
+
+def test_implicit_routes_skip_retired_primary_and_role():
+    config = {"models": {"primary": "qwen2.5-coder:3b", "general": "current",
+                         "fast_code": "registry.ollama.ai/library/qwen2.5-coder:3b"}}
+    router = ModelRouter(config)
+    assert router.model_for_role("primary") == ""
+    assert router.model_for_role("fast_code") == "current"
+    assert benchmark_models(config) == ["current"]
 
 
 def test_implicit_compression_and_selector_do_not_use_retired_model(tmp_path):

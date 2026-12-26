@@ -2995,7 +2995,7 @@ class PreprocessCardsMixin:
                     if self._gpu_yield():
                         return False
                     batch = remaining[:16]
-                    model = self._configured_preprocessing_model() or str(self.config.get("models", {}).get("background_code", ""))
+                    model = self._configured_preprocessing_model()
                     system = ("Return business_logic only. Write concise rules, processes, entities, relationships, and a short summary. "
                               "Use the exact titles of listed entities for relationships. Cite evidence for each claim. "
                               "Use the supplied evidence IDs (E1, E2) for every claim. "

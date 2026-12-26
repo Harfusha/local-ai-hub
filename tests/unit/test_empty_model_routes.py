@@ -59,6 +59,35 @@ def test_missing_implicit_route_uses_configured_role_without_dispatch():
     assert not seen
 
 
+def test_implicit_generation_honors_role_before_primary():
+    from types import SimpleNamespace
+
+    service = ServiceGenerationMixin()
+    service.config = {}
+    service.router = ModelRouter({"models": {"primary": "general-primary", "reasoning": "reasoner",
+                                           "heavy_code": "reviewer", "fast_code": "fast"}})
+    seen = []
+
+    def profile(model, **kwargs):
+        seen.append(model)
+        raise ValueError("fixture stops before dispatch")
+
+    service.model_policy = SimpleNamespace(profile=profile, resolve_task_strategy=lambda *_a, **_kw: "smart")
+    for source in ("reason", "review", "code"):
+        assert service._generate("", "fixture", "", 16, 0.0, source=source, priority=1)["operation_not_started"]
+    assert seen == ["reasoner", "reviewer", "fast"]
+
+
+def test_preprocessing_does_not_inherit_background_role():
+    from local_ai_hub.preprocess_controls import PreprocessControlsMixin
+
+    controls = PreprocessControlsMixin()
+    controls.config = {"models": {"background_code": "background"}}
+    assert controls._configured_preprocessing_model() == ""
+    controls.config["preprocessing"] = {"model": "stock-preprocessor"}
+    assert controls._configured_preprocessing_model() == "stock-preprocessor"
+
+
 def test_specialized_implicit_routes_do_not_use_foreground_model():
     from types import SimpleNamespace
 
@@ -79,11 +108,11 @@ def test_specialized_implicit_routes_do_not_use_foreground_model():
     assert seen == ["relevance", "prepared"]
 
     service.config = {"models": {"background_code": "configured-background"}}
-    service._generate("", "fixture", "", 16, 0.0, source="preprocess:fixture", priority=1)
-    assert seen[-1] == "configured-background"
+    result = service._generate("", "fixture", "", 16, 0.0, source="preprocess:fixture", priority=1)
+    assert result["error_code"] == "model_unavailable"
 
     service.config = {}
     for source in ("context-relevance", "preprocess:fixture"):
         result = service._generate("", "fixture", "", 16, 0.0, source=source, priority=1)
         assert result["error_code"] == "model_unavailable"
-    assert seen == ["relevance", "prepared", "configured-background"]
+    assert seen == ["relevance", "prepared"]

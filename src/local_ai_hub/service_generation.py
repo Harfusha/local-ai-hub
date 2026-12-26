@@ -284,18 +284,24 @@ class ServiceGenerationMixin:
                 model = selected_relevance or ""
             elif source.startswith("preprocess:"):
                 preprocessing = self.config.get("preprocessing", {})
-                models = self.config.get("models", {})
                 model = ((preprocessing.get("model") if isinstance(preprocessing, Mapping) else None)
-                         or (models.get("background_code") if isinstance(models, Mapping) else None) or "")
+                         or "")
             elif router is not None:
                 role_hint = project_role or (
                     "reasoning" if admission_action == "reason" else
                     "heavy_code" if admission_action in {"review", "review_diff", "second_opinion"} else
                     "fast_code"
                 )
-                model = (router.model_for_role(project_role) if project_role else
-                         router.model_for_role("primary") or router.model_for_role(role_hint))
+                # The router already falls back to primary when a role is unset.
+                # Checking primary first would shadow an explicitly configured role.
+                model = router.model_for_role(role_hint)
         if type(model) is not str or not model or model != model.strip() or "\x00" in model:
+            from .model_retirement import is_retired_model_on_host
+            configured_models = self.config.get("models", {})
+            primary = configured_models.get("primary") if isinstance(configured_models, Mapping) else None
+            if model_was_omitted and isinstance(primary, str) and is_retired_model_on_host(primary):
+                return {"success": False, "error_code": "model_retired", "operation_not_started": True,
+                        "request_not_sent": True, "terminal": True, "retryable": False}
             return {
                 "success": False, "error": "no configured model is available for this route",
                 "error_code": "model_unavailable", "status_code": 503,

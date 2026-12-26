@@ -3,6 +3,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from .model_retirement import is_retired_model_on_host
+
 
 def benchmark_models(config: dict[str, Any]) -> list[str]:
     """Resolve the same distinct foreground identities for budgeting and dispatch."""
@@ -102,7 +104,8 @@ class ModelRouter:
     def model_for_role(self, role: str) -> str:
         clean_role = str(role or "").strip().lower()
         def valid(model: Any) -> bool:
-            return isinstance(model, str) and bool(model) and model == model.strip() and "\x00" not in model
+            return (isinstance(model, str) and bool(model) and model == model.strip()
+                    and "\x00" not in model and not is_retired_model_on_host(model))
 
         model = self.models.get(clean_role)
         if valid(model):

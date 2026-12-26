@@ -98,10 +98,9 @@ class PreprocessControlsMixin:
     def _role_graph(self) -> PreprocessRoleGraph:
         config = getattr(self, "config", {}) if isinstance(getattr(self, "config", None), dict) else {}
         prep_cfg = config.get("preprocessing", {}) if isinstance(config.get("preprocessing"), dict) else {}
-        models = config.get("models", {}) if isinstance(config.get("models"), dict) else {}
         resilience = config.get("resilience", {}) if isinstance(config.get("resilience"), dict) else {}
 
-        primary = str(prep_cfg.get("model") or models.get("background_code") or "").strip()
+        primary = str(prep_cfg.get("model") or "").strip()
         cascade_enabled = bool(prep_cfg.get("cascade_enabled", True))
         hierarchical_semantic_enabled = prep_cfg.get("hierarchical_semantic_enabled") is True
         fallback_enabled = bool(resilience.get("model_fallback_enabled", True))
