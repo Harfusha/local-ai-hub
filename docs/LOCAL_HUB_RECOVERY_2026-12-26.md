@@ -723,3 +723,16 @@ the unrelated Software Inc Windows Firewall permission dialog. No permission
 was granted. Native navigation remains unverified. Background Qwen had zero
 sessions at the first post-start snapshot, with CPU fallback disabled. New
 Qwen CUDA inference and completion of all project indexes remain unverified.
+
+### GPU preprocessing acceptance fixture
+
+Registered one synthetic ledger project under
+`C:/AI/benchmarks/hub-master-37d8d20c/cuda-preprocessing-e2e` using request
+`req_4e7d0bf0ae66`. The first subsequent database observation showed
+`waiting/inventory`, not a completed model call. No CPU fallback or forced
+refresh was enabled. The installed configuration selects Qwen3.5 4B and disables
+CPU fallback. GPU inference remains unproven.
+
+Six paused missing-root registrations point to absent Shpotify and Harfusha
+worktree source directories. Their parent directories contain no source files.
+They remain registered for recovery. No replacement source was fabricated.
