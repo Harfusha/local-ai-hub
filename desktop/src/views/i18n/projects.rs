@@ -1,4 +1,10 @@
 const CATALOG: &[(&str, &str)] = &[
+    ("Index storage is full. Free space on the Hub state volume before retrying.", "Úložiště indexu je plné. Před dalším pokusem uvolněte místo na svazku dat Hubu."),
+    ("Index storage is busy. Check for competing writers if retries continue.", "Úložiště indexu je zaneprázdněné. Při opakování zkontrolujte souběžné zápisy."),
+    ("Index storage may be damaged. Inspect the Hub storage diagnostics before retrying.", "Úložiště indexu může být poškozené. Před dalším pokusem zkontrolujte diagnostiku úložiště Hubu."),
+    ("Access was denied. Check project and Hub state folder permissions.", "Přístup byl odepřen. Zkontrolujte oprávnění složek projektu a dat Hubu."),
+    ("A required file disappeared. Check project access and refresh the index.", "Potřebný soubor zmizel. Zkontrolujte přístup k projektu a obnovte index."),
+    ("An indexing operation timed out. Check the affected service if retries continue.", "Vypršel časový limit indexování. Při opakování zkontrolujte dotčenou službu."),
     ("Check configured preprocessing model files and isolated port.", "Zkontrolujte soubory modelu preprocessingu a vyhrazený port."),
     ("Embedding outcome unconfirmed. Check the GPU reservation and runtime before resuming.", "Výsledek embeddingu není potvrzen. Před obnovením ověřte rezervaci GPU a běhové prostředí."),
     ("Embedding output incomplete. Check the embedding runtime before resuming.", "Výstup embeddingu je neúplný. Před obnovením ověřte běhové prostředí embeddingu."),

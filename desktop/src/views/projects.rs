@@ -150,6 +150,12 @@ fn project_index_error_explanation(locale: crate::settings::Locale, code: &str) 
     let message = match code {
         "rag_outcome_unknown" => "Embedding outcome unconfirmed. Check the GPU reservation and runtime before resuming.",
         "rag_embedding_incomplete" => "Embedding output incomplete. Check the embedding runtime before resuming.",
+        "storage_full" => "Index storage is full. Free space on the Hub state volume before retrying.",
+        "storage_busy" => "Index storage is busy. Check for competing writers if retries continue.",
+        "storage_corrupt" => "Index storage may be damaged. Inspect the Hub storage diagnostics before retrying.",
+        "access_denied" => "Access was denied. Check project and Hub state folder permissions.",
+        "file_not_found" => "A required file disappeared. Check project access and refresh the index.",
+        "operation_timeout" => "An indexing operation timed out. Check the affected service if retries continue.",
         _ => return None,
     };
     Some(translations::text(locale, message))
@@ -1456,6 +1462,14 @@ impl Desktop {
                 if !status_stale {
                     if let Some(message) = project_preprocessing_route_guidance(self.locale, project) {
                         ui.small(message);
+                    }
+                    // Waiting rows suppress the generic detail line, but can
+                    // still carry a specific, actionable indexing failure.
+                    if current_detail.is_none_or(|(label, _)| label != "Last indexing error") {
+                        if let Some(message) = project["error_code"].as_str()
+                            .and_then(|code| project_index_error_explanation(self.locale, code)) {
+                            ui.small(message);
+                        }
                     }
                     let recovery = match project["recovery_action"].as_str() {
                         Some("preprocess_resume") => Some("Fix the cause, then use Resume to retry preprocessing."),
