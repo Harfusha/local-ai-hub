@@ -290,10 +290,19 @@ def test_intentional_cpu_preprocessing_status_does_not_claim_missing_igpu(tmp_pa
         assert status["preprocessing_accelerator"] == {
             "preferred": "cpu", "qualified": False,
             "reason": "cpu_preprocessing_policy", "device": None,
-            "endpoint": None, "fallback": "managed_ollama_or_cpu",
+            "endpoint": None, "fallback": "none",
         }
         assert status["cpu_fallback"]["enabled"] is True
         assert status["cpu_fallback"]["server_online"] is False
+        worker.cpu_fallback_enabled = False
+        worker.enabled = True
+        worker.cfg["enabled"] = True
+        worker._bg_config["_preprocessing_cuda"] = {"name": "test GPU"}
+        status = worker.status()
+        assert status["preprocessing_accelerator"]["preferred"] == "cuda"
+        assert status["preprocessing_accelerator"]["fallback"] == "none"
+        worker.cpu_fallback_enabled = True
+        assert worker.status()["preprocessing_accelerator"]["fallback"] == "cpu"
     finally:
         worker._executor.shutdown(wait=True)
 

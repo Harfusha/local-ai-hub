@@ -2123,7 +2123,9 @@ class IdleGPUWorker:
                     ("isolated_cuda_candidate_not_running_or_unqualified" if cuda else "isolated_sycl_candidate_not_running_or_unqualified") if candidate else "isolated_non_vulkan_igpu_provider_unavailable",
                 "device": qualified_device,
                 "endpoint": ("http://127.0.0.1:12441" if cuda else "http://127.0.0.1:12439") if candidate else None,
-                "fallback": "managed_ollama_or_cpu",
+                # The selected GPU runtime owns dispatch. CPU fallback is a
+                # separate opt-in route, never implied by an idle GPU server.
+                "fallback": "cpu" if self.cpu_fallback_enabled and not cpu_policy_only else "none",
             },
             "idle_seconds": self.idle_seconds,
             "foreground_idle_seconds": round(self.scheduler.foreground_idle_seconds(), 3),
