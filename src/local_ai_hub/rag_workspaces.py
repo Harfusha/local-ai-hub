@@ -403,6 +403,19 @@ class RAGWorkspaceMixin:
             document_language != stored_language or route_id != stored_route_id
             or document_content_hash != stored_content_hash
         )
+        # No selected embedding route is not a confirmed change to another route.
+        # An exact already-published document may retain its recorded vectors until
+        # a real replacement can be embedded; changed content/language stays lexical.
+        unavailable_same_document = (
+            embedding_route is None and old_provenance is not None
+            and document_language == stored_language and document_content_hash == stored_content_hash
+            and isinstance(stored_route_id, str) and re.fullmatch(r"[a-f0-9]{64}", stored_route_id) is not None
+        )
+        preserve_matching_vectors = expected_provenance is not None and (
+            not provenance_changed or unavailable_same_document
+        )
+        stored_file_identity = stable_hash({"content_hash": document_content_hash,
+                                           "language": document_language, "route_id": stored_route_id}) if unavailable_same_document else None
 
         raw_chunks = self._embedding_safe_chunks(
             self._text_chunks(indexed_text, size=1000, overlap=100), embedding_route,
@@ -531,20 +544,55 @@ class RAGWorkspaceMixin:
 
         preserved_existing_vectors = False
 
+        def matching_existing_vectors(con: Any) -> bool:
+            if not preserve_matching_vectors:
+                return False
+            # The fast no-op read and the write transaction use the same exact
+            # document provenance predicate. No stale pre-embedding observation
+            # can claim the vectors of a concurrently replaced document.
+            if unavailable_same_document:
+                # Unlike the existing same-route fast path, an absent route must
+                # establish a recorded complete prior publication, not infer one
+                # from a lone chunk or an unbound/unknown file row. Aggregate this
+                # one document once, not a correlated scan for every chunk.
+                return con.execute("""
+                    SELECT 1 FROM files f JOIN rag_documents d
+                      ON d.workspace=f.workspace AND d.path=f.path
+                    JOIN chunks c ON c.workspace=f.workspace AND c.path=f.path
+                    WHERE f.workspace=? AND f.path=? AND d.language IS ? AND d.route_id IS ? AND d.content_hash IS ?
+                      AND f.language IS ? AND f.route_id IS ? AND f.source_hash=? AND f.content_hash=? AND f.size=?
+                      AND typeof(f.chunk_count)='integer' AND f.chunk_count>0
+                    GROUP BY f.workspace,f.path,f.chunk_count
+                    HAVING COUNT(*)=f.chunk_count AND COUNT(DISTINCT c.chunk_no)=f.chunk_count
+                      AND MIN(c.chunk_no)=0 AND MAX(c.chunk_no)=f.chunk_count-1
+                      AND COUNT(DISTINCT c.embedding_space)=1
+                      AND SUM(CASE WHEN typeof(c.chunk_no)<>'integer'
+                                      OR typeof(c.embedding) NOT IN ('text','blob') OR length(c.embedding)=0
+                                      OR (typeof(c.embedding)='text' AND trim(c.embedding)='[]')
+                                      OR (typeof(c.embedding)='blob' AND c.embedding=X'5B5D')
+                                      OR typeof(c.embedding_space)<>'text' OR trim(c.embedding_space)=''
+                                   THEN 1 ELSE 0 END)=0
+                    LIMIT 1""",
+                    (clean_ws, doc_path, *expected_provenance, document_language, stored_route_id,
+                     document_content_hash, stored_file_identity, indexed_bytes),
+                ).fetchone() is not None
+            return con.execute("""SELECT 1 FROM chunks c WHERE c.workspace=? AND c.path=?
+                       AND c.embedding IS NOT NULL AND length(c.embedding)>0
+                       AND NOT (typeof(c.embedding)='text' AND trim(c.embedding)='[]')
+                       AND NOT (typeof(c.embedding)='blob' AND c.embedding=X'5B5D')
+                       AND EXISTS (SELECT 1 FROM rag_documents d WHERE d.workspace=c.workspace AND d.path=c.path
+                                   AND d.language IS ? AND d.route_id IS ? AND d.content_hash IS ?) LIMIT 1""",
+                       (clean_ws, doc_path, *expected_provenance),
+            ).fetchone() is not None
+
         def publish_document() -> None:
             nonlocal preserved_existing_vectors
             with self._get_workspace_lock(clean_ws):
                 self._publish_ingest_workspace_binding(_root_path, clean_ws)
-                if lexical_only:
+                if lexical_only and preserve_matching_vectors:
                     with closing(self._connect()) as check_con:
-                        existing_vectors = check_con.execute(
-                            """SELECT 1 FROM chunks WHERE workspace=? AND path=?
-                               AND embedding IS NOT NULL AND length(embedding)>0
-                               AND NOT (typeof(embedding)='text' AND trim(embedding)='[]')
-                               AND NOT (typeof(embedding)='blob' AND embedding=X'5B5D') LIMIT 1""",
-                            (clean_ws, doc_path),
-                        ).fetchone()
-                    if existing_vectors is not None and not provenance_changed:
+                        preserves_current = matching_existing_vectors(check_con)
+                    if preserves_current:
                         preserved_existing_vectors = True
                         return
                 with closing(self._connect()) as con, write_transaction(
@@ -561,17 +609,9 @@ class RAGWorkspaceMixin:
                     ) if current else None
                     if current_provenance != expected_provenance:
                         raise _RAGDocumentProvenanceChanged("document language provenance changed before publish")
-                    if lexical_only:
-                        existing_vectors = con.execute(
-                            """SELECT 1 FROM chunks WHERE workspace=? AND path=?
-                               AND embedding IS NOT NULL AND length(embedding)>0
-                               AND NOT (typeof(embedding)='text' AND trim(embedding)='[]')
-                               AND NOT (typeof(embedding)='blob' AND embedding=X'5B5D') LIMIT 1""",
-                            (clean_ws, doc_path),
-                        ).fetchone()
-                        if existing_vectors is not None and not provenance_changed:
-                            preserved_existing_vectors = True
-                            return
+                    if lexical_only and matching_existing_vectors(con):
+                        preserved_existing_vectors = True
+                        return
                     if (self._stored_workspace_chunker_version(con, clean_ws) is None
                             and self._workspace_chunker_index_is_current(con, clean_ws)):
                         self._store_workspace_chunker_version(con, clean_ws)

@@ -424,20 +424,53 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
         lock = getattr(self, "_embedding_route_lock", None)
         if lock is None:
             return self.embeddings.status()
-        with lock:
-            owner = self._structural_embedding_model
-            active = self._embedding_route_owner
-            epoch = self._embedding_route_epoch
+
+        def transition(result: dict[str, Any] | None = None, *, selected: bool | None = None) -> dict[str, Any]:
+            # A passive snapshot cannot establish readiness while the physical
+            # route is changing. Preserve safe diagnostic fields, not a stale
+            # positive loaded/active claim.
+            return {**(result or {}), "loaded": None, "status_available": False,
+                    "reason": "route_transition",
+                    "structural_e5": {"selected": selected, "loaded": None,
+                                      "status_available": False, "reason": "route_transition"},
+                    "managed_embedding_route": None, "active_embedding_route": None}
+
+        def observe_route() -> tuple[Any, Any, int, bool] | None:
+            if not lock.acquire(blocking=False):
+                return None
+            try:
+                return (self._structural_embedding_model, self._embedding_route_owner,
+                        self._embedding_route_epoch, self._embedding_routes_closed)
+            finally:
+                lock.release()
+
+        observed = observe_route()
+        if observed is None:
+            return transition()
+        owner, active, epoch, closed = observed
+
+        def same_route(current: tuple[Any, Any, int, bool]) -> bool:
+            return (owner is current[0] and active is current[1]
+                    and epoch == current[2] and closed == current[3])
+
         result = self.embeddings.status()
+        if owner is not None and owner is not self.embeddings:
+            # If a transition started during the first probe, do not begin a
+            # second potentially blocking owner probe on the outdated route.
+            current = observe_route()
+            if current is None or not same_route(current):
+                return transition(result, selected=(current[0] is not None) if current is not None else True)
+            structural = owner.status()
+        else:
+            structural = result if owner is not None else None
+        current = observe_route()
+        if current is None or not same_route(current):
+            # Structural owner selection itself may not advance the physical
+            # route epoch until the first use. Check owner identity as well.
+            return transition(result, selected=(current[0] is not None) if current is not None
+                              else True if owner is not None else None)
         if owner is None:
             return result
-        structural = result if owner is self.embeddings else owner.status()
-        with lock:
-            same = epoch == self._embedding_route_epoch
-        if not same:
-            return {**result, "structural_e5": {"selected": True, "loaded": None,
-                                               "status_available": False, "reason": "route_transition"},
-                    "managed_embedding_route": None, "active_embedding_route": None}
         role = "structural_e5" if active is owner else "legacy"
         loaded = structural.get("loaded") if active is owner else result.get("loaded")
         return {**result, "structural_e5": {**structural, "selected": True},
