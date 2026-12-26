@@ -1622,3 +1622,31 @@ def test_read_epoch_detects_completed_unrelated_batch_during_context_read(tmp_pa
     assert context["text"] == ""
     assert context["needs_revalidation"] is True
     assert store.catalog()["complete"]
+
+
+@pytest.mark.parametrize("query,mode", [
+    ("history: business_rule/order-paid", "record_history"),
+    ("graph: business_rule/order-paid", "record_graph"),
+])
+def test_exact_query_finds_record_omitted_by_bounded_catalog(tmp_path, monkeypatch, query, mode):
+    from local_ai_hub.repo_knowledge import query_repository_knowledge
+
+    root = tmp_path / "repo"
+    _setup(root)
+    store = RepoKnowledgeStore(root)
+    assert _save(store, _rule(root))["success"]
+    original_catalog = RepoKnowledgeStore.catalog
+
+    def limited_catalog(self, **kwargs):
+        catalog = original_catalog(self, **kwargs)
+        return {**catalog, "records": [], "complete": False,
+                "issues": [{"kind": "business_rule", "code": "inventory_limit"}]}
+
+    monkeypatch.setattr(RepoKnowledgeStore, "catalog", limited_catalog)
+    result = query_repository_knowledge({}, {"root": str(root), "query": query})
+    assert result["success"] and not result["complete"]
+    assert result["records"][0]["record"]["id"] == "order-paid"
+    assert result["query_mode"] == mode
+    if mode == "record_graph":
+        assert result["graph"]["root_found"]
+        assert not result["graph"]["catalog_complete"]

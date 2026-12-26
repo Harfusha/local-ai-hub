@@ -32,6 +32,15 @@ def test_graph_traverses_reverse_edges_cycles_and_pin_status():
     assert not graph["truncated"]
 
 
+def test_missing_target_is_unobserved_when_catalog_is_incomplete():
+    data = catalog()
+    data["complete"] = False
+    _, graph = traverse_declared_graph(data, "business_rule", "a", node_limit=8)
+    target = next(edge for edge in graph["edges"] if edge["target"]["id"] == "missing")
+    assert target["target_status"] == "unobserved_target"
+    assert not graph["catalog_complete"]
+
+
 def test_graph_query_respects_budget_and_missing_root():
     result = query_declared_knowledge(catalog(), "graph: business_rule/a", limit=1)
     assert result["query_mode"] == "record_graph"

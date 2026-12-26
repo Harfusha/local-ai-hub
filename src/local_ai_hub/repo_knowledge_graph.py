@@ -60,7 +60,8 @@ def traverse_declared_graph(
             visited_edges.add(edge)
             target_row = rows.get(target)
             alternate = catalog.get("checkout_revisions", {}).get(f"{target[0]}/{target[1]}")
-            pin_status = ("missing_target" if target_row is None else "unpinned" if not pin
+            pin_status = (("missing_target" if catalog["complete"] else "unobserved_target")
+                          if target_row is None else "unpinned" if not pin
                           else "matching_revision" if pin in (target_row["revision"], alternate) else "revision_changed")
             graph["edges"].append({
                 "type": relation_type, "source": {"kind": source[0], "id": source[1]},

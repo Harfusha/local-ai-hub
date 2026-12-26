@@ -1111,7 +1111,7 @@ def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, 
         return {"success": False, "status_code": 400, "error": "Knowledge query requires text and limit 1 through 8",
                 "terminal": True, "retryable": False}
     try:
-        _graph_query_target(query)
+        graph_target = _graph_query_target(query)
         history_target = _history_query_target(query)
         graph_history_target = _graph_history_target(query)
         from .business_logic_record_pages import business_record_page_target
@@ -1168,6 +1168,22 @@ def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, 
                 found = paged_business_inventory(store, *page_target, limit, manifest["project_id"], snapshot=snapshot)
         if found is None:
             catalog = store.catalog(verify_sources=False)
+            exact_target = history_target[:2] if history_target is not None else graph_target
+            if exact_target is not None and not catalog["complete"]:
+                # Exact requests must not lose their root merely because the
+                # bounded catalog omitted that file. Incoming graph edges may
+                # still be incomplete, as indicated by catalog_complete.
+                kind, record_id = exact_target
+                if not any(item["record"]["kind"] == kind and item["record"]["id"] == record_id
+                           for item in catalog["records"]):
+                    try:
+                        alternate = {}
+                        exact = store.get(kind, record_id, verify_sources=False, _checkout_revisions=alternate)
+                    except (OSError, RepoPlanValidationError):
+                        pass  # Deleted or invalid records can still have Git history.
+                    else:
+                        catalog["records"].append(exact)
+                        catalog["checkout_revisions"].update({f"{k}/{i}": rev for (k, i), rev in alternate.items()})
             if page_target is not None and any(issue.get("code") == "inventory_limit" for issue in catalog["issues"]):
                 from .business_inventory_pages import paged_business_inventory
 
