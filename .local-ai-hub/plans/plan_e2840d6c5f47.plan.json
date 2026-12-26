@@ -390,7 +390,7 @@
         "Laya device preference follows NPU, GPU, iGPU, CPU where the exact provider supports each device. Embedding/reranker NPU routes and fallback require real capability and same-workload quality evidence; no silent CPU/iGPU promotion.",
         "Hash model/runtime assets at process start or actual same-role artifact replacement, not during ordinary model switching. Process-bound evidence must prove runtime identity and actual device placement."
       ],
-      "blocker": "Six registered project paths do not exist on disk (five Shpotify and one Harfusha); source trees cannot be reconstructed without preserving their original worktree identity and user work. Current indexing has no completed roots, 26 stale, 23 waiting, 6 queued, 6 paused. Qwen3.5 4B managed CUDA endpoint is offline; safe scheduler admission currently false.",
+      "blocker": "Six registered project paths do not exist on disk, so those six indexes cannot be restored without the original source/worktree contents. Current indexing has no complete root and 26 stale. Qwen3.5 4B GPU server is offline; latest inference attempt was rejected before dispatch by VRAM admission even while status summary reported GPU available. No live model inference or completed Qwen preprocessing was proven.",
       "clarifications": [],
       "depends_on": [
         {
@@ -400,7 +400,7 @@
       ],
       "description": "Resolve the release-copy/source mismatch using the supported service update path. Preserve state/config/provider and Active mode. Verify actual Hub process identity, background progress, file-card enrichment, RAG embedding space and a fresh query; restore cap 7 only after progress. Recheck Klinika SQLite write-budget/selector findings and endpoint reliability on current runtime.",
       "kind": "code",
-      "next_action": "Retired-model proxy error contract fixed on master HEAD b2883045; current source SHA256 F34BCCF8…A9033. Focused command .venv/Scripts/python.exe -B -m pytest -n 0 -q --tb=short tests/unit/test_retired_model_preparation.py tests/unit/test_configured_model_fallbacks.py passed 43/43 in 1.35s; git diff --check passed. Continue runtime route and installed-model verification; Qwen3.5 4B inference and project freshness remain unverified.",
+      "next_action": "Current local HEAD 16d47914 includes the fallback, indexing and client-contract fixes; installed service still runs Hub 8.2.1 from earlier f777 snapshot. Latest installed project snapshot had 3 running, 23 waiting, 6 queued, 6 paused, 6 missing and 26 stale; no completed root. The six registered child paths are absent on disk. Live embeddings are loaded on CUDA with 84,579 runtime computations. Managed Qwen3.5 4B Q4 remains CUDA-only and CPU fallback disabled, but endpoint 12441 refused and the CUDA worker has no queued enrichment job. Two bounded text inference requests were rejected before provider dispatch with `vram_budget_after_unload` and zero model calls. Desktop catalog shows Basalt STQ3 on disk but no loaded model. Next update the installed Core from an exact tracked archive of HEAD 16d47914, preserving state/settings/autostart; verify package identity and service. Then continue real GPU preprocessing and all-project recovery only under current admission and available source roots.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
