@@ -484,3 +484,24 @@ used temporary state, not a production restore or interactive desktop.
 Live MiniCPM compression req_7d32119f5cb8 made one physical model call but
 returned output_truncated. A separate bounded request req_5593c0534218 was
 rejected before dispatch by VRAM admission. No completed generation is claimed.
+
+### Master 298e65b3 installation
+
+The Python wheel built from the exact master archive has SHA-256
+`a9ec2910812f39d965cc685c03835c6aa0a6d6d20c71740c9b8082a2959ef768`.
+The supported supervisor stop, offline wheel reinstall and start succeeded.
+All 681 installed Python files matched the archive. Desktop source did not
+change since ac2ef46e, so the existing desktop binary was retained. Both
+configuration hashes and the Windows Run entries remained unchanged.
+The prior wheel remains under C:/AI/benchmarks/hub-master-01556edd/wheel.
+
+The 62-root snapshot is in C:/AI/benchmarks/hub-master-298e65b3.
+After the restart, all nine previously running or queued roots were queued
+without a checkpoint error, and the scheduler resumed processing. A later
+read showed eight queued and one running, 43 waiting, four paused and six
+missing-root errors. This proves admission and checkpoint retention, not
+completion of all indexes. Paused and missing registrations were preserved.
+The effective runtime configuration disables CPU background fallback and
+selects CUDA for preprocessing. GPU readiness does not prove a new successful
+Qwen file-card inference; the latest recorded Qwen attempt predates this install.
+Installed interactive navigation and full recovery acceptance remain open.
