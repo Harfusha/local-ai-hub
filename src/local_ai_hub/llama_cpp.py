@@ -986,6 +986,24 @@ class LlamaCppRouter:
                 return str(entry["served_model"])
         return None
 
+    def inventory_route_matches(self, name: str, served: str, url: str) -> bool:
+        """Bind an inventory alias to its configured endpoint and active preset."""
+        models = self.settings.get("models", {})
+        if not isinstance(models, dict):
+            return False
+        matches = []
+        for logical, entry in models.items():
+            if not isinstance(entry, dict) or name not in {logical, str(entry.get("served_model") or logical)}:
+                continue
+            if managed_model_scope(self.settings) and logical not in managed_model_names(self.settings):
+                continue
+            # Unloading a configured resident does not require the hardware to
+            # remain eligible for a new load.
+            active = self._valid_recovery_entry(str(logical)) or entry
+            if _loopback_url(entry.get("url")) == url and str(active.get("served_model") or logical) == served:
+                matches.append(logical)
+        return bool(matches)
+
     @contextmanager
     def _managed_slot(self, deadline: float, should_stop: Any | None) -> Iterator[bool]:
         if self.managed_runtime is None:
@@ -1191,19 +1209,29 @@ class LlamaCppRouter:
             if not isinstance(rows, list):
                 if strict:
                     raise ValueError("llama.cpp model inventory response is incomplete")
+                return {}
             else:
                 for row in rows:
                     if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"].strip():
                         if strict:
                             raise ValueError("llama.cpp model inventory contains an invalid model row")
-                        continue
-                    result[row["id"].strip()] = row
+                        return {}
+                    identity = row["id"].strip()
+                    if identity in result:
+                        if strict:
+                            raise ValueError("llama.cpp model inventory contains a duplicate model identity")
+                        return {}
+                    result[identity] = row
         except TimeoutError:
             if strict:
                 raise
+            return {}
         except Exception as exc:
             if strict:
                 raise RuntimeError("llama.cpp model inventory unavailable") from exc
+            # An unsuccessful probe is not a complete empty inventory. In
+            # particular, strict ownership checks must never reuse it.
+            return {}
         if _stop_requested(should_stop) or time.monotonic() >= request_deadline:
             if strict:
                 raise TimeoutError("llama.cpp model inventory deadline expired")

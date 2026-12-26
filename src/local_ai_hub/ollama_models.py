@@ -1147,6 +1147,7 @@ class OllamaModelsMixin:
                 if not isinstance(response, dict) or "error" in response or not isinstance(response.get("models"), list):
                     raise RuntimeError("Ollama inventory unavailable or malformed")
                 malformed = False
+                identities: set[str] = set()
                 for index, row in enumerate(response["models"]):
                     if not isinstance(row, dict):
                         errors[f"ollama:{endpoint_id}:row:{index}"] = "model row is not an object"
@@ -1160,6 +1161,12 @@ class OllamaModelsMixin:
                         errors[f"ollama:{endpoint_id}:row:{index}"] = "model row has no usable name or model"
                         malformed = True
                         continue
+                    identity = ollama_model_identity(name)
+                    if identity in identities:
+                        errors[f"ollama:{endpoint_id}:row:{index}"] = "duplicate model identity"
+                        malformed = True
+                        continue
+                    identities.add(identity)
                     endpoint_rows.append({**row, "name": name, "model": str(row.get("model") or name), "backend": "ollama", "endpoint_id": endpoint_id})
                 endpoint_status = "unknown" if malformed else "complete"
                 if malformed:
@@ -1265,6 +1272,25 @@ class OllamaModelsMixin:
         if backend == "ollama":
             if not bool(self.config.get("ollama", {}).get("enabled", False)):
                 return False
+            endpoint = str(getattr(self, "base_url", "")).rstrip("/")
+            if not endpoint or any(
+                not isinstance(row[key], str) or row[key].rstrip("/") != endpoint
+                for key in ("endpoint_id", "endpoint_url") if key in row
+            ):
+                # Inventory from another server must never unload a local model
+                # with the same name. Internal name-only requests target base_url.
+                return False
+            if "endpoint_id" in row or "endpoint_url" in row or "digest" in row:
+                digest = row.get("digest")
+                if not isinstance(digest, str) or not digest.strip():
+                    return False
+                fresh = self.loaded_model_inventory(should_stop=should_stop, deadline=deadline,
+                                                   force_refresh=True, include_llama=False, include_basalt=False)
+                matches = [item for item in fresh.get("models", []) if isinstance(item, dict)
+                           and ollama_model_identity(str(item.get("name") or "")) == ollama_model_identity(name)]
+                if (fresh.get("complete") is not True or len(matches) != 1
+                        or matches[0].get("endpoint_id") != endpoint or matches[0].get("digest") != digest):
+                    return False
             response = self._request_stream_tracked(
                 "/api/generate", {"model": name, "prompt": "", "keep_alive": 0, "options": {"num_predict": 0}}, None,
                 timeout=None if deadline is None else max(0.0, deadline - time.monotonic()),
@@ -1278,13 +1304,8 @@ class OllamaModelsMixin:
         endpoint_url = str(row.get("endpoint_id") or row.get("endpoint_url") or "").strip()
         if backend in {"llama.cpp-sycl", "llama.cpp-cuda", "llama.cpp-cpu", "llama.cpp-vulkan"} and endpoint_url:
             served = str(row.get("served_model") or name).strip()
-            if served != name:
-                resolve = getattr(self.llama_cpp, "recovery_alias_for_model", None)
-                configured = self.llama_cpp._entry(name)
-                configured_match = (configured is not None and configured[1] == endpoint_url
-                                    and str(configured[0].get("served_model") or name).strip() == served)
-                if not configured_match and (not callable(resolve) or resolve(name) != served):
-                    return False
+            if not self.llama_cpp.inventory_route_matches(name, served, endpoint_url):
+                return False
             return bool(self.llama_cpp.unload_model(served, endpoint_url=endpoint_url, should_stop=should_stop, deadline=deadline))
         return False
 
