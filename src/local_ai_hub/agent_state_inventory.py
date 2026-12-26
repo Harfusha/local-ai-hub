@@ -82,6 +82,12 @@ _classify("laya_dataset_snapshots", "laya_candidates.py:LayaCandidateStore", "lo
           local="snapshot_id repository_scope snapshot_hash status manifest_json created_at")
 _classify("laya_dataset_assignments", "laya_candidates.py:LayaCandidateStore", "local train/calibration/test split assignment",
           local="snapshot_id candidate_id group_id split_name content_hash")
+_classify("retrieval_candidates", "retrieval_candidates.py:RetrievalCandidateStore",
+          "local retrieval observation and human review; mixed JSON requires projection review",
+          local="candidate_id repository_scope observation_json labels_json status created_at updated_at")
+_classify("retrieval_candidate_exports", "retrieval_candidates.py:RetrievalCandidateStore",
+          "local reviewed retrieval dataset export bookkeeping",
+          local="export_id repository_scope candidate_ids_json created_at")
 _classify("leases", "leases.py:ScopeLeaseStore", "local path-scoped write coordination",
           local="lease_id owner root_id root_path path purpose created_at expires_at")
 _classify("lease_waits", "leases.py:ScopeLeaseStore", "local lease contention diagnostics",

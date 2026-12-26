@@ -7,6 +7,23 @@ from pathlib import Path
 from local_ai_hub.agent_state_inventory import inspect_agent_state_inventory
 
 
+def test_inventory_classifies_retrieval_review_storage_as_local(tmp_path: Path):
+    from local_ai_hub.retrieval_candidates import CANDIDATE_SCHEMA
+
+    with closing(sqlite3.connect(tmp_path / "agent_state.sqlite")) as con:
+        for statement in CANDIDATE_SCHEMA.values():
+            con.execute(statement)
+        con.commit()
+    result = inspect_agent_state_inventory(tmp_path)
+    assert result["success"] and result["complete"]
+    assert result["row_values_read"] is False
+    assert result["classification_is_export_authority"] is False
+    assert result["mixed_json_fields_require_projection_review"] is True
+    for table in result["tables"]:
+        assert table["state"] == "classified"
+        assert {field["classification"] for field in table["fields"]} == {"L"}
+
+
 def test_inventory_rejects_missing_or_symlinked_db(tmp_path: Path):
     res = inspect_agent_state_inventory(tmp_path)
     assert not res["success"]
