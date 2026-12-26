@@ -4021,3 +4021,27 @@ The checkout now reports separate safe reasons for cap exceeded and reserve
 low without relaxing either guard. The focused Basalt suite passed 42/42.
 No model was downloaded or reloaded for the regression. The installed Hub has
 not been updated with these diagnostic changes.
+
+The scheduler integration now also checks both new RAM reasons survive to the
+public preparation failure. The focused run exposed two stale expectations for
+the existing sanitized `exception_type` field; these were corrected. The
+selection passed 7/7. `generation_dispatched=false` does not prove that model
+preparation or prior eviction had no side effects. The unknown resource state
+and non-retryable response remain intentional until reconciliation.
+
+## Native read fallback boundary over loopback (LAH-426)
+
+Extended the real socket refusal test to `HubClient.get`. A refused read
+returns `request_not_sent=true`, `terminal=true`, `retryable=false` without
+an unknown outcome. The existing accepted-then-disconnected POST still
+returns unknown and non-retryable. Loopback suite passed 3/3. This verifies
+client evidence for a separately authorized native read, not host-agent
+execution of that fallback.
+
+## Installed operational log endpoints (LAH-427)
+
+Two bounded read-only requests to the configured loopback Hub returned 200:
+`/api/logs/sources` reported 8 sources; `/api/logs/tail?source=hub&lines=1`
+reported one line, `has_more=true` and a continuation cursor. Log contents and
+cursor were not recorded. Installed pagination continuation and UI navigation
+remain unverified. The isolated cursor lifecycle is covered in LAH-421.

@@ -8335,6 +8335,19 @@ Candidate SHA-256:
 - `src/local_ai_hub/preprocess_status.py`: `64BA383DA808BE3FFBCC38A3D1048D3D809EE7374BDD242BA5C5E49C24B3771D`
 - `src/local_ai_hub/preprocess_scheduler.py`: `A3A059AA1869F6A6E56586236DF05D58E9F225313AE16CA907531E44E076E085`
 
+### All projects native continuation click
+
+The compiled egui test now clicks Next plans in the full desktop view. It
+asserts the outgoing read carries both registry and same-project plan revisions,
+and rejects a response from a changed registry. The exact test
+`global_catalog_next_plans_click_sends_fenced_read` passed 1/1 with
+`cargo test --offline -j 1 --manifest-path desktop/Cargo.toml global_catalog_next_plans_click_sends_fenced_read`.
+Seven unrelated compiler warnings remain. This is native UI input/render
+evidence with a fixture. Installed interactive navigation remains unverified.
+
+SHA-256 at verification:
+- `desktop/src/global_scope.rs`: `255E45353860B949184F46455AA3E924927B742963BED90FCD750F7DB0EAD6E7`
+
 The supported `task_runtime` update was acknowledged as `req_cfed91ef4983`;
 the stored next action was read back.
 
