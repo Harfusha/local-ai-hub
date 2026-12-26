@@ -21,6 +21,30 @@ def test_native_plan_accepts_bounded_residency():
     validate_plan(plan(), config(), 20*GIB)
 
 
+def test_native_plan_refusal_is_confirmed_unstarted_after_cleanup():
+    runtime = BasaltRuntime(config())
+    with patch.object(runtime, '_validate_config'), patch.object(
+        runtime, '_plan', side_effect=RuntimeError('Basalt RAM reserve low')
+    ), patch.object(runtime, '_prepare_resource_guard') as guard:
+        with pytest.raises(RuntimeError) as failure:
+            runtime.start()
+    assert failure.value.operation_not_started is True
+    assert failure.value.preparation_reason == 'native_plan_ram_reserve_low'
+    guard.assert_not_called()
+
+
+def test_native_plan_cleanup_failure_cannot_claim_unstarted():
+    runtime = BasaltRuntime(config())
+    with patch.object(runtime, 'close', side_effect=[None, RuntimeError('cleanup failed')]), patch.object(
+        runtime, '_validate_config'
+    ), patch.object(runtime, '_plan', side_effect=RuntimeError('Basalt RAM reserve low')):
+        with pytest.raises(RuntimeError) as failure:
+            runtime.start()
+    assert not getattr(failure.value, 'operation_not_started', False)
+    assert failure.value.preparation_stage == 'cleanup'
+    runtime.close()
+
+
 @pytest.mark.parametrize(('field', 'reason'), [
     ('verdict', 'native_plan_verdict_refused'),
     ('devices', 'native_plan_device_count_invalid'),

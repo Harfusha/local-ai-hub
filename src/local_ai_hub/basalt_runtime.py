@@ -730,7 +730,12 @@ class BasaltRuntime:
                 except Exception as cleanup:
                     raise _safe_preparation_error("cleanup", cleanup) from None
                 if isinstance(exc, Exception):
-                    raise _safe_preparation_error(stage, exc) from None
+                    error = _safe_preparation_error(stage, exc)
+                    # The native plan runs with --gpu-plan only. No inference
+                    # server has been launched, and close confirmed cleanup.
+                    if stage == "native_plan":
+                        error.operation_not_started = True
+                    raise error from None
                 raise
 
     def close(self) -> None:
