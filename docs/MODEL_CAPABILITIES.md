@@ -9,6 +9,32 @@ request/resource limits. Optional evaluation evidence describes measured task
 quality; it does not gate normal dispatch. See
 [execution policy](EXECUTION_POLICY.md) for request budgets and resource admission.
 
+Set `models.primary` to an installed, suitable text model ID to use one
+foreground identity for coding, reasoning, general assistance and configured OpenCode.
+Task strategy still controls the request's reasoning and context settings.
+Vision, background, draft, embedding, reranking and preprocessing routes remain
+independent. An empty or omitted primary keeps the configured role choices.
+The Hub does not infer a quality-qualified primary from a model name or
+download one when this setting is used.
+
+For a managed CUDA MoE route with `moe_cache_fit`, the Hub supplies a
+2048 MiB `fit-target` when the runner advertises both fit options. Override
+it per model with `moe_vram_reserve_mib` when needed. The declared context
+is also the fit floor. Native placement is calculated at model load; an
+already loaded runner cannot resize its placement in place. Explicit
+placement options remain fixed. Unsupported runners retain their native
+defaults unless an explicit reserve was requested.
+
+Between requests, a managed single-NVIDIA-GPU route may refit an owned,
+observed CUDA MoE allocation when fresh free VRAM falls below its reserve.
+The scheduler waits for active work to finish, confirms unload, checks fresh
+capacity and reloads the same model with its declared context. The runner
+recalculates placement at load; this clears its prompt cache. A pressure
+episode triggers at most one refit until free VRAM recovers above the
+reserve plus a 25% margin. Unknown device identity or placement leaves
+ordinary preparation in charge. Other backends and fixed placements are
+unchanged. This is request-boundary reload, with no in-place resize.
+
 For managed Ollama, `ollama.kv_cache_type` selects `q4_0` (default), `q8_0`
 or `f16` at server startup. Higher precision uses more GPU memory. The setting
 applies to all models on that managed server. The background endpoint keeps
@@ -99,7 +125,13 @@ operations require explicit `[automation].enabled=true` and scoped authorization
 The profile ceiling is not a provider-readiness claim. See [distribution](MODEL_DISTRIBUTION.md)
 for pinned artifacts and [configuration](CONFIGURATION.md) for overrides.
 
-## Profile routing targets
+## Effective model routing
+
+`models.primary` selects the foreground generative model across task strategies. Without it, `ModelRouter` resolves configured role fallbacks. Vision, background and draft routes remain separate where configured. Hardware profiles supply candidates, and request admission checks actual placement and available resources. A configured name does not prove installation, quality or throughput. Explicit overrides remain authoritative.
+
+The tables and measurements below describe earlier profile targets. Use the effective configuration and `hardware.profile_overrides` for current candidates. Do not infer a live model from a historical table.
+
+## Historical profile routing targets
 
 | Profile | `background_code` | `fast_code` | `heavy_code` | `reasoning` | `general` | `vision` |
 | --- | --- | --- | --- | --- | --- | --- |

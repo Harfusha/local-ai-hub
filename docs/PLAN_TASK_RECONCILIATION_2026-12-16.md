@@ -988,6 +988,22 @@ The unified audit plan `plan_e2840d6c5f47` is revision `1e505edf355610ba0f51a33f
 
 Repository and packaged defaults, runtime constant, config validation, and documentation now agree on 600 seconds by default, `0` disabled, and accepted range 0–86,400 seconds. This restores the user's prior ten-minute request and keeps the existing race-safe lifecycle semantics. `tests/test_laya_lifecycle.py` plus `tests/test_release_defaults_consistency.py` passed **64 tests**. No synthetic inference or model activation occurred. The existing Laya foundation task remains open for natural-request runtime proof, provider close, actual memory release, and reload timing.
 
+## F10 live inventory comparison — 2026-12-25
+
+The supported `plan_list` page walk returned 45 distinct plan IDs. All 45 appear in the existing inventory table. The following revisions were compared with the first inventory table and their boards were read in full. Six revisions differ; the Laya plan revision matches. This snapshot does not establish task acceptance.
+
+| Plan | Observed revision | Tasks |
+|---|---|---|
+| `plan_5edb272644b5` | `58d5a0ea75a95ba789701bffee218d52703d9879634ecf44bb16bfd53d62b8e4` | 6 |
+| `plan_7022c137eeae` | `f8d19f0e1bbbdb9b51024232ad20bbf74bb5b095383be9f35f614629278918e2` | 1 |
+| `plan_a169449339bc` | `76b6a8fd632b6e267fb91770334a795c755e43b6d51d91e2347a708eef4424ca` | 1 |
+| `plan_canonical_cleanup_20261124` | `563118f1b301d610683dfc343b7abe8ba59c28a4e38cd5f82c6b69ddbe9e7bf5` | 7 |
+| `plan_e2840d6c5f47` | `dcfefe211579694c4fa1da82d78473c0e9e11ee32f759f365be9b3078466aeac` | 8 |
+| `plan_git_first_project_intelligence_v4` | `e03615478f6abbeab97adf4a890037a36ebb9edf571f38067412db21212f609e` | 4 |
+| `plan_pr10_native_desktop` | `9aa63fa09528526ca38045d3783310e60a995fb9acbc202e868e418daabef72f` | 8 |
+
+The first four page entries were checked for identity only. The seven board walks covered 35 tasks with stable revisions. Compared with the historical table, `plan_7022c137eeae/task_gci_audit_and_architecture` and `plan_e2840d6c5f47/task_ops_release` are now blocked. The other observed task statuses match that table. The unified plan changed again during this checkpoint, so its revision needs a fresh read before further edits.
+
 ## F5 plan checkpoint (2026-12-19 01:07 UTC)
 
 `plan_5edb272644b5/task_laya_foundation` remains `in_progress` at revision `58d5a0ea75a95ba789701bffee218d52703d9879634ecf44bb16bfd53d62b8e4`, recording the 600-second default, zero-disable behavior, 64 passing tests, and remaining natural-runtime evidence (`req_fb8f84e07609`). The unified plan is revision `24319957e77fe59edeec56455a7e3ff06c573f1270639c95268b5064919bfa4c`; both plans validate, with the unified validation to be refreshed after this edit.

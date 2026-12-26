@@ -5,7 +5,7 @@
 ## Paired snapshot evaluation
 
 Declare thresholds with
-`curate_dataset` and `laya_operation={"action":"declare_evaluation_policy","evaluation_policy":{"min_test_groups":...,"min_pair_coverage":...,"min_accuracy_delta":...,"required_categories":["next_step","delegation"]}}`
+`curate_dataset` and `laya_operation={"action":"declare_evaluation_policy","evaluation_policy":{"min_test_groups":...,"min_pair_coverage":...,"min_accuracy_delta":...,"required_categories":["next_step","delegation"],"required_languages":["cs","en"]}}`
 before recording the first runtime output for the intended test candidates.
 Pass the returned `evaluation_policy_id` to `prepare_splits`. Inline
 thresholds on `prepare_splits` are rejected. The Hub binds the declaration
@@ -28,7 +28,7 @@ of unobserved categories. Category names must be unique supported
 `DecisionCategory` values. Required languages apply to each assessed category.
 
 Threshold assessment also reports `promotion_review` readiness. Thresholds
-alone cannot qualify a runtime. Missing category declarations or unverified
+alone cannot qualify a runtime. Missing category or language declarations or unverified
 execution keep review at `NOT_READY`. `REVIEW_REQUIRED` still requires an
 operator to inspect the actual runtime and label evidence. It grants no
 promotion or rollout authority.

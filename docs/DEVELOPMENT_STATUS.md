@@ -1,5 +1,73 @@
 # Development status and next work
 
+## All projects desktop render checkpoint — 26 December
+
+The isolated HTTP/MCP/desktop bridge fixture passed 1/1 against two temporary projects. The serial offline desktop `global_` suite passed 28/28, including full headless egui rendering of owning-project plans and read-only operations. Five compiler warnings remain. Headless rendering does not establish interactive installed UI behavior.
+
+`task_audits` remains in verification. Mutation `req_24eeb7f6d431` and readback `req_57d467731fbc` confirmed plan revision `310c7017f29b60948569274dfeefa374d149bb25add466b0cfd54280d692e52b`. Installed parity, live completeness and release acceptance remain open. No deployment or restart performed.
+
+## Registered catalog wire acceptance — 26 December
+
+The isolated acceptance fixture now exercises actual MCP tool dispatch, HTTP and the desktop bridge against two temporary projects. It checks all 26 plans across the within-project continuation and compares both clients' pages, plus the work-order inventory and private-field exclusion. The expanded test passed 1/1. This covers the bridge and MCP wire, not interactive desktop or installed service behavior.
+
+`task_audits` mutation `req_246a2298da52` and readback `req_1ccb4b32d40f` confirmed revision `17be80000d131ab029e6d1a76d4e344199add129f4f7b08b3e92f1626df98f87`.
+
+## Inventory pause and recovery — 26 December
+
+The full inventory checkpoint now preserves a pause even if the scan finishes after cancellation. Registry repair restores paused running rows to paused. Optional index recovery skips paused projects and probes each backend once per pass. The focused pause, inventory, recovery and worktree tests passed 4/4. This is source and isolated SQLite evidence only.
+
+`task_audits` mutation `req_471814d3e8f6` and readback `req_9192e657aebb` confirmed revision `1e82a2d5f75ceb2ff25d06ab36ac608f45264d5a5b4c8c7e213167f92986f688`.
+
+## Preprocessing pause checkpoint — 26 December
+
+An in-flight step could overwrite the visible paused status after an operator paused a project. Checkpoint writes now preserve an existing pause atomically; the completion requeue also excludes paused projects. An explicit resume still restores the queued state. The new regression plus persisted inventory requeue and gaming-to-active resume passed 3/3 in isolation. Installed runtime remains unchanged.
+
+Discovered worktrees now wake only if their parent is still complete and unpaused at the database update. Both pause regressions passed 2/2 after this additional change.
+
+`task_audits` remains in verification. Mutation `req_44ce64a6a26d` and readback `req_72b3752235c0` confirmed plan revision `4367660c520341ae94063d39d2aa66a6d0ac725580504018d5be99293548f61a`.
+
+Post-test SHA-256 for `src/local_ai_hub/preprocess_storage.py` is `fe34c06e18d39941873d0fc670127ffcf929d6d1ee0903f51b8a6e136abd5d4e` and for `tests/unit/test_preprocess_pause_checkpoint_fence.py` is `3108607ee42f807353486258732e54022f2f74feb3b0915993a620568bab1b5a`. This identifies the scoped source snapshot only.
+
+## All projects integration checkpoint — 26 December
+
+The native goal remains active. Its available API cannot edit the objective; this handoff extends the original goal. The Hub connection recovered. `plan_task_edit` updated `task_audits` in `plan_e2840d6c5f47`. Latest mutation `req_bd453b1e9fdd` and readback `req_0b2e6ccacd08` confirmed in-progress verification at plan revision `dee9b6c1d47bb550ce29e65fd2d5c9a6ec9393b6ecdb5d008d0d1006779ef471`. Do not edit plan storage directly.
+
+- Source now connects registered plan metadata and operation inventories through bounded, authorized HTTP, MCP and desktop routes. Plan paging includes a registry revision and a per-directory continuation revision. Open the owning project for actions. Unavailable, excluded and incomplete results remain explicit.
+- Focused Python catalog, operation and MCP checks passed 29/29. The subsequent continuation and desktop dispatch checks passed 8/8. Offline serial `cargo test --manifest-path desktop/Cargo.toml --offline --locked -j 1 global_ -- --nocapture` passed 26/26, with five compiler warnings. These results cover the working source and synthetic tests.
+- An isolated real HTTP server and desktop bridge subprocess roundtrip passed 1/1 against two temporary registered projects, including a work order and private-field exclusion. No installed service was changed.
+- A focused 31/31 run covered native fallback transport, enrichment cooldown, persisted inventory requeue, gaming-to-active resume and Ollama execution identity. These are isolated tests, including alias and context rejection cases. Warm inference and installed preprocessing remain unverified.
+- Post-test scoped source fingerprint `0347886d3617c3d581fca9431f22cbb279c244478ac06a34451ed31c88dfc730` covers, in order, `src/local_ai_hub/registered_plan_catalog.py`, `registered_project_snapshot.py`, `registered_operation_inventory.py`, `desktop/src/global_scope.rs`, `desktop/src/global_operations.rs`, `src/local_ai_hub/operation_contracts.py`, `tools/desktop_dispatch_coordination.py`. SHA-256 concatenates each UTF-8 repository path, NUL and raw SHA-256 file digest. This identifies only the listed post-test files, not a frozen full checkout or deployed candidate.
+- Actual native interaction, installed runtime parity and live all-project completeness remain unverified. No deployment, restart, model substitution or live data mutation was performed. Reconcile shared source changes before any release acceptance. Continue the preprocessing lifecycle and explicit native fallback checks; retain the missing STQ3 pack and warm-model evidence as open blockers.
+
+## Registered plan catalog continuation
+
+The rootless catalog now pages within a project. Continue with `next_root_offset`, `next_plan_offset`, `next_plan_revision` and `registry_revision`. Offset zero is valid, so check for null. HTTP accepts `root_offset`, `plan_offset`, `plan_revision`, `registry_revision`. MCP `plan_catalog` accepts `offset`, `plan_offset`, `plan_revision`, `state_revision`. A 409 means the registry or directory changed and the caller must restart the catalog. Directory revisions cover filenames, not a transaction over plan contents. An incomplete directory scan remains explicitly partial. Desktop source now consumes this continuation; installed interaction remains unverified.
+
+## Core routing follow-up — 26 December
+
+Manual benchmark now resolves effective foreground routes through `ModelRouter`, deduplicates the primary model and rejects the retired AdamPC benchmark alias before dispatch. 48 focused synthetic tests passed. No live model or installation was checked. Native goal objective editing is unavailable; this handoff extends the original goal. All-project shared integration and missing STQ3 artifact remain open. No automatic substitution of STQ4.
+
+## Core architecture and workflow — 26 December handoff
+
+Native goal remains active. Available goal API cannot edit objective text. This section extends the existing handoff without changing task storage. The original Core integration scope remains in force.
+
+- **Source:** consolidate foreground routing on configured primary; keep vision, background and draft explicit. Resolve context relevance and preprocessing from their own configured routes. Never silently substitute a retired model when configuration is absent. Preserve existing fine-tuned roles.
+- **Source:** security audit uses its own supported extensions rather than the RAG file filter. Report ignored, out-of-scope, excluded and failed files separately. Scoped PHP fixture and bounded-inventory tests exercise both Git and filesystem paths. Complete means complete within the declared pattern scope.
+- **Shared work:** all-project Plan and Operations must be integrated together with the existing dirty workspace, GET and MCP changes by the assigned owner. The supplied 19-path/35-hunk manifest alone does not establish integration. Avoid overlapping edits.
+- **Model policy:** MiniCPM5 15B Q4 is the supplied fast/background/relevance candidate, Basalt STQ3 the foreground candidate, Qwen9 NVFP4 the vision specialist and Qwen3.5 4B Q4 the preprocessing candidate. Preserve explicit overrides and hardware capability fallbacks. Verify source defaults and explicit benchmark selection without downloading or running models. STQ3 pack is reported missing at its configured path; do not silently substitute STQ4. Basalt executable is an active reference.
+- **Boundary:** isolated tests establish source behavior only. Current installation, actual model identity, throughput and adoption require separate authorized runtime evidence. No deploy, restart, model pull or real user-data inspection in this work.
+- **Next:** finish independent routing and capability checks, coordinate shared integration, then run targeted serial tests and diff checks. Regenerate instruction snapshots only after canonical sources stabilize.
+
+## Core recovery, 26 December
+
+The native thread goal remains active. Its objective cannot be edited by the available goal tool. This handoff records the additional Dot/Miguel boundaries alongside the original recovery goal.
+
+- Master remains at `0be37650`, with 192 tracked changes and 23 untracked paths at inspection. Preserve other owners' work. The proposed all-project Plan and Operations change has not been integrated by this work.
+- Installed desktop matches the locally built working tree. Autostart and settings remain present. The live Projects view showed 60 entries. The latest database snapshot had 30 complete, 24 running or waiting, and 6 missing roots. Other entries include metadata-only and stale worktrees.
+- Live RAG search of the Hub exceeded its FTS budget. `/api/ps` returned 200 with no loaded models, `/api/tags` returned 503 for incomplete identity. The desktop installed-model view returned 21 variants. The configured STQ3 pack is missing; the STQ4 file remains untouched. Basalt executable remains in place.
+- Source qualification and isolated recovery checks passed as recorded in [the recovery evidence](LOCAL_HUB_RECOVERY_2026-12-26.md). Live generation, full indexing and installed recovery remain partly unverified. Resource limits remain enforced. No additional deployment or model substitution was performed during this handoff.
+- Next work is to diagnose bounded FTS retrieval and native parser crashes, verify each available root, and exercise configured routes with real capacity and existing weights. Preserve missing roots and record runtime results separately from source checks.
+
 Updated 2026-12-25. This is the current human-readable handoff, not a second task database. The existing [completion plan](../.local-ai-hub/plans/plan_e2840d6c5f47.plan.json) remains the structured task index; older `FINAL_COMPLETION_PLAN.md` and `REMAINING_WORK.md` are historical evidence. Keep this page current at meaningful milestones. Source changes, isolated experiments, installed runtime, and production acceptance are separate states.
 
 ## Current handoff: 25 December
@@ -300,3 +368,78 @@ Related authoritative design pages: [hardware defaults](HARDWARE_MODEL_DEFAULTS.
 
 - Exact published source `1f92bd49`: explicit manual isolated synthetic shadow using the frozen six-domain/24-source/12-query corpus, E5-small exact source-bound local cached tokenizer/model and unchanged stock BGE-v2-M3 reranker. The tokenizer contract checks passed 150/150. All 24/24 source identities and 67 structural spans verified; 12/12 known positives present in candidate and final results and winning raw evidence spans, MRR .891667, top1 10/12. All 96 returned raw evidence occurrences source-exact; 192 actual reranker pairs, maximum471 tokens, zero truncation. Index9.565s, cold query suite8.517s, warm suite3.192s. Peak process RSS6.665 GiB, physical RAM delta6.787 GiB. Source-bound cache reused verified local artifacts without new blobs.
 - This is an actual NPU witness for the explicitly selected isolated manual structural route, not normal Hub transport/default/index activation or broad production quality qualification. Live NTB source `292d` remains unchanged; no production index overwrite/rebuild, model download, or default promotion. Other hardware and broader independent corpus still require role-matched qualification.
+
+### 25 December - preprocessing observability local source integration (AdamPC)
+
+- Local master `0be37650`: exact 9 source/test paths, 39 hunks, compact review `2bec1d13`; actual raw/LF forward and reverse verification, 5 existing CRLF sources and 4 new LF fixtures. All 48 prior dirty package file bytes and 195 foreign Git status entries preserved, index unchanged. Source adds actual admitted step versus reservation/unknown, phase-local monotonic measured progress and ETA, known zero versus unavailable index counts, bounded batched structural metadata, and optional live-counters/maintenance projection. The prior synthetic source-method receipts are not native/desktop acceptance.
+- Pending: surgical composition with Shpo adaptive scope and demand/epoch, Employer storage quota/maintenance/live counters/managed routes, DrD status truth, and Dashboard human-readable typed fields; run the focused integrated fixtures in a separate approved resource lane. Global all-project plan/operations catalog remains separate until the complete authorized bounded route is composed. Live startup fingerprint `b6beadd5` was not changed; checkout/runtime mismatch remains an explicit rollout blocker. No test, build, commit, push, model request, restart or deployment in this integration.
+
+## Active goal scope — 26 December
+
+The native thread goal remains active. Its available update API changes status only, so the objective could not be edited there. This existing handoff extends the original end-to-end audit scope. The structured task index remains the existing completion plan and `task_audits`; no plan storage was edited. The plan-board MCP read returned a transport error to 127.0.0.1:11436, without terminal/retryable evidence. Its task update is pending.
+
+- Verify All projects across backend, desktop and MCP, including explicit roots, paging, scope isolation and unavailable projects. Plan and Operations must be integrated as a complete authorized route. The prepared 19-path/35-hunk proposal (manifest e7c1c5e0…e1dc) was not applied here. Verify actual integration before applying any part.
+- Verify preprocessing from scheduling through deterministic work, RAG, code indexing, card enrichment, progress, ETA, cancellation and recovery. Distinguish pending, unknown, failed and complete. All-project completion requires per-root evidence, including missing roots.
+- Preserve cheap capabilities in restricted/gaming/preprocessing modes and native-client fallback under the existing terminal-failure contract. Never bypass denial or unknown outcomes. Validate RAG literal search, retention, storage cap, full/adaptive scheduling and per-profile capability gates.
+- Qualify actual configured routes for MiniCPM5 15B Q4, Qwen4 35B Basalt STQ3, Qwen9B NVFP4 vision and Qwen3.5 4B Q4 preprocessing. Preserve NPU-first Laya and embedding/reranker policies. No implicit retired model or automatic pull. STQ3 pack missing in the supplied snapshot; STQ4 is unqualified. Preserve the active Basalt reference. Verify identities at startup or actual same-role weight replacement, not every ordinary switch.
+- Ollama alias residency may be accepted only with fresh matching digest and matching requested context. Source and isolated tests exist; actual native tags/show/ps and warm execution remain separate evidence.
+- Preserve master and all dirty work. No new branches, worktrees, stashes, PRs, deployments, restarts or destructive changes. Coordinate serialized focused checks. Report source, isolated tests, native UI, runtime and installed production evidence separately. Keep the goal open until the remaining contracts have current evidence.
+
+- Focused benchmark guard now also rejects official-library and quantized 3B tags on AdamPC before dispatch. `python -B -m pytest -q -n 0 tests/unit/test_retired_benchmark_models.py`: 10 passed in 0.76 s. Other hosts retain their configured selection. This is isolated source evidence only.
+
+### Core recovery evidence, 26 December
+
+- Installed desktop exported a synthetic project to a new ZIP. Integrity and manifest checksum passed. The UI input helper failed during target selection. A single import through the desktop transfer code into a new synthetic directory returned HTTP 200, complete, two files and two cards. Both restored reference hashes matched source files. Final UI import remains unverified.
+- Source now isolates failed native module parser batches within the existing deadline and eight attempts. Graphs report failed files separately from syntax errors. Twenty-five focused parser and graph tests passed. Native crash cause and live indexing impact remain open.
+- Live MCP RAG search returned an unknown outcome after transport failure, request `req_57bd66397e51`. No replay. Runtime readiness reported source identity `734ba304e33f91d1449a4d218aa6aa6eaaca23f40b3b1e2107597d84ddc4d546`. Concurrent source changes prevent final release acceptance.
+- Next verify the missing roots and metadata-only directories, scheduler completion and real configured model routes. Reconcile the final source and installed identities with other owners before an authorized update. Detailed evidence is in `docs/LOCAL_HUB_RECOVERY_2026-12-26.md`.
+
+### Native navigation follow-up, 26 December
+
+- The native goal remains active. Its API exposes status updates only; the objective cannot be edited there. The measurable scope above remains the canonical handoff.
+- LAH-079 records observed native Plans pagination and the Work orders unavailable message. The installed HTTP endpoint returned a successful empty Work orders page with partial scope. UI cause and installed binary identity remain open. Next reconcile the installed desktop/bridge identity and inspect the failing read without restarting or deploying. No full suite was repeated.
+- Source metadata detection now recognizes the exact generated plan lock and empty generated directories. Eleven focused tests passed. Current read-only inventory identifies 26 metadata-only roots, 6 missing and 29 other directories, of which 13 are complete, 7 waiting, 7 running and 2 queued. Runtime has not loaded this change.
+- Removed implicit `qwen2.5-coder:0.5b` selection from module/project preprocessing. Unconfigured routes use deterministic summaries. Three focused checks passed. Source only.
+- Source scheduler now excludes missing and metadata-only roots from slots, including cooldown entries. An in-memory live-registry snapshot allocated nine slots to checkout candidates. Eighty-seven focused scheduler tests passed. No live rows were changed; runtime acceptance remains open.
+- Live RAG returned HTTP 504; the failing component is unknown. Default assist failed preparing the absent STQ3 pack. Explicit MiniCPM generated a truncated response at 64 tokens, then a 256-token request was refused by VRAM admission. Source preflight now identifies a missing pack before spawning and preserves admission limits. Fifty Basalt tests passed. None of these checks proves a complete semantic response.
+- Source adds metadata-only logging of failed RAG stages. Forty-three focused tests passed. No runtime deployment or replay occurred. Read-only comparisons of six missing roots with current main directories and 100 reachable commits per repository found no exact match in bounded file samples. Preserve the registrations until original checkouts or an approved replacement identity are available. Details are in the recovery report.
+- Local runtime overlay now selects embedding and reranker devices automatically, preserving NPU-first priority. Merged config verified; current shell reports OpenVINO CPU/GPU only. Thirty accelerator tests passed. Installed service uptake and real inference remain unverified.
+- Installed service separately returned HTTP 200 for a 384-dimensional CUDA embedding and two CUDA reranker results on synthetic input. Ranking relevance and adoption of the new device settings remain unverified. Installer refuses dirty source; concurrent Rust builds were active. State inventory was approximately 70 GB, with 193 GB free on the drive. No update started.
+- A separate vision description returned HTTP 409 `mixed_managed_backend_unavailable` for the configured NVFP4 model. No response was generated. Current service status now reports both devices set to `auto`; embedding is active on CPU. The running source fingerprint differs from the checkout. No vision replay or deployment was started.
+- After backend status changed to online, one new vision attempt returned `mixed_vram_admission_required` before dispatch. Source now forwards required admission callbacks even with shared GPU capacity, retaining fresh VRAM and lease checks. Sixty-four scheduler tests passed. Installed vision remains unverified with this fix.
+
+### Strategie bez implicitní identity
+
+Scénář: neoznačený požadavek na model nakonfigurovaný pro vision, OpenCode nebo reasoning přebíral strategii podle názvu modelu. Příčina byla poslední větev `resolve_task_strategy`. Nyní používá generic; explicitní role, strategie a složitost zůstávají účinné. Identita fyzického runneru a jeho metadata mají vlastní směrování.
+
+Změny: `src/local_ai_hub/model_policy.py`, `tests/test_model_role_selection.py`. Sériové syntetické ověření role, prompt budgetu a tiered identity: 70 passed. Bez živé inference nebo instalace. Volba runneru pro starší explicitně oddělené endpointy zůstává samostatná.
+
+### Rozsah architektury a routingu
+
+Nativní goal API mění pouze stav, neumí upravit text cíle. Kanonický rozsah proto zůstává zde. Původní cíl pokračuje. Sjednotit efektivní routing, konfiguraci a policy, odstranit implicitní legacy volby, zachovat levné funkce v omezených režimech a fallback klienta. Kompletní all-project trasu integrovat až společně s aktuálním sdíleným WIP, bez přepsání vlastníků. Nepřepínat chybějící STQ3 na nekvalifikovaný STQ4. Explicitní výběr modelu a skutečné schopnosti jsou oddělené od strategie úlohy. Hash ověřovat při změně konkrétní váhy, ne při běžném přepnutí.
+
+Zdrojově opraven výchozí výběr strategie bez role v `model_policy.py`. Sedmdesát izolovaných testů role, prompt budgetu a identity prošlo. Zbývá ověřit úplné propojení all-project plánu, dostupnost nakonfigurovaného STQ3 a adopci v UI a instalaci. Žádné nasazení ani stažení. Stav předaného manifestu není důkazem aplikace na aktuální checkout.
+
+Navazující izolovaná kontrola proxy, tiered runtime a benchmark identity: 82 passed. Ověřená cesta `/api/chat` a `/api/generate` kontroluje volitelný očekávaný digest před cache a při runtime dispatch; resident-only má navíc kontrolu ve frontě. Není tím potvrzena živá integrace DrD ani instalace. Git HEAD při kontrole `0be37650`, index prázdný, 283 tracked změn včetně souběžného WIP.
+
+
+### Preprocessing hot queries
+
+Zdroj používá omezený lexikální fallback při podporovaném selhání semantického hledání. Kapsle zaznamená důvod a nespouští druhé semantické hledání. Sedm cílených testů prošlo. Neznámý výsledek a odmítnutí dál zastaví krok. Živý runtime tuto změnu neověřil.
+
+
+### Čekání na embedding GPU
+
+Živý registr uváděl 19 projektů s timeoutem GPU admission. Zdroj nyní rozlišuje interní kolizi před dispatch a použije existující desetisekundový retry. Devět cílených testů prošlo. Žádné rezervace ani živé záznamy nezměněny. Nasazení a dopad na průchodnost neověřeny.
+
+### Pokračování katalogu a pravdivost async průběhu
+
+Scénář: úprava existujícího plánu mezi stránkami zachovala názvy a stará revize změnu neviděla. `repo_plan/storage.py` nyní vrací omezený snapshot jmen a metadat souborů, `registered_plan_catalog.py` jej používá pro pokračování. Změna vyvolá 409. Jde o metadata, nikoli kryptografický důkaz obsahu.
+
+Async globální inventář dříve označoval chybějící průběh běžící úlohy za změřenou nulu. `job_progress.py` sjednocuje projekci v `async_jobs.py` a `registered_operation_inventory.py`. Čekající úloha má odvozenou nulu, dokončená 100, chybějící průběh je null. Upraveny syntetické fixtures v `test_async_jobs.py`, `test_async_jobs_progress.py`, `test_async_feature_scope.py`, `test_registered_operation_inventory.py` a `test_plan_catalog_continuation.py`.
+
+Sériově 165 passed. První běh odhalil neúplné modelové fixtures a starý předpoklad nulového průběhu, po opravě prošel. Napojeno na stávající HTTP/MCP katalog a async status. Živá adopce UI a instalace neověřena.
+
+### Desktop Work orders
+
+Nativní otevřené okno zobrazilo nedostupný přehled Work orders. Živý Hub na portu 11435 vrátil HTTP 200, prázdnou stránku a částečný rozsah. Příčina rozdílu mezi UI a API zůstává neověřená. První dotaz omylem mířil na llama-server a jeho 404 neplatí pro Hub. Zdroj desktopu obsahuje necommitované změny. Instalaci ani ovládání cizího okna jsem nespustil. Po schváleném sestavení shodné dvojice ověřit transport a zobrazení částečného výsledku.
