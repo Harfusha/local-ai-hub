@@ -140,7 +140,7 @@ def test_exact_mini_native_flags_and_full_host_budget(pinned_mini):
                        'host': {'expert_bytes':0,'pinned':500*MIB,'pageable':50*MIB,'ple':0,'available':20*GIB}}}
     validate_plan(plan,cfg,20*GIB)
     plan['memory']['host']['expert_bytes'] = 10*GIB
-    with pytest.raises(RuntimeError,match='RAM budget'):
+    with pytest.raises(RuntimeError,match='RAM cap exceeded'):
         validate_plan(plan,cfg,20*GIB)
     with pytest.raises(ValueError,match='Unqualified'):
         BasaltRuntime(replace(cfg, resident_budget_gib=3))._validate_config()
@@ -176,6 +176,7 @@ def test_mini_managed_policy_and_provider_transport(pinned_mini):
                    'data: '+json.dumps({'model':cfg.alias,'choices':[],'usage':{'prompt_tokens':3,'completion_tokens':1}}),
                    'data: [DONE]']
     provider = BasaltProvider(BasaltRoute(MINICPM_MODEL,cfg,identity_proof=receipt),runtime=Native())
+    provider._loaded_proof_binding = (provider.runtime.ready, provider._proof_identity(provider._read_identity_proof()))
     request = {**payload,'model':MINICPM_MODEL}
     result=provider.request_stream('/api/generate',request,deadline=time.monotonic()+1)
     assert result['done'] and result['response']=='ok'
