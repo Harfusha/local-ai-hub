@@ -135,3 +135,12 @@ MagicMock/
 
 # Installed optional WinApp CLI helper
 /tools/winappcli-package/
+
+# Generated local data and temporary workspaces
+/.local-ai-hub/knowledge/**/auto-*.json
+/.local-ai-hub/knowledge/auto-*.json
+/.local-ai-hub/unused-readonly-matrix/
+/.local-ai-hub/.unused-readonly-matrix.activation.lock
+/unused/
+/.unused.activation.lock
+/=7,
