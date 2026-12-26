@@ -12,6 +12,17 @@ from .preprocess_code_index import code_index_progress_stats
 _CODE_INDEX_EVICTED_ERROR = "code_index_evicted"
 
 class PreprocessRegistryMixin:
+    @staticmethod
+    def _project_control_error(con: sqlite3.Connection, root: str) -> dict[str, Any] | None:
+        row = con.execute("SELECT last_error FROM projects WHERE root=?", (root,)).fetchone()
+        code = ("project_not_registered" if row is None else
+                "project_cleanup_pending" if row[0] == "project_cleanup_pending" else None)
+        if code:
+            return {"success": False, "error_code": code, "operation_not_started": True,
+                    "terminal": True, "retryable": False,
+                    **({"recovery_action": "inspect_cleanup_pending"} if code == "project_cleanup_pending" else {})}
+        return None
+
     def _set_project(self, root: str, *, actor_priority: int | None = None, **values: Any) -> None:
         if values.get("status") == "complete" and values.get("phase") == "complete":
             from . import preprocess as services_module
@@ -1356,12 +1367,18 @@ class PreprocessRegistryMixin:
             return self.status()
         resolved = self._root(root)
         with self._db_maintenance_lock:
-            self._write_retry(
-                lambda con: con.execute("UPDATE projects SET paused=1,status='paused',updated_at=? WHERE root=? "
-                                        "AND COALESCE(last_error,'')<>'project_cleanup_pending'",
-                                        (services_module.time.time(), resolved)),
-                actor_priority=0,
-            )
+            def pause_project(con: sqlite3.Connection) -> dict[str, Any] | None:
+                error = self._project_control_error(con, resolved)
+                if error:
+                    return error
+                con.execute("UPDATE projects SET paused=1,status=CASE WHEN status='complete' AND phase='complete' "
+                            "THEN status ELSE 'paused' END,updated_at=? WHERE root=?",
+                            (services_module.time.time(), resolved))
+                return None
+
+            error = self._write_retry(pause_project, actor_priority=0)
+            if error:
+                return error
         self._wake_all(); return self.status(resolved)
 
     @staticmethod
@@ -1461,16 +1478,27 @@ class PreprocessRegistryMixin:
         resolved = self._root(root)
         if source == "battery" and resolved in getattr(self, "_unconfirmed_writes", ()):
             return self.status(resolved)
-        def _resume_tx(con: sqlite3.Connection) -> None:
+        def _resume_tx(con: sqlite3.Connection) -> dict[str, Any] | None:
             now = services_module.time.time()
-            pending = con.execute("SELECT 1 FROM projects WHERE root=? AND last_error='project_cleanup_pending'",
-                                  (resolved,)).fetchone()
-            if pending is not None:
-                return
+            error = self._project_control_error(con, resolved)
+            if error:
+                return error
+            raw_stats = con.execute("SELECT stats_json FROM projects WHERE root=?", (resolved,)).fetchone()[0]
+            try:
+                stats = json.loads(raw_stats or "{}")
+            except (TypeError, ValueError):
+                stats = None
+            if not isinstance(stats, dict):
+                return {"success": False, "error_code": "project_stats_unreadable", "operation_not_started": True,
+                        "terminal": True, "retryable": False, "recovery_action": "inspect_unknown_outcome"}
             if resolved in getattr(self, "_unconfirmed_writes", ()):
                 con.execute("UPDATE projects SET paused=1,status='paused' WHERE root=?", (resolved,))
+            # A paused completed inventory remains valid until an explicit recheck.
+            con.execute("UPDATE projects SET paused=0,updated_at=? WHERE root=? AND paused=1 "
+                        "AND status='complete' AND phase='complete' AND COALESCE(last_error,'')<>'project_cleanup_pending'",
+                        (now, resolved))
             # Resume must not relabel an already-running step as queued.
-            con.execute("""UPDATE projects SET
+            changed = con.execute("""UPDATE projects SET
                 inventory_request_generation=inventory_request_generation+paused,
                 paused=0,
                 status=CASE WHEN status='running' AND paused=0 THEN status ELSE 'queued' END,
@@ -1479,11 +1507,15 @@ class PreprocessRegistryMixin:
                 next_check_at=CASE WHEN status='running' AND paused=0 THEN next_check_at ELSE ? END,
                 last_requested_at=CASE WHEN status='running' AND paused=0 THEN last_requested_at ELSE ? END
                 WHERE root=? AND COALESCE(last_error,'')<>'project_cleanup_pending'
-                AND NOT (paused=0 AND status='complete' AND phase='complete')""", (now, now, resolved))
+                AND NOT (paused=0 AND status='complete' AND phase='complete')""", (now, now, resolved)).rowcount
             if source == "manual":
                 self._retry_exhausted_card_failures(con, now, resolved)
-            self._rebalance_processing_slots(con, preferred_root=resolved)
-        self._write_retry(_resume_tx, actor_priority=0)
+            if changed:
+                self._rebalance_processing_slots(con, preferred_root=resolved)
+            return None
+        error = self._write_retry(_resume_tx, actor_priority=0)
+        if error:
+            return error
         if resolved in getattr(self, "_unconfirmed_writes", ()):
             with self._step_locks_guard:
                 self._unconfirmed_writes.discard(resolved)

@@ -59,16 +59,25 @@ fn missing_folder_count_label(locale: crate::settings::Locale, count: usize) -> 
 }
 
 fn phase_files(project: &Value) -> Option<String> {
-    let field = match project["phase"].as_str()? {
-        "hash" => "hashed_files",
-        "code_index" => "code_index_files",
-        "deterministic" => "deterministic_files",
-        "lexical" => "lexical_files",
-        "rag" => "rag_indexed_files",
+    if project["phase_progress_measured"].as_bool() != Some(true) {
+        return None;
+    }
+    let basis = match project["phase"].as_str()? {
+        "hash" => "hashed",
+        "code_index" => "code_indexed",
+        "deterministic" => "deterministic_indexed",
+        "lexical" => "lexical_indexed",
+        "rag" => "rag_file_refs_synced",
+        "files" => "file_cards_usable",
         _ => return None,
     };
-    let done = project[field].as_u64()?;
-    let total = project["files"].as_u64()?;
+    let counts = &project["phase_progress_counts"];
+    if counts["basis"].as_str()? != basis || counts["unit"].as_str()? != "files"
+        || counts["scope"].as_str()? != "registered_files" {
+        return None;
+    }
+    let done = counts["completed"].as_u64()?;
+    let total = counts["total"].as_u64()?;
     (total > 0 && done <= total).then(|| format!("{done}/{total}"))
 }
 
@@ -1049,6 +1058,10 @@ impl Desktop {
         let phase = project["phase"]
             .as_str()
             .unwrap_or(translations::text(self.locale, "Phase not reported"));
+        let overall_label = match self.locale {
+            crate::settings::Locale::Czech => "Celkový postup",
+            crate::settings::Locale::English => "Overall progress",
+        };
         let progress = (!status_stale
             && project["phase_progress_measured"].as_bool() == Some(true))
         .then(|| project["overall_progress_pct"].as_f64())
@@ -1176,7 +1189,7 @@ impl Desktop {
                                     preprocessing_phase_display(locale, phase);
                                 let percent = progress.floor() as u32;
                                 let visible = format!("{status_label} · {percent}%");
-                                let accessible = format!("{status_label} · {phase_label} · {percent}%");
+                                let accessible = format!("{status_label} · {phase_label} · {overall_label}: {percent}%");
                                 let hover = phase_files(project)
                                     .map(|files| format!("{accessible} · {files}"))
                                     .unwrap_or_else(|| detail.unwrap_or(accessible.clone()));
@@ -1373,7 +1386,7 @@ impl Desktop {
                                     preprocessing_phase_display(locale, phase);
                                 let phase_response = ui.label(
                                     egui::RichText::new(format!(
-                                        "{phase_label} · {}%",
+                                        "{phase_label} · {overall_label}: {}%",
                                         progress.floor() as u32
                                     ))
                                     .strong(),
@@ -1724,7 +1737,9 @@ impl Desktop {
                             );
                             if let Some(phase) = project["phase"].as_str() {
                                 let (label, _) = preprocessing_phase_display(self.locale, phase);
-                                if let Some(count) = phase_files(project) {
+                                let current = !root_recovered && self.response_error.is_none()
+                                    && !self.snapshot.as_ref().is_some_and(records::preprocessing_status_stale);
+                                if let Some(count) = current.then(|| phase_files(project)).flatten() {
                                     ui.label(format!("{label} · {count}"));
                                 } else {
                                     ui.label(label);
@@ -2823,13 +2838,26 @@ mod project_context_tests {
 
     #[test]
     fn project_phase_files_need_matching_counts_and_never_estimate_completion() {
-        let mut row = json!({"phase":"code_index","files":5695,"code_index_files":5694,
-                             "overall_progress_pct":65,"hashed_files":5695});
+        let mut row = json!({"phase":"code_index","phase_progress_measured":true,"files":5695,"code_index_files":5694,
+            "phase_progress_counts":{"basis":"code_indexed","unit":"files",
+                "scope":"registered_files","completed":5694,"total":5695}});
         assert_eq!(phase_files(&row).as_deref(), Some("5694/5695"));
-        row["code_index_files"] = Value::Null;
+        row["phase_progress_counts"] = Value::Null;
         assert_eq!(phase_files(&row), None);
-        row["code_index_files"] = json!(5696);
+        row["phase_progress_counts"] = json!({"basis":"code_indexed","unit":"files",
+            "scope":"registered_files","completed":5696,"total":5695});
         assert_eq!(phase_files(&row), None);
+        let rag = json!({"phase":"rag", "phase_progress_measured":true, "files":100, "rag_files":60, "rag_indexed_files":45,
+            "phase_progress_counts":{"basis":"rag_file_refs_synced","unit":"files",
+                "scope":"registered_files","completed":60,"total":100}});
+        assert_eq!(phase_files(&rag).as_deref(), Some("60/100"));
+        assert_eq!(phase_files(&json!({"phase":"rag", "files":100, "rag_indexed_files":45})), None);
+        row["phase_progress_counts"]["basis"] = json!("hashed");
+        row["phase_progress_counts"]["completed"] = json!(12);
+        assert_eq!(phase_files(&row), None);
+        let mut unmeasured = rag;
+        unmeasured["phase_progress_measured"] = json!(false);
+        assert_eq!(phase_files(&unmeasured), None);
     }
 
     #[test]
@@ -3020,7 +3048,7 @@ mod project_context_tests {
             "One-page inventories should not spend space on pagination"
         );
         assert!(tree.nodes.iter().any(|(_, node)| {
-            node.label().or_else(|| node.value()) == Some("Indexing · File processing · 40%")
+            node.label().or_else(|| node.value()) == Some("Indexing · File processing · Overall progress: 40%")
         }), "Compact measured phase remains available to assistive technology");
         assert!(output.shapes.iter().any(|clipped| {
             matches!(&clipped.shape, egui::Shape::Text(text)
@@ -3423,7 +3451,7 @@ mod project_context_tests {
                 .and_then(|(_, node)| node.bounds())
                 .unwrap_or_else(|| panic!("Missing accessible project detail: {label}"))
         };
-        let status_progress = bounds("Indexing · File processing · 40%");
+        let status_progress = bounds("Indexing · File processing · Overall progress: 40%");
         for label in [
             "Open project: Shared — /repo/alpha/shared",
             "Project knowledge: Shared — /repo/alpha/shared",

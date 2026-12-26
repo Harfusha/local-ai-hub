@@ -501,8 +501,42 @@ def test_status_keeps_sqlite_index_error_fallback(tmp_path: Path) -> None:
     assert result["success"] is True
     assert len(result["projects"]) == 1
     assert result["projects"][0]["root"] == roots[1]
-    assert result["projects"][0]["phase_progress_pct"] == 0.0
+    assert result["projects"][0]["phase_progress_pct"] is None
     assert result["projects"][0]["active_detail"] == "AST symbol extraction · progress unavailable"
+
+
+def test_inventory_does_not_report_previous_generation_as_current_progress(tmp_path: Path) -> None:
+    pre, roots, _ = _status_preprocessor(tmp_path, project_count=2)
+    with closing(pre._connect()) as con:
+        con.execute("UPDATE projects SET status='running',phase='inventory' WHERE root=?", (roots[1],))
+        con.commit()
+    project = pre.status(root=roots[1])["projects"][0]
+    assert project["files"] > 0  # Previous inventory remains available.
+    assert project["phase_progress_measured"] is False
+    assert project["phase_progress_pct"] is None
+    assert project["phase_progress_counts"] is None
+    assert project["active_detail"] == "Discovering file inventory · total unknown"
+
+
+@pytest.mark.parametrize("broken", ["{private broken checkpoint", "[]", "null"])
+def test_unreadable_project_checkpoint_does_not_break_other_status_pages(tmp_path: Path, broken: str) -> None:
+    pre, roots, _ = _status_preprocessor(tmp_path, project_count=2)
+    with closing(pre._connect()) as con:
+        con.execute("UPDATE projects SET stats_json=?,status='queued',phase='inventory',paused=0 WHERE root=?", (broken, roots[0]))
+        con.commit()
+    projects = {p["root"]: p for p in pre.status()["projects"]}
+    failed = projects[roots[0]]
+    assert failed["status"] == "error" and failed["paused"] is False
+    assert failed["error_code"] == "project_stats_unreadable"
+    assert failed["recovery_action"] == "inspect_unknown_outcome"
+    assert failed["phase_progress_pct"] is None and failed["phase_progress_counts"] is None
+    assert projects[roots[1]]["status"] != "error"
+    assert broken not in str(failed)
+    assert pre._claim_project_step(roots[0], "inventory") is False
+    assert pre.resume(roots[0])["error_code"] == "project_stats_unreadable"
+    with closing(pre._connect()) as con:
+        row = con.execute("SELECT stats_json,status,paused FROM projects WHERE root=?", (roots[0],)).fetchone()
+        assert tuple(row) == (broken, "error", 1)
 
 
 def test_rag_workspace_stats_limits_counts_to_requested_workspaces(tmp_path: Path) -> None:

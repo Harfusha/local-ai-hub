@@ -66,7 +66,7 @@ def _project_recovery_action(status: str, paused: bool, error_code: str | None,
         return "restore_project_access"
     if error_code == "project_cleanup_pending":
         return "inspect_cleanup_pending"
-    if unknown_cards or (error_code and "outcome_unknown" in error_code):
+    if unknown_cards or error_code == "project_stats_unreadable" or (error_code and "outcome_unknown" in error_code):
         return "inspect_unknown_outcome"
     if error_code == "inventory_incomplete":
         return "preprocess_refresh"
@@ -733,7 +733,8 @@ def format_status_details(
             f"({phase_pct}%)"
         )
     elif phase_str == "inventory":
-        active_detail = f"Discovering file inventory ({total_files} files)"
+        # Existing file refs may belong to the previous inventory generation.
+        active_detail = "Discovering file inventory · total unknown"
     elif phase_str == "hash":
         active_detail = f"Hashing content: {hashed_files}/{total_files} files ({phase_pct}%)"
     elif phase_str == "code_index":
@@ -838,7 +839,7 @@ def derive_preprocess_status(
 def _derive_preprocess_status(
     preprocessor: Any,
     root: str | None = None,
-    *, include_vector_coverage: bool = False,
+    *, include_vector_coverage: bool = False, selected_roots: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Calculate and return live preprocessing status snapshot for all or a specific project."""
     now_mono = time.monotonic()
@@ -851,12 +852,18 @@ def _derive_preprocess_status(
     if not hasattr(preprocessor, "_status_cache"):
         preprocessor._status_cache = {}
     status_cache = preprocessor._status_cache
-    cached = status_cache.get(key)
+    cached = status_cache.get(key) if selected_roots is None else None
     if cached and cached.get("mode_paused") == mode_paused and now_mono - cached["time"] < _STATUS_CACHE_TTL_SECONDS:
         return dict(cached["data"])
 
     with closing(preprocessor._connect()) as con:
-        if root is not None:
+        if selected_roots is not None:
+            if len(selected_roots) > 100:
+                raise ValueError("Too many selected projects")
+            placeholders = ",".join("?" for _ in selected_roots)
+            rows = (con.execute(f"SELECT * FROM projects WHERE root IN ({placeholders})", selected_roots).fetchall()
+                    if selected_roots else [])
+        elif root is not None:
             norm_root = (
                 preprocessor._root(root)
                 if hasattr(preprocessor, "_root")
@@ -1254,7 +1261,11 @@ def _derive_preprocess_status(
                 active_detail = active_detail.replace("100% ready · Real-time file sync", "Index complete")
                 waiting_reason = waiting_reason.replace("100% complete and up to date", "Index complete")
 
-            project_stats = json.loads(row["stats_json"] or "{}")
+            try:
+                project_stats = json.loads(row["stats_json"] or "{}")
+            except (TypeError, ValueError):
+                project_stats = None
+            stats_unreadable = not isinstance(project_stats, dict)
             if isinstance(project_stats, dict):
                 changed_paths = project_stats.pop("changed_paths", None)
                 if isinstance(changed_paths, list):
@@ -1320,6 +1331,14 @@ def _derive_preprocess_status(
                 waiting_reason = active_detail = "Index write outcome is unconfirmed"
                 speed_str, eta_str = "idle", "—"
 
+            if stats_unreadable and root_available is True and not metadata_only:
+                # A corrupt checkpoint cannot certify readiness or safe replay.
+                status_str = "error"
+                is_paused_row, is_waiting_row = bool(row["paused"]), False
+                error_code, error_class = "project_stats_unreadable", None
+                waiting_reason = active_detail = "Project checkpoint could not be inspected"
+                speed_str, eta_str = "idle", "—"
+
             # Root availability and metadata-only worktree checks can replace
             # the persisted status. Recompute the public lifecycle projection
             # after those overrides so stale/missing roots cannot stay "complete".
@@ -1337,7 +1356,7 @@ def _derive_preprocess_status(
             else:
                 content_state = "pending"
 
-            measured = observed_progress if root_available is True and not metadata_only else None
+            measured = observed_progress if root_available is True and not metadata_only and not stats_unreadable else None
             if root_available is not True or metadata_only:
                 progress_age_seconds = None
             no_step = {"state": "idle" if activity_observed else "unknown", "phase": None,
@@ -1362,7 +1381,9 @@ def _derive_preprocess_status(
                 "step_activity": step,
                 "active_detail": active_detail,
                 "phase_index": phase_index, "total_phases": total_phases,
-                "phase_progress_pct": phase_pct if projected_status == status_str else None,
+                "phase_progress_pct": phase_pct if projected_status == status_str and (
+                    status_str == "complete" or (measured is not None and total_files > 0)
+                ) else None,
                 "overall_progress_pct": overall_progress if projected_status == status_str else None,
                 **({"index_progress_pct": overall_progress} if projected_status != status_str else {}),
                 "phase_progress_measured": projected_status == status_str and (
@@ -1477,5 +1498,6 @@ def _derive_preprocess_status(
         "metadata_only_aliases": sum(project["content_state"] == "metadata_only_alias" for project in projects),
         "ingestion_reuse_rate": reuse_rate,
     }
-    status_cache[key] = {"time": time.monotonic(), "data": dict(res), "mode_paused": mode_paused}
+    if selected_roots is None:
+        status_cache[key] = {"time": time.monotonic(), "data": dict(res), "mode_paused": mode_paused}
     return res

@@ -278,6 +278,14 @@ class HubControl:
             if monitor_resources:
                 get_options["desktop_monitor"] = True
             data = client.get(path, **get_options)
+            if (view == "Projects" and data.get("success") is False
+                    and data.get("request_not_sent") is True and data.get("outcome_unknown") is False
+                    and data.get("terminal") is True and data.get("retryable") is False):
+                # The listener can disappear after the reachability check. Only
+                # a confirmed pre-dispatch failure permits the local snapshot.
+                from tools.desktop_offline_projects import offline_projects
+
+                return offline_projects(self)
             if view in {"Projects", "Project and diagnostics archives"} and (
                 data.get("success") is not True or not isinstance(data.get("projects"), list)
             ):

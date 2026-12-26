@@ -1090,13 +1090,29 @@ class PreprocessSchedulerMixin:
 
     def _claim_project_step(self, root: str, phase: str) -> bool:
         from . import preprocess as services_module
-        claimed = self._write_retry(lambda con: con.execute(
-            "UPDATE projects SET status='running',updated_at=? WHERE root=? AND paused=0 AND phase=?",
-            (services_module.time.time(), root, phase),
-        ).rowcount, actor_priority=0)
+        def claim(con: Any) -> int:
+            row = con.execute("SELECT stats_json FROM projects WHERE root=? AND paused=0 AND phase=?",
+                              (root, phase)).fetchone()
+            if row is None:
+                return 0
+            try:
+                stats = services_module.json.loads(row[0] or "{}")
+            except (TypeError, ValueError):
+                stats = None
+            if not isinstance(stats, dict):
+                # Preserve the unreadable checkpoint for explicit inspection.
+                con.execute("UPDATE projects SET status='error',paused=1,retry_after=0,updated_at=? WHERE root=?",
+                            (services_module.time.time(), root))
+                return 2
+            return con.execute(
+                "UPDATE projects SET status='running',updated_at=? WHERE root=? AND paused=0 AND phase=?",
+                (services_module.time.time(), root, phase),
+            ).rowcount
+
+        claimed = self._write_retry(claim, actor_priority=0)
         if claimed:
             self._invalidate_status_cache()
-        return bool(claimed)
+        return claimed == 1
 
     def _step(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module

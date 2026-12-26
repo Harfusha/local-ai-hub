@@ -20,12 +20,12 @@ class Registry(PreprocessRegistryMixin):
     def _write_retry(self, fn, **kwargs):
         self.writes += 1
         with closing(sqlite3.connect(self.path)) as con, con:
-            fn(con)
+            return fn(con)
 
     def _retry_exhausted_card_failures(self, con, now, root=None):
         pass
 
-    def _rebalance_processing_slots(self, con):
+    def _rebalance_processing_slots(self, con, **kwargs):
         self.rebalances += 1
 
     def _wake_all(self):
@@ -107,16 +107,43 @@ def test_scoped_resume_leaves_unpaused_complete_project_unchanged(tmp_path):
     registry = Registry(tmp_path / "queue.sqlite")
     registry._root = lambda root: root
     registry.status = lambda root=None: {"success": True}
-    registry._rebalance_processing_slots = lambda con, **kwargs: None
+    registry._db_maintenance_lock = threading.RLock()
     with closing(sqlite3.connect(registry.path)) as con, con:
         con.execute("""CREATE TABLE projects (
             root TEXT, paused INTEGER, status TEXT, phase TEXT, retry_after REAL,
             next_check_at REAL, updated_at REAL, last_requested_at REAL,
             inventory_request_generation INTEGER DEFAULT 0, force_refresh INTEGER DEFAULT 0, last_error TEXT)""")
         con.execute("INSERT INTO projects VALUES ('done',0,'complete','complete',7,123,1,2,4,0,NULL)")
+        con.execute("ALTER TABLE projects ADD COLUMN stats_json TEXT DEFAULT '{}'")
+    assert registry.resume("done")["success"]
+    assert registry.rebalances == 0
+    with closing(sqlite3.connect(registry.path)) as con:
+        assert con.execute("SELECT root,paused,status,phase,retry_after,next_check_at,updated_at,last_requested_at,"
+                           "inventory_request_generation,force_refresh,last_error FROM projects").fetchone() == (
+                               "done", 0, "complete", "complete", 7, 123, 1, 2, 4, 0, None)
+    assert registry.pause("done")["success"]
+    with closing(sqlite3.connect(registry.path)) as con:
+        assert con.execute("SELECT paused,status,phase FROM projects").fetchone() == (1, "complete", "complete")
     assert registry.resume("done")["success"]
     with closing(sqlite3.connect(registry.path)) as con:
-        assert con.execute("SELECT * FROM projects").fetchone() == ("done", 0, "complete", "complete", 7, 123, 1, 2, 4, 0, None)
+        assert con.execute("SELECT paused,status,phase,retry_after,next_check_at,inventory_request_generation FROM projects").fetchone() == (0, "complete", "complete", 7, 123, 4)
+    assert registry.rebalances == 0
+
+
+def test_scoped_controls_reject_missing_and_cleanup_pending_projects(tmp_path):
+    registry = Registry(tmp_path / "queue.sqlite")
+    registry._root = lambda root: root
+    registry._db_maintenance_lock = threading.RLock()
+    registry.status = lambda root=None: {"success": True}
+    with closing(sqlite3.connect(registry.path)) as con, con:
+        con.execute("CREATE TABLE projects(root TEXT, paused INTEGER, status TEXT, phase TEXT, last_error TEXT, updated_at REAL)")
+        con.execute("INSERT INTO projects VALUES ('pending',1,'error','inventory','project_cleanup_pending',1)")
+    for action in (registry.pause, registry.resume, registry.cancel):
+        assert action("missing")["error_code"] == "project_not_registered"
+        assert action("pending")["error_code"] == "project_cleanup_pending"
+    assert registry.rebalances == 0
+    with closing(sqlite3.connect(registry.path)) as con:
+        assert con.execute("SELECT paused,status,last_error FROM projects").fetchone() == (1, "error", "project_cleanup_pending")
 
 
 def test_recheck_all_service_rejects_scoped_requests():

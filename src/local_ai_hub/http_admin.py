@@ -635,7 +635,23 @@ class HTTPAdminMixin:
         elif path == "/api/doctor":
             self._send(200, app.services.run_doctor())
         elif path == "/api/preprocess/projects":
-            self._send(200, app.preprocessor.status())
+            if "page" in query:
+                from .preprocess_project_page import preprocessing_projects_page
+
+                try:
+                    if (set(query) - {"page", "offset", "limit", "revision"} or query["page"] != ["1"]
+                            or any(len(values) != 1 for values in query.values())):
+                        raise ValueError
+                    offset, limit = query.get("offset", ["0"])[0], query.get("limit", ["4"])[0]
+                    if not offset.isascii() or not offset.isdecimal() or not limit.isascii() or not limit.isdecimal():
+                        raise ValueError
+                    status, result = preprocessing_projects_page(app.preprocessor, offset=int(offset), limit=int(limit),
+                                                               revision=query.get("revision", [None])[0])
+                except ValueError:
+                    status, result = 400, {"success": False, "error_code": "invalid_inventory_page"}
+                self._send(status, result)
+            else:
+                self._send(200, app.preprocessor.status())
         elif path in {"/api/preprocess", "/api/preprocess/status"}:
             self._send(200, app.preprocessor.status((query.get("root") or [None])[0]))
         else:

@@ -2,13 +2,28 @@ from local_ai_hub import mcp_server
 from local_ai_hub.mcp_tools_repo import _preprocess_projects_page
 
 
+def page_for(rows, offset, limit):
+    import hashlib
+    import json
+
+    rows = sorted(rows, key=lambda row: row["root"])
+    revision = hashlib.sha256(json.dumps([row["root"] for row in rows]).encode()).hexdigest()
+    end = min(offset + limit, len(rows))
+    return {"success": True, "scope": "all_projects", "projects": rows[offset:end],
+            "inventory_revision": revision, "revision_scope": "registered_roots",
+            "total_projects": len(rows), "offset": offset, "next_offset": end if end < len(rows) else None}
+
+
 def test_all_projects_status_pages_and_fences_inventory(monkeypatch):
     calls = []
     rows = [{"root": f"C:/projects/{i:02}", "status": "waiting"} for i in range(35)]
 
     def get(path, **kwargs):
+        from urllib.parse import parse_qs, urlsplit
+
         calls.append(path)
-        return {"success": True, "projects": list(reversed(rows)), "rag_coverage_deferred": True}
+        query = parse_qs(urlsplit(path).query)
+        return page_for(list(reversed(rows)), int(query["offset"][0]), int(query["limit"][0]))
 
     monkeypatch.setattr(mcp_server.CLIENT, "get", get)
     monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *args, **kwargs: {"success": True})
@@ -18,7 +33,7 @@ def test_all_projects_status_pages_and_fences_inventory(monkeypatch):
                                     offset=20, expected_revision=first["inventory_revision"])
     assert len(second["projects"]) == 15 and second["next_offset"] is None
     assert first["projects"] + second["projects"] == rows
-    assert calls == ["/api/preprocess/projects"] * 2
+    assert len(calls) == 2 and all(path.startswith("/api/preprocess/projects?page=1&") for path in calls)
     rows.pop()
     changed = mcp_server.local_ai_repo(action="preprocess_status", mode="all_projects", offset=20,
                                       expected_revision=first["inventory_revision"])
@@ -28,32 +43,33 @@ def test_all_projects_status_pages_and_fences_inventory(monkeypatch):
 
 
 def test_projects_page_preserves_unknown_and_rejects_malformed_inventory():
-    status = {"success": True, "projects": [{"root": "A", "phase_progress_counts": None}]}
+    status = page_for([{"root": "A", "phase_progress_counts": None}], 0, 1)
     assert _preprocess_projects_page(status, 0, 1, None)["projects"][0]["phase_progress_counts"] is None
     assert not _preprocess_projects_page({"success": True, "projects": [None]}, 0, 1, None)["success"]
     assert not _preprocess_projects_page(status, 0, 101, None)["success"]
 
 
 def test_projects_page_requires_membership_fence_and_unique_roots():
-    status = {"success": True, "projects": [{"root": "A"}, {"root": "B"}]}
+    rows = [{"root": "A"}, {"root": "B"}]
+    status = page_for(rows, 0, 1)
     first = _preprocess_projects_page(status, 0, 1, None)
     assert first["revision_scope"] == "registered_roots"
-    assert _preprocess_projects_page(status, 1, 1, None)["error_code"] == "inventory_revision_required"
-    assert _preprocess_projects_page(status, 1, 1, first["inventory_revision"])["projects"] == [{"root": "B"}]
+    second = page_for(rows, 1, 1)
+    assert _preprocess_projects_page(second, 1, 1, None)["error_code"] == "inventory_revision_required"
+    assert _preprocess_projects_page(second, 1, 1, first["inventory_revision"])["projects"] == [{"root": "B"}]
     status["projects"].append({"root": "A"})
     assert not _preprocess_projects_page(status, 0, 1, None)["success"]
-    status["projects"] = []
-    assert _preprocess_projects_page(status, 1, 1, first["inventory_revision"])["error_code"] == "inventory_changed"
+    assert _preprocess_projects_page(page_for([], 0, 1), 0, 1, first["inventory_revision"])["error_code"] == "inventory_changed"
 
 
 def test_project_inventory_wire_budget_preserves_continuation():
     from local_ai_hub.mcp_wire import _mcp_budget_payload, _mcp_wire_view
     from local_ai_hub.token_accounting import json_tokens
 
-    status = {"success": True, "projects": [
+    rows = [
         {"root": f"C:/projects/{i:02}", "active_detail": "diagnostic " * 35} for i in range(12)
-    ]}
-    page = _preprocess_projects_page(status, 0, 12, None)
+    ]
+    page = _preprocess_projects_page(page_for(rows, 0, 12), 0, 12, None)
     _, projected = _mcp_budget_payload("local_ai_repo", {
         "action": "preprocess_status", "mode": "all_projects",
         "max_response_tokens": 1200, "response_profile": "minimal",
@@ -64,8 +80,8 @@ def test_project_inventory_wire_budget_preserves_continuation():
     assert projected["next_offset"] == count
     assert projected["inventory_revision"] == page["inventory_revision"]
     assert json_tokens(_mcp_wire_view(projected, structured=True)) <= 1200
-    rest = _preprocess_projects_page(status, count, 12, projected["inventory_revision"])
-    assert projected["projects"] + rest["projects"] == status["projects"]
+    rest = _preprocess_projects_page(page_for(rows, count, 12), count, 12, projected["inventory_revision"])
+    assert projected["projects"] + rest["projects"] == rows
 
 
 def test_all_projects_is_in_public_tool_schema():
@@ -83,13 +99,32 @@ def test_all_projects_through_real_loopback_http(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     from local_ai_hub import client as client_module, http_server
+    from local_ai_hub.preprocess import ProjectPreprocessor
+    from local_ai_hub import preprocess_project_page as pages
+    from local_ai_hub.repo_tools import RepositoryTools
 
-    rows = [{"root": str(tmp_path / name), "status": "waiting", "phase_progress_counts": None}
-            for name in ("one", "two")]
+    roots = [tmp_path / name for name in ("one", "two")]
+    config = {"server": {"state_dir": str(tmp_path / "state")},
+              "preprocessing": {"enabled": False, "fs_watcher_enabled": False,
+                                 "require_project_markers": False, "reject_temp_projects": False}}
+    pre = ProjectPreprocessor(config, None, SimpleNamespace(workspace_id=str),
+                              SimpleNamespace(background_allowed=lambda: False), None, RepositoryTools(config))
+    pre.enabled = True
+    for root in roots:
+        root.mkdir()
+        assert pre.register(str(root))["success"]
+    projected_roots = []
+    derive = pages._derive_preprocess_status
+
+    def record_projection(preprocessor, **kwargs):
+        projected_roots.append(kwargs["selected_roots"])
+        return derive(preprocessor, **kwargs)
+
+    monkeypatch.setattr(pages, "_derive_preprocess_status", record_projection)
     app = SimpleNamespace(config={"server": {"state_dir": str(tmp_path)}, "security": {},
                                   "telemetry": {"mode": "off"}},
                           logger=logging.getLogger(__name__),
-                          preprocessor=SimpleNamespace(status=lambda: {"success": True, "projects": rows}))
+                          preprocessor=pre)
     monkeypatch.setattr(http_server, "APP", app)
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
     server.daemon_threads = True
@@ -102,12 +137,22 @@ def test_all_projects_through_real_loopback_http(tmp_path, monkeypatch):
     thread.start()
     try:
         first = mcp_server.local_ai_repo(action="preprocess_status", mode="all_projects", limit=1)
-        assert first["projects"] == rows[:1] and first["next_offset"] == 1
+        assert [p["root"] for p in first["projects"]] == [str(roots[0])] and first["next_offset"] == 1
         second = mcp_server.local_ai_repo(action="preprocess_status", mode="all_projects", limit=1,
                                          offset=1, expected_revision=first["inventory_revision"])
-        assert second["projects"] == rows[1:] and second["next_offset"] is None
+        assert [p["root"] for p in second["projects"]] == [str(roots[1])] and second["next_offset"] is None
+        assert projected_roots == [(str(roots[0]),), (str(roots[1]),)]
+        third = tmp_path / "three"
+        third.mkdir()
+        assert pre.register(str(third))["success"]
+        status, changed = pages.preprocessing_projects_page(pre, offset=1, limit=1, revision=first["inventory_revision"])
+        assert status == 409 and changed["error_code"] == "inventory_changed"
+        stale = mcp_server.local_ai_repo(action="preprocess_status", mode="all_projects", limit=1,
+                                         offset=1, expected_revision=first["inventory_revision"])
+        assert stale["success"] is False and stale["error_code"] == "inventory_changed", stale
     finally:
         client.close()
+        pre.close()
         server.shutdown()
         server.server_close()
         thread.join(timeout=10)

@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 from types import SimpleNamespace
 from urllib import request
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 import time
 
@@ -93,16 +94,33 @@ def test_http_registration_and_battery_recovery_preserve_project_pause(running_h
     client = client_module.HubClient(auto_start=False)
     monkeypatch.setattr(mcp_server, 'CLIENT', client)
 
-    def post(action, root=None):
+    def post(action, root=None, *, success=True):
         payload = {'action': action, **({'root': str(root)} if root else {})}
         req = request.Request(base_url + '/api/preprocess', data=json.dumps(payload).encode(),
                               headers={'Content-Type': 'application/json'}, method='POST')
-        with request.urlopen(req, timeout=15) as response:
+        try:
+            response = request.urlopen(req, timeout=15)
+        except HTTPError as exc:
+            if success:
+                raise
+            response = exc
+        with response:
             result = json.load(response)
-        assert result['success'], result
+        assert result['success'] is success, result
         return result
 
     try:
+        for action in ('pause', 'resume', 'cancel', 'unregister'):
+            rejected = post(action, '.', success=False)
+            assert rejected['error_code'] == 'project_root_required'
+            assert rejected['operation_not_started'] is True
+        for action in ('preprocess_pause', 'preprocess_resume'):
+            rejected = mcp_server.local_ai_repo(action=action)
+            assert rejected['success'] is False, rejected
+        for action in ('preprocess_pause', 'preprocess_resume', 'preprocess_cancel'):
+            missing = mcp_server.local_ai_repo(action=action, root=str(tmp_path / 'unregistered'))
+            assert missing['success'] is False, missing
+            assert missing['error_code'] == 'project_not_registered', missing
         for root in roots:
             post('register', root)
         post('pause', roots[0])

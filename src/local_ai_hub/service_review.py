@@ -755,6 +755,14 @@ class ServiceReviewMixin:
 
         action = str(args.get("action", "status")).strip().lower().replace("-", "_")
         root = str(args.get("root", "."))
+        if action in {"pause", "resume", "cancel", "stop", "unregister", "remove", "delete"} and "root" in args:
+            from pathlib import Path
+
+            requested_root = args["root"]
+            if (not isinstance(requested_root, str) or not requested_root.strip()
+                    or "\0" in requested_root or not Path(requested_root).is_absolute()):
+                return {"success": False, "error_code": "project_root_required",
+                        "operation_not_started": True, "terminal": True, "retryable": False}
         if action in {"start", "register", "preprocess", "refresh", "force_refresh",
                       "refresh_business_logic", "unregister", "remove", "delete", "cancel", "stop"}:
             requested_root = args.get("root")

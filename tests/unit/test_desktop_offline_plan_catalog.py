@@ -123,6 +123,35 @@ def test_offline_operations_use_authorized_registered_roots_only(tmp_path, monke
     client.get.assert_not_called()
 
 
+@pytest.mark.parametrize("failure, fallback", [
+    ({"success": False, "request_not_sent": True, "outcome_unknown": False,
+      "terminal": True, "retryable": False}, True),
+    ({"success": False, "status_code": 403, "terminal": True, "retryable": False}, False),
+    ({"success": False, "request_not_sent": False, "outcome_unknown": True,
+      "terminal": False, "retryable": False}, False),
+    ({"success": False, "status_code": 503, "retryable": True, "terminal": False}, False),
+])
+def test_projects_fallback_after_reachability_requires_unsent_read(monkeypatch, failure, fallback):
+    from tools.desktop import HubControl
+
+    client = Mock()
+    client.get.return_value = failure
+    control = HubControl()
+    monkeypatch.setattr(control, "_client", lambda: client)
+    monkeypatch.setattr(control, "_reachable", lambda _: True)
+    local = Mock(return_value={"success": True, "snapshot_stale": True})
+    monkeypatch.setattr("tools.desktop_offline_projects.offline_projects", local)
+    if fallback:
+        assert control.read("Projects")["snapshot_stale"] is True
+        local.assert_called_once_with(control)
+    else:
+        with pytest.raises(RuntimeError):
+            control.read("Projects")
+        local.assert_not_called()
+    client.get.assert_called_once()
+    client.close.assert_called_once()
+
+
 def test_offline_projects_preserve_recorded_pause_without_claiming_live_progress(tmp_path, monkeypatch):
     from tools.desktop import HubControl
 
