@@ -396,3 +396,24 @@ Firewall prompt previously observed. No permission was granted. Full indexing
 and all real AI routes remain unverified. The source-only changes after
 43716362 include further asynchronous admission and desktop cancellation
 work. No further service restart was performed for those changes.
+
+### Further scoped recovery and admission, 2026-12-26
+
+Read-only inspection found expired historical file-card leases for Jellyfin
+and WoodTycoon (last updates before the current service started). The
+supported scoped resumes returned queued/inventory, unpaused, under
+req_3548ff55bf39 and req_2e773bffcdab. The desktop-restore fixture had two
+live files whose SHA-256 inventory hashes and raw SHA-1 RAG source hashes
+matched the stored publications. Its scoped resume returned queued under
+req_05bd978af7d5. None of these admissions proves completion.
+
+DRD-OS retains an embedding-space mismatch. Its existing RAG chunks contain
+two distinct space IDs (23,390 and 61,004 chunks); no vectors were deleted
+or relabeled. Six registered roots are absent and four projects remain
+explicitly paused.
+
+A bounded live MiniCPM compression request was rejected before inference
+with vram_budget (req_d6da5afc6d7b, zero physical calls). The RTX 5070 Ti
+had about 9 GiB free and a separate diffusion process was active. No
+reservation was released and no model was substituted. This is an admission
+result, not proof of generation. Installed desktop acceptance remains open.
