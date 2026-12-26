@@ -55,6 +55,42 @@ def test_empty_security_audit_on_loopback_mcp(tmp_path, monkeypatch):
         assert result["is_clean"] is False
         assert result["stop_reason"] == "no_files_scanned"
         assert json.loads(contents[0].text)["is_clean"] is False
+        scoped = project / "src" / "Security"
+        scoped.mkdir(parents=True)
+        (scoped / "Policy.php").write_text("<?php\nreturn true;\n", encoding="utf-8")
+        (scoped / "Other.java").write_text("class Other {}", encoding="utf-8")
+        contents, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
+            "action": "security_audit", "root": str(scoped), "response_profile": "compact",
+        }))
+        assert result["scanned_files"] == 1
+        assert result["unsupported_file_types"] == {".java": 1}
+        assert result["scan_complete"] is False
+        assert json.loads(contents[0].text)["is_clean"] is False
+
+        large_root = project / "all-source"
+        groups = {
+            large_root / "Services" / "Security": 64,
+            large_root / "Security" / "Crypto": 43,
+            large_root / "private-admin": 43,
+            large_root / "public-booking": 35,
+            large_root: 87,
+        }
+        for directory, count in groups.items():
+            directory.mkdir(parents=True, exist_ok=True)
+            for index in range(count):
+                (directory / f"fixture-{index:03}.php").write_text(
+                    "<?php\n$value = 1;\n", encoding="utf-8",
+                )
+        contents, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
+            "action": "security_audit", "root": str(large_root), "response_profile": "compact",
+        }))
+        projected = json.loads(contents[0].text)
+        assert result["scanned_files"] == 272
+        assert result["scan_complete"] is True
+        assert result["is_clean"] is True
+        assert projected["scanned_files"] == 272
+        assert projected["scan_complete"] is True
+        assert projected["is_clean"] is True
     finally:
         client.close()
         server.shutdown()

@@ -62,6 +62,28 @@ def test_code_diagnostics_and_aggregate_telemetry_metrics_remain_working_surface
     assert not diagnostic_http_operation("POST", "/api/async-jobs", {"action": "submit", "job_action": "route"})
     assert not diagnostic_http_operation("POST", "/api/code/diagnostics", {})
     assert not diagnostic_http_operation("GET", "/api/metrics", {})
+
+
+def test_prompt_rendering_does_not_require_detailed_telemetry(monkeypatch):
+    from local_ai_hub import mcp_server
+    from local_ai_hub.service_eval import prompt_eval
+    from local_ai_hub.operational_mode import OperationalModeSnapshot
+
+    assert not diagnostic_mcp_operation("local_ai_task", {"action": "prompt_eval"})
+    assert not diagnostic_mcp_operation("local_ai_task", {
+        "action": "batch", "tasks": [{"action": "prompt_eval"}]})
+    assert not diagnostic_http_operation("POST", "/api/task/prompt_eval")
+    assert prompt_eval(None, {"template": "Hello {name}", "variables": {"name": "Ada"}})["rendered_prompt"] == "Hello Ada"
+    monkeypatch.setattr(mcp_server, "CFG", {"telemetry": {"mode": "minimal"}})
+    monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _: OperationalModeSnapshot("active", 0, None))
+    monkeypatch.setattr(mcp_server, "_record_adoption", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kwargs: None)
+
+    @mcp_server._instrumented_tool()
+    def local_ai_task(action="prompt_eval"):
+        return {"success": True}
+
+    assert local_ai_task(action="prompt_eval")["success"] is True
     assert not diagnostic_http_operation("GET", "/api/telemetry/report", {})
     assert not diagnostic_http_operation("POST", "/api/async-jobs", {"action": "cancel"})
 
@@ -532,3 +554,21 @@ def test_inventory_includes_delegated_operator_get_contracts():
     assert "list_log_sources" in surface["GET /api/logs/sources"]["response_producers"]
     assert "read_log_tail" in surface["GET /api/logs/tail"]["response_producers"]
     assert "error" in surface["GET /api/maintenance/optimize_db"]["literal_response_fields"]
+
+def test_prompt_substitution_is_not_accelerator_work():
+    from local_ai_hub.async_jobs import AsyncJobManager
+
+    assert "prompt_eval" not in AsyncJobManager.INFERENCE_ADMISSION_ACTIONS
+    assert "prompt_eval" not in AsyncJobManager._mode_blocked_actions({"mode": "gaming"})
+    assert "prompt_eval" not in AsyncJobManager._mode_blocked_actions({"mode": "preprocessing"})
+
+def test_prompt_substitution_available_without_local_models():
+    from local_ai_hub.features import FeatureSet
+    from local_ai_hub.operation_contracts import operation_actions, operation_contract
+
+    features = FeatureSet({"features": {"tasks": True, "local_models": False}})
+    assert "prompt_eval" in operation_actions("local_ai_task", features)
+    assert "benchmark" not in operation_actions("local_ai_task", features)
+    contract = operation_contract("local_ai_task")["actions"]["prompt_eval"]
+    assert contract["side_effects"] == "read_only"
+    assert contract["retry_safe"] is True

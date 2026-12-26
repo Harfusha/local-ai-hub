@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import ast as _ast
+import codecs
 import os as _os
 import time as _time
 from pathlib import Path, Path as _Path
 from typing import Any
 
+from .monotonic_deadline import current_deadline
 from .repo_tools_inventory import security_file_extension
 
 
@@ -36,12 +38,18 @@ def run_security_audit(
     resolved_root = path_type(engine._root(root))
 
     findings: list[dict[str, Any]] = []
-    deadline = time_module.monotonic() + _SECURITY_AUDIT_BUDGET_SECONDS
+    parent = current_deadline()
+    budget = (_SECURITY_AUDIT_BUDGET_SECONDS if parent is None else
+              parent.remaining_or_default(_SECURITY_AUDIT_BUDGET_SECONDS))
+    deadline = time_module.monotonic() + budget
     max_file_bytes = _SECURITY_AUDIT_MAX_FILE_BYTES
-    raw_files, inventory = engine.repo_tools.security_inventory(
-        str(resolved_root), deadline=deadline, max_file_bytes=max_file_bytes,
-        audit_extensions=_SECURITY_AUDIT_SUFFIXES,
-    )
+    if budget <= 0:
+        raw_files, inventory = [], {"complete": False, "reasons": ["time_limit"]}
+    else:
+        raw_files, inventory = engine.repo_tools.security_inventory(
+            str(resolved_root), deadline=deadline, max_file_bytes=max_file_bytes,
+            audit_extensions=_SECURITY_AUDIT_SUFFIXES,
+        )
     def _sec_priority(p: Path) -> int:
         try:
             parts = p.relative_to(resolved_root).parts
@@ -59,15 +67,18 @@ def run_security_audit(
         return 2
     candidate_files = sorted(raw_files, key=_sec_priority)
     scanned_files = 0
-    eligible_files = 0
-    skipped_files = 0
-    unsupported_types: dict[str, int] = {}
-    scan_complete = inventory.get("complete") is True
+    eligible_files = sum(security_file_extension(path) in _SECURITY_AUDIT_SUFFIXES for path in candidate_files)
+    unsupported_types: dict[str, int] = dict(inventory.get("unsupported_source_types", {}))
+    skipped_files = sum(unsupported_types.values())
+    ignored_audit_files = inventory.get("ignored_audit_files", 0)
+    scan_complete = inventory.get("complete") is True and not unsupported_types and not ignored_audit_files
     limit_reached = False
     scanned_bytes = 0
     scan_errors: list[dict[str, str]] = []
     scan_error_count = 0
-    stop_reason = "" if scan_complete else "inventory_incomplete"
+    stop_reason = ("ignored_audit_files" if ignored_audit_files else
+                   "unsupported_file_types" if unsupported_types and inventory.get("complete") is True
+                   else "" if scan_complete else "inventory_incomplete")
 
 
     for f in candidate_files:
@@ -90,7 +101,6 @@ def run_security_audit(
             key = suffix or "(no extension)"
             unsupported_types[key] = unsupported_types.get(key, 0) + 1
             continue
-        eligible_files += 1
         rel = str(f.relative_to(resolved_root)).replace("\\", "/")
         try:
             target = f.resolve(strict=True)
@@ -127,11 +137,22 @@ def run_security_audit(
             scanned_bytes += len(raw)
             if len(raw) > read_bound:
                 raise ValueError("security source changed beyond byte bound")
-            txt = raw.decode("utf-8", errors="replace")
+            # Replacement decoding can hide credential patterns in UTF-16 or
+            # corrupt files while still reporting complete coverage.
+            if raw.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+                encoding = "utf-32"
+            elif raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+                encoding = "utf-16"
+            else:
+                encoding = "utf-8-sig"
+            txt = raw.decode(encoding, errors="strict")
+            if "\x00" in txt:
+                raise ValueError("security source contains NUL characters")
             lines = txt.splitlines()
-            scanned_files += 1
+            file_interrupted = False
             for i, line in enumerate(lines, 1):
                 if len(findings) >= limit or (i % 1024 == 0 and time_module.monotonic() >= deadline):
+                    file_interrupted = True
                     scan_complete = False
                     limit_reached = len(findings) >= limit
                     stop_reason = "findings_limit" if limit_reached else "time_budget"
@@ -157,6 +178,7 @@ def run_security_audit(
                 try:
                     python_tree = ast_module.parse(txt)
                 except (SyntaxError, ValueError):
+                    file_interrupted = True
                     scan_complete = False
                     scan_error_count += 1
                     if len(scan_errors) < 20:
@@ -164,6 +186,7 @@ def run_security_audit(
 
             for name, pat in code_smell_patterns:
                 if len(findings) >= limit or time_module.monotonic() >= deadline:
+                    file_interrupted = True
                     scan_complete = False
                     limit_reached = len(findings) >= limit
                     stop_reason = "findings_limit" if limit_reached else "time_budget"
@@ -209,13 +232,16 @@ def run_security_audit(
                             "title": name,
                             "path": rel,
                             "line": line_no,
-                            "snippet": matched_line[:120] or pat.pattern[:120],
+                            "snippet": "[source omitted]",
                         })
                     if len(findings) >= limit:
+                        file_interrupted = True
                         limit_reached = True
                         scan_complete = False
                         stop_reason = "findings_limit"
                         break
+            if not file_interrupted:
+                scanned_files += 1
         except Exception as exc:
             scan_complete = False
             scan_error_count += 1
@@ -224,7 +250,7 @@ def run_security_audit(
                 scan_errors.append({
                     "path": rel,
                     "error_type": type(exc).__name__,
-                    "error": str(exc)[:200],
+                    "error": "Source could not be read or analyzed.",
                 })
 
 
@@ -267,7 +293,7 @@ def run_security_audit(
         scan_complete = False
         stop_reason = "unsupported_file_types"
 
-    if scanned_files == 0 and scan_complete and not inventory.get("excluded_link_paths", 0):
+    if scanned_files == 0 and scan_complete:
         scan_complete = False
         stop_reason = "no_files_scanned"
 
@@ -296,16 +322,20 @@ def run_security_audit(
         "test_findings_count": len(test_findings),
         "findings_present": bool(findings),
         "release_blocking_findings": untriaged_high,
-        "triage_complete": not findings,
+        "triage_complete": scan_complete and not findings,
         "scanned_files": scanned_files,
         "eligible_files": eligible_files,
-        "eligible_files_total": None,
+        "eligible_files_total": eligible_files if scan_complete else None,
         "skipped_files": skipped_files,
         "ignored_files": inventory.get("ignored_files", 0),
+        "ignored_audit_files": ignored_audit_files,
         "ignored_directories": inventory.get("ignored_directories", 0),
         "out_of_scope_files": inventory.get("out_of_scope_files", 0),
         "excluded_link_paths": inventory.get("excluded_link_paths", 0),
         "scan_error_count": scan_error_count,
+        "failed_files": scan_error_count,
+        "unscanned_eligible_files": max(0, eligible_files - scanned_files),
+        "inventory_complete": inventory.get("complete") is True,
         "unsupported_files": sum(unsupported_types.values()),
         "unsupported_file_types": unsupported_types,
         "scanned_bytes": scanned_bytes,

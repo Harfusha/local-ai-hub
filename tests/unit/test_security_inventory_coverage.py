@@ -421,7 +421,8 @@ def test_security_inventory_excludes_tracked_path_beneath_junction_without_false
         tools = RepositoryTools({'search': {'max_files': 10, 'prefer_git_files': True}, 'rag': {}})
         engine = SimpleNamespace(_root=lambda _value: str(root), repo_tools=tools)
         result = DeterministicEngine.security_audit(engine, str(root))
-        assert result['scan_complete'] is True and result['is_clean'] is True, result
+        assert result['scan_complete'] is False and result['is_clean'] is False, result
+        assert result['stop_reason'] == 'no_files_scanned', result
         assert 'unavailable_path' not in result['inventory_incomplete_reasons'], result
         assert result['scanned_files'] == 0 and (outside / 'sentinel.py').is_file()
     finally:

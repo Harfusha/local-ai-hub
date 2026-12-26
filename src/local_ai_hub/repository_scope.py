@@ -7,8 +7,22 @@ Neither agents nor repositories introduce a separate owner identity.
 import os
 import stat
 from collections.abc import Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
+
+_ALLOWED_ROOT_CACHE: ContextVar[dict[str, Path | None] | None] = ContextVar("allowed_root_cache", default=None)
+
+
+@contextmanager
+def repository_authorization_scope():
+    """Reuse allowlist validation only within one read-only inventory request."""
+    token = _ALLOWED_ROOT_CACHE.set({})
+    try:
+        yield
+    finally:
+        _ALLOWED_ROOT_CACHE.reset(token)
 
 
 def _is_junction(path: Path) -> bool:
@@ -101,7 +115,21 @@ def authorized_repository_root(config: Mapping[str, Any], raw: Any) -> str:
     if allowed:
         for entry in allowed:
             try:
-                root.relative_to(canonical_repository_root(entry))
+                cache = _ALLOWED_ROOT_CACHE.get()
+                if cache is not None and isinstance(entry, str) and entry in cache:
+                    allowed_root = cache[entry]
+                else:
+                    try:
+                        allowed_root = canonical_repository_root(entry)
+                    except (ValueError, OSError):
+                        if cache is not None and isinstance(entry, str):
+                            cache[entry] = None
+                        raise
+                    if cache is not None and isinstance(entry, str):
+                        cache[entry] = allowed_root
+                if allowed_root is None:
+                    continue
+                root.relative_to(allowed_root)
                 return str(root)
             except (ValueError, OSError):
                 continue

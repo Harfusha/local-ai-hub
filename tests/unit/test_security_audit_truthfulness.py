@@ -42,6 +42,17 @@ def test_php_source_is_scanned_and_secret_is_redacted(tmp_path):
     assert "invented_php_secret" not in result["findings"][0]["snippet"]
 
 
+def test_encoded_source_is_scanned_and_invalid_bytes_are_incomplete(tmp_path):
+    source = tmp_path / "example.php"
+    source.write_text("<?php\n$pass" + "word = 'synthetic-value';\n", encoding="utf-16")
+    result = _scan(tmp_path, [source])
+    assert result["scan_complete"] and result["findings_present"]
+    source.write_bytes(b"<?php\n\xff")
+    result = _scan(tmp_path, [source])
+    assert not result["scan_complete"] and not result["is_clean"]
+    assert not result["triage_complete"] and result["scan_error_count"] == 1
+
+
 def test_skipped_unsupported_formats_cannot_produce_clean_verdict(tmp_path):
     source = tmp_path / "existing.py"
     source.write_text("x = 1\n", encoding="utf-8")
@@ -53,6 +64,7 @@ def test_skipped_unsupported_formats_cannot_produce_clean_verdict(tmp_path):
     assert result["unsupported_file_types"] == {".java": 1}
     assert result["scan_complete"] is False
     assert result["is_clean"] is False
+    assert result["triage_complete"] is False
     assert result["stop_reason"] == "unsupported_file_types"
 
 
@@ -90,8 +102,19 @@ def test_findings_limit_is_incomplete_even_if_later_production_file_unseen(tmp_p
     assert result["limit_reached"] is True
     assert result["scan_complete"] is False
     assert result["is_clean"] is False
-    assert result["scanned_files"] == 1
+    assert result["scanned_files"] == 0
+    assert result["unscanned_eligible_files"] == 2
     assert result["eligible_files_total"] is None
+
+
+def test_invalid_python_is_not_counted_as_fully_scanned(tmp_path):
+    source = tmp_path / "broken.py"
+    source.write_text("def broken(:\n", encoding="utf-8")
+    result = _scan(tmp_path, [source])
+    assert result["scanned_files"] == 0
+    assert result["failed_files"] == 1
+    assert result["unscanned_eligible_files"] == 1
+    assert not result["scan_complete"] and not result["is_clean"]
 
 
 def test_unreadable_source_prevents_clean_verdict(tmp_path):

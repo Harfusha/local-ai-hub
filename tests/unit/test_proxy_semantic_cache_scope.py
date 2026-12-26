@@ -28,7 +28,7 @@ def test_proxy_semantic_cache_is_scoped_to_history_project_and_source():
         calls.append(payload)
         return {"response": str(len(calls)), "done": True}
 
-    service.runtime = SimpleNamespace(request=request)
+    service.runtime = SimpleNamespace(request=request, model_digest=lambda *_args, **_kw: "a" * 64)
 
     def invoke(history, root, source="proxy:test", temperature=0):
         payload = {"model": "local", "options": {"temperature": temperature}, "messages": [

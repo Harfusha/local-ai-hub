@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from local_ai_hub import backend_execution_identity, llama_cpp
+from local_ai_hub import backend_execution_identity, llama_cpp, ollama
 from local_ai_hub.execution_admission import qualification_boundary
 from local_ai_hub.llm_context_recovery import recovery_route
 from local_ai_hub.request_budget import ExecutionBudget, execution_budget_scope
@@ -150,7 +150,6 @@ def test_routine_native_dispatch_does_not_observe_evaluation_identity(monkeypatc
 
 
 def test_routine_ollama_adapter_skips_native_identity_probe(monkeypatch):
-    from local_ai_hub import ollama
     from local_ai_hub.execution_admission import generation_boundary
 
     native = router(monkeypatch)
@@ -161,6 +160,16 @@ def test_routine_ollama_adapter_skips_native_identity_probe(monkeypatch):
     monkeypatch.setattr(ollama, "admit_transport", lambda *_args, **_kwargs: {"stopped": True})
     with generation_boundary(runtime.config, "reason", {"local_only": True, "model": "small"}):
         assert runtime._request_stream_impl("/api/generate", payload(), None) == {"stopped": True}
+
+
+def test_ordinary_local_basalt_dispatch_does_not_repeat_inventory_probe():
+    from local_ai_hub.execution_admission import admit_transport, generation_boundary
+
+    basalt = SimpleNamespace(supports=lambda model: model == "small",
+                             ready_for_model=lambda _: pytest.fail("duplicate inventory probe"))
+    runtime = SimpleNamespace(basalt=basalt)
+    with generation_boundary({}, "proxy:agent", {"local_only": True, "model_override": True, "model": "small"}):
+        assert admit_transport(runtime, "/api/generate", payload(), provider="basalt-cuda") is None
 
 
 @pytest.mark.parametrize("provider,ready,accept", [("basalt-cuda", True, True), ("basalt-cuda", False, False),

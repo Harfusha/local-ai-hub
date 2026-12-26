@@ -136,7 +136,8 @@ def test_expired_deadline_is_visible_while_backend_is_still_running(tmp_path, mo
 
 
 @pytest.mark.parametrize("reason", ["budget", "review", "deadline"])
-def test_task_bound_rollback_closes_barrier_on_partial_or_review_handoff(tmp_path, monkeypatch, reason):
+@pytest.mark.parametrize("artifact_unavailable", [False, True])
+def test_task_bound_rollback_closes_barrier_on_partial_or_review_handoff(tmp_path, monkeypatch, reason, artifact_unavailable):
     import json
     import time as real_time
     import local_ai_hub.work_orchestrator as work_module
@@ -160,7 +161,13 @@ def test_task_bound_rollback_closes_barrier_on_partial_or_review_handoff(tmp_pat
             return super().second_opinion(args)
 
     root = init_repo(tmp_path)
-    artifacts = FakeArtifacts()
+    class HandoffArtifacts(FakeArtifacts):
+        def put(self, text, *, kind):
+            if artifact_unavailable and kind in {"work-partial", "work-needs-agent", "work-failure", "work-handoff"}:
+                raise OSError("artifact storage unavailable")
+            return super().put(text, kind=kind)
+
+    artifacts = HandoffArtifacts()
     services = Services("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
     verification = owned_verification_context(tmp_path, root, artifacts, "bounded-task",
                                                acceptance_criteria=("a.txt contains new",))
@@ -195,6 +202,9 @@ def test_task_bound_rollback_closes_barrier_on_partial_or_review_handoff(tmp_pat
         assert handoff["status"] == {"budget": "partial", "review": "needs_agent", "deadline": "failed"}[reason], handoff
         if reason == "deadline":
             assert "work time budget exhausted" in handoff["error"]
+        elif artifact_unavailable:
+            stored = json.loads(wo._row(submitted["work_id"])["result_json"])
+            assert stored["inline_report"]["steps"] and stored["artifact_status"] == "unavailable"
         # A bounded review handoff preserves the patch for the primary agent.
         # Budget and deadline failures still roll it back.
         assert (root / "a.txt").read_text(encoding="utf-8").strip() == ("new" if reason == "review" else "old")
@@ -881,7 +891,8 @@ def test_bounded_incomplete_handoff_is_not_success(status):
 
 
 @pytest.mark.parametrize("allowed, expected_status", [(["a.txt"], "needs_agent"), (["other.txt"], "failed")])
-def test_bounded_order_applies_only_allowed_patch_and_runs_only_approved_command(tmp_path, allowed, expected_status):
+@pytest.mark.parametrize("failure_artifact_unavailable", [False, True])
+def test_bounded_order_applies_only_allowed_patch_and_runs_only_approved_command(tmp_path, allowed, expected_status, failure_artifact_unavailable):
     import json
     from test_work_orchestrator import (
         FakeArtifacts, FakeLeases, FakeServices, config, init_repo,
@@ -909,7 +920,13 @@ def test_bounded_order_applies_only_allowed_patch_and_runs_only_approved_command
             return super().command(args)
 
     root = init_repo(tmp_path)
-    services, artifacts = PlannedCommands(), FakeArtifacts()
+    class FailureArtifacts(FakeArtifacts):
+        def put(self, text, *, kind):
+            if failure_artifact_unavailable and kind == "work-failure":
+                raise OSError("artifact storage unavailable")
+            return super().put(text, kind=kind)
+
+    services, artifacts = PlannedCommands(), FailureArtifacts()
     verification = owned_verification_context(tmp_path, root, artifacts, "bounded-task",
                                                acceptance_criteria=("a.txt contains new",))
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), artifacts,
@@ -926,6 +943,10 @@ def test_bounded_order_applies_only_allowed_patch_and_runs_only_approved_command
         # Allow the 60-second work budget plus bounded finalization under CI load.
         result = wait_terminal(wo, submitted["work_id"], timeout=90)
         assert result["status"] == expected_status
+        if expected_status == "failed" and failure_artifact_unavailable:
+            stored = json.loads(wo._row(submitted["work_id"])["result_json"])
+            assert stored["artifact_status"] == "unavailable" and stored["inline_report"]["error"]
+            assert stored["error"] == stored["inline_report"]["error"]
         assert (root / "a.txt").read_text().strip() == ("new" if expected_status == "needs_agent" else "old")
         assert all(call.get("command") == "git diff --check" for call in services.commands)
         if expected_status == "needs_agent":
@@ -1745,7 +1766,8 @@ def test_unbound_bounded_repair_can_use_last_model_call(tmp_path):
         wo.close()
 
 
-def test_bound_bounded_work_does_not_synthesize_broker_receipt(tmp_path):
+@pytest.mark.parametrize("handoff_unavailable", [False, True])
+def test_bound_bounded_work_does_not_synthesize_broker_receipt(tmp_path, handoff_unavailable):
     import json
     from test_work_orchestrator import (
         FakeArtifacts, FakeLeases, FakeServices, config, init_repo,
@@ -1766,7 +1788,13 @@ def test_bound_bounded_work_does_not_synthesize_broker_receipt(tmp_path):
             return {"success": True, "exit_code": 0, "execution_id": "not-a-broker-receipt", "repository_revision": "rev"}
 
     root = init_repo(tmp_path)
-    artifacts = FakeArtifacts()
+    class HandoffArtifacts(FakeArtifacts):
+        def put(self, text, *, kind):
+            if handoff_unavailable and kind == "work-handoff":
+                raise OSError("handoff store unavailable")
+            return super().put(text, kind=kind)
+
+    artifacts = HandoffArtifacts()
     verification = owned_verification_context(tmp_path, root, artifacts, "bounded-task",
                                                acceptance_criteria=("tests pass",))
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", NoBrokerReceipt(
@@ -1783,6 +1811,11 @@ def test_bound_bounded_work_does_not_synthesize_broker_receipt(tmp_path):
         assert result["status"] == "needs_agent", result
         assert result["verification_receipts"] == []
         assert result["verification"]["receipt_gate"]["complete"] is False
+        if handoff_unavailable:
+            stored = json.loads(wo._row(submitted["work_id"])["result_json"])
+            assert stored["inline_report"]["steps"] and stored["artifact_id"] is None
+            assert stored["task_barrier_status"] == "released"
+            assert not wo.continue_work(submitted["work_id"], "continue")["success"]
         assert not any(item["kind"] == "command_verification" for item in artifacts.data.values())
         assert (root / "a.txt").read_text().strip() == "new"
     finally:
@@ -2030,6 +2063,7 @@ def test_untracked_bounded_work_keeps_handoff_when_artifact_unavailable(tmp_path
         import json
         stored = json.loads(wo._row(submitted["work_id"])["result_json"])
         assert stored["inline_report"]["steps"]
+        assert not wo.continue_work(submitted["work_id"], "continue")["success"]
         details = wo.get(submitted["work_id"], profile="debug", return_fields=["inline_report"], max_output_tokens=32768)
         assert details["inline_report"]["steps"]
         assert (root / "a.txt").read_text(encoding="utf-8").strip() == "new"

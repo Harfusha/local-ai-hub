@@ -33,7 +33,8 @@ class _Artifacts:
 
 def _manager(tmp_path: Path, executor=None) -> AsyncJobManager:
     return AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path)}, "async_jobs": {"enabled": True}},
+        {"server": {"state_dir": str(tmp_path)}, "async_jobs": {"enabled": True},
+         "features": {"tasks": True}, "models": {"primary": "synthetic-text"}},
         scheduler=object(),
         artifacts=_Artifacts(),
         executor=executor or (lambda *_args: {"success": True}),

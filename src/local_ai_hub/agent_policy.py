@@ -553,7 +553,12 @@ class PolicyEngine:
                 and budget.used_tokens < budget.max_tokens
                 and budget.used_compute_seconds < budget.max_compute_seconds
             )
-            if budget.is_exhausted() and not local_work_with_budget:
+            # Stopping owned work must remain possible after its budget expires.
+            # Ownership and explicit grant denials still apply below and at the
+            # process lifecycle boundary.
+            cleanup = (auxiliary_policy is not None and action_name == "stop_daemon"
+                       and request.details.get("endpoint") == "commands.stop_daemon")
+            if budget.is_exhausted() and not local_work_with_budget and not cleanup:
                 return PolicyDecision(
                     allowed=False,
                     requires_approval=False,
@@ -618,7 +623,9 @@ class PolicyEngine:
                 )
 
         if risk_class in {RiskClass.WRITE, RiskClass.GIT_MUTATION}:
-            auxiliary_grant_required = auxiliary_policy is not None
+            owned_cleanup = (action_name == "stop_daemon"
+                             and request.details.get("endpoint") == "commands.stop_daemon")
+            auxiliary_grant_required = auxiliary_policy is not None and not owned_cleanup
             return PolicyDecision(
                 allowed=grant is None and not auxiliary_grant_required,
                 requires_approval=grant is not None or auxiliary_grant_required,

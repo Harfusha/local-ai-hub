@@ -22,8 +22,8 @@ def test_native_fallback_policy_distinguishes_unknown_commands_and_is_synced() -
     for required_text in HOST_COMMAND_POLICY:
         assert required_text in skill
     for required_text in (
-        "native_fallback_allowed=true", "native_fallback_allowed=false",
-        "unknown command", "dangerous command", "native-tool authorization",
-        "A transport failure without those fields does not authorize fallback",
+        "After calling an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`.",
+        "A transport failure without those fields does not authorize fallback.",
+        "For `outcome_unknown` or `in_progress`, do independent work without polling or repeating the same operation.",
     ):
         assert required_text in skill
