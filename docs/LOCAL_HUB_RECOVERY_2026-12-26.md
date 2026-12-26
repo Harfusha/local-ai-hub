@@ -430,3 +430,8 @@ req_335603e137e6, native_plan_ram_reserve_low. Generation was not dispatched
 and physical model calls were zero. At inspection Windows reported about
 11.2 GiB free physical RAM and the GPU about 13.6 GiB free. No reserve or
 resource cap was changed. No retry or model substitution was performed.
+
+A live DRD-OS RAG search returned success (req_7a5a16eba8c7). Its matching
+telemetry records a successful Harfusha/local-ai-hub-bge-small-en-v1-5-code
+auxiliary embedding stage and HTTP search. This verifies one retrieval
+request, without proving complete or single-space index coverage.
