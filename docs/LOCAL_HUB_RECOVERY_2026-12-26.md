@@ -599,3 +599,18 @@ The three DRD-OS uncertain source paths were subsequently readable using the
 bounded no-follow reader, but their current hashes differed from stored RAG
 hashes. The normal index publication must refresh those records before they
 can be considered current.
+
+### Updated installed master a2581a1d
+
+The exact archive wheel SHA-256 is
+`8620662762e4c75369b38c753c2dde390576c4445e26fceaeF99532b9e2b8e2b`.
+The offline reinstall and supervisor restart succeeded. All 681 installed
+Python files matched the archive. Desktop source was unchanged. Config hashes
+and Windows Run entries were preserved. The first database read showed eight
+queued, one running, 43 waiting, four paused and six missing-root errors, with
+zero checkpoint errors. The pre-update snapshot and wheel are under
+C:/AI/benchmarks/hub-master-a2581a1d.
+
+Source commit a2581a1d defers confirmed unstarted resource refusals without
+spending file-card attempts. Scheduler and deferral tests passed 45/45. Live
+resource recovery and successful new Qwen preprocessing remain unverified.
