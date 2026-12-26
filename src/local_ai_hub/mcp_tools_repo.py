@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, TypeAlias
 
+from local_ai_hub.delivery import default_http_delivery
 from local_ai_hub.operation_contracts import REPO_PHASES, execution_budget_argument_error, operation_actions
 
 
@@ -713,7 +714,7 @@ def _local_ai_repo_impl(
             "complexity": "auto", "max_tokens": max_tokens or 4096, "mode": mode,
             # Respect the endpoint's telemetry-backed delivery policy so
             # long reviews return a durable job instead of timing out inline.
-            "delivery": "sync" if mode == "ast" or (task or "").strip().lower() == "ast" else "auto",
+            "delivery": default_http_delivery("/api/review/diff", {"mode": mode, "instructions": task}),
         }
         if payload["delivery"] == "auto":
             payload["latency_budget_ms"] = 30000
