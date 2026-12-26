@@ -343,7 +343,7 @@ def test_configured_model_overrides_through_mcp_and_http(tmp_path, monkeypatch):
     state = tmp_path / "state"
     config = tmp_path / "config.toml"
     config.write_text(f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nstate_dir = "{state.as_posix()}"\nauto_start_ollama = false\n'
-        '[ollama]\nenabled = false\n[smart_ollama]\nenabled = false\n'
+        '[ollama]\nenabled = true\n[smart_ollama]\nenabled = false\n'
         '[observability]\nenabled = false\n[background_gpu]\nenabled = false\n[preprocessing]\nenabled = false\n'
         '[hardware]\nprofile = "balanced"\n'
         '[features]\ntasks = true\n'

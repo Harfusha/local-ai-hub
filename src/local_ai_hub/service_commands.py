@@ -490,6 +490,15 @@ class ServiceCommandMixin:
         from .router import ModelRouter
         model = explicit_model or ModelRouter(self.config).model_for_role("general")
         if not isinstance(model, str) or not model.strip():
+            configured_models = self.config.get("models", {})
+            if isinstance(configured_models, dict):
+                for configured_role in ("general", "primary"):
+                    configured_model = configured_models.get(configured_role)
+                    if isinstance(configured_model, str):
+                        if rejection := retired_inference_response(
+                            endpoint, {**payload, "model": configured_model}
+                        ):
+                            return rejection
             return {"success": False, "error_code": "model_not_configured", "operation_not_started": True}
         if rejection := retired_inference_response(endpoint, {**payload, "model": model}):
             return rejection

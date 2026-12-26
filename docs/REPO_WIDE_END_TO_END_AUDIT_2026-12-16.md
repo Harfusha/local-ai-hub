@@ -9927,6 +9927,12 @@ tests the one-shot trigger helper only, not a successful fresh desktop-to-Hub
 response or completion. This is static source plus installed UI evidence; no
 desktop source was changed or tested.
 
+Later, `ollama show minicpm5:15b-a2.5b-q4-k-m --modelfile` returned a `FROM`
+path under `C:/AI/models/ollama/blobs/`, confirming the running Ollama service
+resolves an already-installed model from the canonical store. The exact
+Qwen3.5 4B Q4 tag is still absent locally. No model was loaded or pulled; the
+requested one-time pull remains subject to explicit user opt-in.
+
 ### Additional logical commits — 26 December
 
 After the installed package update, two independently reviewed source groups
@@ -9943,3 +9949,23 @@ The shared `repo_agent_state.py` retry-bound edit remains uncommitted and
 untested at its current working-tree hash, per the existing owner-stabilization
 boundary. These commits do not establish end-to-end CUDA preprocessing or
 complete project indexing.
+
+### Retired-model proxy error contract — 26 December
+
+Reproduced one mismatch: explicit retired Qwen2.5-Coder 3B proxy requests
+returned `model_retired_on_host`, while implicit selection of the same retired
+`primary` route returned `model_not_configured` after the router safely filtered
+the model. The proxy now reports the retirement contract for configured
+`general`/`primary` routes before dispatch. The serial command
+`.venv/Scripts/python.exe -B -m pytest -n 0 -q --tb=short tests/unit/test_retired_model_preparation.py tests/unit/test_configured_model_fallbacks.py`
+passed 43/43 in 1.35s at master HEAD `b2883045ded9a4e90d49a04a116867c52da5b3fe`.
+Source SHA-256: `F34BCCF866E3462CF63477441663519AE22FDB2C8F047F7586DA948EC73A9033`;
+retirement-test SHA-256:
+`5E2733CDA1DC9732BA66626B2AD6FA8CFA90EA776A756C3BDEF44C78761AD25F`.
+The source and test hashes still match at current HEAD
+`52c295efc6c66f17372afcae58b192217b83d7f4`; installed runtime behavior remains
+unverified.
+
+The changed adoption fixture `test_configured_model_overrides_through_mcp_and_http`
+then passed 1/1 against the current source. This is isolated MCP/HTTP contract
+evidence; it does not prove a live provider invocation or installed behavior.
