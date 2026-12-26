@@ -15,6 +15,22 @@ def _client(port):
     return client
 
 
+def test_cancelled_request_never_authorizes_native_fallback(monkeypatch):
+    client = _client(1)
+    cancelled = threading.Event()
+    cancelled.set()
+    monkeypatch.setattr(client, "_open", lambda *_a, **_kw: pytest.fail("cancelled request was sent"))
+    try:
+        for result in (client.get("/api/repo/state?root=fixture", cancel_event=cancelled),
+                       client.post("/api/command", {"command": "echo fixture"}, cancel_event=cancelled),
+                       HubClient._cancelled_response("sent", request_not_sent=False)):
+            assert result["cancelled"] and result["terminal"] is False
+            assert result["retryable"] is False
+        assert not result.get("request_not_sent") and result["outcome_unknown"]
+    finally:
+        client.close()
+
+
 def test_refused_connection_proves_request_not_sent():
     # Keep the port reserved without listening so no other process can take it.
     with socket.socket() as reserved:
@@ -63,6 +79,7 @@ def test_disconnect_after_accept_keeps_outcome_unknown():
             assert result["outcome_unknown"] is True
             assert result.get("request_not_sent") is not True
             assert result["retryable"] is False
+            assert result["terminal"] is False
         finally:
             client.close()
             server.shutdown()

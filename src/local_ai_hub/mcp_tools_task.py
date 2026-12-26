@@ -14,11 +14,15 @@ def _without_batch_thinking(batch_result: Any) -> Any:
     if not isinstance(batch_result, dict) or not isinstance(batch_result.get("results"), list):
         return batch_result
     projected = dict(batch_result)
-    projected["results"] = [
-        {key: value for key, value in item.items() if key != "thinking"}
-        if isinstance(item, dict) else item
-        for item in batch_result["results"]
-    ]
+    projected["results"] = []
+    for item in batch_result["results"]:
+        if not isinstance(item, dict):
+            projected["results"].append(item)
+            continue
+        row = {key: value for key, value in item.items() if key not in {"thinking", "_lah_partial_response"}}
+        if item.get("_lah_partial_response") is True:
+            row["partial"] = True
+        projected["results"].append(row)
     return projected
 
 
@@ -626,6 +630,9 @@ def local_ai_task(
         batch_result = _post("/api/delegate/batch", batch_payload, timeout=services_module._timeout("long"))
         batch_result = _without_batch_thinking(batch_result)
         projected = services_module._compact(batch_result, "delegate")
+        if isinstance(batch_result, dict) and isinstance(projected, dict):
+            from .batch_contract import restore_batch_recovery_fields
+            restore_batch_recovery_fields(batch_result.get("results"), projected.get("results"))
         budget = projected.get("response_budget") if isinstance(projected, dict) else None
         lost_items = (isinstance(batch_result, dict) and isinstance(projected, dict)
                       and not services_module._batch_items_retained(batch_result.get("results"), projected.get("results")))

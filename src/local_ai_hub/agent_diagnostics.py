@@ -259,6 +259,12 @@ def project_agent_response(
         value = {**value, "truncated": True}
     recovery_metadata = (
         value.get("outcome_unknown") is True
+        or value.get("cleanup_unconfirmed") is True
+        or value.get("in_progress") is True
+        or value.get("_lah_partial_response") is True
+        or value.get("partial") is True
+        or value.get("timed_out") is True
+        or value.get("operation_not_started") is True
         or value.get("error_code") == "response_budget_too_small"
         or (isinstance(budget, dict) and budget.get("rejected") is True)
         or bool(value.get("task_context_artifact_id"))

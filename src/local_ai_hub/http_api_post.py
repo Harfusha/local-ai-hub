@@ -188,6 +188,11 @@ class HttpPostHelpersMixin:
             result = service_method(payload)
         if isinstance(result, dict) and result.get("in_progress") is True:
             self._send(202, result); return
+        if (route_id == "post_delegate_batch_1" and isinstance(result, dict)
+                and result.get("partial") is True and isinstance(result.get("results"), list)):
+            # The batch was processed and contains individual outcomes. Preserve
+            # those results without converting a partial product into HTTP 500.
+            self._send(200, result); return
         status, response = services_module._api_result_http_response(result)
         self._send(status, response); return
 

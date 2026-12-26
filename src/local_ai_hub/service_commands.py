@@ -1044,6 +1044,8 @@ class ServiceCommandMixin:
                     {key: value for key, value in item.items() if key in item_fields}
                     for item in safe_result["results"]
                 ]
+                from .batch_contract import restore_batch_recovery_fields
+                restore_batch_recovery_fields(batch_result["results"], safe_result["results"])
                 # Recovery artifacts retain full result text; wire previews may be shortened.
                 for original, projected in zip(batch_result["results"], safe_result["results"]):
                     if isinstance(original, dict) and isinstance(original.get("text"), str):

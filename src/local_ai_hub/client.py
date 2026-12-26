@@ -479,11 +479,7 @@ class HubClient:
         if not replay_safe and (not verified_failure or parsed.get("outcome_unknown") is True):
             # The caller's timeout can expire while the server still owns the
             # job. Forbid replay without declaring that job finished.
-            pending = verified_failure and (
-                parsed.get("terminal") is False
-                or ("terminal" not in parsed and parsed.get("in_progress") is True)
-            )
-            result.update(outcome_unknown=True, retryable=False, terminal=not pending)
+            result.update(outcome_unknown=True, retryable=False, terminal=False)
             result.setdefault("error", "request outcome is unknown" if verified_failure else
                               "request outcome is unknown after an invalid HTTP error response")
         return result
@@ -497,7 +493,7 @@ class HubClient:
             "request_id": request_id,
         }
         if outcome_unknown:
-            result.update({"outcome_unknown": True, "retryable": False, "terminal": True})
+            result.update({"outcome_unknown": True, "retryable": False, "terminal": False})
         else:
             result.update({"retryable": True, "terminal": False})
         return result
@@ -508,7 +504,7 @@ class HubClient:
             "success": False,
             "error": "request outcome is unknown after a transport failure",
             "outcome_unknown": True,
-            "terminal": True,
+            "terminal": False,
             "retryable": False,
             "request_id": request_id,
         }
@@ -522,7 +518,7 @@ class HubClient:
             "success": False,
             "error": "request cancelled",
             "cancelled": True,
-            "terminal": True,
+            "terminal": False,
             "retryable": False,
             "request_id": request_id,
         }
@@ -1084,7 +1080,7 @@ class HubClient:
                         "error": "async submission returned no job identifier"}
             result.pop("request_not_sent", None)
             result.pop("operation_not_started", None)
-            result.update(outcome_unknown=True, retryable=False, terminal=result.get("in_progress") is not True)
+            result.update(outcome_unknown=True, retryable=False, terminal=False)
             result.setdefault("error", "async submission outcome is unknown")
             return result
 
@@ -1144,7 +1140,8 @@ class HubClient:
                     return {
                         "success": False,
                         "error": "request deadline exceeded",
-                        "retryable": True,
+                        "retryable": all_attempts_unsent,
+                        "terminal": False,
                         "request_id": request_id,
                         **({"request_not_sent": True} if all_attempts_unsent else {"outcome_unknown": True}),
                     }

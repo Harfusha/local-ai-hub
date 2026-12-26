@@ -50,6 +50,24 @@ def test_large_partial_batch_has_recoverable_safe_artifact(tmp_path):
     assert '"latency"' not in artifact["text"]
 
 
+def test_batch_artifact_keeps_pending_item_recovery_identity(tmp_path):
+    service = service_with_artifacts(tmp_path)
+    service.delegate = lambda item: ({"success": True, "text": "answer " * 250} if item["id"] == "ok" else {
+        "success": False, "cleanup_unconfirmed": True, "_lah_partial_response": True,
+        "request_id": "request-1", "scheduler_job_id": 42, "operation_not_started": False,
+        "raw_model_output": "secret",
+    })
+    result = service.batch_delegate({"tasks": [{"id": "ok", "task": "a"}, {"id": "pending", "task": "b"}],
+                                     "response_budget_tokens": 128})
+    artifact = service.artifacts.get(result["output_artifact_id"], max_chars=50000)
+    pending = json.loads(artifact["text"])["results"][1]
+    assert pending["cleanup_unconfirmed"] is True
+    assert pending["partial"] is True
+    assert pending["request_id"] == "request-1" and pending["scheduler_job_id"] == 42
+    assert pending["operation_not_started"] is False
+    assert "secret" not in artifact["text"]
+
+
 def test_small_batch_does_not_create_unneeded_artifact(tmp_path):
     service = service_with_artifacts(tmp_path)
     service.delegate = lambda item: {"success": True, "text": "ok"}

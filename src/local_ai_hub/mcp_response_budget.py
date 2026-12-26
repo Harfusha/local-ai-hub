@@ -4,6 +4,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .mcp_context_guard import get_mcp_server_module
+from .batch_contract import BATCH_RECOVERY_FIELDS as _BATCH_RECOVERY_FIELDS
 
 
 def _subminimum_budget_rejection(options: dict[str, Any]) -> dict[str, Any] | None:
@@ -553,7 +554,7 @@ def _batch_items_retained(original: Any, projected: Any) -> bool:
             and all(after.get(key) == before[key] for key in (
                 "id", "success", "text", "result", "output", "error", "terminal", "retryable",
                 "artifact_id", "output_artifact_id", "evidence_id", "evidence_ids", "job_id",
-                "request_not_sent", "outcome_unknown", "in_progress", "cancelled",
+                *_BATCH_RECOVERY_FIELDS,
             ) if key in before)
             for before, after in zip(original, projected)
         )

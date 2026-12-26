@@ -523,10 +523,10 @@ def test_unknown_http_outcome_preserves_only_verified_nonterminal_state():
     for payload, terminal in (
         ({"success": False, "terminal": False, "outcome_unknown": True}, False),
         ({"success": False, "in_progress": True, "outcome_unknown": True}, False),
-        ({"success": False, "terminal": True, "outcome_unknown": True}, True),
-        ({"success": False, "outcome_unknown": True}, True),
-        ({"success": True, "terminal": False, "in_progress": True}, True),
-        ({"terminal": False, "retryable": True}, True),
+        ({"success": False, "terminal": True, "outcome_unknown": True}, False),
+        ({"success": False, "outcome_unknown": True}, False),
+        ({"success": True, "terminal": False, "in_progress": True}, False),
+        ({"terminal": False, "retryable": True}, False),
     ):
         error = HTTPError("http://127.0.0.1/api/task/vision", 504, "timeout", {},
                           BytesIO(json.dumps(payload).encode()))
@@ -873,7 +873,7 @@ def test_transport_write_failure_marks_outcome_unknown(tmp_path, monkeypatch):
         "error": "request outcome is unknown after a transport failure",
         "outcome_unknown": True,
         "request_id": "stable-write-id",
-        "terminal": True,
+        "terminal": False,
         "retryable": False,
     }
 
@@ -973,7 +973,7 @@ def test_conversation_non_object_response_is_unknown_and_not_retryable(tmp_path,
         "request_id": calls[0][1],
         "outcome_unknown": True,
         "retryable": False,
-        "terminal": True,
+        "terminal": False,
     }
 
 
