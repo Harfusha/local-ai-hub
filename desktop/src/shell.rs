@@ -232,9 +232,8 @@ fn registered_project_caption(root: &str, projects: &[Value]) -> Option<(String,
 fn should_load_project_inventory_on_open(
     folder_mode: bool,
     requested_on_open: bool,
-    inventory_loaded: bool,
 ) -> bool {
-    requested_on_open && !folder_mode && !inventory_loaded
+    requested_on_open && !folder_mode
 }
 
 fn section_views(page: usize, query: &str, locale: crate::settings::Locale) -> Vec<usize> {
@@ -576,14 +575,30 @@ impl Desktop {
                 self.history.project_list_filter = Some(query);
             }
         }
+        let open_operation = item.is_some() && matches!(destination, Some("Async jobs" | "Work orders"));
         if let Some(id) = item {
-            match destination {
-                Some("Plan execution") => self.plan_execution_id = id,
-                Some("Plan board") => self.board_plan_filter = id,
-                _ => {}
-            }
+            self.select_project_item(ctx, destination, id);
         }
-        self.refresh(ctx);
+        if open_operation {
+            let op = if destination == Some("Async jobs") { "async_job" } else { "work_order" };
+            self.submit(ctx, "Status".into(), request(op, json!({"id":self.entity,"action":"status"})));
+        } else {
+            self.refresh(ctx);
+        }
+    }
+
+    pub(super) fn select_project_item(&mut self, ctx: &egui::Context, destination: Option<&str>, id: String) {
+        match destination {
+            Some("Plan execution") => self.plan_execution_id = id,
+            Some("Plan board") => self.board_plan_filter = id,
+            Some("Async jobs" | "Work orders") => {
+                self.entity = id;
+                let panel = egui::Id::unique(("work_item_detail", self.scope_id, self.current()));
+                ctx.data_mut(|data| data.insert_temp(panel, true));
+            }
+            Some("Agent swarms") => self.insights.swarm_id = id,
+            _ => {}
+        }
     }
 
     pub(super) fn open_destination(&mut self, ctx: &egui::Context, page: usize, view: usize) {
@@ -2081,16 +2096,18 @@ impl Desktop {
             });
             let using_cached_projects = current_projects.is_none() && cached_projects.is_some();
             let inventory_loaded = current_projects.is_some() || cached_projects.is_some();
-            if should_load_project_inventory_on_open(
+            if self.service == Some(true) && self.can_edit_context() && should_load_project_inventory_on_open(
                 self.shell.project_folder_mode,
                 std::mem::take(&mut self.shell.project_inventory_load_on_open),
-                inventory_loaded,
             ) {
                 self.request_projects_inventory(ctx);
             }
             let inventory_loading = self.projects_inventory_pending();
-            let registered_projects = current_projects
-                .or(cached_projects)
+            let registered_projects = if self.shell.project_folder_mode {
+                current_projects.or(cached_projects)
+            } else {
+                cached_projects.or(current_projects)
+            }
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|project| {
@@ -2135,6 +2152,20 @@ impl Desktop {
                 .default_width(width)
                 .max_width(width)
                 .show(ctx, |ui| {
+                    if !self.shell.project_folder_mode {
+                        if let Some(message) = self.project_registry_failure()
+                            .map(|failure| failure.status_for(self.locale))
+                        {
+                            ui.label(message);
+                            if ui.add_enabled(
+                                self.service == Some(true) && self.can_edit_context()
+                                    && !inventory_loading,
+                                egui::Button::new(localized(self.locale, "Refresh")),
+                            ).clicked() {
+                                self.request_projects_inventory(ctx);
+                            }
+                        }
+                    }
                     if using_cached_projects {
                         ui.small(localized(self.locale, "Showing the last loaded project list. Refresh Projects for current data."));
                     }
@@ -4853,11 +4884,10 @@ mod tests {
     }
 
     #[test]
-    fn registered_project_picker_loads_only_once_when_inventory_is_absent() {
-        assert!(should_load_project_inventory_on_open(false, true, false));
-        assert!(!should_load_project_inventory_on_open(true, true, false));
-        assert!(!should_load_project_inventory_on_open(false, true, true));
-        assert!(!should_load_project_inventory_on_open(false, false, false));
+    fn registered_project_picker_refreshes_once_on_open() {
+        assert!(should_load_project_inventory_on_open(false, true));
+        assert!(!should_load_project_inventory_on_open(true, true));
+        assert!(!should_load_project_inventory_on_open(false, false));
 
         let mut app = Desktop::ready_for_test();
         app.select_registered_project();
@@ -4865,7 +4895,6 @@ mod tests {
         assert!(should_load_project_inventory_on_open(
             app.shell.project_folder_mode,
             std::mem::take(&mut app.shell.project_inventory_load_on_open),
-            false,
         ));
         assert!(!app.shell.project_inventory_load_on_open);
 

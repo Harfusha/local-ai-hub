@@ -13,6 +13,23 @@ import pytest
 from tools import desktop
 
 
+def test_stored_vector_measurement_is_explicit_and_scoped(tmp_path):
+    root = str(tmp_path.resolve())
+    response = {"success": True, "projects": [{"root": root}]}
+    with patch.object(desktop, "checked_post", return_value=response) as post:
+        assert desktop.dispatch(object(), {
+            "op": "preprocess_vector_coverage", "args": {"root": root},
+        }) == response
+        post.assert_called_once()
+        assert post.call_args.args[1:] == ("/api/preprocess", {
+            "action": "status", "root": root, "include_vector_coverage": True,
+        })
+    with pytest.raises(ValueError):
+        desktop.dispatch(object(), {"op": "preprocess_vector_coverage", "args": {}})
+    with pytest.raises(ValueError):
+        desktop.dispatch(object(), {"op": "preprocess_vector_coverage", "args": {"root": root, "action": "resume"}})
+
+
 def test_tray_snapshot_uses_hub_status_resources_and_system_gpu_view():
     from tools.desktop_dispatch import dispatch
 

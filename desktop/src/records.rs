@@ -980,7 +980,7 @@ pub fn project_current_detail(project: &Value) -> Option<(&'static str, &str)> {
             .filter(|value| !value.trim().is_empty())
     };
     let active_error_code = || {
-        nonempty("error_code").filter(|code| {
+        ["error_code", "error_class"].into_iter().filter_map(nonempty).find(|code| {
             code.len() <= 64 && code.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
         })
     };
@@ -2049,6 +2049,8 @@ mod tests {
     fn project_state_preserves_preprocessing_status_priority() {
         assert_eq!(project_current_detail(&json!({"status":"error","paused":true,"error_code":"rag_outcome_unknown"})),
                    Some(("Last indexing error", "rag_outcome_unknown")));
+        assert_eq!(project_current_detail(&json!({"status":"error","paused":true,"error_class":"OSError"})),
+                   Some(("Last indexing error", "OSError")));
         assert_eq!(project_current_detail(&json!({"status":"paused","error_code":"old_error"})), None);
         assert_eq!(project_current_detail(&json!({"status":"error","error_code":"unsafe/path","last_error_short":"Index failed"})),
                    Some(("Last indexing error", "Index failed")));

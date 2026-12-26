@@ -115,6 +115,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Next business records", "Další obchodní záznamy"),
     ("Restart business records", "Začít znovu"),
     ("The business record catalog changed or the page is unavailable. Restart browsing.", "Katalog obchodních záznamů se změnil nebo stránka není dostupná. Začněte znovu."),
+    ("Only part of the business record catalog is available. The total is incomplete.", "Dostupná je jen část katalogu obchodních záznamů. Celkový počet není úplný."),
 ("Indexed paths scanned: {count}", "Prohledané cesty v indexu: {count}"),
 ("Source files exceeding the analysis limit: {count}", "Zdrojové soubory nad limitem analýzy: {count}"),
 ("Source files reaching the observation limit: {count}", "Zdrojové soubory na limitu pozorování: {count}"),

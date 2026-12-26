@@ -2311,7 +2311,11 @@ impl Desktop {
             let offset = page["offset"].as_u64().unwrap_or(0);
             let total = page["total"].as_u64().unwrap_or(0);
             ui.small(format!("{} / {}", offset, total));
-            if page["status"] != "available" {
+            if page["total_is_complete"] == false {
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale,
+                    "Only part of the business record catalog is available. The total is incomplete."));
+            }
+            if page["status"] != "available" && page["status"] != "inventory_incomplete" {
                 ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale,
                     "The business record catalog changed or the page is unavailable. Restart browsing."));
             }
@@ -4956,6 +4960,27 @@ mod tests {
             assert!(visible.contains(translations::text(locale,
                 "The business record catalog changed or the page is unavailable. Restart browsing.")));
             assert!(visible.contains(translations::text(locale, "Restart business records")));
+        }
+    }
+
+    #[test]
+    fn business_record_pages_warn_about_incomplete_inventory() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.search_result = Some(json!({
+                "complete": false, "records": [], "query_mode": "business_logic_record_page",
+                "business_logic_record_page": {
+                    "status": "inventory_incomplete", "offset": 0, "total": 8,
+                    "total_is_complete": false, "restart_query": "business logic records page 0"
+                }
+            }));
+            let context = egui::Context::default();
+            theme::install(&context);
+            let output = crate::run_ui_frame(&context, egui::RawInput::default(),
+                |ui| app.knowledge_catalog_results(ui));
+            assert!(rendered_text(&output).contains(translations::text(locale,
+                "Only part of the business record catalog is available. The total is incomplete.")));
         }
     }
 

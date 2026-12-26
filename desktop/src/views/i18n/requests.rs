@@ -1,4 +1,10 @@
 const CATALOG: &[(&str, &str)] = &[
+    ("Model not started. The configured Basalt model pack is missing.", "Model nebyl spuštěn. Nastavený balík modelu Basalt chybí."),
+    ("Model not started. The configured Basalt executable is missing.", "Model nebyl spuštěn. Nastavený spustitelný soubor Basalt chybí."),
+    ("Model not started. The configured Basalt Python executable is missing.", "Model nebyl spuštěn. Nastavený spustitelný soubor Python pro Basalt chybí."),
+    ("Model not started. The configured Basalt files are unavailable.", "Model nebyl spuštěn. Nastavené soubory Basalt nejsou dostupné."),
+    ("Model not started. The configured Basalt identity could not be verified.", "Model nebyl spuštěn. Identitu nastaveného Basalt nelze ověřit."),
+    ("Model not started. This model is retired on this host.", "Model nebyl spuštěn. Na tomto počítači je vyřazený."),
     ("Updating search across retained history…", "Aktualizuji hledání v uchované historii…"),
     ("Open by ID", "Otevřít podle ID"),
     ("Open details", "Otevřít detail"),

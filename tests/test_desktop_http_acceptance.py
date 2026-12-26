@@ -15,6 +15,7 @@ import pytest
 from local_ai_hub import http_server
 from local_ai_hub.app import LocalAIApp
 from local_ai_hub.endpoint_stats import EndpointStatsStore
+from tests.source_desktop_command import source_desktop_command
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -162,7 +163,7 @@ def test_work_order_inventory_live_http_and_ipc_is_root_scoped_and_metadata_only
         env = os.environ.copy()
         env["LOCAL_AI_CONFIG"] = str(config)
         result = subprocess.run(
-            [sys.executable, str(ROOT / "tools/desktop.py"), "--bridge", "--config", str(config)],
+            source_desktop_command(ROOT, "--bridge", "--config", str(config)),
             input=json.dumps({"op": "work_order", "args": {
                 "action": "inventory", "root": str(root), "status": "", "limit": 25,
                 "offset": 0, "sort": "created_at", "descending": True,
@@ -176,7 +177,7 @@ def test_work_order_inventory_live_http_and_ipc_is_root_scoped_and_metadata_only
         env = os.environ.copy()
         env["LOCAL_AI_CONFIG"] = str(config)
         result = subprocess.run(
-            [sys.executable, str(ROOT / "tools/desktop.py"), "--bridge", "--config", str(config)],
+            source_desktop_command(ROOT, "--bridge", "--config", str(config)),
             input=json.dumps({"op": "recovery_journal_inventory", "args": {
                 "state": "", "journal_action": "", "since_seconds": 0,
                 "limit": 50, "offset": 0, "sort": "updated_at", "descending": True,
@@ -252,7 +253,7 @@ def test_desktop_bridge_roundtrip_and_scoped_reset(tmp_path, monkeypatch):
         env = os.environ.copy()
         env["LOCAL_AI_CONFIG"] = str(config)
         result = subprocess.run(
-            [sys.executable, str(ROOT / "tools/desktop.py"), "--bridge", "--config", str(config)],
+            source_desktop_command(ROOT, "--bridge", "--config", str(config)),
             input=json.dumps({"op": op, "args": args}), capture_output=True,
             text=True, encoding="utf-8", timeout=40, env=env, cwd=ROOT, check=True,
         )
@@ -818,7 +819,7 @@ def test_desktop_ollama_management_through_real_http_and_ipc(tmp_path, monkeypat
 
     def call(op, **args):
         result = subprocess.run(
-            [sys.executable, str(ROOT / "tools/desktop.py"), "--bridge", "--config", str(config)],
+            source_desktop_command(ROOT, "--bridge", "--config", str(config)),
             input=json.dumps({"op": op, "args": args}), capture_output=True, text=True,
             encoding="utf-8", timeout=40, cwd=ROOT, check=True,
         )
@@ -879,6 +880,10 @@ def test_desktop_ollama_management_through_real_http_and_ipc(tmp_path, monkeypat
             "context_length": None,
             "parameter_size": None,
             "quantization": None,
+            "runner_memory_status": "unavailable",
+            "runner_memory_effective_state": "unknown",
+            "runner_memory_effective": None,
+            "runner_resize_capabilities": None,
             "backend": "ollama",
         }]
         observed["backend_available"] = False

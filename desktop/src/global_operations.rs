@@ -30,6 +30,19 @@ fn revision(value: &Value) -> Option<&str> {
     })
 }
 
+fn page_total(value: &Value) -> Option<u64> {
+    if let Some(total) = value["total"].as_u64() {
+        return Some(total);
+    }
+    if value["total"].is_null()
+        && value["total_complete"] == false
+        && value["scope"]["partial"] == true
+    {
+        return value["known_total"].as_u64();
+    }
+    None
+}
+
 fn valid_page<'a>(value: &'a Value, kind: &str, offset: i64) -> Option<&'a [Value]> {
     let field = id_field(kind)?;
     if value["success"] != true
@@ -41,7 +54,7 @@ fn valid_page<'a>(value: &'a Value, kind: &str, offset: i64) -> Option<&'a [Valu
         return None;
     }
     let rows = value["items"].as_array()?;
-    let total = value["total"].as_u64()?;
+    let total = page_total(value)?;
     let count = rows.len() as u64;
     if count > LIMIT as u64
         || value["returned_count"].as_u64()? != count
@@ -89,6 +102,30 @@ fn tr(locale: settings::Locale, en: &'static str, cs: &'static str) -> &'static 
         settings::Locale::Czech => cs,
         _ => en,
     }
+}
+
+pub(super) fn operation_state_label<'a>(locale: settings::Locale, state: &'a str) -> &'a str {
+    let (en, cs) = match state {
+        "queued" => ("Queued", "Ve frontě"),
+        "running" => ("Running", "Běží"),
+        "done" | "complete" | "completed" => ("Done", "Hotovo"),
+        "failed" | "error" => ("Failed", "Selhalo"),
+        "cancelled" | "canceled" => ("Cancelled", "Zrušeno"),
+        "expired" => ("Expired", "Vypršelo"),
+        "outcome_unknown" => ("Outcome unknown", "Výsledek neznámý"),
+        "planning" => ("Planning", "Plánování"),
+        "executing" => ("Executing", "Provádění"),
+        "integrating" => ("Integrating", "Integrace"),
+        "verifying" => ("Verifying", "Ověřování"),
+        "needs_agent" => ("Needs agent", "Vyžaduje agenta"),
+        "partial" => ("Partial", "Částečně"),
+        "finalizing" => ("Finalizing", "Dokončování"),
+        "paused" => ("Paused", "Pozastaveno"),
+        "blocked" => ("Blocked", "Blokováno"),
+        "pending" => ("Pending", "Čeká"),
+        _ => return state,
+    };
+    tr(locale, en, cs)
 }
 
 impl Desktop {
@@ -154,7 +191,24 @@ impl Desktop {
             return;
         };
         let snapshot = snapshot.expect("validated inventory");
-        ui.label(format!("{}: {}", t("Total", "Celkem"), snapshot["total"]));
+        let total_label = if snapshot["scope"]["partial"] == true {
+            t("Known total", "Známý počet")
+        } else {
+            t("Total", "Celkem")
+        };
+        ui.label(format!("{}: {}", total_label, page_total(snapshot).expect("validated total")));
+        if snapshot["scope"]["partial"] == true {
+            for (key, label) in [
+                ("registered_count", t("Registered projects", "Registrované projekty")),
+                ("authorized_count", t("Authorized projects", "Povolené projekty")),
+                ("excluded_count", t("Excluded projects", "Vynechané projekty")),
+                ("unchecked_count", t("Unchecked projects", "Neověřené projekty")),
+            ] {
+                if let Some(count) = snapshot["scope"][key].as_u64() {
+                    ui.small(format!("{label}: {count}"));
+                }
+            }
+        }
         if snapshot["scope"]["partial"] == true || snapshot["pagination_limited"] == true {
             ui.small(t("Results are incomplete.", "Výsledky jsou neúplné."));
         }
@@ -171,15 +225,15 @@ impl Desktop {
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 ui.strong(id);
-                ui.label(row["state"].as_str().unwrap_or_default());
+                ui.label(operation_state_label(locale, row["state"].as_str().unwrap_or_default()));
                 if ui
                     .add_enabled(
                         self.can_navigate(),
-                        egui::Button::new(t("Open project", "Otevřít projekt")),
+                        egui::Button::new(t("Open details", "Otevřít podrobnosti")),
                     )
                     .clicked()
                 {
-                    open = Some(root.to_owned());
+                    open = Some((root.to_owned(), id.to_owned()));
                 }
             });
             ui.small(root);
@@ -204,8 +258,11 @@ impl Desktop {
                 }
             }
         });
-        if let Some(root) = open {
-            self.open_project_view(ctx, root, self.current());
+        if let Some((root, id)) = open {
+            let destination = self.current();
+            self.request_workspace_transition(ctx, drafts::Transition::ProjectItem {
+                root, destination, id,
+            });
         } else if let Some(offset) = page {
             self.global_operation_offset = offset;
             self.global_operation_revision = if offset == 0 { None } else { rev };
@@ -218,6 +275,41 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_empty_inventory_labels_the_known_scope() {
+        fn collect(shape: &egui::Shape, text: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(shape) => text.push(shape.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, text)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut app = Desktop::ready_for_test();
+        app.locale = settings::Locale::English;
+        app.service = Some(true);
+        app.repo.clear();
+        (app.page, app.view) = view_destination("Work orders").unwrap();
+        app.global_operation_kind = "work_orders".into();
+        app.snapshot_view = "Work orders".into();
+        app.snapshot = Some(json!({"success":true,"kind":"work_orders","offset":0,"limit":LIMIT,
+            "count":0,"returned_count":0,"total":null,"known_total":0,"total_complete":false,"has_more":false,"next_offset":null,
+            "scope":{"revision":"a".repeat(64),"partial":true,"registered_count":62,
+                "authorized_count":30,"excluded_count":32,"unchecked_count":0},"items":[]}));
+        let mut output = None;
+        for _ in 0..2 {
+            output = Some(crate::run_ui_frame(&ctx, Default::default(), |ui| {
+                app.render_global_operations(ui, &ctx);
+            }));
+        }
+        let mut text = Vec::new();
+        for shape in &output.unwrap().shapes { collect(&shape.shape, &mut text); }
+        for expected in ["Known total: 0", "Registered projects: 62", "Authorized projects: 30",
+                         "Excluded projects: 32", "Results are incomplete."] {
+            assert!(text.iter().any(|s| s == expected), "missing {expected} in {text:?}");
+        }
+    }
 
     #[test]
     fn global_operations_renders_owning_project_and_read_only_action() {
@@ -249,8 +341,35 @@ mod tests {
         let output = frame();
         let mut text = Vec::new();
         for shape in &output.shapes { collect(&shape.shape, &mut text); }
-        for expected in ["Operations across projects", "fixture-job", "Open project"] {
+        for expected in ["Operations across projects", "fixture-job", "Open details"] {
             assert!(text.iter().any(|s| s == expected), "missing {expected} in {text:?}");
+        }
+    }
+
+    #[test]
+    fn project_item_selection_opens_exact_operation() {
+        let ctx = egui::Context::default();
+        for (view, op) in [("Async jobs", "async_job"), ("Work orders", "work_order"), ("Agent swarms", "swarm_detail")] {
+            let mut app = Desktop::ready_for_test();
+            app.repo.clear();
+            let root = std::env::temp_dir().join("project").to_string_lossy().into_owned();
+            app.request_workspace_transition(&ctx, drafts::Transition::ProjectItem {
+                root: root.clone(), destination: view, id: "exact-id".into(),
+            });
+            assert_eq!(app.repo, root);
+            assert_eq!(app.current(), view);
+            let operation = app.operations.last().expect("detail read admitted");
+            let args = if view == "Agent swarms" {
+                assert_eq!(app.insights.swarm_id, "exact-id");
+                json!({"root":root,"id":"exact-id"})
+            } else {
+                assert_eq!(app.entity, "exact-id");
+                let panel = egui::Id::unique(("work_item_detail", app.scope_id, view));
+                assert_eq!(ctx.data(|data| data.get_temp::<bool>(panel)), Some(true));
+                json!({"id":"exact-id","action":"status"})
+            };
+            assert_eq!(operation.key, request_operation_key(&request(op, args)).0);
+            assert!(!operation.mutating);
         }
     }
 
@@ -271,6 +390,23 @@ mod tests {
         assert!(valid_page(&value, "work_orders", 0).is_none());
         let mut wrong = value.clone();
         wrong["next_offset"] = json!(1);
+        assert!(valid_page(&wrong, "async_jobs", 0).is_none());
+    }
+
+    #[test]
+    fn partial_operation_pages_use_known_total_without_claiming_completeness() {
+        let root = std::env::temp_dir().join("project").to_string_lossy().into_owned();
+        let value = json!({"success":true,"kind":"async_jobs","offset":0,"limit":LIMIT,
+            "count":1,"returned_count":1,"total":null,"known_total":2,"total_complete":false,
+            "has_more":true,"next_offset":1,"scope":{"revision":"a".repeat(64),"partial":true},
+            "items":[{"root":root,"job_id":"job","state":"running"}]});
+        assert_eq!(page_total(&value), Some(2));
+        assert!(valid_page(&value, "async_jobs", 0).is_some());
+        let mut wrong = value.clone();
+        wrong["scope"]["partial"] = json!(false);
+        assert!(valid_page(&wrong, "async_jobs", 0).is_none());
+        let mut wrong = value.clone();
+        wrong["total_complete"] = json!(true);
         assert!(valid_page(&wrong, "async_jobs", 0).is_none());
     }
 }

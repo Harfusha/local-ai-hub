@@ -1,6 +1,13 @@
 use crate::settings::Locale;
 
 const CATALOG: &[(&str, &str)] = &[
+    ("This inventory lists RAG workspaces. Projects also includes registered projects without a RAG index.", "Tento přehled uvádí RAG indexy. Projekty zahrnují i registrované projekty bez RAG indexu."),
+    ("Open Projects", "Otevřít projekty"),
+    ("Recorded preprocessing", "Zaznamenané předzpracování"),
+    ("Phase", "Fáze"),
+    ("Waiting", "Čeká"),
+    ("Paused", "Pozastaveno"),
+    ("Needs attention", "Vyžaduje pozornost"),
     ("Native plan KV cache", "KV cache podle nativního plánu"),
     ("Native plan speculative tokens", "Spekulativní tokeny podle nativního plánu"),
     ("Planned GPU memory (estimate)", "Plánovaná paměť GPU (odhad)"),
@@ -234,6 +241,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Details", "Podrobnosti"),
     ("Project path", "Cesta projektu"),
     ("Index status", "Stav indexu"),
+    ("Open project index", "Otevřít index projektu"),
     ("Contents", "Obsah"),
     ("Not reported", "Nenahlášeno"),
     ("Project status", "Stav projektu"),

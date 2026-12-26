@@ -31,6 +31,7 @@ struct Page {
 struct Project {
     label: String,
     rows: Vec<TaskRow>,
+    window_start: i64,
     next: i64,
     more: bool,
     partial: bool,
@@ -45,6 +46,7 @@ impl Project {
         Self {
             label,
             rows: Vec::new(),
+            window_start: 0,
             next: 0,
             more: false,
             partial: false,
@@ -56,17 +58,23 @@ impl Project {
     }
 
     fn adopt(&mut self, page: Page, offset: i64) {
-        if offset != self.next
-            || page
+        let replace = offset < self.window_start || (offset == self.next && self.rows.len() + page.rows.len() > MAX_ROWS);
+        if (!replace && offset != self.next)
+            || (!replace && page
                 .rows
                 .iter()
-                .any(|row| self.rows.iter().any(|old| old.id == row.id))
+                .any(|row| self.rows.iter().any(|old| old.id == row.id)))
         {
             self.error =
                 Some("Task page overlaps or no longer matches the loaded inventory.".to_owned());
             self.partial = true;
             self.more = false;
             return;
+        }
+        if replace {
+            self.rows.clear();
+            self.window_start = offset;
+            self.partial = false;
         }
         self.rows.extend(page.rows);
         self.next = page.next;
@@ -98,6 +106,8 @@ pub(super) struct State {
     status: String,
     applied_query: String,
     applied_status: String,
+    requested_query: String,
+    requested_status: String,
     projects: BTreeMap<String, Project>,
     excluded: Vec<(String, &'static str)>,
     queue: VecDeque<Job>,
@@ -260,14 +270,11 @@ impl State {
         if self.key.is_none() || self.busy() {
             return;
         }
-        self.projects.clear();
-        self.excluded.clear();
-        self.inventory_loaded = false;
         self.inventory_error = None;
         self.cancelled = false;
         self.attempted = true;
-        self.applied_query = self.query.trim().to_owned();
-        self.applied_status.clone_from(&self.status);
+        self.requested_query = self.query.trim().to_owned();
+        self.requested_status.clone_from(&self.status);
         self.queue.push_back(Job::Inventory);
     }
 
@@ -283,8 +290,11 @@ impl State {
     fn accept(&mut self, job: Job, result: Result<Value, String>) {
         match job {
             Job::Inventory => {
+                if self.cancelled { return; }
                 match result.and_then(|value| inventory(&value).map_err(str::to_owned)) {
                     Ok((projects, excluded)) => {
+                        self.applied_query.clone_from(&self.requested_query);
+                        self.applied_status.clone_from(&self.requested_status);
                         self.projects = projects;
                         self.excluded = excluded;
                         self.inventory_loaded = true;
@@ -360,19 +370,29 @@ impl State {
     }
 
     fn more(&mut self, root: &str) {
-        if self.busy() || self.dirty_filter() {
+        if self.busy() || self.dirty_filter() || self.inventory_error.is_some() {
             return;
         }
         let Some(project) = self.projects.get(root) else {
             return;
         };
-        if project.rows.len() + PAGE as usize > MAX_ROWS || (project.loaded && !project.more) {
+        if project.loaded && !project.more {
             return;
         }
         self.cancelled = false;
         self.queue.push_back(Job::Page {
             root: root.into(),
             offset: project.next,
+        });
+    }
+
+    fn previous(&mut self, root: &str) {
+        if self.busy() || self.dirty_filter() || self.inventory_error.is_some() { return; }
+        let Some(project) = self.projects.get(root) else { return; };
+        if project.window_start == 0 { return; }
+        self.cancelled = false;
+        self.queue.push_back(Job::Page {
+            root: root.into(), offset: (project.window_start - PAGE).max(0),
         });
     }
 }
@@ -514,6 +534,9 @@ impl Desktop {
         }
         if let Some(error) = &state.inventory_error {
             ui.label(format!("{}: {}", t("Project inventory unavailable"), error));
+            if state.inventory_loaded {
+                ui.small(t("Showing previous results. Refresh to confirm current data."));
+            }
         }
         if state.running.is_some() {
             ui.horizontal(|ui| {
@@ -559,6 +582,7 @@ impl Desktop {
         }
         let mut open = None;
         let mut more = None;
+        let mut previous = None;
         let filter_dirty = state.dirty_filter();
         let busy = state.busy();
         for (root, project) in &state.projects {
@@ -649,12 +673,16 @@ impl Desktop {
                         }
                     }
                 }
+                if project.window_start > 0 && ui
+                    .add_enabled(enabled && !busy && !filter_dirty && state.inventory_error.is_none(), egui::Button::new(t("Previous tasks")))
+                    .clicked()
+                {
+                    previous = Some(root.clone());
+                }
                 if project.more || !project.loaded {
-                    if project.rows.len() + PAGE as usize > MAX_ROWS {
-                        ui.small(t("Preview limit reached. Open project tasks."));
-                    } else if ui
+                    if ui
                         .add_enabled(
-                            enabled && !busy && !filter_dirty,
+                            enabled && !busy && !filter_dirty && state.inventory_error.is_none(),
                             egui::Button::new(t(if project.loaded {
                                 "Load more"
                             } else {
@@ -677,6 +705,9 @@ impl Desktop {
         }
         if let Some(root) = more {
             state.more(&root);
+        }
+        if let Some(root) = previous {
+            state.previous(&root);
         }
         if let Some(root) = open {
             self.open_project_view(ctx, root, "Tasks");
@@ -728,6 +759,47 @@ mod tests {
             "next_offset":offset+1,"has_more":more,"query_truncated":partial,"count_scope":"repository",
             "total_count":2,"active_count":1,"global_total_count":999,
             "tasks":[{"repo_root":root,"task_id":id,"status":"active","contract":{"goal":"work"}}]})
+    }
+
+    #[test]
+    fn task_inventory_can_browse_beyond_the_bounded_window() {
+        let mut project = Project::new("Project".into());
+        for offset in 0..=MAX_ROWS as i64 {
+            let id = format!("task-{offset}");
+            let page = page(&task_page("root", &id, offset, true, false), "root", offset).unwrap();
+            project.adopt(page, offset);
+        }
+        assert_eq!(project.window_start, MAX_ROWS as i64);
+        assert_eq!(project.rows.len(), 1);
+        assert_eq!(project.rows[0].id, format!("task-{}", MAX_ROWS));
+        let offset = project.window_start - PAGE;
+        let prior = page(&task_page("root", "previous", offset, true, false), "root", offset).unwrap();
+        project.adopt(prior, offset);
+        assert_eq!(project.window_start, offset);
+        assert_eq!(project.rows[0].id, "previous");
+    }
+
+    #[test]
+    fn failed_inventory_refresh_keeps_previous_results_and_filter_identity() {
+        let mut state = State::default();
+        state.sync(Some((1, 1)));
+        state.query = "old".into();
+        state.start();
+        state.queue.clear();
+        state.accept(Job::Inventory, Ok(json!({"projects":[{
+            "root":"a", "root_available":true, "content_state":"indexed"
+        }]})));
+        state.queue.clear();
+        state.accept(Job::Page { root: "a".into(), offset: 0 }, Ok(task_page("a", "kept", 0, true, false)));
+        state.query = "new".into();
+        state.start();
+        state.queue.clear();
+        state.accept(Job::Inventory, Err("offline".into()));
+        assert_eq!(state.projects["a"].rows[0].id, "kept");
+        assert_eq!(state.applied_query, "old");
+        assert!(state.inventory_error.is_some());
+        state.more("a");
+        assert!(state.queue.is_empty());
     }
 
     #[test]

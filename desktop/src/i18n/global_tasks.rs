@@ -23,6 +23,8 @@ const CATALOG: &[(&str, &str)] = &[
     ("Task ID", "ID úlohy"), ("Goal", "Cíl"), ("Next action", "Další krok"),
     ("Preview limit reached. Open project tasks.", "Limit náhledu dosažen. Otevřete úlohy projektu."),
     ("Load more", "Načíst další"), ("Load this project", "Načíst tento projekt"),
+    ("Previous tasks", "Předchozí úlohy"),
+    ("Showing previous results. Refresh to confirm current data.", "Zobrazeny předchozí výsledky. Obnovte je pro ověření aktuálních dat."),
     ("Excluded projects", "Vynechané projekty"), ("Project path missing", "Chybí cesta projektu"),
     ("Duplicate project path", "Duplicitní cesta projektu"), ("Metadata only", "Pouze metadata"),
     ("Missing folder", "Chybějící složka"), ("Availability not confirmed", "Dostupnost nepotvrzena"),

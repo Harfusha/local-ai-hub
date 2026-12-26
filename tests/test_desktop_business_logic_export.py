@@ -3,12 +3,12 @@ import json
 from pathlib import Path
 import sqlite3
 import subprocess
-import sys
 from types import SimpleNamespace
 
 import pytest
 
 from tools.desktop_dispatch import dispatch
+from tests.source_desktop_command import source_desktop_command
 
 
 def test_desktop_export_uses_configured_index_and_never_overwrites(tmp_path, monkeypatch):
@@ -47,7 +47,7 @@ def test_desktop_export_uses_configured_index_and_never_overwrites(tmp_path, mon
         **args, "fields": {"output": str(second_output)},
     }}
     result = subprocess.run(
-        [sys.executable, "-B", "tools/desktop.py", "--bridge", "--config", str(config)],
+        source_desktop_command(Path(__file__).resolve().parents[1], "--bridge", "--config", str(config)),
         cwd=Path(__file__).resolve().parents[1], input=json.dumps(bridge_request),
         capture_output=True, text=True, timeout=30, check=True,
     )

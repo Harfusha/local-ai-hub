@@ -11,7 +11,7 @@ pub(super) struct State {
     board_id: String,
     section: String,
     swarm_state: String,
-    swarm_id: String,
+    pub(super) swarm_id: String,
     swarm_offset: u64,
     daemon_id: String,
     daemon_offset: u64,

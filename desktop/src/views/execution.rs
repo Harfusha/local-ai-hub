@@ -695,6 +695,11 @@ impl Desktop {
                         "Cannot verify the selected plan. Reload its status."));
                     return;
                 }
+                if snapshot["execution"]["status"] == "restricted_budget_exceeded" {
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale,
+                        "Execution preview exceeds the restricted-mode budget. Switch to active mode to load the full preview."));
+                    return;
+                }
                 crate::execution::render_plan(ui, snapshot, self.locale);
                 let requested = self.execution.plan_task_offset;
                 let ready = !pending && self.response_error.is_none() && self.service != Some(false);

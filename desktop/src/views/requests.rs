@@ -514,6 +514,22 @@ fn retained_result_summary(result: &Result<Value, String>) -> String {
     retained_result_summary_locale(result, crate::settings::Locale::English)
 }
 
+fn model_admission_message(value: &Value) -> Option<&'static str> {
+    if value["operation_not_started"] != true {
+        return None;
+    }
+    match value["error_code"].as_str()? {
+        "basalt_model_pack_missing" => Some("Model not started. The configured Basalt model pack is missing."),
+        "basalt_executable_missing" => Some("Model not started. The configured Basalt executable is missing."),
+        "basalt_python_missing" => Some("Model not started. The configured Basalt Python executable is missing."),
+        "basalt_model_files_unavailable" => Some("Model not started. The configured Basalt files are unavailable."),
+        "basalt_native_identity_unverified" | "basalt_experimental_identity_missing" =>
+            Some("Model not started. The configured Basalt identity could not be verified."),
+        "model_retired_on_host" | "model_retired" => Some("Model not started. This model is retired on this host."),
+        _ => None,
+    }
+}
+
 fn retained_result_summary_locale(
     result: &Result<Value, String>,
     locale: crate::settings::Locale,
@@ -529,6 +545,9 @@ fn retained_result_summary_locale(
             "The operation failed. Refresh to retry or verify its current state.",
         )
         .into(),
+        Ok(value) if value["success"] == false && model_admission_message(value).is_some() => {
+            translations::text(locale, model_admission_message(value).unwrap()).into()
+        }
         Ok(value) if value["success"] == false => translations::text(
             locale,
             "The service reported a failure. Refresh to inspect the current state.",
@@ -3866,6 +3885,26 @@ mod retained_result_tests {
     use crate::{Completed, Desktop};
     use crate::egui::{self, accesskit::Role, Pos2, RawInput, Rect};
     use serde_json::json;
+
+    #[test]
+    fn model_admission_summary_explains_only_confirmed_known_failures() {
+        use crate::settings::Locale;
+        let value = json!({"success":false,"operation_not_started":true,
+            "error_code":"basalt_model_pack_missing","error":"private path C:/secret"});
+        let result = Ok(value.clone());
+        assert_eq!(super::retained_result_summary_locale(&result, Locale::English),
+            "Model not started. The configured Basalt model pack is missing.");
+        assert_eq!(super::retained_result_summary_locale(&result, Locale::Czech),
+            "Model nebyl spuštěn. Nastavený balík modelu Basalt chybí.");
+        let mut uncertain = value.clone();
+        uncertain["outcome_unknown"] = json!(true);
+        assert!(super::retained_result_summary_locale(&Ok(uncertain), Locale::English)
+            .contains("could not be confirmed"));
+        let mut unconfirmed = value;
+        unconfirmed["operation_not_started"] = json!(false);
+        let summary = super::retained_result_summary_locale(&Ok(unconfirmed), Locale::English);
+        assert!(!summary.contains("Basalt") && !summary.contains("secret"));
+    }
 
     #[test]
     fn retained_result_summary_omits_request_identity_and_keeps_failure_state() {

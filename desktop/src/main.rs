@@ -8,6 +8,8 @@ mod feedback;
 mod global_tasks;
 mod global_scope;
 mod global_operations;
+#[cfg(test)]
+mod global_visual_review;
 mod architecture;
 mod retrieval_review;
 mod history;
@@ -596,6 +598,7 @@ fn request_operation_key(payload: &Value) -> (String, bool) {
             | "plan_validate"
             | "worktrees"
             | "project_config"
+            | "preprocess_vector_coverage"
             | "semaphores"
             | "update_status"
             | "vision_inspect"
@@ -1029,6 +1032,7 @@ struct Desktop {
     knowledge_limit: i64,
     rows: Vec<Row>,
     snapshot: Option<Value>,
+    project_vector_coverage: BTreeMap<String, Value>,
     response_error: Option<feedback::Failure>,
     snapshot_view: String,
     live_telemetry_samples: Vec<summary::LiveTelemetrySample>,
@@ -1063,6 +1067,7 @@ struct Desktop {
     last_probe: Instant,
     auto_probe: bool,
     window_wake_health_check_due: bool,
+    reconnect_refresh_due: bool,
     installation_open: bool,
     installation_prompted: bool,
     installation_error: Option<String>,
@@ -1332,6 +1337,7 @@ impl Desktop {
             knowledge_limit: KNOWLEDGE_QUERY_MAX_RESULTS,
             rows: Vec::new(),
             snapshot: None,
+            project_vector_coverage: BTreeMap::new(),
             response_error: None,
             snapshot_view: String::new(),
             live_telemetry_samples: Vec::new(),
@@ -1378,6 +1384,7 @@ impl Desktop {
             last_probe: Instant::now() - Duration::from_secs(30),
             auto_probe: true,
             window_wake_health_check_due: false,
+            reconnect_refresh_due: false,
             installation_open,
             installation_prompted: installation_open,
             installation_error,
@@ -1450,6 +1457,14 @@ impl Desktop {
             self.service = Some(online);
         }
         self.probe_failed = false;
+    }
+
+    fn confirm_probe_connection(&mut self, value: &Value) {
+        if self.service == Some(false) && value["online"] == true {
+            self.invalidate_inventory_reads();
+            self.reconnect_refresh_due = true;
+        }
+        self.service = value["online"].as_bool();
     }
 
     fn current(&self) -> &'static str {
@@ -1839,7 +1854,7 @@ impl Desktop {
             && !trace_content_read
             && !matches!(
                 payload["op"].as_str(),
-                Some("probe" | "log_sources" | "operator_catalog")
+                Some("probe" | "log_sources" | "operator_catalog" | "preprocess_vector_coverage")
             )
         {
             self.latest_view_read = Some((scope_id, view_id, request_id));
@@ -2050,6 +2065,35 @@ impl Desktop {
                 }
             }
             self.status = identity_mismatch_status(self.locale, &label);
+            return;
+        }
+        if operation.key.starts_with("preprocess_vector_coverage:") {
+            if operation.scope_id == self.scope_id && operation_view_id == self.view_id {
+                let root = &operation.conflict_scope;
+                let measurement = done.result.as_ref().ok()
+                    .filter(|v| v["success"] == true)
+                    .and_then(|v| v["projects"].as_array())
+                    .and_then(|rows| {
+                        let mut matches = rows.iter().filter(|p| p["root"].as_str() == Some(root.as_str()));
+                        let first = matches.next()?;
+                        matches.next().is_none().then_some(first)
+                    })
+                    .filter(|p| p["rag_vector_coverage_scope"] == "workspace"
+                        && p["rag_vector_coverage_state"] == "measured"
+                        && p["rag_vector_chunks"].as_u64()
+                            .zip(p["rag_empty_vector_chunks"].as_u64())
+                            .zip(p["rag_chunks"].as_u64())
+                            .is_some_and(|((vectors, empty), chunks)| vectors.checked_add(empty) == Some(chunks)))
+                    .map(|p| json!({"state":"measured","vectors":p["rag_vector_chunks"],
+                        "empty":p["rag_empty_vector_chunks"]}))
+                    .unwrap_or_else(|| json!({"state":"unknown"}));
+                if self.project_vector_coverage.len() >= 100 && !self.project_vector_coverage.contains_key(root) {
+                    if let Some(old) = self.project_vector_coverage.keys().next().cloned() {
+                        self.project_vector_coverage.remove(&old);
+                    }
+                }
+                self.project_vector_coverage.insert(root.clone(), measurement);
+            }
             return;
         }
         if crate::tray::should_refresh_after_action(&operation.key, &done.result) {
@@ -2287,7 +2331,7 @@ impl Desktop {
         }
         match done.result {
             Ok(value) if done.probe => {
-                self.service = value["online"].as_bool();
+                self.confirm_probe_connection(&value);
                 self.probe_failed = false;
                 self.configure_inventory_watch(&value);
                 self.installation_error = None;
@@ -3730,6 +3774,20 @@ mod tray_startup_tests {
     }
 
     #[test]
+    fn reconnect_invalidates_inventory_once() {
+        let mut desktop = Desktop::new();
+        desktop.service = Some(false);
+        desktop.inventory_loaded_at = Some(std::time::Instant::now());
+        desktop.confirm_probe_connection(&serde_json::json!({"online":true}));
+        assert_eq!(desktop.service, Some(true));
+        assert!(desktop.inventory_loaded_at.is_none());
+        assert!(desktop.reconnect_refresh_due);
+        desktop.reconnect_refresh_due = false;
+        desktop.confirm_probe_connection(&serde_json::json!({"online":true}));
+        assert!(!desktop.reconnect_refresh_due);
+    }
+
+    #[test]
     fn scope_reset_clears_failed_probe_state_for_installation_change() {
         let mut desktop = Desktop::new();
         desktop.probe_failed = true;
@@ -4002,6 +4060,47 @@ mod async_status_tests {
             ),
             None,
         );
+    }
+
+    #[test]
+    fn stored_vector_receipt_is_scoped_and_never_promotes_unknown_counts() {
+        for mode in ["measured", "wrong_root", "unknown", "other_scope", "inconsistent_counts", "overflow_counts"] {
+            let mut app = Desktop::ready_for_test();
+            let root = "/fixture/a".to_owned();
+            let scope = app.scope_id;
+            let view_id = app.view_id;
+            let (sender, receiver) = mpsc::channel();
+            app.operation_views.insert(1, view_id);
+            app.operations.push(RunningOperation {
+                request_id: 1, scope_id: scope,
+                key: "preprocess_vector_coverage:fixture".into(),
+                conflict_scope: root.clone(), label: "Measure stored vectors".into(),
+                mutating: false, lifecycle_restart: false, receiver,
+            });
+            if mode == "other_scope" {
+                app.scope_id = app.scope_id.wrapping_add(1);
+            }
+            sender.send(Completed {
+                request_id: 1, scope_id: scope, view_id, label: "Measure stored vectors".into(),
+                result: Ok(json!({"success":true,"projects":[{
+                    "root":if mode == "wrong_root" { "/fixture/b" } else { root.as_str() },
+                    "rag_vector_coverage_scope":"workspace",
+                    "rag_vector_coverage_state":if mode == "unknown" { "unknown" } else { "measured" },
+                    "rag_vector_chunks":if mode == "overflow_counts" { u64::MAX } else { 3u64 },
+                    "rag_empty_vector_chunks":1u64,
+                    "rag_chunks":if mode == "inconsistent_counts" { 5u64 }
+                        else if mode == "overflow_counts" { 0u64 } else { 4u64 }
+                }]})), probe: false, live: false,
+            }).unwrap();
+            app.receive();
+            match mode {
+                "measured" => assert_eq!(app.project_vector_coverage[&root]["vectors"], 3),
+                "other_scope" => assert!(app.project_vector_coverage.is_empty()),
+                _ => assert_eq!(app.project_vector_coverage[&root]["state"], "unknown"),
+            }
+        }
+        let (_, mutating) = request_operation_key(&request("preprocess_vector_coverage", json!({"root":"/fixture/a"})));
+        assert!(!mutating);
     }
 
     #[test]

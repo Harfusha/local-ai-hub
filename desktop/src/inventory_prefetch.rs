@@ -167,6 +167,8 @@ pub(super) struct State {
     watch_refresh_pending: Option<&'static str>,
     registry_write_fence: Option<u64>,
     clear_registry_cache: bool,
+    registry_read_at: Option<Instant>,
+    registry_failure: Option<feedback::Failure>,
 }
 
 #[derive(PartialEq)]
@@ -196,6 +198,9 @@ impl State {
 
     pub(super) fn reset_scope(&mut self) {
         self.invalidate();
+        self.registry_read_at = None;
+        self.registry_failure = None;
+        self.clear_registry_cache = true;
         self.attempted.clear();
         self.pending_projects_refresh = None;
         self.watch_initialized = false;
@@ -343,6 +348,22 @@ impl Desktop {
         }
     }
 
+    pub(super) fn dispatch_reconnect_inventory_refresh(&mut self, ctx: &egui::Context) {
+        if !self.reconnect_refresh_due || self.busy.is_some() || self.pending.is_some() {
+            return;
+        }
+        self.reconnect_refresh_due = false;
+        let view = self.current();
+        if PREFETCH_VIEWS.contains(&view)
+            || (self.repo.trim().is_empty()
+                && (global_scope::plan_view(view) || global_operations::kind(view).is_some()))
+        {
+            if !self.current_read_is_pending() {
+                self.refresh(ctx);
+            }
+        }
+    }
+
     pub(super) fn invalidate_inventory_reads(&mut self) {
         self.inventory_prefetch.invalidate();
         self.inventory_loaded_at = None;
@@ -357,6 +378,7 @@ impl Desktop {
         // A read already dispatched when this write retires may contain the old registry.
         state.registry_write_fence = Some(self.next_request_id);
         state.clear_registry_cache = true;
+        state.registry_failure = None;
         state.attempted.retain(|view| *view != "Projects");
         if let Some(snapshot) = &mut self.snapshot {
             mark_projects_stale(&self.snapshot_view, snapshot);
@@ -562,8 +584,13 @@ impl Desktop {
     pub(super) fn home_projects_inventory<'a>(
         &'a self,
     ) -> Option<(&'a Value, Duration)> {
-        let mut best: Option<(&Value, Duration, (bool, Duration))> = None;
-        let mut consider = |value: &'a Value, age: Duration| {
+        self.home_projects_snapshot().map(|(value, read_at)| (value, read_at.elapsed()))
+    }
+
+    fn home_projects_snapshot<'a>(&'a self) -> Option<(&'a Value, Instant)> {
+        let mut best: Option<(&Value, Instant, (bool, Duration))> = None;
+        let mut consider = |value: &'a Value, read_at: Instant| {
+            let age = read_at.elapsed();
             let score = (
                 age >= FRESH_FOR
                     || value["stale"] == true
@@ -575,13 +602,13 @@ impl Desktop {
                 .as_ref()
                 .is_none_or(|(_, _, best_score)| score < *best_score)
             {
-                best = Some((value, age, score));
+                best = Some((value, read_at, score));
             }
         };
         if self.snapshot_view == "Projects" {
             if let (Some(value), Some(read_at)) = (&self.snapshot, self.inventory_loaded_at) {
                 if valid_inventory("Projects", value) {
-                    consider(value, read_at.elapsed());
+                    consider(value, read_at);
                 }
             }
         }
@@ -598,16 +625,16 @@ impl Desktop {
             if let (Some(value), Some(read_at)) =
                 (cached.snapshot.as_ref(), cached.inventory_loaded_at)
             {
-                consider(value, read_at.elapsed());
+                consider(value, read_at);
             }
         }
         let request = self.inventory_request("Projects", true);
         for (_, value, read_at, _) in self.inventory_prefetch.ready.iter().filter(
             |(key, value, _, _)| key == &request && valid_inventory("Projects", value),
         ) {
-            consider(value, read_at.elapsed());
+            consider(value, *read_at);
         }
-        best.map(|(value, age, _)| (value, age))
+        best.map(|(value, read_at, _)| (value, read_at))
     }
 
     pub(super) fn home_projects_pending(&self) -> bool {
@@ -639,6 +666,10 @@ impl Desktop {
         self.inventory_prefetch.attempted.retain(|view| *view != "Projects");
         self.inventory_prefetch.pending_projects_refresh = Some((self.scope_id, self.view_id));
         self.start_requested_projects_inventory(ctx);
+    }
+
+    pub(super) fn project_registry_failure(&self) -> Option<&feedback::Failure> {
+        self.inventory_prefetch.registry_failure.as_ref()
     }
 
     pub(super) fn cancel_requested_projects_inventory(&mut self) {
@@ -702,36 +733,28 @@ impl Desktop {
     pub(super) fn adopt_ready_project_registry(&mut self, ctx: &egui::Context) {
         let registry_id = egui::Id::unique("registered_project_inventory");
         if std::mem::take(&mut self.inventory_prefetch.clear_registry_cache) {
+            self.inventory_prefetch.registry_read_at = None;
             ctx.data_mut(|data| {
                 data.remove::<Vec<Value>>(registry_id);
             });
         }
         if !self.shell.project_open
             || self.shell.project_folder_mode
-            || ctx.data(|data| data.get_temp::<Vec<Value>>(registry_id).is_some())
         {
             return;
         }
 
-        let request = self.inventory_request("Projects", true);
-        let prefetched = self.inventory_prefetch.ready.iter().find_map(
-            |(key, value, read_at, _)| {
-                (key == &request
-                    && read_at.elapsed() < FRESH_FOR
-                    && valid_inventory("Projects", value))
-                .then(|| (value, read_at.elapsed()))
-            },
-        );
-        let freshest = prefetched
-            .into_iter()
-            .chain(self.home_projects_inventory())
-            .filter(|(value, age)| {
-                *age < FRESH_FOR && !records::preprocessing_status_stale(value)
-            })
-            .min_by_key(|(_, age)| *age);
-        if let Some((value, _)) = freshest {
+        if let Some((value, read_at)) = self.home_projects_snapshot().filter(|(value, read_at)| {
+            read_at.elapsed() < FRESH_FOR && !records::preprocessing_status_stale(value)
+        }) {
+            if self.inventory_prefetch.registry_read_at.is_some_and(|previous|
+                read_at <= previous)
+            {
+                return;
+            }
             if let Some(projects) = value["projects"].as_array() {
                 ctx.data_mut(|data| data.insert_temp(registry_id, projects.clone()));
+                self.inventory_prefetch.registry_read_at = Some(read_at);
             }
         }
     }
@@ -826,6 +849,9 @@ impl Desktop {
                 .then_some(value)
                 .ok_or_else(|| "Hub returned an incomplete inventory.".to_owned())
         });
+        if view == "Projects" {
+            self.inventory_prefetch.registry_failure = result.as_ref().err().map(|error| feedback::Failure::new(view, error));
+        }
         match result {
             Ok(value) if selected => self.show_prefetched_inventory(view, value, Instant::now()),
             Ok(value) => self
@@ -1260,6 +1286,41 @@ mod tests {
         });
         assert_eq!(cached, Some(data["projects"].as_array().unwrap().clone()));
         assert_eq!(app.current(), "Requests");
+
+        let sender = pending_projects(&mut app);
+        let updated = json!({"projects": [{"root": "/repo/new", "project": "New"}]});
+        sender.send(Ok(updated.clone())).unwrap();
+        app.receive_inventory_prefetch();
+        app.adopt_ready_project_registry(&ctx);
+        let cached = ctx.data(|data| {
+            data.get_temp::<Vec<Value>>(egui::Id::unique("registered_project_inventory"))
+        });
+        assert_eq!(cached, Some(updated["projects"].as_array().unwrap().clone()));
+    }
+
+    #[test]
+    fn project_picker_reports_failed_refresh_without_discarding_last_list() {
+        let ctx = egui::Context::default();
+        let mut app = Desktop::new();
+        app.shell.project_open = true;
+        let sender = pending_projects(&mut app);
+        let data = json!({"projects": [{"root": "/repo/one"}]});
+        sender.send(Ok(data.clone())).unwrap();
+        app.receive_inventory_prefetch();
+        app.adopt_ready_project_registry(&ctx);
+
+        let sender = pending_projects(&mut app);
+        sender.send(Err("Hub unavailable".into())).unwrap();
+        app.receive_inventory_prefetch();
+        assert!(app.project_registry_failure().unwrap().detail().contains("Hub unavailable"));
+        let cached = ctx.data(|data| data.get_temp::<Vec<Value>>(
+            egui::Id::unique("registered_project_inventory")));
+        assert_eq!(cached, Some(data["projects"].as_array().unwrap().clone()));
+
+        let sender = pending_projects(&mut app);
+        sender.send(Ok(data)).unwrap();
+        app.receive_inventory_prefetch();
+        assert!(app.project_registry_failure().is_none());
     }
 
     #[test]

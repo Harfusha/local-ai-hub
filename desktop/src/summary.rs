@@ -640,7 +640,7 @@ pub(crate) fn render_recent_patterns(
             } else { "Patterns unavailable" }));
             return;
         };
-        let stale = last_reported || aggregate_stale(snapshot) || metric_stale(snapshot, "telemetry.summary")
+        let stale = last_reported || snapshot["snapshot_cached"] == true || aggregate_stale(snapshot) || metric_stale(snapshot, "telemetry.summary")
             || snapshot["hub_online"] == false;
         if stale {
             ui.colored_label(ui.visuals().warn_fg_color, t("Patterns are stale; refresh before acting"));
@@ -5057,6 +5057,7 @@ mod tests {
             (json!({"observability":{"enabled":false,"data_available":true,"hotspots":[{"signal":"queue_wait","value_ms":750}]}}), "Telemetry disabled", None),
             (json!({"observability":{"data_available":true}}), "Patterns unavailable", None),
             (json!({"observability":{"data_available":true,"stale":true,"hotspots":[{"type":"efficiency","signal":"low_cache_hit_rate","value":0}]}}), "Patterns are stale; refresh before acting", Some("0.0%")),
+            (json!({"snapshot_cached":true,"hub_online":true,"observability":{"data_available":true,"hotspots":[{"signal":"inference_failure_rate","value":1.0}]}}), "Patterns are stale; refresh before acting", Some("100.0%")),
             (json!({"dependency_status":{"telemetry.summary":{"degraded":true}},"observability":{"data_available":true,"hotspots":[{"signal":"inference_failure_rate","value":1.0}]}}), "Patterns unavailable", None),
             (json!({"snapshot_warming":true,"observability":{"data_available":true,"hotspots":[]}}), "Patterns unavailable", None),
             (json!({"dependency_status":{"telemetry.summary":{"stale":true}},"observability":{"data_available":true,"hotspots":[]}}), "No patterns in last report", None),

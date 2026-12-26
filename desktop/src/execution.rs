@@ -1327,6 +1327,12 @@ pub fn render_plan(ui: &mut egui::Ui, snapshot: &Value, locale: Locale) {
     } else {
         translations::text(locale, "Plan incomplete or verification unavailable.")
     });
+    if plan["verification_scope"] == "page" {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            translations::text(locale, "Verification is limited to this page and bounded dependencies. Other tasks may remain unchecked."),
+        );
+    }
     ui.label(format!(
         "{}: {}",
         translations::text(locale, "Status"),
@@ -1524,6 +1530,12 @@ fn omitted_dependency_notice(referenced: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn page_verification_warning_is_localized() {
+        let key = "Verification is limited to this page and bounded dependencies. Other tasks may remain unchecked.";
+        assert_eq!(translations::text(Locale::English, key), key);
+        assert_eq!(translations::text(Locale::Czech, key), "Ověření je omezeno na tuto stránku a vybrané závislosti. Ostatní úlohy mohou zůstat neověřené.");
+    }
     #[test]
     fn missing_execution_counts_are_unknown_not_zero() {
         let values = json!({"zero": 0, "present": 7, "invalid": "0", "null": null});

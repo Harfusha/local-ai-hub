@@ -35,6 +35,65 @@ fn inventory_labels(
 }
 
 #[test]
+fn index_inventory_opens_registered_projects() {
+    let mut app = Desktop::ready_for_test();
+    app.auto_probe = false;
+    app.repo = "C:\\Projects\\registered-alpha".into();
+    (app.page, app.view) = view_destination("Search workspaces").unwrap();
+    app.snapshot_view = "Search workspaces".into();
+    let context = egui::Context::default();
+    theme::install(&context);
+    context.enable_accesskit();
+    let frame = |app: &mut Desktop, events| {
+        crate::run_ui_frame(
+            &context,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| app.models(ui, &context),
+        )
+    };
+    let _ = frame(&mut app, vec![]);
+    let output = frame(&mut app, vec![]);
+    let bounds = output.platform_output.accesskit_update.unwrap().nodes.iter()
+        .find(|(_, node)| node.role() == egui::accesskit::Role::Button && node.label() == Some("Open Projects"))
+        .and_then(|(_, node)| node.bounds()).expect("Projects shortcut is accessible");
+    let position = egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
+    for pressed in [true, false] {
+        let _ = frame(&mut app, vec![
+            egui::Event::PointerMoved(position),
+            egui::Event::PointerButton { pos: position, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
+        ]);
+    }
+    assert_eq!(app.current(), "Projects");
+    assert_eq!(app.repo, "C:\\Projects\\registered-alpha");
+}
+
+#[test]
+fn index_inventory_explains_registered_projects_in_both_languages() {
+    use crate::settings::Locale;
+    for (locale, explanation, button) in [
+        (
+            Locale::English,
+            "This inventory lists RAG workspaces. Projects also includes registered projects without a RAG index.",
+            "Open Projects",
+        ),
+        (
+            Locale::Czech,
+            "Tento přehled uvádí RAG indexy. Projekty zahrnují i registrované projekty bez RAG indexu.",
+            "Otevřít projekty",
+        ),
+    ] {
+        let labels = inventory_labels(locale, 0, json!({"success":true,"total":0,"workspaces":[]}));
+        assert!(labels.iter().any(|label| label == explanation));
+        assert!(labels.iter().any(|label| label == button));
+    }
+    assert!(view_destination("Projects").is_some());
+}
+
+#[test]
 fn workspace_pages_handle_empty_last_and_stale_offsets() {
     assert_eq!(workspace_page_bounds(0, 0, 0), (0, 0));
     assert_eq!(workspace_page_bounds(200, 0, 250), (0, 0));

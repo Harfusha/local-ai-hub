@@ -5,7 +5,9 @@ from local_ai_hub import services as hub_services
 from local_ai_hub import mcp_server
 
 
-def test_benchmark_dispatch_omits_injected_budget_and_rejects_unsupported_controls(mcp_diagnostics_enabled):
+def test_benchmark_dispatch_omits_injected_budget_and_rejects_unsupported_controls(
+    configured_mcp_text_route, mcp_diagnostics_enabled
+):
     validation_calls = []
     original_validate = mcp_server.validate_operation_arguments
 
@@ -39,7 +41,7 @@ def test_benchmark_dispatch_omits_injected_budget_and_rejects_unsupported_contro
 
 
 def test_mcp_benchmark_reaches_configured_service_runner_without_loading_models(
-    mcp_diagnostics_enabled,
+    configured_mcp_text_route, mcp_diagnostics_enabled,
 ):
     generated = []
     observed = []
@@ -77,7 +79,7 @@ def test_mcp_benchmark_reaches_configured_service_runner_without_loading_models(
     response = result[1]
     assert response["success"] is True
     assert [row[0] for row in generated] == ["model-a", "model-b"]
-    assert all(row[1:5] == ("Reply exactly: OK", "", 8, 0.0) for row in generated)
+    assert all(row[1:5] == ("Reply exactly: OK", "", 32, 0.0) for row in generated)
     assert all(row[5] == {"source": "benchmark", "priority": 2,
                           "allow_model_fallback": False, "use_cache": False}
                for row in generated)
@@ -85,26 +87,26 @@ def test_mcp_benchmark_reaches_configured_service_runner_without_loading_models(
     assert response["autotune"] == {"observations": 2}
 
 
-def test_benchmark_over_mcp_protocol_preserves_explicit_arguments(mcp_diagnostics_enabled):
+def test_unregistered_benchmark_action_is_refused_over_mcp_protocol(mcp_diagnostics_enabled):
     from mcp.shared.memory import create_connected_server_and_client_session
 
     async def exercise():
         async with create_connected_server_and_client_session(mcp_server.mcp) as session:
-            for extra in ({}, {"response_profile": "compact"}, {"execution_budget": None},
-                          {"model": "fixture"}):
-                result = await session.call_tool("local_ai_task", {"action": "benchmark", **extra})
-                yield_result = result.structuredContent
-                assert isinstance(yield_result, dict)
-                assert yield_result["success"] is ("execution_budget" not in extra and "model" not in extra)
+            result = await session.call_tool("local_ai_task", {"action": "benchmark"})
+            return result.structuredContent
 
     with patch("local_ai_hub.mcp_server.CLIENT.post", return_value={"success": True}) as post:
-        asyncio.run(exercise())
-        calls = [call for call in post.call_args_list if call.args[0] == "/api/benchmark"]
-        assert len(calls) == 2
-        assert all(call.args[1] == {} for call in calls)
+        result = asyncio.run(exercise())
+    assert result["success"] is False
+    assert result["terminal"] is True
+    assert result["retryable"] is False
+    assert "invalid action 'benchmark'" in result["error"]
+    assert not any(call.args[0] == "/api/benchmark" for call in post.call_args_list)
 
 
-def test_hardware_benchmark_mcp_dispatches_supported_controls(mcp_diagnostics_enabled):
+def test_hardware_benchmark_mcp_dispatches_supported_controls(
+    configured_mcp_text_route, mcp_diagnostics_enabled
+):
     arguments = {
         "action": "hardware_benchmark",
         "model": "fixture-model",
@@ -151,7 +153,7 @@ def test_benchmark_continues_only_after_confirmed_unstarted_model():
             assert result["partial"] is True and "operation_not_started" not in result
 
 
-def test_mcp_benchmark_preserves_partial_model_results(mcp_diagnostics_enabled):
+def test_mcp_benchmark_preserves_partial_model_results(configured_mcp_text_route, mcp_diagnostics_enabled):
     response = {
         "success": False, "partial": True, "error_code": "benchmark_partial_failure",
         "error": "Some configured models could not start.",
@@ -182,7 +184,9 @@ def test_benchmark_does_not_count_missing_output_as_a_model_result():
     assert result["results"][0]["error_code"] == "benchmark_output_missing"
 
 
-def test_speculative_draft_options_reach_http_and_invalid_options_stop_before_dispatch(mcp_diagnostics_enabled):
+def test_speculative_draft_options_reach_http_and_invalid_options_stop_before_dispatch(
+    configured_mcp_text_route, mcp_diagnostics_enabled
+):
     from mcp.shared.memory import create_connected_server_and_client_session
     async def exercise():
         async with create_connected_server_and_client_session(mcp_server.mcp) as session:

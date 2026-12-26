@@ -238,12 +238,27 @@ fn workspace_display_names(rows: &[&Value], locale: crate::settings::Locale) -> 
     }).collect()
 }
 
+fn workspace_preprocessing_status(locale: crate::settings::Locale, item: &Value) -> Option<String> {
+    let status = item["preprocessing"]["status"].as_str().filter(|s| !s.trim().is_empty())?;
+    let label = match status {
+        "complete" | "completed" => translations::text(locale, "Ready"),
+        "running" => translations::text(locale, "Running"),
+        "waiting" => translations::text(locale, "Waiting"),
+        "queued" => translations::text(locale, "Queued"),
+        "paused" => translations::text(locale, "Paused"),
+        "error" | "failed" => translations::text(locale, "Needs attention"),
+        _ => status,
+    };
+    Some(format!("{} · {label}", translations::text(locale, "Recorded preprocessing")))
+}
+
 fn workspace_inventory_rows(
     ui: &mut egui::Ui,
     locale: crate::settings::Locale,
     rows: &[&Value],
     show_verification_column: bool,
-) {
+) -> Option<String> {
+    let mut open_project = None;
     let tr = |key| translations::text(locale, key);
     let width = ui.available_width();
     let compact = width < 590.0;
@@ -309,7 +324,12 @@ fn workspace_inventory_rows(
             Some("indexing") => tr("Indexing"),
             Some("failed") => tr("Failed"),
             Some(s) if !s.trim().is_empty() => s,
-            _ => tr("Unknown"),
+            _ => "",
+        };
+        let state = if state.is_empty() {
+            workspace_preprocessing_status(locale, item).unwrap_or_else(|| tr("Not reported").into())
+        } else {
+            state.to_owned()
         };
         let count = |value: &Value| {
             value
@@ -319,19 +339,21 @@ fn workspace_inventory_rows(
         };
         let files = count(item.get("files").unwrap_or(&item["documents"]));
         let chunks = count(&item["chunks"]);
-        let values = [title, status, &verified, state, &files, &chunks];
+        let values = [title, status, &verified, &state, &files, &chunks];
         ui.separator();
         if compact {
             ui.horizontal(|ui| {
                 workspace_title_text(ui, title, reported_root.unwrap_or(&path));
-                workspace_details_menu(
+                if workspace_details_menu(
                     ui,
                     locale,
                     item,
                     &path,
                     &verified,
                     show_verification_column,
-                );
+                ) {
+                    open_project = reported_root.map(str::to_owned);
+                }
             });
             if let Some(root) = reported_root {
                 workspace_root_text(ui, root);
@@ -367,14 +389,16 @@ fn workspace_inventory_rows(
                                             workspace_title_text(ui, *value, reported_root.unwrap_or(&path));
                                         },
                                     );
-                                    workspace_details_menu(
+                                    if workspace_details_menu(
                                         ui,
                                         locale,
                                         item,
                                         &path,
                                         &verified,
                                         show_verification_column,
-                                    );
+                                    ) {
+                                        open_project = reported_root.map(str::to_owned);
+                                    }
                                 });
                             },
                         );
@@ -385,6 +409,7 @@ fn workspace_inventory_rows(
             });
         }
     }
+    open_project
 }
 
 fn workspace_details_menu(
@@ -394,7 +419,7 @@ fn workspace_details_menu(
     path: &str,
     verified: &str,
     show_verification: bool,
-) {
+) -> bool {
     let tr = |key| translations::text(locale, key);
     let model = item["embedding_model"]
         .as_str()
@@ -403,6 +428,7 @@ fn workspace_details_menu(
         .as_str()
         .or_else(|| item["workspace"].as_str())
         .unwrap_or(path);
+    let mut open_project = false;
     ui.push_id(("rag_workspace_details", row_id), |ui| {
         let response = ui.menu_button(tr("Details"), |ui| {
             ui.label(format!("{}: {}", tr("Project path"), path));
@@ -411,14 +437,32 @@ fn workspace_details_menu(
                 tr("Embedding model"),
                 model.unwrap_or(tr("Not reported"))
             ));
+            if let Some(status) = workspace_preprocessing_status(locale, item) {
+                ui.label(status);
+                if let Some(phase) = item["preprocessing"]["phase"].as_str() {
+                    ui.label(format!("{}: {phase}", tr("Phase")));
+                }
+            }
             if show_verification {
                 ui.label(format!("{}: {}", tr("Last verification"), verified));
+            }
+            if workspace_project_index_root(item).is_some()
+                && ui.button(tr("Open project index")).clicked()
+            {
+                open_project = true;
+                ui.close();
             }
         });
         response.response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Details"))
         });
     });
+    open_project
+}
+
+fn workspace_project_index_root(item: &Value) -> Option<&str> {
+    item["root"].as_str()
+        .filter(|root| !root.trim().is_empty() && item["root_available"] == true)
 }
 
 fn workspace_inventory_state(snapshot: Option<&Value>) -> &'static str {
@@ -1078,6 +1122,21 @@ impl Desktop {
             return;
         }
         if self.current() == "Search workspaces" {
+            ui.label(translations::text(
+                self.locale,
+                "This inventory lists RAG workspaces. Projects also includes registered projects without a RAG index.",
+            ));
+            if ui
+                .add_enabled(
+                    self.can_navigate(),
+                    egui::Button::new(translations::text(self.locale, "Open Projects")),
+                )
+                .clicked()
+            {
+                let (page, view) = view_destination("Projects").expect("Projects view");
+                self.open_destination(ctx, page, view);
+                return;
+            }
             let project_search_disabled_reason = if self.repo.trim().is_empty() {
                 Some(translations::text(
                     self.locale,
@@ -1202,13 +1261,16 @@ impl Desktop {
                     let mut search_requested = false;
                     ui.horizontal_wrapped(|ui| {
                         let label = translations::text(self.locale, "Search all indexes");
-                        ui.add(
+                        let search = ui.add(
                             egui::TextEdit::singleline(&mut self.filter)
                                 .desired_width(246.0)
                                 .hint_text(label),
                         )
                         .on_hover_text(label);
-                        if ui.button(label).clicked() {
+                        if ui.button(label).clicked()
+                            || (search.lost_focus()
+                                && ui.input(|input| input.key_pressed(egui::Key::Enter)))
+                        {
                             search_requested = true;
                         }
                         egui::ComboBox::from_label(translations::text(
@@ -1328,14 +1390,17 @@ impl Desktop {
                             translations::text(self.locale, "No workspaces match these filters.")
                         });
                     } else {
-                        ui.scope(|ui| {
+                        let open_project = ui.scope(|ui| {
                             workspace_inventory_rows(
                                 ui,
                                 self.locale,
                                 &rows,
                                 show_verification_column,
                             )
-                        });
+                        }).inner;
+                        if let Some(root) = open_project {
+                            self.open_project_view(ctx, root, "Projects");
+                        }
                     }
                     if let Some(offset) = page_change {
                         self.workspace_page_offset = offset;
@@ -2498,6 +2563,14 @@ mod tests {
     }
 
     #[test]
+    fn workspace_preprocessing_status_requires_reported_state() {
+        let locale = crate::settings::Locale::English;
+        assert_eq!(super::workspace_preprocessing_status(locale, &json!({})), None);
+        assert_eq!(super::workspace_preprocessing_status(locale, &json!({"preprocessing":{"status":"waiting"}})),
+            Some("Recorded preprocessing · Waiting".to_owned()));
+    }
+
+    #[test]
     fn workspace_page_shows_verification_column_only_when_some_row_reports_time() {
         let mut app = crate::Desktop::ready_for_test();
         app.auto_probe = false;
@@ -2822,6 +2895,13 @@ mod tests {
                 .iter()
                 .any(|label| label.contains("private-index-id")));
         }
+    }
+
+    #[test]
+    fn workspace_index_navigation_requires_available_root() {
+        assert_eq!(super::workspace_project_index_root(&json!({"root":"/repo","root_available":true})), Some("/repo"));
+        assert_eq!(super::workspace_project_index_root(&json!({"root":"/repo","root_available":false})), None);
+        assert_eq!(super::workspace_project_index_root(&json!({"root_available":true})), None);
     }
 
     #[test]

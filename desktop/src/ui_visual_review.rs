@@ -140,6 +140,7 @@ fn exercise_route_actions(native_only: bool) {
     let size = egui::vec2(1440.0, 1000.0);
     let mut routes = 0;
     let mut dialogs = 0;
+    let mut failures = Vec::new();
     for (index, route) in PAGES.iter().flat_map(|(_, views)| views.iter()).enumerate() {
         let fresh = || {
             let mut app = review_route(index);
@@ -187,7 +188,9 @@ fn exercise_route_actions(native_only: bool) {
                 )
             })
             .collect();
-        let mut pending = std::collections::VecDeque::from([(None, false, tree)]);
+        let mut pending: std::collections::VecDeque<(
+            Option<(egui::accesskit::NodeId, String, egui::Pos2)>, bool, _
+        )> = std::collections::VecDeque::from([(None, false, tree)]);
         while let Some((parent, dropdown, tree)) = pending.pop_front() {
             for (id, node) in tree.nodes {
                 if !matches!(
@@ -284,8 +287,45 @@ fn exercise_route_actions(native_only: bool) {
                     }
                     (hit, frame(app, &ctx, vec![]).accesskit_update.unwrap())
                 };
-                if let Some(origin) = parent {
-                    click(&mut app, origin);
+                let mut origin = None;
+                let mut target_pos = pos;
+                if let Some((parent_id, parent_label, initial)) = parent.as_ref() {
+                    // Recreate the parent at its current bounds. Its original
+                    // coordinates may precede the scroll that exposed it.
+                    let mut point = *initial;
+                    for _ in 0..25 {
+                        let current = frame(&mut app, &ctx, vec![]).accesskit_update.unwrap();
+                        let Some(bounds) = current.nodes.iter().find(|(key, n)|
+                            key == parent_id && n.label().or_else(|| n.value()) == Some(parent_label.as_str())
+                        ).and_then(|(_, n)| n.bounds()) else { break };
+                        point = egui::pos2(((bounds.x0 + bounds.x1) * 0.5) as f32,
+                                           ((bounds.y0 + bounds.y1) * 0.5) as f32);
+                        if (65.0..size.y - 80.0).contains(&point.y) {
+                            click(&mut app, point);
+                            origin = Some(point);
+                            break;
+                        }
+                        let anchor = egui::pos2(point.x.clamp(10.0, size.x - 24.0), size.y * 0.5);
+                        let direction = if point.y < size.y * 0.5 { 220.0 } else { -220.0 };
+                        frame(&mut app, &ctx, vec![
+                            egui::Event::PointerMoved(anchor),
+                            egui::Event::MouseWheel {
+                                unit: egui::MouseWheelUnit::Point,
+                                delta: egui::vec2(0.0, direction),
+                                phase: egui::TouchPhase::Move,
+                                modifiers: egui::Modifiers::NONE,
+                                source: egui::MouseWheelSource::Wheel,
+                            },
+                        ]);
+                        for _ in 0..5 { frame(&mut app, &ctx, vec![]); }
+                    }
+                    let current = frame(&mut app, &ctx, vec![]).accesskit_update.unwrap();
+                    if let Some(bounds) = current.nodes.iter().find(|(key, n)|
+                        *key == id && n.label().or_else(|| n.value()).unwrap_or_default() == label
+                    ).and_then(|(_, n)| n.bounds()) {
+                        target_pos = egui::pos2(((bounds.x0 + bounds.x1) * 0.5) as f32,
+                                               ((bounds.y0 + bounds.y1) * 0.5) as f32);
+                    }
                 }
                 if chooser {
                     eprintln!("DIALOG {route} {label}");
@@ -296,25 +336,26 @@ fn exercise_route_actions(native_only: bool) {
                 }
                 // A pointer press below a clipped popup closes it. Scroll
                 // before trying to select the entries beyond the visible end.
-                let below_menu = dropdown && parent.is_some_and(|origin| pos.y - origin.y > 410.);
-                let (mut hit, mut after) = if below_menu || pos.y >= size.y || pos.y < 0. {
+                let below_menu = dropdown && origin.is_some_and(|origin| target_pos.y - origin.y > 410.);
+                let (mut hit, mut after) = if below_menu || target_pos.y >= size.y || target_pos.y < 0. {
                     (
                         false,
                         frame(&mut app, &ctx, vec![]).accesskit_update.unwrap(),
                     )
                 } else {
-                    click(&mut app, pos)
+                    click(&mut app, target_pos)
                 };
                 // AccessKit includes clipped children in scrolling panels.
                 // Track the original node through scrolling, never click a
                 // different row just because it moved into the same position.
-                if let Some(origin) = parent.filter(|_| !hit && app.operations.is_empty()) {
+                if let Some(origin) = origin.filter(|_| !hit && app.operations.is_empty()) {
                     // The last entry may be only partly visible at the popup edge.
                     let top = egui::pos2(pos.x, b.y0 as f32 + 3.);
                     if !below_menu && top.y > 0. && top.y < size.y {
                         (hit, after) = click(&mut app, top);
                     }
-                    let anchor = egui::pos2(pos.x, (origin.y + 55.).min(size.y - 90.));
+                    let anchor = egui::pos2(target_pos.x.clamp(220.0, size.x - 24.0), size.y * 0.5);
+                    let direction = if target_pos.y < 65.0 { 220.0 } else { -220.0 };
                     // Long dashboard panels can place nested controls well
                     // beyond one viewport; allow enough bounded wheel steps
                     // to bring the original control into view.
@@ -329,7 +370,7 @@ fn exercise_route_actions(native_only: bool) {
                                 egui::Event::PointerMoved(anchor),
                                 egui::Event::MouseWheel {
                                     unit: egui::MouseWheelUnit::Point,
-                                    delta: egui::vec2(0., -220.),
+                                    delta: egui::vec2(0., direction),
                                     phase: egui::TouchPhase::Move,
                                     modifiers: egui::Modifiers::NONE,
                                     source: egui::MouseWheelSource::Wheel,
@@ -352,7 +393,7 @@ fn exercise_route_actions(native_only: bool) {
                             break;
                         };
                         let y = ((bounds.y0 + bounds.y1) * 0.5) as f32;
-                        if y < 0. || y >= size.y || y >= pos.y - 1. {
+                        if !(65.0..size.y - 80.0).contains(&y) {
                             continue;
                         }
                         (hit, after) = click(
@@ -369,8 +410,9 @@ fn exercise_route_actions(native_only: bool) {
                 // Scroll the current view until this same node is visible,
                 // then hit-test its refreshed bounds instead of reporting it
                 // as an unconfirmed control.
-                if parent.is_none() && !hit && app.operations.is_empty() && pos.y >= size.y {
-                    let anchor = egui::pos2(pos.x.clamp(220.0, size.x - 24.0), size.y - 80.0);
+                if parent.is_none() && !hit && app.operations.is_empty() {
+                    let anchor = egui::pos2(pos.x.clamp(10.0, size.x - 24.0), size.y * 0.5);
+                    let direction = if pos.y < size.y * 0.5 { 220.0 } else { -220.0 };
                     for _ in 0..24 {
                         frame(
                             &mut app,
@@ -379,7 +421,7 @@ fn exercise_route_actions(native_only: bool) {
                                 egui::Event::PointerMoved(anchor),
                                 egui::Event::MouseWheel {
                                     unit: egui::MouseWheelUnit::Point,
-                                    delta: egui::vec2(0.0, -220.0),
+                                    delta: egui::vec2(0.0, direction),
                                     phase: egui::TouchPhase::Move,
                                     modifiers: egui::Modifiers::NONE,
                                     source: egui::MouseWheelSource::Wheel,
@@ -399,7 +441,7 @@ fn exercise_route_actions(native_only: bool) {
                             break;
                         };
                         let y = ((bounds.y0 + bounds.y1) * 0.5) as f32;
-                        if (0.0..size.y).contains(&y) {
+                        if (65.0..size.y - 80.0).contains(&y) {
                             (hit, after) = click(
                                 &mut app,
                                 egui::pos2(((bounds.x0 + bounds.x1) * 0.5) as f32, y),
@@ -416,7 +458,7 @@ fn exercise_route_actions(native_only: bool) {
                     && pos.x > 210.
                     && pos.y > 52.
                 {
-                    pending.push_back((Some(pos), node.role() == Role::ComboBox, after));
+                    pending.push_back((Some((id, label.to_owned(), pos)), node.role() == Role::ComboBox, after));
                 }
                 assert!(app.test_transport.is_some());
                 if !app.operations.is_empty() {
@@ -432,14 +474,13 @@ fn exercise_route_actions(native_only: bool) {
                 }
             }
         }
-        assert!(
-            native_only || unconfirmed.is_empty(),
-            "Unconfirmed actionable controls on {route}: {unconfirmed:#?}"
-        );
-        assert!(native_only || clicked > 0, "No pointer response on {route}");
+        if !native_only && (!unconfirmed.is_empty() || clicked == 0) {
+            failures.push(format!("{route}: {clicked} responses, unconfirmed {unconfirmed:?}"));
+        }
         routes += 1;
     }
-    assert_eq!(routes, 72);
+    assert_eq!(routes, PAGES.iter().map(|(_, views)| views.len()).sum::<usize>());
+    assert!(failures.is_empty(), "Unconfirmed route controls: {failures:#?}");
     if native_only { assert_eq!(dialogs, 7); }
 }
 
@@ -1179,10 +1220,15 @@ fn exercise_live_views_at(review: LiveReview, locale: settings::Locale, standard
         }
     }
     eprintln!("Visited {count} routes, {details} panels, {responses} snapshots, {searches} searches");
+    let route_count = PAGES.iter().map(|(_, views)| views.len()).sum::<usize>();
     if review == LiveReview::Routes {
-        assert_eq!(count, 72);
+        assert_eq!(count, route_count);
     } else if route_actions {
-        assert_eq!((count, details, searches), (72, 72, 72));
+        // Instruction compression uses its own editor instead of the
+        // standard technical-data and search panels.
+        let standard_routes = PAGES.iter().flat_map(|(_, views)| views.iter())
+            .filter(|&&route| route != "Instruction compression").count();
+        assert_eq!((count, details, searches), (route_count, standard_routes, standard_routes));
     }
     assert!(responses > 0);
     assert!(panel_failures.is_empty(), "Panel failures: {panel_failures:?}");

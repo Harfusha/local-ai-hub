@@ -26,6 +26,28 @@ fn project_content_summary(snapshot: &Value, locale: crate::settings::Locale) ->
     Some(parts.join(" · "))
 }
 
+fn project_card_failure_summary(project: &Value, locale: crate::settings::Locale) -> Option<String> {
+    let reasons = project["file_card_failure_reasons"].as_object()?;
+    let mut parts = Vec::new();
+    for (code, count) in reasons {
+        let Some(count) = count.as_u64().filter(|count| *count > 0) else { continue };
+        let label = match code.as_str() {
+            "output_truncated" => "Card output truncated",
+            "output_incomplete" => "Card output incomplete",
+            "source_validation_failed" => "Card source validation failed",
+            "compact_expansion_failed" => "Card expansion failed",
+            "card_schema_failed" => "Card schema validation failed",
+            "source_changed" => "Card source changed",
+            "context_budget_exceeded_pre_dispatch" => "Card input exceeds context budget",
+            "outcome_unknown" => "Card outcome unknown",
+            "unclassified_failure" => "Unclassified card failure",
+            _ => continue,
+        };
+        parts.push(format!("{count} × {}", translations::text(locale, label)));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 fn missing_folder_count_label(locale: crate::settings::Locale, count: usize) -> &'static str {
     if count == 1 {
         translations::text(locale, "missing folder")
@@ -121,6 +143,24 @@ fn project_waiting_reason_summary(
         Some(translations::text(locale, "Worker queue"))
     } else {
         None
+    }
+}
+
+fn project_index_error_explanation(locale: crate::settings::Locale, code: &str) -> Option<&'static str> {
+    let message = match code {
+        "rag_outcome_unknown" => "Embedding outcome unconfirmed. Check the GPU reservation and runtime before resuming.",
+        "rag_embedding_incomplete" => "Embedding output incomplete. Check the embedding runtime before resuming.",
+        _ => return None,
+    };
+    Some(translations::text(locale, message))
+}
+
+fn project_preprocessing_route_guidance(locale: crate::settings::Locale, project: &Value) -> Option<&'static str> {
+    match project["preprocessing_route_error"].as_str() {
+        Some("registered_preprocessing_cpu_route_unavailable") => Some(translations::text(
+            locale, "Check configured preprocessing model files and isolated port.",
+        )),
+        _ => None,
     }
 }
 
@@ -1414,8 +1454,30 @@ impl Desktop {
                     ui.small(&root).on_hover_text(&root);
                 }
                 if !status_stale {
+                    if let Some(message) = project_preprocessing_route_guidance(self.locale, project) {
+                        ui.small(message);
+                    }
+                    let recovery = match project["recovery_action"].as_str() {
+                        Some("preprocess_resume") => Some("Fix the cause, then use Resume to retry preprocessing."),
+                        Some("wait_for_retry") => Some("Preprocessing will retry automatically."),
+                        Some("inspect_unknown_outcome") => Some("Previous outcome is unknown. Inspect diagnostics before retrying."),
+                        Some("inspect_cleanup_pending") => Some("Project cleanup is incomplete. Inspect cleanup diagnostics before retrying removal."),
+                        Some("restore_project_access") => Some("Restore project access, then reload projects."),
+                        Some("preprocess_refresh") => Some("Index inventory is incomplete. Use Indexing controls > Reindex to rebuild missing data."),
+                        _ => None,
+                    };
+                    if let Some(message) = recovery {
+                        ui.small(translations::text(self.locale, message));
+                    }
+                    if let Some(summary) = project_card_failure_summary(project, self.locale) {
+                        ui.small(summary);
+                    }
                     if let Some((label, detail)) = current_detail.filter(|(label, _)| *label != "Waiting") {
-                        let text = if matches!(label, "" | "Waiting") {
+                        let text = if label == "Last indexing error" {
+                            project_index_error_explanation(self.locale, detail)
+                                .map(|message| format!("{}: {message}", translations::text(self.locale, label)))
+                                .unwrap_or_else(|| format!("{}: {detail}", translations::text(self.locale, label)))
+                        } else if matches!(label, "" | "Waiting") {
                             detail.to_owned()
                         } else {
                             format!("{}: {detail}", translations::text(self.locale, label))
@@ -1672,6 +1734,24 @@ impl Desktop {
                                     .wrap(),
                                 );
                             }
+                            ui.separator();
+                            if ui.button(translations::text(self.locale, "Measure stored vectors")).clicked() {
+                                self.submit(ctx, "Measure stored vectors".into(),
+                                    request("preprocess_vector_coverage", json!({"root":root})));
+                            }
+                            if let Some(measurement) = self.project_vector_coverage.get(root) {
+                                if measurement["state"] == "measured" {
+                                    ui.label(format!("{} · {}: {} · {}: {}",
+                                        translations::text(self.locale, "Last workspace measurement"),
+                                        translations::text(self.locale, "With vectors"),
+                                        measurement["vectors"],
+                                        translations::text(self.locale, "Empty vectors"),
+                                        measurement["empty"]));
+                                } else {
+                                    ui.small(translations::text(self.locale, "Stored vector coverage unknown"));
+                                }
+                            }
+                            ui.small(translations::text(self.locale, "Counts describe stored workspace chunks, not live retrieval."));
                             if let Some(branch) =
                                 project["branch"].as_str().filter(|v| !v.is_empty())
                             {
@@ -2133,6 +2213,47 @@ fn project_filter_label(locale: crate::settings::Locale, value: &str) -> &'stati
 #[cfg(test)]
 mod project_context_tests {
     use super::*;
+
+    #[test]
+    fn card_failure_summary_localizes_known_reasons_only() {
+        use crate::settings::Locale;
+        let project = json!({"file_card_failure_reasons": {
+            "output_truncated": 2, "outcome_unknown": 1, "private text": 5,
+            "compact_expansion_failed": 1, "card_schema_failed": 3
+        }});
+        let english = project_card_failure_summary(&project, Locale::English).unwrap();
+        let czech = project_card_failure_summary(&project, Locale::Czech).unwrap();
+        assert!(english.contains("2 × Card output truncated"));
+        assert!(czech.contains("Výstup karty byl zkrácen"));
+        assert!(english.contains("1 × Card expansion failed"));
+        assert!(czech.contains("3 × Ověření schématu karty selhalo"));
+        assert!(!english.contains("private text"));
+        assert!(project_card_failure_summary(&json!({}), Locale::English).is_none());
+    }
+
+    #[test]
+    fn project_card_renders_recovery_and_failure_reasons() {
+        use crate::settings::Locale;
+        for (locale, guidance, reason) in [
+            (Locale::English, "Previous outcome is unknown. Inspect diagnostics before retrying.", "1 × Card outcome unknown"),
+            (Locale::Czech, "Výsledek předchozí operace není znám. Před opakováním zkontrolujte diagnostiku.", "1 × Výsledek karty není znám"),
+        ] {
+            let mut app = fixture();
+            app.locale = locale;
+            app.snapshot.as_mut().unwrap()["projects"][0] = json!({
+                "project":"Shared", "root":"/repo/alpha/shared", "status":"complete",
+                "recovery_action":"inspect_unknown_outcome", "file_card_failure_reasons":{"outcome_unknown":1}
+            });
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            let output = frame(&mut app, &ctx, egui::vec2(1200.0, 760.0), false, vec![]);
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, node)| node.label().or_else(|| node.value())).collect();
+            assert!(labels.contains(&guidance), "{labels:?}");
+            assert!(labels.contains(&reason), "{labels:?}");
+        }
+    }
     use serde_json::json;
 
     #[test]
@@ -3018,6 +3139,27 @@ mod project_context_tests {
             label.contains("0 indexing") || label.contains("0 need attention")
         }));
         assert!(app.operations.is_empty());
+    }
+
+    #[test]
+    fn preprocessing_route_guidance_is_bounded_and_localized() {
+        use crate::settings::Locale;
+        let project = json!({"preprocessing_route_error":"registered_preprocessing_cpu_route_unavailable"});
+        assert!(project_preprocessing_route_guidance(Locale::English, &project).unwrap().contains("model files"));
+        assert!(project_preprocessing_route_guidance(Locale::Czech, &project).unwrap().contains("Zkontrolujte"));
+        assert!(project_preprocessing_route_guidance(Locale::Czech, &json!({"preprocessing_route_error":"private"})).is_none());
+    }
+
+    #[test]
+    fn indexing_errors_explain_unsafe_resume_in_both_languages() {
+        use crate::settings::Locale;
+        for locale in [Locale::English, Locale::Czech] {
+            assert!(project_index_error_explanation(locale, "rag_outcome_unknown").is_some());
+            assert!(project_index_error_explanation(locale, "rag_embedding_incomplete").is_some());
+            assert!(project_index_error_explanation(locale, "other_error").is_none());
+        }
+        assert!(project_index_error_explanation(Locale::Czech, "rag_outcome_unknown")
+            .unwrap().contains("GPU"));
     }
 
     #[test]

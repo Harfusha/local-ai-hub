@@ -1,4 +1,5 @@
 const CATALOG: &[(&str, &str)] = &[
+    ("Execution preview exceeds the restricted-mode budget. Switch to active mode to load the full preview.", "Náhled provádění překračuje limit omezeného režimu. Úplný náhled načtete v aktivním režimu."),
     ("Status", "Stav"),
     ("Problems", "Problémy"),
     ("Contract", "Kontrakt"),

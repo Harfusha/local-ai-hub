@@ -83,6 +83,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Plan execution", "Provádění plánu"),
     ("All scanned plan tasks and partitions verified (snapshot).", "Všechny prohledané úkoly a oddíly plánu jsou ověřené (snímek)."),
     ("Plan incomplete or verification unavailable.", "Plán není úplný nebo ověření není k dispozici."),
+    ("Verification is limited to this page and bounded dependencies. Other tasks may remain unchecked.", "Ověření je omezeno na tuto stránku a vybrané závislosti. Ostatní úlohy mohou zůstat neověřené."),
     ("Status: {}", "Stav: {}"),
     ("Repository revision: {} · plan revision: {}", "Revize repozitáře: {} · revize plánu: {}"),
     ("Execution snapshot: {}", "Snímek provádění: {}"),

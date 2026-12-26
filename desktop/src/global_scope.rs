@@ -25,6 +25,7 @@ const TEXT: &[(&str, &str)] = &[
     ("Project unavailable", "Projekt nedostupný"),
     ("Availability not confirmed", "Dostupnost nepotvrzena"),
     ("Catalog unavailable or scope not confirmed.", "Seznam plánů není dostupný nebo nelze ověřit jeho rozsah."),
+    ("Showing previous plan catalog. Refresh to confirm current data.", "Zobrazen předchozí seznam plánů. Obnovte jej pro ověření aktuálních dat."),
     ("Loading plans…", "Načítají se plány…"),
     ("Load plans", "Načíst plány"),
     ("Refresh", "Obnovit"),
@@ -62,6 +63,15 @@ fn registry_revision(value: &Value) -> Option<&str> {
     value.as_str().filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
 }
 
+// Matches MAX_REGISTRY_OFFSET in registered_project_snapshot.py.
+const MAX_CATALOG_OFFSET: i64 = i32::MAX as i64;
+
+fn valid_catalog_cursor(root: i64, plan: i64, registry: Option<&str>, revision: Option<&str>) -> bool {
+    let valid_revision = |value: &str| value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    (0..=MAX_CATALOG_OFFSET).contains(&root) && (0..=MAX_CATALOG_OFFSET).contains(&plan) && (root == 0 && plan == 0 || registry.is_some_and(valid_revision))
+        && (plan == 0 || revision.is_some_and(valid_revision))
+}
+
 fn plan_catalog_projects(value: &Value, offset: i64) -> Option<&Vec<Value>> {
     if value["success"] != true || value["scope"] != "all_projects"
         || value["root_offset"].as_i64() != Some(offset)
@@ -90,21 +100,23 @@ fn plan_catalog_projects(value: &Value, offset: i64) -> Option<&Vec<Value>> {
     }
     let next_plan = value["next_plan_offset"].as_i64();
     let next_root = value["next_root_offset"].as_i64();
-    if next_plan.is_some_and(|n| n <= 0 || n > 4096)
+    if next_plan.is_some_and(|n| n <= 0 || n > MAX_CATALOG_OFFSET)
         || next_plan.is_some() != registry_revision(&value["next_plan_revision"]).is_some()
         || (!value["next_plan_offset"].is_null() && next_plan.is_none())
         || (!value["next_plan_revision"].is_null() && next_plan.is_none())
         || (!value["next_root_offset"].is_null() && next_root.is_none())
         || next_plan.is_some() && next_root.is_none()
         || next_root.is_some_and(|next| next < offset || (next == offset && next_plan.is_none())
-            || next > 10000 || next as u64 >= registered) {
+            || next > MAX_CATALOG_OFFSET || next as u64 >= registered) {
         return None;
     }
     let mut roots = BTreeSet::new();
     let mut plans_total = 0usize;
     for row in rows {
         if !matches!(row["state"].as_str(), Some("loaded" | "unavailable" | "unknown"))
-            || !row["partial"].is_boolean() || !row["has_more_plans"].is_boolean()
+            || !row["partial"].is_boolean()
+            || !(row["has_more_plans"].is_boolean()
+                || (row["state"] != "loaded" && row["partial"] == true && row["has_more_plans"].is_null()))
             || row["invalid_plan_count"].as_u64().is_none() {
             return None;
         }
@@ -138,6 +150,13 @@ fn lifecycle_label(value: &Value) -> &'static str {
 impl Desktop {
     pub(super) fn refresh_plan_catalog(&mut self, ctx: &egui::Context) {
         if self.repo.is_empty() && plan_view(self.current()) {
+            if !valid_catalog_cursor(self.plan_offset, self.global_plan_item_offset,
+                self.global_plan_registry_revision.as_deref(), self.global_plan_item_revision.as_deref()) {
+                self.plan_offset = 0;
+                self.global_plan_item_offset = 0;
+                self.global_plan_item_revision = None;
+                self.global_plan_registry_revision = None;
+            }
             let mut args = if self.plan_offset > 0 || self.global_plan_item_offset > 0 {
                 if let Some(revision) = &self.global_plan_registry_revision {
                     json!({"root_offset": self.plan_offset, "registry_revision": revision})
@@ -161,7 +180,7 @@ impl Desktop {
     pub(super) fn accept_plan_catalog(&mut self, label: &str, result: Result<Value, String>) {
         // receive() already fences exact scope, view generation, and newer read owners.
         if !self.repo.is_empty() || self.current() != label || !plan_view(label) { return; }
-        self.clear_response();
+        self.response_error = None;
         match result {
             Ok(value) if plan_catalog_projects(&value, self.plan_offset).is_some()
                 && ((self.plan_offset == 0 && self.global_plan_item_offset == 0)
@@ -177,6 +196,7 @@ impl Desktop {
                 self.global_plan_item_offset = 0;
                 self.global_plan_item_revision = None;
                 self.global_plan_registry_revision = None;
+                self.response_error = Some(feedback::Failure::new(label, "Catalog unavailable or scope not confirmed."));
                 self.status = tr(self.locale, "Catalog unavailable or scope not confirmed.").to_owned();
             }
             Err(error) => {
@@ -209,7 +229,8 @@ impl Desktop {
         ui.label(t("Open a plan to view its current execution or board. Changes always belong to its own project."));
         if let Some(error) = &self.response_error {
             if error.render(locale, ui, enabled) { self.refresh_plan_catalog(ctx); }
-            return;
+            if self.snapshot.as_ref().is_none_or(|_| self.snapshot_view != current) { return; }
+            ui.small(t("Showing previous plan catalog. Refresh to confirm current data."));
         }
         if busy {
             ui.horizontal(|ui| { ui.spinner(); ui.label(t("Loading plans…")); });
@@ -220,7 +241,8 @@ impl Desktop {
             if ui.add_enabled(enabled, egui::Button::new(t("Load plans"))).clicked() { self.refresh_plan_catalog(ctx); }
             return;
         };
-        let Some(projects) = plan_catalog_projects(snapshot, self.plan_offset) else {
+        let snapshot_offset = snapshot["root_offset"].as_i64().unwrap_or(-1);
+        let Some(projects) = plan_catalog_projects(snapshot, snapshot_offset) else {
             ui.label(t("Catalog unavailable or scope not confirmed."));
             return;
         };
@@ -282,7 +304,10 @@ impl Desktop {
         }
         let mut page = None;
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(enabled, egui::Button::new(t("Refresh"))).clicked() { page = Some((self.plan_offset, self.global_plan_item_offset, self.global_plan_item_revision.clone())); }
+            if ui.add_enabled(enabled, egui::Button::new(t("Refresh"))).clicked() {
+                page = Some((self.plan_offset, self.global_plan_item_offset, self.global_plan_item_revision.clone()));
+            }
+            if self.response_error.is_some() { return; }
             if (self.plan_offset > 0 || self.global_plan_item_offset > 0) && ui.add_enabled(enabled, egui::Button::new(t("First page"))).clicked() { page = Some((0, 0, None)); }
             if let Some(next) = next {
                 if ui.add_enabled(enabled, egui::Button::new(t(if next_plan.is_some() { "Next plans" } else { "Next projects" }))).clicked() {
@@ -297,7 +322,7 @@ impl Desktop {
             self.global_plan_item_offset = item_offset;
             self.global_plan_item_revision = item_revision;
             if offset == 0 && item_offset == 0 { self.global_plan_registry_revision = None; }
-            self.clear_response();
+            self.response_error = None;
             self.refresh_plan_catalog(ctx);
         }
     }
@@ -336,9 +361,41 @@ mod tests {
         value["next_plan_offset"] = json!(25);
         value["next_plan_revision"] = json!("b".repeat(64));
         assert!(plan_catalog_projects(&value, 0).is_some());
+        value["next_plan_offset"] = json!(4097);
+        assert!(plan_catalog_projects(&value, 0).is_some());
+        let revision = "b".repeat(64);
+        assert!(valid_catalog_cursor(10001, 4097, Some(&revision), Some(&revision)));
+        assert!(!valid_catalog_cursor(MAX_CATALOG_OFFSET + 1, 0, Some(&revision), None));
         value["next_plan_revision"] = Value::Null;
         assert!(plan_catalog_projects(&value, 0).is_none());
     }
+
+    #[test]
+    fn catalog_accepts_unknown_continuation_only_for_partial_unloaded_rows() {
+        let mut value = catalog();
+        value["projects"][2]["has_more_plans"] = Value::Null;
+        assert!(plan_catalog_projects(&value, 0).is_some());
+        value["projects"][0]["has_more_plans"] = Value::Null;
+        assert!(plan_catalog_projects(&value, 0).is_none());
+        value["projects"][0]["has_more_plans"] = json!(false);
+        value["projects"][2]["partial"] = json!(false);
+        assert!(plan_catalog_projects(&value, 0).is_none());
+    }
+    #[test]
+    fn failed_catalog_refresh_retains_previous_page() {
+        let mut app = Desktop::ready_for_test();
+        app.repo.clear();
+        (app.page, app.view) = view_destination("Plans").unwrap();
+        app.snapshot = Some(catalog());
+        app.snapshot_view = "Plans".into();
+        app.plan_offset = 2;
+        app.accept_plan_catalog("Plans", Err("offline".into()));
+        assert!(app.response_error.is_some());
+        assert_eq!(app.snapshot.as_ref().unwrap()["projects"][0]["label"], "A");
+        assert_eq!(app.plan_offset, 0);
+        assert!(plan_catalog_projects(app.snapshot.as_ref().unwrap(), 0).is_some());
+    }
+
     #[test]
     fn global_catalog_renders_project_plan_and_open_action() {
         fn collect(shape: &egui::Shape, text: &mut Vec<String>) {
