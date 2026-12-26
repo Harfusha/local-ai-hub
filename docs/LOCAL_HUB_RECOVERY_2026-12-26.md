@@ -701,3 +701,25 @@ snapshot showed it running inventory with 17 pending cards. No force refresh
 or repeated resume was issued. The installed scheduler reported background
 admission available at the subsequent observation, with no background GPU
 session yet completed. This is queue progress, not proof of Qwen inference.
+
+### Installed master 37d8d20c
+
+Built the exact committed archive, excluding subsequent shared WIP. The
+Python wheel SHA-256 is `8952cb07abfb6ad4e6402bd15ae0318b7aaa9d190a68680ccdbef1cab4f115bc`.
+The native release completed in 5m 35s with three compiler warnings. Its
+SHA-256 is `51038ea600049e0fdd1cf30adae01180dc0563064e5b5a936c0ee24ac08c7d0e`.
+Focused integrated tests passed 52/52. The supported service stop/start,
+offline wheel installation and desktop replacement succeeded. All 690 installed
+package files matched the wheel. Both config hashes, both Windows Run entries
+and all 63 previous registered roots were preserved. Rollback executable is
+`bin/desktop/8.2.1/local-ai-hub-desktop.exe.rollback-37d8d20c`. Previous wheel
+remains in C:/AI/benchmarks/hub-master-3b25301a/wheel.
+
+The installed paged Projects endpoint returned two rows, total 63 and a
+continuation offset of 2. A later read-only database snapshot showed seven
+running projects across hash, inventory and RAG. Six missing-root errors remain.
+The native window displayed Hub online. A click on Projects was intercepted by
+the unrelated Software Inc Windows Firewall permission dialog. No permission
+was granted. Native navigation remains unverified. Background Qwen had zero
+sessions at the first post-start snapshot, with CPU fallback disabled. New
+Qwen CUDA inference and completion of all project indexes remain unverified.
