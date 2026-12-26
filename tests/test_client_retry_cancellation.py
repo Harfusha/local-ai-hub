@@ -44,7 +44,7 @@ def _assert_cancelled(result, request_id):
     assert result["success"] is False
     assert result["error"] == "request cancelled"
     assert result["cancelled"] is True
-    assert result["terminal"] is True
+    assert result["terminal"] is False
     assert result["retryable"] is False
     assert result["outcome_unknown"] is True
     assert result["request_id"] == request_id

@@ -513,13 +513,12 @@ class HubClient:
         return result
 
     @staticmethod
-    def _cancelled_response(request_id: str, *, request_not_sent: bool,
-                            terminal: bool = False) -> dict[str, Any]:
+    def _cancelled_response(request_id: str, *, request_not_sent: bool) -> dict[str, Any]:
         result: dict[str, Any] = {
             "success": False,
             "error": "request cancelled",
             "cancelled": True,
-            "terminal": terminal,
+            "terminal": False,
             "retryable": False,
             "request_id": request_id,
         }
@@ -1266,8 +1265,7 @@ class HubClient:
         should_autostart = self.auto_start and not startup_preflight_complete and not desktop_monitor
         request_id = f"req_{uuid.uuid4().hex[:12]}"
         def cancelled(request_not_sent: bool) -> dict[str, Any]:
-            # Cancellation never authorizes a native fallback, even for GETs.
-            # A user stopping the current operation has not approved a new route.
+            # Keep cancellation non-terminal so callers cannot enter native fallback.
             return self._cancelled_response(request_id, request_not_sent=request_not_sent)
 
         if cancel_event is not None and cancel_event.is_set():
