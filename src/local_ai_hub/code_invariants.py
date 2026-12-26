@@ -5,6 +5,8 @@ from typing import Any
 import ast as _ast
 import os as _os
 
+from .repository_file_paths import repository_file
+
 
 def run_code_invariants(
     engine: Any,
@@ -16,7 +18,7 @@ def run_code_invariants(
     os_module: Any = _os,
     is_root_archive_path_fn: Any,
 ) -> dict[str, Any]:
-    resolved_root = path_type(engine._root(root))
+    resolved_root = path_type(engine._root(root)).resolve()
     target_paths: list[Path] = []
     unsupported_files: list[dict[str, str]] = []
     parse_errors: list[dict[str, Any]] = []
@@ -102,17 +104,27 @@ def run_code_invariants(
             if rel_dir != "." and (is_root_archive_path_fn(rel_dir) or any(part.startswith(".") for part in rel_dir.split("/"))):
                 dirnames[:] = []
                 continue
-            dirnames[:] = [
+            candidates = [
                 d for d in dirnames
                 if d not in ignored
                 and not d.startswith(".")
                 and not is_root_archive_path_fn(d if rel_dir == "." else f"{rel_dir}/{d}")
             ]
+            dirnames[:] = []
+            for directory in candidates:
+                rel = directory if rel_dir == "." else f"{rel_dir}/{directory}"
+                if repository_file(resolved_root, rel) is None:
+                    scan_errors.append({"path": rel, "reason": "path_outside_root"})
+                else:
+                    dirnames.append(directory)
             for f in filenames:
                 rel_file = f if rel_dir == "." else f"{rel_dir}/{f}"
                 if is_root_archive_path_fn(rel_file) or any(part.startswith(".") for part in rel_file.split("/")[:-1]):
                     continue
                 if f.endswith(".py"):
+                    if repository_file(resolved_root, rel_file) is None:
+                        scan_errors.append({"path": rel_file, "reason": "path_outside_root"})
+                        continue
                     if len(target_paths) >= 150:
                         truncated = True
                         break
@@ -173,8 +185,12 @@ def run_code_invariants(
 
     for p in target_paths:
         rel = str(p.relative_to(resolved_root)).replace("\\", "/")
+        target = repository_file(resolved_root, rel)
+        if target is None:
+            read_errors.append({"path": rel, "reason": "path_outside_root", "message": "Path left repository"})
+            continue
         try:
-            code = p.read_text(encoding="utf-8", errors="replace")
+            code = target[1].read_text(encoding="utf-8", errors="replace")
             tree = ast_module.parse(code, filename=rel)
         except OSError as exc:
             read_errors.append({

@@ -484,7 +484,7 @@ def _tool_contract(
 
 
 _REPO_MUTATIONS = (
-    "batch_replace", "preprocess", "preprocess_refresh", "preprocess_business_logic_refresh", "preprocess_pause", "preprocess_resume",
+    "batch_replace", "ast_refactor", "preprocess", "preprocess_refresh", "preprocess_business_logic_refresh", "preprocess_pause", "preprocess_resume",
     "preprocess_cancel", "preprocess_unregister", "patch", "revert",
 )
 _REPO_CONDITIONS: dict[str, tuple[str, ...]] = {

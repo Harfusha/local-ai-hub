@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import uuid4
 import os
+from pathlib import Path
 
 from .delivery import HTTP_DELIVERY_ACTIONS, transient_request
 from .http_server_proxy import services_module
@@ -1536,7 +1537,7 @@ class HTTPPostRoutesMixin:
                     self._send(200, {"success": False, "error": "deterministic engine disabled"}); return
             if 'post_mutation_test_1' in post_route_ids:
                 root = str(payload.get("root", "."))
-                tf = str(payload.get("file", ""))
+                tf = str(payload.get("file") or "")
                 diff = payload.get("diff")
                 if services_module.APP.deterministic is not None:
                     self._send(200, services_module.APP.deterministic.ast_mutation_test(root, tf, diff=diff)); return
@@ -1639,7 +1640,20 @@ class HTTPPostRoutesMixin:
             if 'post_generate_dataset_1' in post_route_ids:
                 self._send(200, services_module.APP.services.generate_dataset(str(payload.get("root", ".")), payload.get("schema_or_model"), count=int(payload.get("count", 10)), format=str(payload.get("format", "json")))); return
             if 'post_profile_digest_1' in post_route_ids:
-                self._send(200, services_module.APP.services.profile_digest(str(payload.get("profile_path", "")), top_n=int(payload.get("top_n", 15)))); return
+                from .repository_file_paths import repository_file
+                root = Path(payload["root"])
+                raw = payload.get("profile_path")
+                if isinstance(raw, str) and Path(raw).is_absolute():
+                    try:
+                        raw = Path(raw).relative_to(root).as_posix()
+                    except ValueError:
+                        raw = None
+                target = repository_file(root, raw) if isinstance(raw, str) else None
+                if target is None:
+                    self._send(403, {"success": False, "error_code": "path_outside_repository",
+                                     "error": "Invalid repository file path", "terminal": True, "retryable": False})
+                    return
+                self._send(200, services_module.APP.services.profile_digest(str(target[1]), top_n=int(payload.get("top_n", 15)))); return
             if 'post_coord_worktree_lease_1' in post_route_ids:
                 self._send(200, services_module.APP.services.worktree_lease(str(payload.get("root", ".")), branch_name=payload.get("branch"))); return
             if path == "/api/coord/worktree_release":

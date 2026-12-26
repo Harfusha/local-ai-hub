@@ -403,3 +403,25 @@ def test_reachability_keeps_escaped_or_unknown_module_dispatch_incomplete(tmp_pa
 
     assert result["complete"] is False
     assert result["unresolved_module_dispatches_count"] == 1
+
+
+def test_reachability_keeps_rebound_or_decorated_module_targets_incomplete(tmp_path):
+    for index, plugin_source in enumerate((
+        "def plugin_entry():\n    pass\nplugin_entry = replacement\n",
+        "@decorate\ndef plugin_entry():\n    pass\n",
+        "from other import *\ndef plugin_entry():\n    pass\n",
+    )):
+        root = tmp_path / str(index)
+        package = root / "pkg"
+        package.mkdir(parents=True)
+        (package / "plugin.py").write_text(plugin_source, encoding="utf-8")
+        (root / "main.py").write_text(
+            "import importlib\n"
+            "plugin = importlib.import_module('pkg.plugin')\n"
+            "def main():\n    return getattr(plugin, 'plugin_entry')()\n",
+            encoding="utf-8",
+        )
+        engine = object.__new__(DeterministicEngine)
+        result = engine.reachability_dead_code(str(root))
+        assert result["complete"] is False
+        assert result["unresolved_module_dispatches_count"] == 1

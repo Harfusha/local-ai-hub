@@ -613,6 +613,8 @@ class DeterministicSearchMixin:
         defs_by_name: dict[str, list[str]] = {}
         module_calls: dict[str, set[str]] = {}
         top_level_functions: dict[tuple[str, str], list[str]] = {}
+        dispatch_unsafe_names: dict[str, set[str]] = {}
+        dispatch_star_imports: set[str] = set()
         parse_errors: list[str] = []
         unresolved_dynamic_imports: list[dict[str, Any]] = []
         unresolved_module_dispatches: list[dict[str, Any]] = []
@@ -641,6 +643,13 @@ class DeterministicSearchMixin:
 
             file_calls: set[str] = set()
             for node in ast.walk(tree):
+                if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                    dispatch_unsafe_names.setdefault(rel, set()).add(node.id)
+                elif isinstance(node, ast.alias):
+                    if node.name == "*":
+                        dispatch_star_imports.add(rel)
+                    else:
+                        dispatch_unsafe_names.setdefault(rel, set()).add(node.asname or node.name.split(".")[0])
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                     name = node.name
                     if not name.startswith("__"):
@@ -649,6 +658,8 @@ class DeterministicSearchMixin:
                         defs_by_name.setdefault(name, []).append(symbol_id)
                         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.col_offset == 0:
                             top_level_functions.setdefault((rel, name), []).append(symbol_id)
+                            if node.decorator_list:
+                                dispatch_unsafe_names.setdefault(rel, set()).add(name)
                 elif isinstance(node, ast.Call):
                     if isinstance(node.func, ast.Name):
                         file_calls.add(node.func.id)
@@ -667,7 +678,8 @@ class DeterministicSearchMixin:
                 if len(matches) != 1 or len(defs_by_name.get(name, [])) != 1:
                     continue
                 target = next(iter(matches))
-                if len(top_level_functions.get((target, name), [])) != 1:
+                if (len(top_level_functions.get((target, name), [])) != 1
+                        or target in dispatch_star_imports or name in dispatch_unsafe_names.get(target, set())):
                     continue
                 resolved_calls.add(id(call))
                 module_calls[rel].add(name)
@@ -734,8 +746,19 @@ class DeterministicSearchMixin:
         diff: str | None = None,
     ) -> dict[str, Any]:
         """Generate syntax-aware AST mutation candidates to measure regression test coverage and test suite strength."""
+        from .repository_file_paths import repository_file
+        from .mutation_candidates import diff_mutation_candidates, mutation_candidates
+
         root_path = Path(root).expanduser().resolve(strict=False)
-        p = (root_path / target_file) if not Path(target_file).is_absolute() else Path(target_file)
+        if diff is not None:
+            target = repository_file(root_path, target_file) if target_file else None
+            if target_file and target is None:
+                return {"success": False, "error_code": "path_outside_repository", "error": "Invalid repository file path"}
+            return diff_mutation_candidates(diff, target[0] if target else None)
+        target = repository_file(root_path, target_file)
+        if target is None:
+            return {"success": False, "error_code": "path_outside_repository", "error": "Invalid repository file path"}
+        _, p = target
         if not p.is_file():
             return {"success": False, "error": f"File not found: {p}"}
 
@@ -745,46 +768,7 @@ class DeterministicSearchMixin:
         except Exception as exc:
             return {"success": False, "error": f"AST parse failed: {exc}"}
 
-        mutants: list[dict[str, Any]] = []
-        mutant_id = 1
-
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Compare):
-                for op in node.ops:
-                    orig_op = type(op).__name__
-                    repl_op = "NotEq" if orig_op == "Eq" else ("Eq" if orig_op == "NotEq" else ("GtE" if orig_op == "Lt" else "Lt"))
-                    mutants.append({
-                        "id": f"MUT_{mutant_id:03d}",
-                        "type": "comparison_boundary",
-                        "line": getattr(node, "lineno", 0),
-                        "original": orig_op,
-                        "mutant": repl_op,
-                        "description": f"Invert {orig_op} comparison to {repl_op} at L{getattr(node, 'lineno', 0)}",
-                    })
-                    mutant_id += 1
-            elif isinstance(node, ast.BinOp):
-                orig_op = type(node.op).__name__
-                if orig_op in ("Add", "Sub"):
-                    repl_op = "Sub" if orig_op == "Add" else "Add"
-                    mutants.append({
-                        "id": f"MUT_{mutant_id:03d}",
-                        "type": "arithmetic_inversion",
-                        "line": getattr(node, "lineno", 0),
-                        "original": orig_op,
-                        "mutant": repl_op,
-                        "description": f"Swap arithmetic {orig_op} to {repl_op} at L{getattr(node, 'lineno', 0)}",
-                    })
-                    mutant_id += 1
-            elif isinstance(node, ast.Constant) and isinstance(node.value, bool):
-                mutants.append({
-                    "id": f"MUT_{mutant_id:03d}",
-                    "type": "boolean_flip",
-                    "line": getattr(node, "lineno", 0),
-                    "original": str(node.value),
-                    "mutant": str(not node.value),
-                    "description": f"Flip boolean constant {node.value} to {not node.value} at L{getattr(node, 'lineno', 0)}",
-                })
-                mutant_id += 1
+        mutants = mutation_candidates(tree)
 
         return {
             "success": True,
@@ -800,8 +784,13 @@ class DeterministicSearchMixin:
         file_path: str,
     ) -> dict[str, Any]:
         """Generate clean .pyi or .d.ts type interface stubs from source AST."""
+        from .repository_file_paths import repository_file
+
         root_path = Path(root).expanduser().resolve(strict=False)
-        p = (root_path / file_path) if not Path(file_path).is_absolute() else Path(file_path)
+        target = repository_file(root_path, file_path)
+        if target is None:
+            return {"success": False, "error_code": "path_outside_repository", "error": "Invalid repository file path"}
+        _, p = target
         if not p.is_file():
             return {"success": False, "error": f"File not found: {p}"}
 

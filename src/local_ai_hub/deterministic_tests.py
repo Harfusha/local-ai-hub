@@ -20,6 +20,7 @@ from .deterministic_test_paths import (
 )
 from .process_utils import canonical_root, hidden_run_kwargs, run_hidden
 from .reparse_points import _is_symlink_or_reparse_point
+from .repository_file_paths import repository_file as _repository_file
 from .repo_topology import repo_topology as _repo_topology
 from .test_framework_selection import detect_test_framework
 from .test_matrix_commands import build_test_file_command
@@ -471,21 +472,28 @@ class DeterministicTestMixin:
         if not old_symbol or not new_symbol or old_symbol == new_symbol:
             return {"success": False, "error": "Invalid old or new symbol"}
         
-        resolved_root = Path(self._root(root))
+        resolved_root = Path(self._root(root)).resolve()
         affected_files: set[str] = set()
         if target_file and target_file not in (".", "*", "repo", "all"):
-            norm_target = target_file.replace("\\", "/").lstrip("./")
-            target_path = resolved_root / norm_target
+            target = _repository_file(resolved_root, target_file)
+            if target is None:
+                return {"success": False, "error_code": "path_outside_repository", "error": "Invalid repository file path"}
+            norm_target, target_path = target
             if not target_path.is_file():
                 return {"success": False, "error": f"Target file not found: {norm_target}"}
             affected_files.add(norm_target)
 
         code_exts = {".py", ".ts", ".tsx", ".js", ".jsx", ".cs", ".go", ".rs", ".java", ".cpp", ".c", ".h", ".hpp", ".rb", ".php"}
-        all_code_files = [
-            str(p.relative_to(resolved_root)).replace("\\", "/")
-            for p in self.repo_tools.iter_files(str(resolved_root))
-            if p.suffix.lower() in code_exts
-        ]
+        all_code_files = []
+        for path in self.repo_tools.iter_files(str(resolved_root)):
+            if path.suffix.lower() not in code_exts:
+                continue
+            try:
+                rel = path.relative_to(resolved_root).as_posix()
+            except ValueError:
+                continue
+            if _repository_file(resolved_root, rel) is not None:
+                all_code_files.append(rel)
         sym_pattern = re.compile(rf"\b{re.escape(old_symbol)}\b")
         
         for rel in all_code_files:
@@ -499,14 +507,17 @@ class DeterministicTestMixin:
 
         diffs: dict[str, str] = {}
         modified_contents: dict[str, str] = {}
+        source_bytes: dict[str, bytes] = {}
 
         for rel in affected_files:
             fpath = resolved_root / rel
             try:
-                old_txt = fpath.read_text(encoding="utf-8", errors="replace")
+                original = fpath.read_bytes()
+                old_txt = original.decode("utf-8")
                 new_txt = sym_pattern.sub(new_symbol, old_txt)
                 if new_txt != old_txt:
                     modified_contents[rel] = new_txt
+                    source_bytes[rel] = original
                     import difflib
                     diff_lines = list(difflib.unified_diff(
                         old_txt.splitlines(keepends=True),
@@ -519,24 +530,46 @@ class DeterministicTestMixin:
                 return {"success": False, "error": f"Error processing {rel}: {e}"}
 
         if apply_changes:
-            originals = {rel: (resolved_root / rel).read_text(encoding="utf-8", errors="replace") for rel in modified_contents}
+            originals = source_bytes
             for rel, new_txt in modified_contents.items():
-                (resolved_root / rel).write_text(new_txt, encoding="utf-8")
-
-            import py_compile
-            for rel in modified_contents:
-                if rel.endswith(".py"):
+                target = _repository_file(resolved_root, rel)
+                if target is None:
+                    return {"success": False, "applied": False, "error": "Invalid repository file path"}
+                try:
+                    if rel.lower().endswith(".py"):
+                        compile(new_txt, rel, "exec")
+                    if target[1].read_bytes() != originals[rel]:
+                        raise OSError("File changed during rename")
+                except (OSError, SyntaxError, ValueError) as exc:
+                    return {"success": False, "applied": False, "error": f"Preflight failed for {rel}: {exc}"}
+            written: list[str] = []
+            try:
+                for rel, new_txt in modified_contents.items():
+                    target = _repository_file(resolved_root, rel)
+                    if target is None:
+                        raise OSError("Invalid repository file path")
+                    if target[1].read_bytes() != originals[rel]:
+                        raise OSError("File changed during rename")
+                    written.append(rel)
+                    target[1].write_bytes(new_txt.encode("utf-8"))
+            except (OSError, UnicodeError) as exc:
+                rollback_failed = []
+                for rel in reversed(written):
                     try:
-                        py_compile.compile(str(resolved_root / rel), doraise=True)
-                    except py_compile.PyCompileError as syn_err:
-                        for r_rel, orig_txt in originals.items():
-                            (resolved_root / r_rel).write_text(orig_txt, encoding="utf-8")
-                        return {
-                            "success": False,
-                            "applied": False,
-                            "rolled_back": True,
-                            "error": f"Syntax error in {rel} after rename: {syn_err.msg}",
-                        }
+                        target = _repository_file(resolved_root, rel)
+                        if target is None:
+                            raise OSError("Invalid repository file path")
+                        current = target[1].read_bytes()
+                        if current == originals[rel]:
+                            continue
+                        if current != modified_contents[rel].encode("utf-8"):
+                            raise OSError("File changed during rollback")
+                        target[1].write_bytes(originals[rel])
+                    except OSError:
+                        rollback_failed.append(rel)
+                return {"success": False, **({"applied": False} if not rollback_failed else {"outcome_unknown": True}),
+                        "rolled_back": not rollback_failed, "rollback_failed": rollback_failed,
+                        "error": f"Rename write failed: {exc}"}
 
         return {
             "success": True,
@@ -552,9 +585,11 @@ class DeterministicTestMixin:
         if not symbol:
             return {"success": False, "error": "Symbol must not be empty"}
 
-        resolved_root = Path(self._root(root))
-        norm_target = target_file.replace("\\", "/").lstrip("./")
-        target_path = resolved_root / norm_target
+        resolved_root = Path(self._root(root)).resolve()
+        target = _repository_file(resolved_root, target_file)
+        if target is None:
+            return {"success": False, "error_code": "path_outside_repository", "error": "Invalid repository file path"}
+        norm_target, target_path = target
         if not target_path.is_file():
             return {"success": False, "error": f"Target file not found: {norm_target}"}
 
