@@ -310,6 +310,7 @@ class HubControl:
                     **summary,
                     **{key: report[key] for key in ("by_model", "by_agent", "cache_layers", "execution_routes") if key in report},
                     "scope": report.get("scope", summary.get("scope")),
+                    "reason": report.get("reason", summary.get("reason")),
                     "data_available": (report.get("status") != "unavailable" and isinstance(report.get(required), list)
                                        and summary.get("enabled") is not False and not summary.get("degraded")),
                     "stale": bool(summary.get("stale") or summary.get("summary_cache_stale")),
