@@ -390,7 +390,7 @@
         "Laya device preference follows NPU, GPU, iGPU, CPU where the exact provider supports each device. Embedding/reranker NPU routes and fallback require real capability and same-workload quality evidence; no silent CPU/iGPU promotion.",
         "Hash model/runtime assets at process start or actual same-role artifact replacement, not during ordinary model switching. Process-bound evidence must prove runtime identity and actual device placement."
       ],
-      "blocker": "Native UI and installed runtime remain unverified. Missing STQ3 pack is not qualified for STQ4 substitution. Preserve fine-tuned embeddings/reranker and existing deployment. No rollout, restart or inference without authorization.",
+      "blocker": "Automatic maintenance preserves detached registrations; focused isolated tests 5/5. Installed runtime remains unverified.",
       "clarifications": [],
       "depends_on": [
         {
@@ -400,7 +400,7 @@
       ],
       "description": "Resolve the release-copy/source mismatch using the supported service update path. Preserve state/config/provider and Active mode. Verify actual Hub process identity, background progress, file-card enrichment, RAG embedding space and a fresh query; restore cap 7 only after progress. Recheck Klinika SQLite write-budget/selector findings and endpoint reliability on current runtime.",
       "kind": "code",
-      "next_action": "Operation history now retains authorized missing-root records with unavailable status and scope fencing; native details navigation is disabled for these rows. Focused operation and offline checks 34/34. New Rust change awaits compilation and interactive UI remains unverified. Continue preprocessing and model-routing contracts.",
+      "next_action": "Verify restored missing projects resume indexing and inspect remaining cross-surface All projects and model routing contracts.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",

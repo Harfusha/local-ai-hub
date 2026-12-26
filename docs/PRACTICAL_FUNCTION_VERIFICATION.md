@@ -4405,3 +4405,77 @@ including directory junction targets, and report incomplete coverage. A test
 simulated an external resolved path without requiring symlink privileges.
 Focused invariant and MCP/HTTP checks passed 10/10. Real Windows junction
 behavior remains unverified on this host.
+
+## Native Knowledge search and route metrics (LAH-464)
+
+Installed desktop Knowledge accepted `repository_file` and `HubClient` through
+the native text field and completed both searches. The technical result for
+the latter was `success=true`, `complete=false`, `degraded=true`,
+`direct_match_count=0`, with `inventory_limit` for process and business rule
+(`req_5651ac308bd0`). This proves submission and result display only. It does
+not establish absence of declarations or positive retrieval. Ranked search
+uses curated declarations and a 128-record catalog, not a source symbol
+index. Exact record and paged business inventory have separate paths.
+
+Native Models → Execution routes accepted Last 30 days and a text filter.
+The view reported no aggregate available, with freshness unestablished.
+Filtering showed no matching records and could be cleared. No inference,
+settings change or installation was performed. Positive live aggregate data
+remains unverified.
+
+The earlier UI/catalog/operations_inventory slice has terminal isolated result
+17/17 and no remaining test process, as recorded above (LAH-391). Its installed
+inventory covered 56 of 62 registered roots. That slice changed no desktop
+source. Subsequent desktop work belongs to its current owner.
+
+## Bounded graph target resolution (LAH-465)
+
+An incomplete catalog could contain a graph root but omit its declared outgoing
+dependency. Graph queries now read those target records directly within the
+requested node budget. The graph still reports incomplete catalog coverage;
+incoming edges outside the catalog remain unknown. A synthetic repository test
+verified the omitted target and matching revision, plus the one-node limit.
+The focused graph checks passed 7/7. This is source and isolated repository
+evidence. Installed graph retrieval was not retested.
+
+The same omitted-target case now passed through the real MCP handler and
+loopback HTTP server in a temporary Git repository (1/1, 22.15 s). The response
+contained both nodes and the matching revision while retaining
+`catalog_complete=false`. No installed service was changed.
+
+## Unknown outcomes cannot authorize fallback (LAH-466)
+
+Transport failures and invalid responses previously returned `terminal=true`
+with `outcome_unknown=true`. A caller checking the terminal/nonretryable pair
+could mistake this for permission to repeat work. Client projections now keep
+unknown outcomes nonterminal and nonretryable, including interrupted async
+submission and cancellation after possible dispatch. A deadline after possible
+dispatch no longer advertises retry. Refused connections still expose the
+separate request-not-sent evidence. The client transport and real loopback
+fallback checks passed 73/73. Installed agent fallback remains unverified.
+
+## Explicit cancellation prevents fallback (LAH-467)
+
+Cancelled client requests now remain nonterminal for fallback authorization,
+even when the request was provably never sent. This preserves the cancellation
+decision instead of allowing an alternate execution. A pre-cancelled GET and
+POST sent no request; possible-dispatch cancellation retained unknown outcome.
+The focused transport and loopback suite passed 74/74. No installed agent was
+changed or exercised.
+
+## Current STQ3 artifact presence and receipt (LAH-468)
+
+The earlier missing-pack observation is now outdated. The configured
+`Qwen4-35B-A3B-STQ-3.000bpw-16GB.basalt` exists at the runtime overlay path,
+with size 28,511,192,485 bytes. The local execution receipt exists. Using the
+source `valid_basalt_artifact_proof` stat-only validator, pack, engine and
+renderer identities matched the receipt. Receipt digests matched the pinned
+STQ3 and Windows v0.11 engine references, and the runtime version matched.
+No full weight hash, download, model load or inference was performed.
+This verifies current file/receipt consistency, not live service placement,
+successful inference, output quality or the running installation's revision.
+
+A read-only request to the running Hub `/api/models` also reported the STQ3
+route installed on `basalt-cuda`. Its reported size and digest matched the
+local receipt. This is live catalog evidence, not proof of GPU residency or
+successful generation. No model was loaded for this check.

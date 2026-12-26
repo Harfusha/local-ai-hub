@@ -8335,6 +8335,55 @@ Candidate SHA-256:
 - `src/local_ai_hub/preprocess_status.py`: `64BA383DA808BE3FFBCC38A3D1048D3D809EE7374BDD242BA5C5E49C24B3771D`
 - `src/local_ai_hub/preprocess_scheduler.py`: `A3A059AA1869F6A6E56586236DF05D58E9F225313AE16CA907531E44E076E085`
 
+### Purge recovery across process startup
+
+The interrupted-purge regression now closes and reopens the isolated registry
+before checking the pending fence and explicit retry. The focused test passed
+1/1 in 1.49 s. This verifies startup repair against a temporary database,
+without restarting the installed Hub. Test SHA-256
+`67798DB4FE25A4A4322919DC88527A89A3D269297C75DD4E47C7A116B9249830`.
+
+### Expanded acceptance scope
+
+Keep the original end-to-end audit and existing task ownership. Acceptance
+also covers All projects across backend, desktop and MCP, explicit fallback
+when the Hub is unavailable, and preprocessing from registration through
+failure, retry, pause, resume and removal. Preserve cheap capabilities in
+restricted profiles and the native client fallback. Source and isolated tests
+do not establish native UI or installed-runtime behavior.
+
+Verify effective role routing without pulling models implicitly. MiniCPM5 is
+the fast/context role, Qwen4 Basalt STQ3 the general role, Qwen9 NVFP4 the
+vision specialist, and Qwen3.5 4B Q4 preprocessing. Respect NPU, GPU, iGPU,
+CPU preference and preserve trained embeddings and rerankers. The reported
+missing STQ3 pack needs actual qualification; STQ4 is not an approved substitute.
+Check native Ollama tags/show/ps identity and alias rebind using fresh digest
+and context. Retired models must not be implicitly selected or downloaded.
+Do not treat configured routes as runtime proof or deploy without authorization.
+
+### Purge recovery through the desktop bridge
+
+The focused loopback HTTP/desktop bridge regression now checks that a failed
+secondary purge exposes `project_cleanup_pending` and `inspect_cleanup_pending`
+after a previously cached waiting status. Passed 1/1 in 9.02 s. This exercises
+the bridge and temporary stores, with the secondary purge failure injected.
+It does not establish native rendering or installed-service behavior.
+Test SHA-256 `9E0371BFB6AEEA6D25525BCE2EF3DEBD2A1CE40FBC6BD3DC9B459C8E902AC6FE`.
+
+### Preserve detached projects during automatic maintenance
+
+Idle and periodic maintenance now retain missing registered roots and their
+derived data, marking them waiting for access. Interrupted explicit purge
+intent remains fenced. Explicit deleted-project cleanup retains its pruning
+behavior. Focused isolated lifecycle, cleanup and lock tests passed 5/5 in
+5.62 s. No installed service was changed.
+
+SHA-256 at verification:
+- `src/local_ai_hub/preprocess_registry.py`: `BF40ABC641D54BDE4444D0244B15CA33324DEFF48D561AC3EDFE2AFFED6DD5A1`
+- `src/local_ai_hub/preprocess_storage.py`: `FCA0C6F448E4835F8E2DEB1F9A74C65AF51532864176E256EDC822FBB367974D`
+- `tests/test_preprocess_isolated_lifecycle.py`: `84985467D8809321ED947113EBE97014F7677FC9AAB442315B01C5A6237ED7A7`
+- `tests/unit/test_cascading_dead_project_cleanup.py`: `D6B1BA1B51A13FB988AE1091C61ACA0EAFDD2EC8FA5CF07E867B315F21C7E853`
+
 ### Static reachability through literal module dispatch
 
 The analyzer now follows unescaped top-level `importlib.import_module`
@@ -9343,6 +9392,20 @@ SHA-256 at verification:
 
 The supported `task_runtime` updates were acknowledged as `req_ba5fc7dbe158`
 and `req_de09387077e3`. The latest stored next action was read back.
+
+### Durable unregister intent
+
+Purging a registered project now persists `project_cleanup_pending` before
+touching secondary stores. Interrupted purges remain paused across global and
+scoped resume, pause, and refresh. Unregister without purge cannot discard the
+pending intent. An explicit purge retry completes the cleanup. An isolated
+interruption regression and related resume/rollback cases passed 10/10 in
+4.36 s. No installed service was changed.
+
+SHA-256 at verification:
+- `src/local_ai_hub/preprocess_registry.py`: `323958A6433AB04FABFD37F2C39961ED7273D828781A8B93FB57331762B53CF2`
+- `tests/test_preprocess_unregister_fence.py`: `9F916C366A1FA8AF5CEA249E56F5665D422EB561B1348D5B8AFFB542E1AED717`
+- `tests/unit/test_preprocess_exclusive_resume.py`: `C7CF314AF861E6CEB4523AAB7105D798AA62D61BD87CD5A4FBD08C8E984F78BE`
 
 ### Isolated preprocessing failure recovery
 
