@@ -186,6 +186,26 @@ def test_setup_uses_explicitly_enabled_configured_models_without_qualification(t
     assert setup.configured_ollama_models(cfg) == []
 
 
+def test_setup_never_pulls_retired_host_model_even_when_explicitly_selected(monkeypatch):
+    monkeypatch.setenv("COMPUTERNAME", "AdamPC")
+    cfg = {
+        "features": {"pull_models_during_setup": True, "vision": False},
+        "models": {"fast_code": "qwen2.5-coder:3b", "heavy_code": "large:14b"},
+        "ollama_subagents": {"enabled": False},
+        "_setup_ollama_models": {"qwen2.5-coder:3b", "large:14b"},
+    }
+    assert setup.configured_ollama_models(cfg) == ["large:14b"]
+    calls = []
+    monkeypatch.setattr(setup, "ollama_setup_required", lambda _cfg: True)
+    monkeypatch.setattr(setup, "find_ollama_executable", lambda: "ollama")
+    monkeypatch.setattr(setup, "run", lambda command, **_kwargs: (
+        calls.append(command) or subprocess.CompletedProcess(command, 0)))
+    assert setup.pull_ollama_models(cfg)["requested"] == ["large:14b"]
+    assert calls == [["ollama", "pull", "large:14b"]]
+    monkeypatch.setenv("COMPUTERNAME", "OtherPC")
+    assert setup.configured_ollama_models(cfg) == ["qwen2.5-coder:3b", "large:14b"]
+
+
 @pytest.mark.parametrize("manifest", [None, {}, {"schema_version": 1}, {"schema_version": True}])
 def test_invalid_manifest_does_not_enable_downloads(manifest):
     cfg = {"models": {"fast_code": "tiny", "heavy_code": "large"}, "_execution_manifest": manifest}

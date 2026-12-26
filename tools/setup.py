@@ -5320,13 +5320,15 @@ def prepare_isolated_laya_runtime(install_dir: Path, cfg: dict[str, Any], *, all
 
 def _configured_ollama_model_candidates(cfg: dict[str, Any]) -> list[str]:
     from local_ai_hub.features import FeatureSet
+    from local_ai_hub.model_retirement import is_retired_model_on_host
     from local_ai_hub.operation_contracts import capability_minimum_profile, capability_profile_available
 
     features = FeatureSet(cfg)
     models: list[str] = []
     model_cfg = cfg.get("models", {})
     def append(model: Any) -> None:
-        if isinstance(model, str) and model.strip() and model not in models:
+        if (isinstance(model, str) and model.strip() and model not in models
+                and not is_retired_model_on_host(model)):
             models.append(model)
 
     if features.tasks:

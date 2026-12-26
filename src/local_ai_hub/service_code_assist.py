@@ -65,6 +65,14 @@ def compress(
     models = services.config.get("models", {})
     models = models if isinstance(models, dict) else {}
     general_model = models.get("primary") or models.get("general") or models.get("fast_code") or ""
+    from .model_retirement import is_retired_model_on_host
+    # A retired primary must not shadow a usable configured foreground route.
+    # Preserve the retired identity when no alternative exists so rejection
+    # remains explicit at the inference boundary.
+    if isinstance(general_model, str) and is_retired_model_on_host(general_model):
+        general_model = next((model for role in ("general", "fast_code")
+                              if isinstance(model := models.get(role), str) and model.strip()
+                              and not is_retired_model_on_host(model)), general_model)
     profile = str(services.config.get("_hardware", {}).get("profile", "auto")).strip().lower()
     requested_role = args.get("model_role")
     requested_model = args.get("model")
@@ -138,7 +146,6 @@ def compress(
     if isinstance(features, dict) and features.get("local_models") is False:
         return {"success": False, "error_code": "local_models_disabled", "operation_not_started": True,
                 "terminal": True, "retryable": False}
-    from .model_retirement import is_retired_model_on_host
     if allow_automatic_fallback and is_retired_model_on_host(fallback_model):
         allow_automatic_fallback = False
     if requested_role is None and requested_model in (None, "") and isinstance(general_model, str) and is_retired_model_on_host(general_model):

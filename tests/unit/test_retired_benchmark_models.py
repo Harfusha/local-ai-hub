@@ -41,6 +41,18 @@ def test_implicit_compression_and_selector_do_not_use_retired_model(tmp_path):
     hub._generate.assert_not_called()
 
 
+def test_compression_skips_retired_primary_for_configured_general(tmp_path):
+    generate = Mock(return_value={"success": True, "text": "summary"})
+    hub = SimpleNamespace(
+        config={"server": {"state_dir": str(tmp_path)},
+                "models": {"primary": "qwen2.5-coder:3b", "general": "current"}},
+        deterministic=None, _generate=generate,
+        artifacts=SimpleNamespace(compact=lambda value, **kwargs: value),
+    )
+    assert compress(hub, {"text": "narrative"})["success"] is True
+    assert generate.call_args.args[0] == "current"
+
+
 def test_implicit_generation_rejects_retired_role_before_dispatch():
     config = {"models": {"primary": "qwen2.5-coder:3b"}}
     hub = SimpleNamespace(config=config, router=ModelRouter(config))
