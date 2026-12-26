@@ -4252,3 +4252,156 @@ preparation and passes the linked event into the delegate. An isolated HTTP
 job cancelled an active synthetic delegate, which observed the event. The
 review scope, output-budget and MCP/HTTP cohorts passed 48/48. Actual model
 process termination was not tested.
+
+## Installed native project navigation (LAH-449)
+
+Computer Use activated installed desktop 8.2.1. Overview showed Hub online.
+Clicking Projects rendered 62 loaded projects, 26 metadata-only, 9 indexing
+and 6 needing attention. Project settings opened its choose-project state;
+the registered-project picker opened and displayed the checkout. Selecting it
+failed twice, including after re-observation, with `element ... is not available
+in cached app state for local-ai-hub-desktop.exe`. No project was selected or
+settings changed. Project-specific settings remain unverified. These displayed
+counts are a UI snapshot, not an independent indexing-completion measurement.
+
+## Native navigation and route inspection (LAH-450)
+
+Correction to LAH-449: a fresh screenshot-coordinate click selected the
+checkout successfully after accessibility-index clicks failed. Project
+settings rendered its configuration and disabled Save with no changes.
+Native Work → Endpoint analytics displayed 469 loaded rows. Models → Routing
+showed Basalt STQ3 for General and MiniCPM for context relevance. Installed
+models displayed the STQ3 catalog entry (26.55 GiB, basalt-cuda); Loaded models
+reported no models in memory. Catalog display does not prove weight identity
+or successful inference. Knowledge → Repository knowledge rendered, but text
+entry did not appear after refocus and one retry. The header changed to Hub
+offline during this interaction. Search execution remains unverified. No
+settings were saved and no service or model was started.
+
+## Native health and capability display (LAH-451)
+
+The native Observability view displayed Hub unavailable and unavailable
+request/job counts. Hub capabilities subsequently rendered 13 available to
+attempt and 19 unknown qualification tasks. A single read-only
+`/api/status?light=1` returned success and `hub_online=true`, request
+`9780ea22b459481a940773fdc710ab3f`. The desktop header later returned online.
+These observations occurred at different times and do not establish the
+cause of the transient offline indication. No restart was performed.
+
+Knowledge search remained disabled after native typing and paste attempts.
+The accessibility value operation returned `call get_window_state before using
+this window`. The later screenshot showed Projects instead of Knowledge, so
+input targeting was no longer reliable. Search execution is unverified.
+
+## Repository knowledge query through MCP and HTTP (LAH-452)
+
+A temporary Git project with a published business rule returned the expected
+record through the real MCP and HTTP query path. A second project did not
+return that record. `tests/test_mcp_knowledge_http_real.py` passed 1/1.
+This verifies backend query and project isolation for the fixture. Native
+text entry and the installed search submission remain unverified (LAH-451).
+
+## Knowledge scope denial through MCP and HTTP (LAH-453)
+
+The same isolated fixture now also queries a root outside the server's allowed
+scope. The real MCP-to-HTTP response reports failure and contains no records.
+The focused test passed 1/1 in 16.39 s with the checkout on `PYTHONPATH`.
+This verifies the fixture's scope denial, not installed desktop authorization.
+
+## HTTP error fallback evidence (LAH-454)
+
+The client previously derived a terminal failure from HTTP status even when the
+error body was empty or claimed success. This could incorrectly authorize native
+fallback. It now requires a verified failure and explicit terminal/nonretryable
+fields before preserving that fallback signal. The focused transport suite
+passed 66/66, including malformed and valid error envelopes. This is isolated
+client evidence. No installed agent fallback was exercised.
+
+## Unknown outcomes cannot authorize fallback (LAH-455)
+
+Replay-safe HTTP failures with `outcome_unknown=true` now suppress the terminal
+fallback signal even when the response claims terminal status. The transport
+suite returned 65/66 under load: the 50 ms autostart fixture did not launch its
+mock child. That fixture and the new fallback regression passed on a focused
+rerun (2/2). No real service was started. The timing-sensitive suite result
+remains recorded as a failure.
+
+The mock autostart fixture now allows 500 ms for launch under load instead of
+50 ms. The full transport file subsequently passed 66/66 in 4.68 s.
+
+## Mock generation repository confinement (LAH-456)
+
+An isolated regression reproduced mock generation reading a file through
+`nested/../../outside.py`. The generator now rejects absolute paths, parent
+components and resolved paths outside the repository. A loopback MCP/HTTP test
+verified an allowed file and rejected traversal. The focused cohort passed
+12 tests with one external-symlink test skipped because this host could not
+create a symlink. Resolved-path checking is implemented, but symlink behavior
+was not exercised here. No user files or installed service were accessed.
+
+## Rename repository confinement (LAH-457)
+
+The same path validation now protects explicit rename targets and filters
+repository inventory entries resolving outside the root. Synthetic tests verify
+that traversal and absolute targets leave the outside file unchanged. The
+focused rename/mock cohort passed 16 tests, with one symlink case skipped on
+this host. This does not establish protection against concurrent filesystem
+replacement or installed-service adoption.
+
+## Rename write failure recovery (LAH-458)
+
+Rename now compiles proposed Python text before writing, without creating
+bytecode. A write failure attempts to restore original bytes and reports any
+failed restorations. Synthetic tests cover invalid syntax and a failed write
+with CRLF originals. The focused cohort passed 16 tests with one symlink case
+skipped. This is not a crash-safe transaction or proof of recovery after
+process termination.
+
+## Rename MCP mutation contract (LAH-459)
+
+An isolated MCP → HTTP test applied a rename in a temporary project and
+rejected an outside target without modifying it. The action had incorrectly
+advertised read-only and retry-safe behavior despite its apply option. Its
+contract now conservatively declares repository mutation and forbids retry.
+The contract and focused scope suites passed 125 tests, with one symlink case
+skipped. Installed MCP behavior remains unverified.
+
+The real MCP/HTTP fixture also verified that a 256-token response budget
+rejects the mutation before writing. The focused integration test passed 1/1
+after adding this assertion.
+
+## Source analysis scope and supplied diffs (LAH-460)
+
+Mutation candidates and type stubs now reject paths outside the repository.
+Mutation analysis also accepts a supplied unified diff without reading a file;
+it reports only displayed Python additions and marks coverage incomplete.
+Malformed diffs and targets absent from the diff are rejected. Comparison
+inversions now use the corresponding opposite operator. MCP → HTTP fixtures
+verified valid and denied paths plus diff-only input. The focused scope and
+HTTP route suites passed 418 tests, with one symlink case skipped. This is
+isolated evidence, with no installed-service change.
+
+## Rename concurrent edits (LAH-461)
+
+Rename now checks original bytes before writing and preserves line endings.
+Rollback refuses to overwrite a file changed after the rename and reports an
+unknown outcome requiring reconciliation. Invalid UTF-8 is rejected without
+writing. Synthetic concurrent-edit and write-failure tests passed. The focused
+scope suite passed 11 tests with one symlink case skipped. The comparison and
+write are not atomic against another process.
+
+## Profile digest repository scope (LAH-462)
+
+The HTTP profile digest now confines the requested profile to the authorized
+repository root. Previously the root was checked but the profile path was read
+independently. A loopback MCP/HTTP fixture accepted an in-root trace and denied
+an outside trace. Focused profile and integration checks passed 6/6. Internal
+direct profile parsing remains separate from HTTP authorization.
+
+## Repository-wide invariant scan confinement (LAH-463)
+
+Repository-wide invariant scans now exclude paths resolving outside the root,
+including directory junction targets, and report incomplete coverage. A test
+simulated an external resolved path without requiring symlink privileges.
+Focused invariant and MCP/HTTP checks passed 10/10. Real Windows junction
+behavior remains unverified on this host.

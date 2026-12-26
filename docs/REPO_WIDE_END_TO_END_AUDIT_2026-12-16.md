@@ -8353,6 +8353,132 @@ SHA-256 at verification
 The supported `task_canonical_cleanup` update was acknowledged as
 `req_47ad20ab1129` and its next action was read back.
 
+Follow-up rejects rebound, decorated and star-imported target functions.
+The same focused reachability file passed 21/21 in 0.61 s.
+Current SHA-256 values are
+`3C42024415960165A1D80B694938253D9242719BDD71A9D97D05E6BF2EF1133F`
+for `deterministic_search.py` and
+`48FBB17B10BCB94A85EC0B7B339694DC2002E71BE9B40D6214A22A7710C2F393`
+for `test_reachability_analysis.py`.
+
+### SYCL file-card placement fence
+
+The file-card path now requires a measured model allocation on the selected
+SYCL device before using its resident context. CPU-only, wrong-device,
+ambiguous and unobserved allocations are rejected. The check is repeated
+before dispatch. This does not establish physical iGPU performance or quality.
+
+Six synthetic placement cases passed in 1.10 s. No inference was dispatched.
+SHA-256 at verification
+- `src/local_ai_hub/background_gpu.py`: `22A2C7B48BEE79978DA02AF69424E3D1DE514E50B8A64A6149CE9B0A68C56719`
+- `tests/unit/test_preprocess_sycl_placement.py`: `F6BA0258C9E6FA1C43A444FA26C7F8C13DC13694864B9DC764318CDCDE67E614`
+
+The follow-up moves the SYCL placement check into GPU session acquisition as
+well. Rejection starts the existing retry cooldown and returns to the ordinary
+CPU fallback selection. Active requests are not stopped by the rejection.
+The focused placement and existing native-context tests passed 30/30 in
+2.37 s. These results supersede the preceding source hashes.
+Current SHA-256 values
+- `src/local_ai_hub/background_gpu.py`: `D1075A7C3630D529DAB5A322B7834A1A8DBF75C95B1ED13B752D2CAFC50798BF`
+- `tests/unit/test_preprocess_sycl_placement.py`: `016CA6871DE9D8B893E98E85826EF499A4EB64BB211232CE065A7B75A408F364`
+
+### Missing registered roots in project catalogs
+
+Plan catalogs and the offline Projects snapshot now retain a missing root
+when its existing ancestor passes the normal repository authorization policy.
+The catalog marks the root unavailable and never opens or initializes it.
+The offline snapshot retains its recorded pause, phase and error. Denied or
+unverifiable paths remain hidden. This display authorization grants no
+repository operation permission. The focused catalog and offline bridge files
+passed 24/24 in 2.56 s. Native interaction and installed behavior remain unverified.
+
+SHA-256 at verification:
+- `src/local_ai_hub/repository_scope.py`: `3007F935F63045CBB123E1AE647989BB7D9CA4CD33AE87DE23A39543A96902D1`
+- `src/local_ai_hub/registered_plan_catalog.py`: `F5C68E1EBE40F59A324C6359275D7055C9C5840F75F1323006AB75249D7448A6`
+- `tools/desktop_offline_projects.py`: `21CE1AAF2C6CE606B9F40AC2C8EB6903F47921767D8C815546ED436D41D95720`
+- `tests/unit/test_registered_plan_catalog.py`: `6E7694C8EBD98E37EDA66BC81345F85D7CCEA576385E7A21A308BBFED4D5FD88`
+- `tests/unit/test_desktop_offline_plan_catalog.py`: `79202EC1F392621A85582EC03CA6148840B5F5BB3A32CA8CDCFFE2FD8B921D94`
+
+### Offline desktop project selection
+
+The explicit Projects read and project picker can now request an existing
+local registry when the Hub is unreachable. The snapshot is marked stale.
+Only roots that pass the existing authorization policy are returned. The
+recorded pause, phase, error and retry times are retained; live progress is
+unknown. Unverified roots are counted without exposing their paths. No service
+is started. The isolated desktop bridge tests passed 4/4 in 2.34 s. Native
+rendering and installed behavior remain unverified. Production Rust
+`cargo check --offline --locked -j 1 --manifest-path desktop/Cargo.toml` passed
+with three unrelated warnings. This checks compilation, not interactive UX or
+the Rust test harness. The scoped source hashes below matched after the check.
+
+SHA-256 at verification:
+- `tools/desktop_offline_projects.py`: `89FC689362DB62E576A0D3CDB9E5FA121BB4389982568E4708DDF7BE96D6D4F0`
+- `tools/desktop.py`: `AE7F6DF7EF3056DB2269E6EA609936FC2283D5A7F9E21CF8F6A1712C8FAB1F2E`
+- `desktop/src/inventory_prefetch.rs`: `7FB38F5731BEFFB193370788ABF5733FDD657404954F1680EA6638596D18C5A6`
+- `desktop/src/shell.rs`: `96F69444CFEC93C78D369D2D7B126174CAA463A09B35575D4BC336DB8483D1AA`
+- `desktop/src/summary.rs`: `8B9DD17C55E5CA0B8971D15B5E260C4B6C24D55AF02A3D49919394ECDD68BFAE`
+- `tests/unit/test_desktop_offline_plan_catalog.py`: `590A21EF33FC4AEAA8FC6DB872C9DF7D02D39FF1DAF1748C51AABFBCA19CFCEE`
+
+### Offline desktop All projects snapshots
+
+When the preflight cannot reach the Hub, the desktop bridge can read existing
+registered plan and operation stores using the configured root policy. The
+native views label these results as local snapshots. No fallback is attempted
+after an API request is dispatched or rejected. Missing stores remain
+unavailable. The isolated registry/bridge tests and registered catalog MCP
+tests passed 13/13 in 5.85 s. Native interactive rendering and installed-service
+behavior were not verified by this run. The offline file then passed 3/3 in
+1.98 s with isolated TOML and a changed-registry continuation rejection.
+
+SHA-256 at verification:
+- `tools/desktop_dispatch_coordination.py`: `339823FDB1063AC05589DDDBF24A3A476C6ECB79708829E56E30D80597BC877D`
+- `tools/desktop_dispatch_observability.py`: `67B0996412886AF1E9DE1B58538E61C0DC4F2BE8F421A07BF0A8CFB5BDA73425`
+- `desktop/src/global_scope.rs`: `AE756FA35DE4F8E2307626DEE9258DE6907269DE37B987409741A66138AFFCA6`
+- `desktop/src/global_operations.rs`: `7D7B1E06E07D35EA9D5B430B2E0B56D4F3636008B27086AAEE72CB1B9774A649`
+- `tests/unit/test_desktop_offline_plan_catalog.py`: `E787B42DE65B6A1E870C27FB663687E1F5B6EE1BE69B6B3E53FB7D3BC605D86D`
+
+The expanded acceptance scope also includes explicit All projects coverage,
+preprocessing lifecycle and observable fallback, and role-specific model
+routing. Source and isolated tests do not establish native UX or production
+behavior. Preserve the existing configured model routes until their actual
+provider, capability and availability are verified. In particular, do not
+silently substitute an unqualified STQ4 pack for a missing STQ3 pack. Keep
+fine-tuned embeddings and reranking intact. No deployment or restart is
+implied by source validation.
+
+The native goal interface exposes status changes only, so its objective could
+not be edited. The existing authoritative plan `plan_e2840d6c5f47` carries the
+expanded acceptance scope. Its `task_runtime` update was acknowledged by the
+supported API as `req_00e0ecd62f79` and the stored task was read back locally
+after the read API transport failed before sending (`req_05b0fe29b405`).
+
+Role targets from the operator handoff are MiniCPM5 15B Q4 for fast, draft,
+background and context relevance, Qwen4 35B Basalt STQ3 for other roles,
+Qwen9B NVFP4 for specialist vision, and Qwen3.5 4B Q4 for preprocessing.
+Check actual capability and provider availability before using these targets.
+Retain NPU, GPU, iGPU and CPU preference with supported fallbacks. Check
+retired benchmark defaults and explicit selection separately. Recheck weight
+identity on startup or actual replacement, without hashing weights on each
+ordinary model switch. The all-project Plan and Operations integration bundle
+has no verified location yet. Do not apply a partial or unrelated patch.
+
+### Offline preprocessing qualification comparison
+
+`python -m tools.compare_preprocess_qualifications baseline.json candidate.json`
+compares existing complete, identity-confirmed live file-card reports. It
+requires the same host, hardware, scope and labelled case set, checks host
+measurement identity, and reports quality metrics and available resource
+observations. Missing measurements remain empty. It does not activate a model
+or establish that a GPU is integrated. The existing native qualification adapter
+requires verified CPU execution. Physical iGPU qualification and a sufficiently
+large reviewed same-workload run remain open.
+
+The focused synthetic comparison tests passed 8/8 in 1.21 s. No model was run.
+SHA-256 at verification
+- `tools/compare_preprocess_qualifications.py`: `7EE59C305AFCED3549BB6558D6AD41D0E554F7310FFBBB6679A046CCA28B5258`
+- `tests/unit/test_preprocess_qualification_comparison.py`: `50710B71DA1E6182490DE145D74081CCCE0C66DCF96058C32D5FD106C7693D99`
+
 ### All projects native continuation click
 
 The compiled egui test now clicks Next plans in the full desktop view. It
