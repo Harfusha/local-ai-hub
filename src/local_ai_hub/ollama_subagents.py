@@ -119,14 +119,16 @@ class OllamaSubagentCatalog:
             raw = {}
         if raw.get("enabled", True) is False:
             raise ValueError(f"Ollama subagent profile is disabled: {requested}")
-        models = self.config.get("models", {})
-        models = models if isinstance(models, dict) else {}
-        default_model = models.get("primary") or models.get("fast_code") or ""
-        default_model = default_model if isinstance(default_model, str) else ""
+        from .router import ModelRouter
+        from .model_retirement import is_retired_model_on_host
+        router = ModelRouter(self.config)
+        default_model = router.model_for_role("primary") or router.model_for_role("general")
         requested_model = model_override or raw.get("model", default_model)
         if (not isinstance(requested_model, str) or not requested_model or requested_model != requested_model.strip()
                 or "\x00" in requested_model):
             raise ValueError("Ollama subagent model is not configured")
+        if is_retired_model_on_host(requested_model):
+            raise ValueError("Ollama subagent model is retired on this host")
         model = requested_model
         model_fallback = False
         model_fallback_reason = ""
@@ -143,9 +145,24 @@ class OllamaSubagentCatalog:
             if installed is not None:
                 model = installed
             else:
-                fallback = (default_model if self.is_managed_model(default_model) else
-                            _installed_model_name(default_model, available_models, ollama_alias=ollama_alias,
-                                                  reserved_models=reserved_models))
+                resilience = self.config.get("resilience", {})
+                resilience = resilience if isinstance(resilience, dict) else {}
+                mappings = resilience.get("model_fallbacks", {})
+                candidates = mappings.get(requested_model, []) if isinstance(mappings, dict) else []
+                limit = resilience.get("max_model_fallbacks", 2)
+                limit = max(0, min(limit, 16)) if type(limit) is int else 0
+                fallback = None
+                if resilience.get("model_fallback_enabled", True) is True and isinstance(candidates, list):
+                    for candidate in candidates[:limit]:
+                        if (not isinstance(candidate, str) or not candidate or candidate != candidate.strip()
+                                or "\x00" in candidate or candidate == requested_model
+                                or is_retired_model_on_host(candidate)):
+                            continue
+                        fallback = (candidate if self.is_managed_model(candidate) else
+                                    _installed_model_name(candidate, available_models, ollama_alias=ollama_alias,
+                                                          reserved_models=reserved_models))
+                        if fallback is not None:
+                            break
                 if fallback is not None:
                     model = fallback
                     model_fallback = True

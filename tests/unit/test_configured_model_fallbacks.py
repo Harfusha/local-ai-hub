@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from local_ai_hub.config import ConfigError, validate_config
 from local_ai_hub.services import LocalAIServices
 
 
@@ -27,6 +28,55 @@ def test_preprocessing_and_disabled_fallback_remain_separate():
     assert LocalAIServices._fallback_models(service, "draft") == ["prep"]
     service.config["resilience"]["model_fallback_enabled"] = False
     assert LocalAIServices._fallback_models(service, "heavy") == []
+
+
+@pytest.mark.parametrize("invalid_value", ["false", "true", 0, 1, None, []])
+def test_malformed_fallback_switch_does_not_dispatch_another_model(invalid_value):
+    service = SimpleNamespace(config={
+        "resilience": {
+            "model_fallback_enabled": invalid_value,
+            "model_fallbacks": {"heavy": ["backup"]},
+        },
+    })
+    assert LocalAIServices._fallback_models(service, "heavy") == []
+
+
+@pytest.mark.parametrize("value", ["false", 0, 1, None, []])
+def test_config_rejects_non_boolean_fallback_switch(value):
+    with pytest.raises(ConfigError, match="model_fallback_enabled must be a boolean"):
+        validate_config({
+            "local_ai_hub": {"config_schema_version": 1},
+            "resilience": {"model_fallback_enabled": value},
+        })
+
+
+@pytest.mark.parametrize("value", [-1, 16, True, 1.5, "2", None])
+def test_config_rejects_invalid_fallback_count(value):
+    with pytest.raises(ConfigError, match="max_model_fallbacks must be an integer"):
+        validate_config({
+            "local_ai_hub": {"config_schema_version": 1},
+            "resilience": {"max_model_fallbacks": value},
+        })
+
+
+@pytest.mark.parametrize("value", ["backup", {"heavy": "backup"}, {"heavy": [" bad"]}])
+def test_config_rejects_malformed_fallback_mapping(value):
+    with pytest.raises(ConfigError, match="model_fallbacks"):
+        validate_config({
+            "local_ai_hub": {"config_schema_version": 1},
+            "resilience": {"model_fallbacks": value},
+        })
+
+
+def test_config_accepts_bounded_explicit_fallback_mapping():
+    validate_config({
+        "local_ai_hub": {"config_schema_version": 1},
+        "resilience": {
+            "model_fallback_enabled": True,
+            "max_model_fallbacks": 0,
+            "model_fallbacks": {"heavy": ["backup"]},
+        },
+    })
 
 
 def test_preprocessing_draft_fallback_respects_retirement(monkeypatch):

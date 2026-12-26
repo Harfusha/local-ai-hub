@@ -376,6 +376,23 @@ def validate_config(data: dict[str, Any]) -> None:
         raise ConfigError(f"laya.runtime invalid checkpoint configuration: {', '.join(invalid_fields)}")
 
     resilience = data.get("resilience", {})
+    if "model_fallback_enabled" in resilience and type(resilience["model_fallback_enabled"]) is not bool:
+        raise ConfigError("resilience.model_fallback_enabled must be a boolean")
+    max_model_fallbacks = resilience.get("max_model_fallbacks")
+    if "max_model_fallbacks" in resilience and (type(max_model_fallbacks) is not int
+            or not 0 <= max_model_fallbacks <= 15):
+        raise ConfigError("resilience.max_model_fallbacks must be an integer from 0 to 15")
+    model_fallbacks = resilience.get("model_fallbacks", {})
+    if not isinstance(model_fallbacks, dict):
+        raise ConfigError("resilience.model_fallbacks must be a table of explicit model-to-model mappings")
+    for requested_model, candidates in model_fallbacks.items():
+        if (type(requested_model) is not str or not requested_model or requested_model.strip() != requested_model
+                or "\x00" in requested_model):
+            raise ConfigError("resilience.model_fallbacks keys must be nonempty model IDs without surrounding whitespace")
+        if (not isinstance(candidates, list) or any(
+                type(candidate) is not str or not candidate or candidate.strip() != candidate or "\x00" in candidate
+                for candidate in candidates)):
+            raise ConfigError(f"resilience.model_fallbacks.{requested_model} must be a list of nonempty model IDs")
     _number(resilience, "singleflight_wait_timeout_seconds", minimum=0.1, maximum=3600)
     _number(resilience, "repository_search_timeout_seconds", minimum=0.1, maximum=900)
     _number(resilience, "scheduler_wait_timeout_seconds", minimum=0.1, maximum=86400)

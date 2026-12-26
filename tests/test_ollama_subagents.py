@@ -62,10 +62,29 @@ def test_model_resolution_does_not_select_unavailable_model() -> None:
 
     resolved = catalog.resolve("qwen-explorer", available_models={"qwen2.5-coder:7b"})
 
+    assert resolved.model == "missing:99b"
+    assert resolved.model_fallback is False
+    assert resolved.model_fallback_reason == "declared_model_unavailable_no_fallback"
+
+    catalog.config["resilience"] = {"model_fallbacks": {"missing:99b": ["qwen2.5-coder:7b"]}}
+    resolved = catalog.resolve("qwen-explorer", available_models={"qwen2.5-coder:7b"})
     assert resolved.model == "qwen2.5-coder:7b"
     assert resolved.model_fallback is True
     assert resolved.declared_model == "missing:99b"
     assert resolved.model_fallback_reason == "declared_model_unavailable"
+
+
+def test_profile_fallback_respects_disabled_and_retired_candidates(monkeypatch) -> None:
+    monkeypatch.setenv("COMPUTERNAME", "AdamPC")
+    catalog = _catalog({"profiles": {"qwen-explorer": {"model": "missing:99b"}}})
+    catalog.config["resilience"] = {
+        "model_fallbacks": {"missing:99b": ["qwen2.5-coder:3b", "available:7b"]},
+    }
+    available = {"qwen2.5-coder:3b", "available:7b"}
+    assert catalog.resolve("qwen-explorer", available).model == "available:7b"
+    catalog.config["resilience"]["model_fallback_enabled"] = False
+    result = catalog.resolve("qwen-explorer", available)
+    assert result.model == "missing:99b" and not result.model_fallback
 
 
 def test_profile_tool_allowlist_excludes_mutation_and_commands() -> None:

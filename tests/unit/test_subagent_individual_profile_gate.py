@@ -91,3 +91,16 @@ def test_configured_custom_profile_is_shared_by_catalog_and_instructions():
     with pytest.raises(ValueError, match="profile is disabled"):
         catalog.resolve("inactive")
     assert "`source-review`" in generate_skill_markdown(cfg)
+
+
+def test_profile_default_uses_unambiguous_router_identity(monkeypatch):
+    monkeypatch.setenv("COMPUTERNAME", "AdamPC")
+    cfg = {"models": {"fast_code": "qwen2.5-coder:3b", "general": "current-model"},
+           "ollama_subagents": {"profiles": {"source-review": {}}}}
+    catalog = OllamaSubagentCatalog(cfg)
+    assert catalog.resolve("source-review").model == "current-model"
+    with pytest.raises(ValueError, match="retired"):
+        catalog.resolve("source-review", model_override="qwen2.5-coder:3b")
+    cfg["models"] = {"fast_code": "one", "heavy_code": "two"}
+    with pytest.raises(ValueError, match="not configured"):
+        catalog.resolve("source-review")

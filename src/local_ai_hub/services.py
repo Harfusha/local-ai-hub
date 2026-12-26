@@ -992,7 +992,11 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
 
     def _fallback_models(self, requested: str) -> list[str]:
         cfg = self.config.get("resilience", {})
-        if not bool(cfg.get("model_fallback_enabled", True)):
+        # A malformed truthy value (for example the string "false") must not
+        # silently enable a cross-model dispatch. Missing keeps the documented
+        # default; an explicit boolean is the only accepted override.
+        fallback_enabled = cfg.get("model_fallback_enabled", True) if isinstance(cfg, dict) else True
+        if fallback_enabled is not True:
             return []
         preprocessing = self.config.get("preprocessing", {})
         preprocessing_model = preprocessing.get("model") if isinstance(preprocessing, dict) else None

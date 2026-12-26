@@ -77,6 +77,8 @@ class ReachedTaskContext(Exception):
     ({"subagents": False}, {"enabled": True}, "qwen-explorer", True),
     ({}, {"enabled": False}, "qwen-explorer", True),
     ({}, {}, "qwen-explorer", False),
+    ({}, {"profiles": {"source-review": {"model": "synthetic-model"}}}, "source-review", False),
+    ({}, {"profiles": {"source-review": {"enabled": False}}}, "source-review", True),
     ({"subagents": False}, {"enabled": True}, "", False),
 ])
 def test_mcp_disabled_named_profile_fails_before_context_pack(
@@ -98,6 +100,7 @@ def test_mcp_disabled_named_profile_fails_before_context_pack(
     fake_mcp = SimpleNamespace(
         operation_actions=operation_actions, FEATURES=FeatureSet(cfg),
         CFG=cfg, PROFILE_CATALOG=OllamaSubagentCatalog(cfg),
+        is_rooted_path=lambda path: path == "C:/synthetic",
         configured_state_dir=lambda *args, **kwargs: "synthetic-state",
         load_operational_mode=lambda *args: None,
         operational_mode_gate_error=lambda *args, **kwargs: None,
@@ -110,7 +113,8 @@ def test_mcp_disabled_named_profile_fails_before_context_pack(
 
     if deny:
         result = local_ai_task(action="delegate", task="inspect", root="C:/synthetic", profile=profile)
-        assert result == {"success": False, "unsupported": True, "error": "Ollama subagent profiles disabled"}
+        assert result["success"] is False and result["unsupported"] is True
+        assert "disabled" in result["error"]
         assert observed == []
     else:
         with pytest.raises(ReachedTaskContext):
