@@ -549,3 +549,17 @@ Source commit f6d53c58 splits the previously ambiguous native planning refusal
 into a refused feasibility verdict and an invalid device count. Neither path
 admits inference. The focused Basalt runtime and diagnostics suites passed
 53/53. This diagnostic change is source-only and has not been installed.
+
+### Native plan refusal and cleanup classification
+
+A separate plan-only diagnostic using the configured STQ3 pack, 262144 context,
+NVFP4 and the existing reserves returned `ram` with one GPU. The exact runtime
+validation then reported `Basalt RAM reserve low`. Physical free RAM at the
+subsequent OS sample was 7.34 GiB. Resource limits were retained. No generation
+was dispatched by the failed reasoning requests.
+
+Source commit b9976c5b marks a native-plan refusal as unstarted only after
+successful cleanup. Cleanup failures retain uncertainty. This prevents a
+plan-only failure from fencing a GPU lease as an unknown inference. The focused
+suites passed 55/55 after fixing a temporary-directory cleanup in the test.
+This change is source-only; installed behavior remains unverified.
