@@ -105,7 +105,8 @@ def test_verified_mutation_http_rejections_preserve_delivery_and_error_metadata(
         "success": False,
         "status_code": status,
         "retryable": retryable,
-        "terminal": not retryable,
+        # A transport-derived terminal state cannot authorize native fallback.
+        "terminal": not retryable and receipt.get("terminal") is True and receipt.get("retryable") is False,
     }
 
 

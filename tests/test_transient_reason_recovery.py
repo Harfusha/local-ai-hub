@@ -13,6 +13,16 @@ def disable_model_prewarm(monkeypatch):
     monkeypatch.setattr(app_runtime, "_wait_for_prewarm_backend", lambda *args: False)
 
 
+@pytest.fixture(autouse=True)
+def configured_synthetic_text_route(public_http_hub, monkeypatch):
+    from local_ai_hub.features import FeatureSet
+
+    _, app, _ = public_http_hub
+    monkeypatch.setitem(app.config, "ollama", {"enabled": True})
+    monkeypatch.setitem(app.config, "models", {"general": "fixture:3b", "fast_code": "fixture:3b"})
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet(app.config))
+
+
 def test_plain_reason_does_not_require_a_journal(public_http_hub, monkeypatch, mcp_diagnostics_enabled):
     url, app, root = public_http_hub
     claims, calls = [], []
@@ -45,7 +55,7 @@ def test_plain_reason_does_not_require_a_journal(public_http_hub, monkeypatch, m
         "changed_paths": [], "repository_revision": None, "root": str(root),
         "workspace": None, "evidence_ids": [],
     })
-    assert result["text"] == "19" and len(calls) == 3 and not claims
+    assert result.get("text") == "19" and len(calls) == 3 and not claims, result
 
     monkeypatch.setattr(mcp_server, "CLIENT", client)
     _, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {
@@ -269,11 +279,13 @@ def test_sync_diff_review_reads_without_journal(public_http_hub, monkeypatch):
     for ast_options in ({"mode": "ast"}, {"instructions": "AST"}):
         result = client.post("/api/review/diff", {"diff": "+x = 1", **ast_options})
         assert result["summary"] == "reviewed"
-    for payload in ({"diff": "+x = 1"}, {"diff": "+x = 1", "mode": "ast", "delivery": "auto"},
+    status, result = _post(url, "/api/review/diff", {"diff": "+x = 1", "mode": "ast", "delivery": "auto"})
+    assert status == 200 and result["summary"] == "reviewed"
+    for payload in ({"diff": "+x = 1"},
                     {"diff": "+x = 1", "delivery": "async"},
                     {"diff": "+x = 1", "delivery": "sync", "task_id": "task-1"}):
         status, _ = _post(url, "/api/review/diff", payload)
         assert status == 503
     status, _ = _post(url, "/api/review/diff", {"root": str(root.parent), "delivery": "sync"})
     assert status == 403
-    assert len(calls) == 5 and len(claims) == 4
+    assert len(calls) == 6 and len(claims) == 3
