@@ -661,3 +661,11 @@ The first post-start snapshot had 2 running, 21 waiting, 7 queued, 26 stale
 and 6 missing roots, with zero content-ready projects and zero background GPU
 sessions. Index completion, a fresh Qwen CUDA inference and desktop restore
 interaction remain unverified. Shared uncommitted changes were excluded.
+
+One distinct live compression request, `req_21dda9221560`, selected the
+configured MiniCPM fast route. It returned `vram_budget` without text.
+The configured estimate is 11,811,160,064 bytes. A subsequent hardware sample
+showed 13,647 MiB free, while the balancer's earlier policy sample reported
+8,965 MiB available. These samples have different timestamps and do not prove
+admission would now succeed. The request was not repeated. The live GPU
+resource limits were left unchanged.
