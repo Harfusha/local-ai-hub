@@ -20,6 +20,7 @@ from local_ai_hub.generator import (
     TOKEN_ECONOMIZER_SKILL_MD,
     generate_skill_markdown,
     generate_skill_references,
+    portable_provider_config,
 )
 from tools.sync_prompt_policies import CANONICAL_PROMPT_PATHS, check_prompt_policies
 
@@ -38,7 +39,7 @@ PROVIDER_MANIFESTS = {
 def expected_skills(root: Path) -> dict[str, str]:
     # Avoid hardware probing and installed-user overrides when generating
     # distributable instructions. The repository defaults are the sole input.
-    config = tomllib.loads((root / "defaults.toml").read_text(encoding="utf-8"))
+    config = portable_provider_config(root)
     expected = {
         "local-ai-orchestrator/SKILL.md": generate_skill_markdown(config).rstrip() + "\n",
         "token-economizer/SKILL.md": TOKEN_ECONOMIZER_SKILL_MD,

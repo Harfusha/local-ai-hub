@@ -45,6 +45,29 @@ def test_provider_snapshots_match_canonical_sources_without_hardware_probe(monke
     assert stale == []
 
 
+@pytest.mark.parametrize(
+    ("defaults", "expected"),
+    [
+        ("", {"_hardware": {"inventory_deferred": True}}),
+        ('[hardware]\nprofile = "auto"\n', {"hardware": {"profile": "auto"}, "_hardware": {"inventory_deferred": True}}),
+        ('[hardware]\nprofile = "high"\n', {"hardware": {"profile": "high"}}),
+        ('[hardware]\nprofile = "cpu"\n', {"hardware": {"profile": "cpu"}}),
+    ],
+)
+def test_portable_provider_config_defers_only_auto_without_host_probe(tmp_path, monkeypatch, defaults, expected):
+    from local_ai_hub import hardware
+    from local_ai_hub.generator import portable_provider_config
+
+    def forbidden():
+        raise AssertionError("portable configuration must not detect the editing host")
+
+    monkeypatch.setattr(hardware, "detect_hardware", forbidden)
+    path = tmp_path / "defaults.toml"
+    path.write_text(defaults, encoding="utf-8")
+    assert portable_provider_config(tmp_path) == expected
+    assert path.read_text(encoding="utf-8") == defaults
+
+
 def test_provider_sync_write_uses_generated_codex_body_for_marker_before_check(tmp_path, monkeypatch):
     import shutil
 

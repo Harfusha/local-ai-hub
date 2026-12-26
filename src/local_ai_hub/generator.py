@@ -336,6 +336,18 @@ def context_economy_contract(cfg: dict[str, Any] | None = None) -> str:
 - Keep discovery focused; use broader native reads only when required to answer the task. Do not bypass response budgets with broad native reads."""
 
 
+def portable_provider_config(root: Path) -> dict[str, Any]:
+    """Load portable skill inputs without resolving the editing host."""
+    import tomllib
+
+    cfg = tomllib.loads((root / "defaults.toml").read_text(encoding="utf-8"))
+    # Portable bundles discover model actions through the live schema. Empty
+    # shipped routes are not evidence that the target host lacks those actions.
+    if cfg.get("hardware", {}).get("profile", "auto") == "auto":
+        cfg["_hardware"] = {"inventory_deferred": True}
+    return cfg
+
+
 def generate_skill_markdown(cfg: dict[str, Any]) -> str:
     """Generate a dynamic SKILL.md reflecting only enabled tools and models."""
     fs = FeatureSet.from_config(cfg)
@@ -1542,9 +1554,7 @@ def write_all_generated(
     # profile-specific instructions.
     skill_cfg = cfg
     if not include_profiled_plugin_assets:
-        import tomllib
-
-        skill_cfg = tomllib.loads((target_root / "defaults.toml").read_text(encoding="utf-8"))
+        skill_cfg = portable_provider_config(target_root)
     orchestrator = generate_skill_markdown(skill_cfg)
     references = generate_skill_references(skill_cfg)
     add("skill", "skills/local-ai-orchestrator/SKILL.md", orchestrator)

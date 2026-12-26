@@ -12,7 +12,6 @@ import json
 from pathlib import Path
 import re
 import sys
-import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -23,6 +22,7 @@ from local_ai_hub.generator import (  # noqa: E402
     generate_codex_plugin_policy,
     generate_skill_markdown,
     generate_skill_references,
+    portable_provider_config,
 )
 from local_ai_hub.repo_plan.host_adapters import (  # noqa: E402
     MANAGED_PLANNER_INSTRUCTIONS,
@@ -36,11 +36,7 @@ PROVIDER_GENERATOR_CONTRACT = 2
 
 def portable_provider_skills(root: Path) -> dict[str, bytes]:
     """Render the shipped skill files from repository defaults and static sources."""
-    cfg = tomllib.loads((root / "defaults.toml").read_text(encoding="utf-8"))
-    # Portable bundles cannot inspect the target host. Discover model actions
-    # through its live schema instead of claiming the raw empty routes disable them.
-    if cfg.get("hardware", {}).get("profile", "auto") == "auto":
-        cfg["_hardware"] = {"inventory_deferred": True}
+    cfg = portable_provider_config(root)
     orchestrator = generate_skill_markdown(cfg).rstrip() + "\n"
     references = generate_skill_references(cfg)
     shared = {
