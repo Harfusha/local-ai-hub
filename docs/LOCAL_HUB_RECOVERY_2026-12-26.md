@@ -639,3 +639,25 @@ sessions since restart and no server online, so fresh GPU inference is still
 unverified. A real semantic search returned `req_f88e64c856a7`,
 `reranker_outcome_unknown`, `cleanup_unconfirmed` and HTTP 504 after 24 seconds.
 No duplicate search was issued. Reranker completion and release remain unknown.
+
+### Installed master 3b25301a
+
+The Python wheel was built from the exact committed archive, SHA-256
+`e9303840bd92de610344b73680d60d6bacf30a85b4d19de2c549968efe9fdc49`.
+The supported service stop, offline reinstall and service start succeeded.
+All 689 package files matched the wheel. Both config hashes, both Windows Run
+entries and all 62 registered root identities were unchanged. The prior wheel
+remains under C:/AI/benchmarks/hub-master-62b0a659/wheel. The new snapshot and
+wheel are under C:/AI/benchmarks/hub-master-3b25301a.
+
+The only desktop source change since 62b0a659 is inside the `#[cfg(test)]`
+module `global_visual_review`. The installed production executable remains
+SHA-256 `361b7a573dcffdb5dc73b66b3aa8d731c109965e1c41b530313c0e2cb054bb21`.
+The native accessibility tree reported Hub online. An unrelated Software Inc
+Windows Firewall permission dialog covered the window, preventing reliable
+interactive acceptance. No permission was granted.
+
+The first post-start snapshot had 2 running, 21 waiting, 7 queued, 26 stale
+and 6 missing roots, with zero content-ready projects and zero background GPU
+sessions. Index completion, a fresh Qwen CUDA inference and desktop restore
+interaction remain unverified. Shared uncommitted changes were excluded.
