@@ -362,3 +362,44 @@ def test_reachability_seeds_all_declared_project_console_scripts(tmp_path):
     assert expected_modules.issubset(set(result["entrypoints"]))
     assert result["total_symbols"] == len(scripts)
     assert result["reachable_symbols_count"] == len(scripts)
+
+
+def test_reachability_follows_unescaped_literal_module_dispatch(tmp_path):
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "plugin.py").write_text(
+        "def plugin_entry():\n    return plugin_helper()\n"
+        "def plugin_helper():\n    return 1\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "main.py").write_text(
+        "import importlib\n"
+        "plugin = importlib.import_module('pkg.plugin')\n"
+        "def main():\n    return getattr(plugin, 'plugin_entry')()\n"
+        "if __name__ == '__main__':\n    main()\n",
+        encoding="utf-8",
+    )
+    engine = object.__new__(DeterministicEngine)
+    result = engine.reachability_dead_code(str(tmp_path))
+
+    assert result["complete"] is True
+    assert result["unresolved_module_dispatches_count"] == 0
+    assert result["reachable_symbols_count"] == 3
+    assert result["unreachable_symbols_count"] == 0
+
+
+def test_reachability_keeps_escaped_or_unknown_module_dispatch_incomplete(tmp_path):
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "plugin.py").write_text("def plugin_entry():\n    pass\n", encoding="utf-8")
+    (tmp_path / "main.py").write_text(
+        "import importlib\n"
+        "plugin = importlib.import_module('pkg.plugin')\n"
+        "def main():\n    consume(plugin)\n    return getattr(plugin, 'plugin_entry')()\n",
+        encoding="utf-8",
+    )
+    engine = object.__new__(DeterministicEngine)
+    result = engine.reachability_dead_code(str(tmp_path))
+
+    assert result["complete"] is False
+    assert result["unresolved_module_dispatches_count"] == 1

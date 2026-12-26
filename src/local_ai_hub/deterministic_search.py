@@ -147,7 +147,7 @@ def _unresolved_dynamic_import_lines(tree: ast.AST) -> list[int]:
     return sorted(set(unresolved))
 
 
-def _unresolved_module_dispatch_lines(tree: ast.AST) -> list[int]:
+def _unresolved_module_dispatch_lines(tree: ast.AST, resolved_calls: set[int] | None = None) -> list[int]:
     """Find calls through ModuleType objects that name-only reachability cannot follow."""
     module_type_names: set[str] = set()
     types_module_names: set[str] = set()
@@ -215,6 +215,8 @@ def _unresolved_module_dispatch_lines(tree: ast.AST) -> list[int]:
                     unresolved.add(child.lineno)
         if not isinstance(node, ast.Call):
             continue
+        if resolved_calls and id(node) in resolved_calls:
+            continue
         function = node.func
         if (
             isinstance(function, ast.Name)
@@ -231,6 +233,66 @@ def _unresolved_module_dispatch_lines(tree: ast.AST) -> list[int]:
         ):
             unresolved.add(node.lineno)
     return sorted(unresolved)
+
+
+def _literal_module_dispatch_candidates(tree: ast.Module) -> list[tuple[ast.Call, str, str]]:
+    """Recognize unescaped module bindings from a literal import_module call."""
+    imports = [
+        item for statement in tree.body if isinstance(statement, ast.Import)
+        for item in statement.names if item.name == "importlib" and item.asname is None
+    ]
+    if len(imports) != 1:
+        return []
+    bindings: dict[str, list[ast.Name]] = {}
+    other_bindings: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            bindings.setdefault(node.id, []).append(node)
+        elif isinstance(node, ast.arg):
+            other_bindings.add(node.arg)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            other_bindings.add(node.name)
+        elif isinstance(node, ast.alias) and node is not imports[0]:
+            other_bindings.add(node.asname or node.name.split(".")[0])
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            other_bindings.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            other_bindings.add(node.rest)
+    if "importlib" in bindings or "importlib" in other_bindings or "getattr" in bindings or "getattr" in other_bindings:
+        return []
+    candidates = []
+    for statement in tree.body:
+        if not isinstance(statement, ast.Assign) or len(statement.targets) != 1:
+            continue
+        target, value = statement.targets[0], statement.value
+        if (not isinstance(target, ast.Name) or target.id in other_bindings
+                or len(bindings.get(target.id, [])) != 1 or not isinstance(value, ast.Call)
+                or not isinstance(value.func, ast.Attribute) or value.func.attr != "import_module"
+                or not isinstance(value.func.value, ast.Name) or value.func.value.id != "importlib"
+                or len(value.args) != 1 or value.keywords or not isinstance(value.args[0], ast.Constant)
+                or not isinstance(value.args[0].value, str)):
+            continue
+        module = value.args[0].value
+        if not all(part.isidentifier() for part in module.split(".")):
+            continue
+        uses = [node for node in ast.walk(tree) if isinstance(node, ast.Name)
+                and isinstance(node.ctx, ast.Load) and node.id == target.id]
+        allowed: dict[int, tuple[ast.Call, str]] = {}
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func
+            if (isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name)
+                    and fn.value.id == target.id and isinstance(fn.ctx, ast.Load)):
+                allowed[id(fn.value)] = (node, fn.attr)
+            elif (isinstance(fn, ast.Name) and fn.id == "getattr" and len(node.args) == 2
+                  and not node.keywords and isinstance(node.args[0], ast.Name)
+                  and node.args[0].id == target.id and isinstance(node.args[1], ast.Constant)
+                  and isinstance(node.args[1].value, str) and node.args[1].value.isidentifier()):
+                allowed[id(node.args[0])] = (node, node.args[1].value)
+        if uses and all(id(use) in allowed for use in uses):
+            candidates.extend((call, module, name) for call, name in allowed.values())
+    return candidates
 
 
 class DeterministicSearchMixin:
@@ -554,6 +616,7 @@ class DeterministicSearchMixin:
         parse_errors: list[str] = []
         unresolved_dynamic_imports: list[dict[str, Any]] = []
         unresolved_module_dispatches: list[dict[str, Any]] = []
+        pending_dispatches: list[tuple[str, ast.Module, list[tuple[ast.Call, str, str]]]] = []
 
         for p in all_py_files:
             rel = str(p.relative_to(root_path)).replace("\\", "/")
@@ -567,10 +630,14 @@ class DeterministicSearchMixin:
                 {"file": rel, "line": line}
                 for line in _unresolved_dynamic_import_lines(tree)
             )
-            unresolved_module_dispatches.extend(
-                {"file": rel, "line": line}
-                for line in _unresolved_module_dispatch_lines(tree)
-            )
+            candidates = _literal_module_dispatch_candidates(tree)
+            if candidates:
+                pending_dispatches.append((rel, tree, candidates))
+            else:
+                unresolved_module_dispatches.extend(
+                    {"file": rel, "line": line}
+                    for line in _unresolved_module_dispatch_lines(tree)
+                )
 
             file_calls: set[str] = set()
             for node in ast.walk(tree):
@@ -580,7 +647,7 @@ class DeterministicSearchMixin:
                         symbol_id = f"{rel}:{node.lineno}:{name}"
                         defs[symbol_id] = {"name": name, "file": rel, "line": node.lineno, "kind": type(node).__name__}
                         defs_by_name.setdefault(name, []).append(symbol_id)
-                        if isinstance(node, ast.FunctionDef) and node.col_offset == 0:
+                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.col_offset == 0:
                             top_level_functions.setdefault((rel, name), []).append(symbol_id)
                 elif isinstance(node, ast.Call):
                     if isinstance(node.func, ast.Name):
@@ -590,6 +657,24 @@ class DeterministicSearchMixin:
                 elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
                     file_calls.add(node.id)
             module_calls[rel] = file_calls
+
+        for rel, tree, candidates in pending_dispatches:
+            resolved_calls: set[int] = set()
+            for call, module, name in candidates:
+                stem = module.replace(".", "/")
+                matches = {path for path in (f"{stem}.py", f"{stem}/__init__.py",
+                           f"src/{stem}.py", f"src/{stem}/__init__.py") if path in module_calls}
+                if len(matches) != 1 or len(defs_by_name.get(name, [])) != 1:
+                    continue
+                target = next(iter(matches))
+                if len(top_level_functions.get((target, name), [])) != 1:
+                    continue
+                resolved_calls.add(id(call))
+                module_calls[rel].add(name)
+            unresolved_module_dispatches.extend(
+                {"file": rel, "line": line}
+                for line in _unresolved_module_dispatch_lines(tree, resolved_calls)
+            )
 
         script_entrypoint_symbols: list[str] = []
         for module_file, callable_names in script_module_callables.items():
