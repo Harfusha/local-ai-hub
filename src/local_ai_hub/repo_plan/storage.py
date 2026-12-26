@@ -511,6 +511,23 @@ class RepoPlanStorage:
                     pass
 
     def _atomic_write_bytes(self, target_path: Path, data: bytes) -> None:
+        try:
+            relative = target_path.relative_to(self.repo_root).as_posix()
+        except ValueError as exc:
+            raise RepoPlanValidationError(f"Target path escapes repository root: {target_path}") from exc
+        canonical = (relative == ".local-ai-hub/project.json"
+                     or (relative.startswith(".local-ai-hub/agent-os/") and relative.endswith(".json")))
+        if canonical:
+            from ..repo_agent_state import invalidate_local_projection_write
+            invalidate_local_projection_write(self.repo_root)
+        try:
+            self._write_target_bytes(target_path, data)
+        finally:
+            if canonical:
+                # A reader may have scanned while the replacement was pending.
+                invalidate_local_projection_write(self.repo_root)
+
+    def _write_target_bytes(self, target_path: Path, data: bytes) -> None:
         if os.name != "nt":
             with self._target_directory(target_path.parent, create=True) as parent_fd:
                 _atomic_write_posix(self.repo_root, target_path, data, parent_fd=parent_fd)

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from .json_utils import dumps as json_dumps
+from .projection_guards import expected_guard_hashes
 from .pubsub_limits import bounded_name, snapshot_message
 from .sqlite_support import (
     DurableSchemaMismatchError,
@@ -35,6 +36,7 @@ from .state_lifecycle import (
 )
 
 _MAX_EVENT_GAP_RANGES = 128
+_PROJECTION_GUARD_HASHES = expected_guard_hashes()
 logger = logging.getLogger(__name__)
 
 
@@ -609,7 +611,7 @@ class AgentStateStore:
             sql = bytes(sql_prefix).decode("utf-8") if sql_prefix is not None else ""
             normalized_sql = " ".join(sql.split()).casefold()
             key = (str(object_type), str(name), str(table))
-            expected_hash = cls._EXPECTED_OBJECT_SQL_HASHES.get(key)
+            expected_hash = cls._EXPECTED_OBJECT_SQL_HASHES.get(key, _PROJECTION_GUARD_HASHES.get(key))
             actual_hash = hashlib.sha256(normalized_sql.encode("utf-8")).hexdigest()
             if expected_hash is None:
                 raise RuntimeError(

@@ -130,6 +130,81 @@ def test_projection_watch_does_not_cache_before_first_arm(tmp_path, monkeypatch)
     assert watch.get_generation(None, scan) == (3,)
 
 
+def test_projection_watch_rejects_repeated_changes_during_scan(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    root = tmp_path / "repo"
+    metadata = root / ".local-ai-hub"
+    metadata.mkdir(parents=True)
+
+    def create_watcher(path, callback):
+        callback(SimpleNamespace(path=str(path), action="watcher_rearmed"))
+        return SimpleNamespace(stop=lambda: None)
+
+    monkeypatch.setattr(repo_agent_state, "_create_projection_watcher", create_watcher)
+    watch = repo_agent_state._ProjectionGenerationWatch(root)
+    scans = []
+
+    def changing_scan():
+        scans.append(True)
+        watch._on_event(SimpleNamespace(path=str(metadata / "project.json"), action="modified"))
+        return ("unstable",)
+
+    with pytest.raises(RuntimeError, match="changed during generation scan"):
+        watch.get_generation(None, changing_scan)
+    assert len(scans) == 2
+    assert watch.generation is None
+    assert watch.get_generation(None, lambda: ("stable",)) == ("stable",)
+
+
+def test_unstable_projection_returns_retryable_diagnostic(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(repo_agent_state, "RepoKnowledgeStore",
+                        lambda *args, **kwargs: SimpleNamespace(read_epoch=lambda: None))
+
+    def unstable(_root):
+        raise repo_agent_state._ProjectionScanUnstable("Canonical projection changed during generation scan")
+
+    monkeypatch.setattr(repo_agent_state, "_projection_generation_for_projection", unstable)
+    result = repo_agent_state._check_projection(tmp_path, tmp_path / "state")
+    assert result["success"] is False
+    assert result["error_code"] == "projection_generation_unstable"
+    assert result["retryable"] is True
+
+
+def test_projection_watch_reconciles_silent_event_loss(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    root = tmp_path / "repo"
+    metadata = root / ".local-ai-hub"
+    metadata.mkdir(parents=True)
+    manifest = metadata / "project.json"
+    manifest.write_text('{"revision":1}', encoding="utf-8")
+    clock = [100.0]
+    monkeypatch.setattr(repo_agent_state, "_projection_cache_clock", lambda: clock[0])
+
+    def create_watcher(path, callback):
+        callback(SimpleNamespace(path=str(path), action="watcher_rearmed"))
+        return SimpleNamespace(stop=lambda: None)
+
+    monkeypatch.setattr(repo_agent_state, "_create_projection_watcher", create_watcher)
+    watch = repo_agent_state._ProjectionGenerationWatch(root)
+    scans = []
+
+    def scan():
+        scans.append(True)
+        return (manifest.read_text(encoding="utf-8"),)
+
+    assert watch.get_generation(None, scan) == ('{"revision":1}',)
+    manifest.write_text('{"revision":2}', encoding="utf-8")  # No callback delivered.
+    clock[0] += repo_agent_state._PROJECTION_MAX_CACHE_AGE_SECONDS - 0.1
+    assert watch.get_generation(None, scan) == ('{"revision":1}',)
+    clock[0] += 0.1
+    assert watch.get_generation(None, scan) == ('{"revision":2}',)
+    assert len(scans) == 2
+
+
 def test_projection_watch_caches_warm_inventory_and_invalidates_direct_edit(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
@@ -186,6 +261,9 @@ def test_projection_watch_caches_warm_inventory_and_invalidates_direct_edit(tmp_
 
 
 def test_scoped_task_pages_reuse_warm_projection_generation(tmp_path, monkeypatch):
+    # This test measures reuse within one freshness window. Expiry is covered
+    # independently by the silent-event-loss regression.
+    monkeypatch.setattr(repo_agent_state, "_projection_cache_clock", lambda: 100.0)
     from types import SimpleNamespace
 
     from local_ai_hub.agent_events import AgentStateStore
@@ -432,6 +510,50 @@ def test_projection_watch_rescans_if_direct_edit_arrives_during_generation_scan(
         assert len(observed) == 4
         assert repo_agent_state._projection_generation_for_projection(root) == generation
         assert len(observed) == 4
+    finally:
+        state = repo_agent_state._PROJECTION_WATCHERS.pop(key, None)
+        if state is not None and state.watcher is not None:
+            state.watcher.stop()
+
+
+def test_local_canonical_publication_invalidates_without_waiting_for_watcher(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from local_ai_hub.repo_plan.storage import RepoPlanStorage
+
+    root = tmp_path / "repo"
+    metadata = root / ".local-ai-hub"
+    task_dir = metadata / "agent-os" / "tasks"
+    task_dir.mkdir(parents=True)
+    task = task_dir / "task.json"
+    task.write_text('{"revision":1}', encoding="utf-8")
+
+    class Watcher:
+        def stop(self): pass
+
+    def create_watcher(path, callback):
+        callback(SimpleNamespace(path=str(path), action="watcher_rearmed"))
+        return Watcher()
+
+    monkeypatch.setattr(repo_agent_state, "_projection_watching_supported", lambda: True)
+    monkeypatch.setattr(repo_agent_state, "_create_projection_watcher", create_watcher)
+    key = str(root.resolve()).casefold()
+    repo_agent_state._PROJECTION_WATCHERS.pop(key, None)
+    try:
+        storage = RepoPlanStorage(root)
+        original_write = storage._write_target_bytes
+        during = []
+
+        def write_with_concurrent_read(path, data):
+            during.append(repo_agent_state._projection_generation_for_projection(root))
+            original_write(path, data)
+
+        monkeypatch.setattr(storage, "_write_target_bytes", write_with_concurrent_read)
+        before = repo_agent_state._projection_generation_for_projection(root)
+        storage._atomic_write_bytes(task, b'{"revision":2}')
+        after = repo_agent_state._projection_generation_for_projection(root)
+        assert during == [before]
+        assert after != before
+        assert repo_agent_state._projection_generation_for_projection(root) == after
     finally:
         state = repo_agent_state._PROJECTION_WATCHERS.pop(key, None)
         if state is not None and state.watcher is not None:

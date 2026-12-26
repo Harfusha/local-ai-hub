@@ -27,6 +27,7 @@ from .repo_git_identity import cached_git_checkout_generation
 from .repo_plan.schema_validation import RepoPlanError, RepoPlanValidationError
 from .project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
 from .json_utils import dumps as json_dumps
+from .projection_guards import guard_definitions, projection_guards_current
 
 AGENT_OS_SUBDIRS = ("tasks", "memory", "incidents", "questions", "handoffs", "verification")
 _MAX_PROJECT_RECORD_FILES = 10000
@@ -39,10 +40,27 @@ class _RebuildGate:
 
 
 _REBUILD_GATES = tuple(_RebuildGate() for _ in range(64))
-_PROJECTION_GENERATION_VERSION = 6
+_PROJECTION_GENERATION_VERSION = 7
 _MAX_PROJECTION_WATCHERS = 64
+_PROJECTION_MAX_CACHE_AGE_SECONDS = 10.0
 _PROJECTION_WATCHERS_LOCK = threading.Lock()
 _PROJECTION_WATCHERS: dict[str, "_ProjectionGenerationWatch"] = {}
+
+
+def _install_projection_guards(con: sqlite3.Connection) -> None:
+    """Keep a validated snapshot valid only while its required rows exist."""
+    with con:
+        con.execute("BEGIN IMMEDIATE")
+        for _, _, _, sql in guard_definitions():
+            con.execute(sql)
+
+
+def _projection_cache_clock() -> float:
+    return time.monotonic()
+
+
+class _ProjectionScanUnstable(RuntimeError):
+    """Canonical records changed repeatedly while a generation was scanned."""
 
 
 class _ProjectionGenerationWatch:
@@ -55,6 +73,7 @@ class _ProjectionGenerationWatch:
         self.scan_lock = threading.Lock()
         self.version = 0
         self.cached_version = -1
+        self.cached_at = float("-inf")
         self.checkout: tuple[Any, ...] | None = None
         self.generation: tuple[Any, ...] | None = None
         # start() may return before the worker arms its first directory read.
@@ -96,24 +115,27 @@ class _ProjectionGenerationWatch:
     ) -> tuple[Any, ...]:
         with self.scan_lock:
             for _ in range(2):
+                scan_started = _projection_cache_clock()
                 with self.lock:
                     failed = self.failed
                     if (self.generation is not None and self.checkout == checkout
-                            and self.cached_version == self.version and not failed):
+                            and self.cached_version == self.version and not failed
+                            and scan_started - self.cached_at < _PROJECTION_MAX_CACHE_AGE_SECONDS):
                         return self.generation
                     version = self.version
-                if failed:
-                    return scan()
                 generation = scan()
                 with self.lock:
-                    if self.failed:
-                        return generation
                     if version == self.version:
+                        if self.failed:
+                            return generation
                         self.checkout = checkout
                         self.generation = generation
                         self.cached_version = version
+                        # Reconcile periodically even if the OS silently lost an event.
+                        # Measure from scan start so a slow scan cannot extend the window.
+                        self.cached_at = scan_started
                         return generation
-            return generation
+            raise _ProjectionScanUnstable("Canonical projection changed during generation scan")
 
 
 def _projection_watching_supported() -> bool:
@@ -182,6 +204,17 @@ def _stop_projection_generation_watchers() -> None:
 
 
 atexit.register(_stop_projection_generation_watchers)
+
+
+def invalidate_local_projection_write(root: Path) -> None:
+    """Fence cached generations around an in-process canonical publication."""
+    key = str(root.resolve(strict=False)).casefold()
+    with _PROJECTION_WATCHERS_LOCK:
+        state = _PROJECTION_WATCHERS.get(key)
+    if state is not None:
+        with state.lock:
+            state.version += 1
+            state.generation = None
 
 
 def _same_portable_task_checkpoint(existing: dict[str, Any], canonical: dict[str, Any]) -> bool:
@@ -366,7 +399,25 @@ def _projection_cache_key(
     generation: tuple[Any, ...], records: Iterable[tuple[str, str, int]],
 ) -> str:
     coverage = hashlib.sha256(json_dumps(sorted(records)).encode("utf-8")).hexdigest()
-    return json_dumps((generation, coverage))
+    return json_dumps((generation, coverage, _projection_key_checksum(generation, coverage)))
+
+
+def _projection_key_checksum(generation, coverage: str) -> str:
+    return hashlib.sha256(json_dumps((generation, coverage)).encode("utf-8")).hexdigest()
+
+
+def _projection_records_with_presence(con: sqlite3.Connection, root: Path):
+    return con.execute(
+        """SELECT record_kind, record_id, (
+            (record_kind='task' AND EXISTS (
+                SELECT 1 FROM agent_tasks_projection WHERE task_id=r.record_id)) OR
+            (record_kind='memory' AND EXISTS (
+                SELECT 1 FROM agent_memory_records WHERE record_id=r.record_id)) OR
+            (record_kind='incident' AND EXISTS (
+                SELECT 1 FROM agent_incidents WHERE incident_id=r.record_id))
+        ) FROM agent_project_projection_records AS r WHERE repo_root=?""",
+        (str(root),),
+    )
 
 
 def _retained_snapshot(con: sqlite3.Connection, key: str, task_ids: list[str]) -> str | None:
@@ -989,6 +1040,9 @@ def _rebuild_agent_state_projection(
             for record_id in record_ids
         )
         key = _projection_cache_key(checkout_generation, expected_records)
+        if _projection_cache_key(checkout_generation, _projection_records_with_presence(con, root)) != key:
+            con.rollback()
+            return {"success": False, "error": "Projection coverage could not be confirmed"}
         if retained_runtime_tasks:
             key = _retained_snapshot(con, key, sorted(retained_runtime_tasks))
         if key is not None:
@@ -1033,6 +1087,9 @@ def _check_projection(root: Path, state_dir: Path | str, *, locked: bool = False
         store = RepoKnowledgeStore(root, read_only=True)
         publication_epoch = store.read_epoch()
         generation = _projection_generation_for_projection(root)
+    except _ProjectionScanUnstable as exc:
+        return {"success": False, "error_code": "projection_generation_unstable",
+                "retryable": True, "error": str(exc)}
     except (OSError, ValueError, RuntimeError, RepoPlanError) as exc:
         return {"success": False, "error": f"Git checkout snapshot is unavailable: {exc}"}
 
@@ -1067,17 +1124,34 @@ def _check_projection(root: Path, state_dir: Path | str, *, locked: bool = False
                     "SELECT generation FROM agent_project_projection_snapshots WHERE repo_root=?", (str(root),)
                 ).fetchone()
                 if row:
-                    records = con.execute(
-                        """SELECT record_kind, record_id, (
-                            (record_kind='task' AND EXISTS (
-                                SELECT 1 FROM agent_tasks_projection WHERE task_id=r.record_id)) OR
-                            (record_kind='memory' AND EXISTS (
-                                SELECT 1 FROM agent_memory_records WHERE record_id=r.record_id)) OR
-                            (record_kind='incident' AND EXISTS (
-                                SELECT 1 FROM agent_incidents WHERE incident_id=r.record_id))
-                        ) FROM agent_project_projection_records AS r WHERE repo_root=?""",
-                        (str(root),),
-                    )
+                    if projection_guards_current(con):
+                        try:
+                            pin = json.loads(row[0])
+                            key = pin.get("key") if isinstance(pin, dict) else row[0]
+                            decoded = json.loads(key) if isinstance(key, str) else None
+                            valid = (isinstance(decoded, list) and len(decoded) == 3
+                                     and decoded[0] == list(generation)
+                                     and isinstance(decoded[1], str) and len(decoded[1]) == 64
+                                     and decoded[2] == _projection_key_checksum(generation, decoded[1]))
+                            if valid and not isinstance(pin, dict):
+                                store.require_read_epoch(publication_epoch)
+                                return {"success": True, "rebuilt": False, "repo_root": str(root)}
+                            if valid and isinstance(pin, dict):
+                                ids = pin.get("retained")
+                                if (isinstance(ids, list) and 0 < len(ids) <= _MAX_PROJECT_RECORD_FILES
+                                        and all(isinstance(item, str) for item in ids)
+                                        and _retained_snapshot(con, key, ids) == row[0]):
+                                    from .agent_task_rollback import assert_no_pending_rollback
+                                    for task_id in ids:
+                                        assert_no_pending_rollback(task_id, str(root))
+                                    store.require_read_epoch(publication_epoch)
+                                    return {"success": True, "rebuilt": False, "repo_root": str(root),
+                                            "retained_runtime_tasks": len(ids)}
+                        except (TypeError, ValueError, RecursionError):
+                            pass
+                    # Older databases without the complete guard set retain
+                    # the original full coverage verification.
+                    records = _projection_records_with_presence(con, root)
                     key = _projection_cache_key(generation, records)
                     if row[0] == key:
                         store.require_read_epoch(publication_epoch)
@@ -1230,6 +1304,7 @@ def _ensure_projection_schema(con: sqlite3.Connection) -> None:
         COMMIT;
         """
         )
+        _install_projection_guards(con)
     except BaseException:
         con.rollback()
         raise

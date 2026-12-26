@@ -508,6 +508,81 @@ def test_projection_cache_cannot_hide_missing_runtime_rows(canonical_project, da
     assert all(len(rows) == 1 for rows in _projection_rows(state).values())
 
 
+def test_guarded_projection_hit_skips_full_coverage_inventory(canonical_project, monkeypatch):
+    from local_ai_hub import repo_agent_state
+    from local_ai_hub.projection_guards import projection_guards_current
+
+    root, state, _ = canonical_project
+    assert rebuild_agent_state_projection(root, state)["success"]
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        assert projection_guards_current(con)
+
+    def unexpected_scan(*args):
+        pytest.fail("A guarded cache hit must not enumerate projection records")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(repo_agent_state, "_projection_records_with_presence", unexpected_scan)
+        assert ensure_agent_state_projection_current(root, state)["rebuilt"] is False
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con, con:
+        con.execute("DELETE FROM agent_tasks_projection")
+        assert con.execute("SELECT COUNT(*) FROM agent_project_projection_snapshots").fetchone()[0] == 0
+    assert ensure_agent_state_projection_current(root, state)["success"]
+
+
+def test_missing_projection_guard_falls_back_to_coverage_check(canonical_project):
+    from local_ai_hub.projection_guards import projection_guards_current
+
+    root, state, _ = canonical_project
+    assert rebuild_agent_state_projection(root, state)["success"]
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con, con:
+        con.execute("DROP TRIGGER guard_projection_task_delete")
+        con.execute("DELETE FROM agent_tasks_projection")
+        assert not projection_guards_current(con)
+    repaired = ensure_agent_state_projection_current(root, state)
+    assert repaired["success"] and repaired["rebuilt"]["tasks"] == 1
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        assert projection_guards_current(con)
+
+
+def test_corrupt_projection_snapshot_is_not_a_guarded_hit(canonical_project):
+    root, state, _ = canonical_project
+    assert rebuild_agent_state_projection(root, state)["success"]
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con, con:
+        snapshot = json.loads(con.execute(
+            "SELECT generation FROM agent_project_projection_snapshots WHERE repo_root=?", (str(root),)
+        ).fetchone()[0])
+        snapshot[1] = "0" * 64
+        con.execute("UPDATE agent_project_projection_snapshots SET generation=? WHERE repo_root=?",
+                    (json.dumps(snapshot), str(root)))
+    result = ensure_agent_state_projection_current(root, state)
+    assert result["success"] and result["rebuilt"]
+
+
+def test_legacy_projection_snapshot_upgrades_guards_on_rebuild(canonical_project):
+    from local_ai_hub.projection_guards import guard_definitions, projection_guards_current
+
+    root, state, _ = canonical_project
+    assert rebuild_agent_state_projection(root, state)["success"]
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con, con:
+        snapshot = json.loads(con.execute(
+            "SELECT generation FROM agent_project_projection_snapshots WHERE repo_root=?", (str(root),)
+        ).fetchone()[0])
+        snapshot[0][0] = 6
+        con.execute("UPDATE agent_project_projection_snapshots SET generation=? WHERE repo_root=?",
+                    (json.dumps(snapshot[:2]), str(root)))
+        for kind, name, _, _ in guard_definitions():
+            con.execute(f"DROP {kind.upper()} {name}")
+        assert not projection_guards_current(con)
+    result = ensure_agent_state_projection_current(root, state)
+    assert result["success"] and result["rebuilt"]
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        assert projection_guards_current(con)
+        current = json.loads(con.execute(
+            "SELECT generation FROM agent_project_projection_snapshots WHERE repo_root=?", (str(root),)
+        ).fetchone()[0])
+        assert current[0][0] == 7 and len(current) == 3
+
+
 def test_projection_refresh_keeps_search_current_in_existing_task_store(canonical_project):
     root, state, paths = canonical_project
     tasks = TaskStore(AgentStateStore(state / "agent_state.sqlite"))
