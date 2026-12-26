@@ -454,7 +454,7 @@ Missing deterministic batch paths now request re-inventory. The overlapping watc
 
 ## Directory watcher reconciliation — 26 December
 
-Relevant directory events now request inventory and invalidate watcher fingerprints. Missing-reference cleanup also tracks completed inventory generation. The real watcher rename/move-out fixture passed 1/1 with reconciliation between moves; the boundary test passed 1/1 and synthetic RAG lifecycle 2/2. An overlapping-move attempt did not complete within the fixture deadline and remains open. Plan edit `req_32b4a0ac40d0` and readback `req_e5a1827f86be` confirmed revision `c4026aca097a561a65001dd7d2c16331552ecc67d0a4454d4f018c48e11b7711`.
+Relevant directory events now request inventory and invalidate watcher fingerprints. Missing-reference cleanup also tracks completed inventory generation. The real watcher rename/move-out fixture passed 1/1 with reconciliation between moves; the boundary test passed 1/1 and synthetic RAG lifecycle 2/2. An initial overlapping-move attempt timed out, but the later deterministic inventory-barrier regression `tests/unit/test_preprocess_lifecycle_isolated.py::test_overlapping_directory_moves_during_inventory_reconcile_latest_tree` passed 1/1 at HEAD `4215c889` (source SHA-256 `25AEEDC5A6B463680D4D4985878A186055895A6A4078355DC061B714177DCE01`; test SHA-256 `0169280FBEBF0EC668AB6788060214AA6213DEFB1A419DE9AC0B777984ED557B`). An additional isolated Windows OS-watcher test now performs both directory renames while inventory is held and verifies only the final tree remains indexed; it passed twice at the same HEAD (source `preprocess_scheduler.py` SHA-256 `9D83C20951BFFD57FF21EE7EB0DB2E62B83ABBAD9CB85020D96214549AEA63B4`; test SHA-256 `A2DE743DBA7409258D8CF0B85010F36B13955DC039A7B186285B476131F9C3CB`). Installed-service lifecycle remains unverified. Plan edit `req_32b4a0ac40d0` and readback `req_e5a1827f86be` confirmed revision `c4026aca097a561a65001dd7d2c16331552ecc67d0a4454d4f018c48e11b7711`.
 
 ## Automatic preprocessing deletion — 26 December
 
@@ -9984,3 +9984,43 @@ All projects`; the visible page was `Loaded models` and reported `No models in
 memory`. I did not open the project picker or Projects view. This confirms the
 installed window and current all-projects control, not project-list freshness
 or project selection behavior.
+
+### Cold structural RAG status snapshot — 26 December
+
+Commit `757e5748` integrates the exact six-path, 24-hunk cold-RAG candidate
+for passive structural workspace status. All six committed postimage digests
+match the owner-transfer manifest; CRLF is preserved. Focused router,
+structural-status and root-binding tests passed 17/17, with one Windows
+symlink case skipped because the process lacked the privilege
+(`WinError 1314`). The transferred isolated proof reported 8/9 on Windows
+with that same symlink creation failure and 9/9 in its cloud environment; it
+was not rerun here. This is source and isolated-test evidence, not installed
+service or real workspace coverage.
+
+### Native Ollama metadata read — 26 December, 21:05 UTC
+
+Before commit `757e5748` landed, direct read-only calls to `127.0.0.1:11434`
+returned 14 `/api/tags` entries and no `qwen3.5:4b-q4_K_M` tag. The first `/api/ps`
+snapshot showed one resident `gemma4:12b-it-q4_K_M`; a later read in the same
+check found no resident model, so resident identity was not stable enough to
+exercise the source compatibility projection. Native `/api/show` returned
+metadata (53 `model_info` fields, template and parameters) but no digest field.
+No inference, model load, pull, or service mutation occurred. The current
+`ollama.py` execution-identity suite passed 38/38 on source SHA-256
+`722EEDED85BAD09CA5CFE054402148C605C4440DC1F745992720B4E186506CB4` and test
+SHA-256 `6DEA0D06B594C6C62A77F5306D0B418FD78AD1EC83C513AD7D2AFE127EB08E9B`.
+This verifies the current source contract only; live `/api/show` digest
+binding, stable `/api/ps` identity, and completed inference remain unverified.
+
+### Native Ollama show wrapper — 26 December, 23:09 UTC
+
+At HEAD `4215c889`, source `show_response` was exercised through a thin
+read-only adapter against the actual native Ollama origin using installed
+`minicpm5:15b-a2.5b-q4-k-m`. It returned status 200, native metadata, and a
+digest bound by fresh `/api/tags` reads before and after `/api/show`; no
+inference was called. The compatibility module passed 44/44, including local
+HTTP route fixtures. Source SHA-256
+`DAD10D7AEC2E25F1DCDFB980AC3E1834AC743A0F7E3B4075873880E19870DF2E`; test
+SHA-256 `29B6E63A20B74162A5A2C207BF53E95B5369B9D45582E536A1F59CEBFFFF6477`.
+The adapter did not exercise the selected production runtime object or Hub HTTP
+route. Live `/api/ps` identity and completed inference remain open.

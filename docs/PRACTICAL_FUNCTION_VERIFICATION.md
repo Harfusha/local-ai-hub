@@ -4954,7 +4954,7 @@ The first combined lifecycle pass exposed five stale test expectations. Review o
 
 After those corrections, the nine-module lifecycle selection passed 27/27 in 48.08 seconds. The only remaining assertion in the combined run expected a paused `rag` phase to resume in place; it was corrected to expect the required inventory reconciliation. `tests/test_desktop_resume_inventory.py` then passed 1/1 in 3.95 seconds. The composed final evidence is 27/27 plus 1/1; the combined command was not rerun. These tests use isolated temporary stores and one loopback Hub fixture; installed pause/resume, reindex and unregister UI paths remain unverified.
 
-## Current master backend installation and desktop replacement blocker (LAH-511)
+## Current master backend installation and desktop replacement blocker — 26 December
 
 The tracked `master` candidate is `0f2ef42b6ed8808759fe65e99be0eaf96c86188f`. An offline wheel built from its exact `git archive` is `local_ai_hub-8.2.1-py3-none-any.whl`, 3,906,628 bytes, SHA-256 `6b4e286c238faadbca1d292ed64570abd553c4064d935a1aa87f1472f237a24b`. Before installation the current package and dist-info were copied to `C:/AI/benchmarks/local-hub-master-0f2ef42b6ed8808759fe65e99be0eaf96c86188f/rollback-site-packages-before-0f2ef42` (1,386 files, 36,540,647 bytes). The service manager stopped and restarted the Hub around a `--no-deps --no-index --force-reinstall`; `pip check` passed. `tools/service.py status` reports Hub ready on PID 68948, Ollama online and no restart error. The user Run values for `Local AI Hub` and `LocalAIHubSupervisor` remain present.
 
@@ -5041,6 +5041,39 @@ derive ETA when the denominator is unknown. This is current-source unit
 evidence; it does not measure a real repository's ETA or replace installed
 watcher/service acceptance.
 
+## Structural RAG status without model-owner construction — 26 December
+
+The focused route/status cohort passed **67/67** in 41.29 seconds across
+`test_rag_workspace_router.py`, `test_rag_route_status_batch.py`,
+`test_preprocess_structural_rag_routes.py`,
+`test_managed_structural_embedding_route.py`, and
+`test_preprocess_status_scaling.py`. It covers a read-only structural metadata
+snapshot, exact route and publication fencing, unavailable-target reporting,
+and legacy route behavior. The missing-target fixture now models both search
+and passive-status paths. No production RAG query, embedding request or model
+load was run by this test selection.
+
+## Current master backend installation from 757e5748 — 26 December
+
+The exact `757e5748efed924d9576170206f83f2a3efe84c8` Git archive produced an
+offline `local_ai_hub-8.2.1-py3-none-any.whl` of 3,909,431 bytes, SHA-256
+`d81c9a1d75024830358de6158701f4491bcbcb40e424b14b710e339640250de5`. Before
+replacement, the installed package and dist-info were copied to
+`C:/AI/benchmarks/local-hub-master-757e5748efed924d9576170206f83f2a3efe84c8/rollback-site-packages-before-757e5748`
+(1,386 files, 36,553,233 bytes). `tools/service.py stop` and `start` bracketed
+the no-dependency wheel install; `pip check` passed. `tools/service.py status`
+reports ready Hub PID 34880. Both existing HKCU Run values remain present.
+
+The post-install `/api/live/status` response includes the current backend's
+new coverage fields and resumes preprocessing. It reports 64 registrations,
+6 missing roots, 26 metadata-only roots and 0 fully completed roots. The
+Qwen3.5 4B CUDA worker remains offline/unqualified at `127.0.0.1:12441`; CPU
+fallback is false. No Qwen inference was run. The older desktop executable is
+still installed and running; the supported replacement failed with
+`WinError 5` while that binary was open. The built candidate and rollback
+details are recorded in the earlier desktop replacement blocker section. No
+Windows Firewall permission was granted.
+
 ## Ollama execution-identity contracts on the current checkout (LAH-512)
 
 `python -B -m pytest -q -n 0 --tb=short
@@ -5077,3 +5110,148 @@ by workspace, and preservation/retry of uncertain reads during full and
 incremental indexing or preemption. The test embedding service is a deterministic
 fixture; this is not live RAG dispatch, a model-quality result, or a measurement
 of production database storage capacity.
+
+## Restricted plan page actionability retest — 26 December
+
+After the shared page-scoped actionability change was committed as
+`4215c889`, `tests/test_restricted_plan_board_read.py` and
+`tests/unit/test_task_canonical_inputs.py` passed **98/98** in 14.29 seconds.
+This verifies the current bounded preview code, including page-only
+actionability for larger graphs. It does not prove the live operator plan, all
+cross-plan dependency shapes or installed desktop Plans UI.
+
+## Retry cancellation current-checkout spot check (LAH-518)
+
+`python -B -m pytest -q -n 0 --tb=short tests/test_client_retry_cancellation.py`
+passed **2/2** in 1.18 seconds. The command finished successfully; the checkout
+revision observed just before the run was `37568ccf`, and the test file was
+not dirty. HEAD later advanced to `4215c889`; the only committed source change
+between those revisions was unrelated `plan_execution.py`. This is a focused
+cancellation contract test, not a live Hub or provider request.
+
+## Adaptive context evidence coverage and exclusion (LAH-515)
+
+The focused
+`tests/test_adaptive_retrieval.py::test_all_adaptive_backends_keep_multifile_evidence_and_report_coverage`
+passed **1/1** in 0.95 seconds. It composes deterministic, code-index,
+preprocessor, Serena, lexical and RAG candidates, checks three-file coverage
+and cross-backend agreement, requires evidence IDs, and confirms that a
+force-included path still remains excluded from the final context. All
+backends are fakes in a temporary project. This tests deterministic adaptive
+composition and path policy, not external-service availability or semantic
+retrieval quality. The shared checkout advanced from `0f2ef42b` to
+`129ebc2c` during this pass, and the final status shows uncommitted changes in
+`preprocess_rag_routes.py`, `rag_index.py`, `rag_structural_store.py`,
+`rag_workspace_router.py`, `rag_workspaces.py` and `services.py`. The test did
+not capture an exact before/after source revision, so do not treat this pass as
+candidate-bound evidence for the current RAG working tree; verify again after
+that owned WIP settles.
+
+## Restricted Plan board and execution snapshot (LAH-516)
+
+`python -B -m pytest -q -n 0 --tb=short tests/test_restricted_plan_board_read.py`
+passed **11/11** in 18.78 seconds on `HEAD 129ebc2c`; HEAD was unchanged after
+the run. Temporary plan workspaces and loopback HTTP fixtures cover the scoped
+read-only board in gaming/preprocessing modes, preservation of mutation denial,
+alternate plan lookup without scanning unrelated plans, incomplete-budget
+reporting, paged bound-task verification, and a valid small-plan execution
+snapshot. The dirty shared plan file was not used by these tests. This is
+loopback evidence, not acceptance of the installed desktop Plans UI or the live
+operator plan contents. At the final status check, `plan_execution.py` and this
+test file had become dirty in the shared checkout; their change timing relative
+to the run was not pinned. Treat the result as a historical HEAD-129 pass, not
+as proof for the current dirty plan-board candidate, and verify again after its
+owner settles that WIP.
+
+## Structural RAG status, routing and read-bound retest on stable HEAD (LAH-517)
+
+After the RAG source WIP was committed as `757e5748` (`fix: read structural
+RAG status without model ownership`), the focused router, structural-route and
+store modules passed **30/30** in 30.74 seconds:
+`tests/test_rag_workspace_router.py tests/test_preprocess_structural_rag_routes.py
+tests/test_rag_structural_store.py`. A second targeted run passed **11/11** in
+9.75 seconds for `tests/test_rag_read_bounds.py` and the adaptive multi-backend
+coverage test. HEAD was `757e5748` before and after both runs. These results
+revalidate the earlier non-candidate-bound RAG checks against the committed
+source. They cover isolated/temp SQLite route status, staging and activation,
+restart/rollback, fail-closed unavailable routes, workspace isolation,
+bounded source reads and adaptive evidence exclusion. They do not prove live
+RAG model inference, NPU/GPU placement, semantic retrieval quality, installed
+desktop behavior or production database capacity.
+
+## Native fallback and startup transport contracts (LAH-519)
+
+`python -B -m pytest -q -n 0 --tb=short tests/test_native_fallback_loopback.py
+tests/test_client_startup_transport_fallback.py
+tests/test_adoption_endpoint_attribution.py` passed **32/32** in 34.53 seconds.
+The checkout advanced from `37568ccf` to `4215c889` during the run, but review
+of that revision range found only unrelated `src/local_ai_hub/plan_execution.py`
+changed; all three test files and their imported source modules were unchanged.
+The loopback/temp fixtures cover safe fallback after terminal transport failure,
+startup retry/cancellation behavior, and endpoint attribution. They do not prove
+installed Hub availability, real provider inference, or installed desktop UX.
+
+## Native desktop window visibility snapshot (LAH-520)
+
+The read-only Windows application inventory exposed no Local AI Hub desktop
+application or window. No app was launched and no UI control was changed. This
+means installed native UX could not be exercised in this pass; it does not
+establish whether a Hub service or a non-windowed process is running.
+
+## Preprocessing status through HTTP and desktop bridge (LAH-521)
+
+`python -B -m pytest -q -n 0 --tb=short
+tests/test_desktop_preprocess_status_wire.py
+tests/unit/test_preprocess_phase_progress.py` passed **4/4** in 11.73 seconds;
+HEAD remained `4215c889` before and after the run. A temporary SQLite project
+and loopback HTTP Hub exercised the real `HubClient` and desktop `HubControl`
+projection, including measured hash progress and ETA, waiting state with no
+invented ETA, and redacted recovery evidence. Unit cases also cover phase
+transitions, heartbeat staleness and unsupported denominators. This is bridge
+and source evidence, not a rendered installed UI or live project observation.
+
+## Managed model hash verification lifecycle (LAH-522)
+
+`python -B -m pytest -q -n 0 --tb=short
+tests/unit/test_model_hash_switch_lifecycle.py` passed **3/3** in 1.78 seconds
+on stable `HEAD 4215c889`. Tiny fixture assets verified shared hashing across
+concurrent callers, one verification per distinct model in one process across
+role switches, fresh verification in separate processes, and detection of a
+same-size/same-mtime replacement. No provider startup or model-weight load
+occurred; this does not measure hashing cost for installed multi-gigabyte packs
+or prove the live service uses this path during a real model switch.
+
+## Ollama execution identity and placement contracts (LAH-523)
+
+`python -B -m pytest -q -n 0 --tb=short
+tests/test_ollama_execution_identity.py` passed **38/38** in 5.78 seconds on
+stable `HEAD 4215c889`. Loopback HTTP fixtures cover tag/show/version/process
+metadata, digest reuse and replacement, provider-name collisions, stable
+same-digest aliases, alias rebinding, context matching, malformed resident
+metadata and requested-versus-observed placement. No `/api/chat` inference or
+installed model load ran; this does not prove a live backend can execute the
+configured route or meet quality/performance targets.
+
+## Retired model dispatch gates on stable current source (LAH-524)
+
+`python -B -m pytest -q -n 0 --tb=short tests/unit/test_retired_benchmark_models.py
+tests/unit/test_retired_model_pull.py tests/unit/test_prewarm_retired_model.py
+tests/unit/test_retired_model_preparation.py tests/unit/test_retired_host_hooks.py`
+passed **38/38** in 7.90 seconds on stable `HEAD 4215c889`. Fixture coverage
+checks benchmark selection, provider pull, startup prewarm, model preparation
+and host-specific hooks reject or skip retired `qwen2.5-coder:3b` on the
+configured host before dispatch/download. No provider or pull was invoked;
+this does not prove all current role routes resolve to available qualified
+models on hardware.
+
+## Registered-project pagination through MCP and desktop assembly (LAH-525)
+
+`python -B -m pytest -q -n 0 --tb=short
+tests/unit/test_registered_plan_catalog.py
+tests/unit/test_desktop_project_pages.py tests/test_mcp_preprocess_projects.py`
+passed **27/27** in 12.08 seconds on stable `HEAD 4215c889`. Isolated stores
+and loopback HTTP cover metadata-only registry snapshots, invalid or missing
+roots, continuation beyond 4,096 entries, revision-fenced project pages, and
+desktop multi-page assembly rejecting mixed-revision output. This does not
+prove the installed Projects screen, actual all-root freshness, or access to
+unavailable project directories.
