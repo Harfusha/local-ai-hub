@@ -103,6 +103,33 @@ def test_waiters_recheck_in_parallel_after_one_writer(tmp_path, monkeypatch):
     assert len(writes) == 1
 
 
+def test_projection_watch_does_not_cache_before_first_arm(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    root = tmp_path / "repo"
+    metadata = root / ".local-ai-hub"
+    metadata.mkdir(parents=True)
+    callbacks = []
+
+    def create_watcher(_metadata_root, callback):
+        callbacks.append(callback)
+        return object()
+
+    monkeypatch.setattr(repo_agent_state, "_create_projection_watcher", create_watcher)
+    watch = repo_agent_state._ProjectionGenerationWatch(root)
+    scans = []
+
+    def scan():
+        scans.append(1)
+        return (len(scans),)
+
+    assert watch.get_generation(None, scan) == (1,)
+    assert watch.get_generation(None, scan) == (2,)
+    callbacks[0](SimpleNamespace(path=str(metadata), action="watcher_rearmed"))
+    assert watch.get_generation(None, scan) == (3,)
+    assert watch.get_generation(None, scan) == (3,)
+
+
 def test_projection_watch_caches_warm_inventory_and_invalidates_direct_edit(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
@@ -126,6 +153,7 @@ def test_projection_watch_caches_warm_inventory_and_invalidates_direct_edit(tmp_
     def create_watcher(_metadata_root, callback):
         watcher = Watcher(callback)
         watcher_events["watcher"] = watcher
+        callback(SimpleNamespace(path=str(_metadata_root), action="watcher_rearmed"))
         return watcher
 
     monkeypatch.setattr(repo_agent_state, "_projection_watching_supported", lambda: True)
@@ -212,6 +240,7 @@ def test_scoped_task_pages_reuse_warm_projection_generation(tmp_path, monkeypatc
     def create_watcher(_metadata_root, callback):
         watcher = Watcher(callback)
         callbacks["watcher"] = watcher
+        callback(SimpleNamespace(path=str(_metadata_root), action="watcher_rearmed"))
         return watcher
 
     monkeypatch.setattr(repo_agent_state, "_projection_watching_supported", lambda: True)
@@ -375,6 +404,7 @@ def test_projection_watch_rescans_if_direct_edit_arrives_during_generation_scan(
     def create_watcher(_metadata_root, callback):
         watcher = Watcher(callback)
         callbacks["watcher"] = watcher
+        callback(SimpleNamespace(path=str(_metadata_root), action="watcher_rearmed"))
         return watcher
 
     monkeypatch.setattr(repo_agent_state, "_projection_watching_supported", lambda: True)

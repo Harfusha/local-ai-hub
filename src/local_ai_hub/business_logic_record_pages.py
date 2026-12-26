@@ -115,17 +115,20 @@ def business_record_page(
     ]])
     total = len(ordered)
     status = ("catalog_changed" if expected_revision and revision != expected_revision else
-              "out_of_range" if offset > total else "available")
+              "out_of_range" if offset > total else
+              "inventory_incomplete" if catalog.get("complete") is not True else "available")
 
     def query(position: int) -> str:
         return f"business logic records page {position} {revision}"
 
-    selected = ordered[offset:offset + limit] if status == "available" else []
+    browsable = status in {"available", "inventory_incomplete"}
+    selected = ordered[offset:offset + limit] if browsable else []
     end = offset + len(selected)
-    page = {"status": status, "offset": offset, "total": total, "catalog_revision": revision,
+    page = {"status": status, "offset": offset, "total": total, "total_is_complete": catalog.get("complete") is True,
+            "catalog_revision": revision,
             "restart_query": "business logic records page 0",
-            "next_query": query(end) if status == "available" and end < total else None,
-            "previous_query": query(max(0, offset - limit)) if status == "available" and offset else None}
+            "next_query": query(end) if browsable and end < total else None,
+            "previous_query": query(max(0, offset - limit)) if browsable and offset else None}
     return {"project_id": catalog["project_id"], "complete": catalog["complete"],
             "issues": catalog["issues"], "graph_issues": catalog.get("graph_issues", []),
             "match_count": total, "direct_match_count": total, "records": selected,

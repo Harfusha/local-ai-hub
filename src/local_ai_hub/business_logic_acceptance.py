@@ -179,7 +179,7 @@ def extract_candidate(value: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("source quote does not match scoped lines")
             sources[eid] = {"path": path, "quote": quote,
                             "content_digest": source["content_digest"],
-                            "start_line": start, "end_line": end}
+                            "start_line": start, "end_line": end, "flow": item.get("flow")}
         predictions = {}
         occurrences: dict[str, int] = {}
 
@@ -199,6 +199,7 @@ def extract_candidate(value: dict[str, Any]) -> dict[str, Any]:
 
         if draft.get("summary"):
             add("summary", draft["summary"], draft.get("summary_evidence_ids"))
+        reviewed_flows: set[str] = set()
         for group in ("rules", "processes", "entities", "relationships"):
             items = draft.get(group, [])
             if not isinstance(items, list):
@@ -208,6 +209,40 @@ def extract_candidate(value: dict[str, Any]) -> dict[str, Any]:
                     raise ValueError("invalid claim")
                 details = {k: v for k, v in item.items() if k not in ("statement", "evidence_ids")}
                 add(group, item.get("statement"), item.get("evidence_ids"), details)
+                if group != "processes":
+                    continue
+                for evidence_id in item["evidence_ids"]:
+                    flow = sources[evidence_id]["flow"]
+                    if flow is None or evidence_id in reviewed_flows:
+                        continue
+                    if (not isinstance(flow, dict) or not isinstance(flow.get("steps"), list)
+                            or not isinstance(flow.get("transitions"), list)
+                            or not 1 <= len(flow["steps"]) <= 64 or len(flow["transitions"]) > 128):
+                        raise ValueError("invalid process flow")
+                    steps = {}
+                    for step in flow["steps"]:
+                        if not isinstance(step, dict):
+                            raise ValueError("invalid process flow step")
+                        step_id, title = _text(step.get("id")), _text(step.get("title"))
+                        if step_id in steps:
+                            raise ValueError("duplicate process flow step")
+                        steps[step_id] = title
+                        add("process_step", title, [evidence_id], {"step": step})
+                    flow_entry = flow.get("entry")
+                    if not isinstance(flow_entry, str) or flow_entry not in steps:
+                        raise ValueError("invalid process flow entry")
+                    add("process_entry", steps[flow_entry], [evidence_id], {"entry": flow_entry})
+                    for edge in flow["transitions"]:
+                        if (not isinstance(edge, dict) or not isinstance(edge.get("from"), str)
+                                or not isinstance(edge.get("to"), str) or edge["from"] not in steps
+                                or edge["to"] not in steps or not isinstance(edge.get("condition", ""), str)):
+                            raise ValueError("invalid process flow transition")
+                        condition = edge.get("condition", "")
+                        statement = f'{steps[edge["from"]]} → {steps[edge["to"]]}'
+                        if condition:
+                            statement += f" — {condition}"
+                        add("process_transition", statement, [evidence_id], edge)
+                    reviewed_flows.add(evidence_id)
         source_packet = "\n\n".join(
             f"--- {path} (sha256 {file_digests[path]}, {len(content)} characters) ---\n{content}"
             for path, content in sorted(source_files.items())

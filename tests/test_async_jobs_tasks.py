@@ -66,7 +66,8 @@ def test_async_job_receipt_requires_committed_success(tmp_path: Path, monkeypatc
     scheduler = _Scheduler()
     artifacts = _Artifacts()
     executor_succeeded = durable_state in {"done", "cancelled"}
-    config = {"server": {"state_dir": str(tmp_path / "state")}, "telemetry": {"mode": "full"}}
+    config = {"server": {"state_dir": str(tmp_path / "state")}, "telemetry": {"mode": "full"},
+              "ollama": {"enabled": True}, "models": {"fast_code": "test-model"}}
     traces = DebugTraceStore(config)
     with AsyncJobManager(
         config,
@@ -75,12 +76,13 @@ def test_async_job_receipt_requires_committed_success(tmp_path: Path, monkeypatc
         lambda _action, _payload: {
             "success": executor_succeeded, "state": "done", "retryable": durable_state == "queued",
             "outcome_unknown": durable_state == "outcome_unknown",
+            "safe_to_retry": durable_state == "queued", "operation_not_started": durable_state == "queued",
         },
         debug_traces=traces,
         task_store=task_store,
     ) as manager:
         monkeypatch.setattr(manager, "_dispatch_background", lambda _job_id: None)
-        submitted = manager.submit("reason", {"task": "do work", "task_id": task.task_id})
+        submitted = manager.submit("reason", {"task": "do work", "task_id": task.task_id, "request_id": "fixture-reason"})
         assert submitted["success"] is True
         assert submitted["task_id"] == task.task_id
         job_id = submitted["job_id"]
@@ -122,7 +124,8 @@ def test_async_batch_persists_sixteen_ordered_partial_outcomes(tmp_path: Path):
         return {"success": True, "results": expected}
 
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"wait_max_seconds": 90}},
+        {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"wait_max_seconds": 90},
+         "ollama": {"enabled": True}, "models": {"fast_code": "test-model"}},
         _Scheduler(),
         _Artifacts(),
         execute,

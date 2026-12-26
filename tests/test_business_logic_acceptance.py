@@ -318,3 +318,59 @@ def test_extract_from_refreshed_project_draft(tmp_path):
     (tmp_path / "order.py").write_text("archive(order)\n", encoding="utf-8")
     stale = _refresh_project_business_logic_freshness(str(tmp_path), draft)
     assert not stale["summary"]
+
+
+def test_process_flow_steps_and_conditions_are_scored_once():
+    import hashlib
+
+    source = "if paid:\n    ship(order)\n"
+    flow = {"entry": "check", "steps": [
+        {"id": "check", "title": "Check payment", "kind": "decision"},
+        {"id": "ship", "title": "Ship order", "kind": "action"}],
+        "transitions": [{"from": "check", "to": "ship", "condition": "paid"}]}
+    draft = {"epistemic_class": "llm_draft", "processes": [
+        {"statement": "Ship paid orders", "evidence_ids": ["e1"]},
+        {"statement": "Payment gates shipping", "evidence_ids": ["e1"]}],
+        "evidence": [{"id": "e1", "freshness": "matching_source", "flow": flow,
+            "source": {"path": "order.py", "content_digest": hashlib.sha256(source.encode()).hexdigest(),
+                       "start_line": 1, "end_line": 2, "quote": source.strip()}}]}
+    bundle = {"revision": "a" * 40, "drafts": [{"case_id": "orders", "language": "en",
+              "business_logic": draft, "source_files": {"order.py": source}}]}
+    candidate = extract_candidate(bundle)
+    claims = candidate["cases"][0]["predictions"]
+    assert [c["kind"] for c in claims].count("process_step") == 2
+    transitions = [c for c in claims if c["kind"] == "process_transition"]
+    assert len(transitions) == 1 and "paid" in transitions[0]["statement"]
+    flow["transitions"][0]["condition"] = "unpaid"
+    changed = extract_candidate(bundle)
+    assert digest(changed) != digest(candidate)
+    assert blind_packet(changed) == blind_packet(candidate)
+    flow["transitions"][0]["to"] = "missing"
+    with pytest.raises(ValueError, match="transition"):
+        extract_candidate(bundle)
+
+
+def test_source_state_machine_flow_enters_acceptance_denominators(tmp_path):
+    import hashlib
+
+    from local_ai_hub.source_business_guards import source_state_transition_processes
+
+    source = ("def advance(state):\n"
+              "    match state:\n"
+              "        case 'draft':\n            return 'submitted'\n"
+              "        case 'submitted':\n            return 'paid'\n"
+              "        case _:\n            return 'cancelled'\n")
+    path = tmp_path / "order.py"
+    path.write_text(source, encoding="utf-8", newline="\n")
+    source_hash = hashlib.sha256(source.encode()).hexdigest()
+    fragments = source_state_transition_processes(path, source_hash)
+    flow = next(f["process_flow"] for f in fragments if f["process_flow"]["steps"][0]["title"] == "Match state")
+    draft = {"epistemic_class": "llm_draft", "processes": [{"statement": "Advance order", "evidence_ids": ["e"]}],
+             "evidence": [{"id": "e", "freshness": "matching_source", "flow": flow,
+                 "source": {"path": "order.py", "content_digest": source_hash, "quote": source.strip(),
+                            "start_line": 1, "end_line": len(source.splitlines())}}]}
+    claims = extract_candidate({"revision": "a" * 40, "drafts": [{"case_id": "order", "language": "en",
+        "business_logic": draft, "source_files": {"order.py": source}}]})["cases"][0]["predictions"]
+    assert sum(c["kind"] == "process_step" for c in claims) == len(flow["steps"])
+    assert sum(c["kind"] == "process_transition" for c in claims) == len(flow["transitions"])
+    assert any("'submitted'" in c["statement"] for c in claims if c["kind"] == "process_transition")

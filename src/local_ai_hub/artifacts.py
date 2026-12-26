@@ -441,7 +441,7 @@ class ArtifactStore:
     def _configure_read_deadline(self, con: sqlite3.Connection, deadline: float) -> None:
         self._check_read_deadline(deadline)
         remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
-        con.execute(f"PRAGMA busy_timeout={max(1000, remaining_ms)}")
+        con.execute(f"PRAGMA busy_timeout={remaining_ms}")
         con.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
 
     def _read_small_text(

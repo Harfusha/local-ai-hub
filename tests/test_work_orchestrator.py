@@ -940,10 +940,17 @@ def test_work_order_rolls_back_when_validation_fails(tmp_path):
         restarted.close()
 
 
-def test_edit_retries_stop_at_configured_attempt_limit(tmp_path):
+@pytest.mark.parametrize("failure_artifact_unavailable", [False, True])
+def test_edit_retries_stop_at_configured_attempt_limit(tmp_path, failure_artifact_unavailable):
     root = init_repo(tmp_path)
     services = FakeServices("")
-    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
+    class FailureArtifacts(FakeArtifacts):
+        def put(self, text, *, kind):
+            if failure_artifact_unavailable and kind == "work-failure":
+                raise OSError("artifact storage unavailable")
+            return super().put(text, kind=kind)
+
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FailureArtifacts())
     wo.step_retry_limit = 1
     try:
         submitted = wo.submit({
@@ -956,6 +963,10 @@ def test_edit_retries_stop_at_configured_attempt_limit(tmp_path):
 
         assert result["status"] == "failed", result
         assert "no unified diff after heavy-code retry" in result.get("error", "")
+        if failure_artifact_unavailable:
+            stored = json.loads(wo._row(submitted["work_id"])["result_json"])
+            assert stored["artifact_status"] == "unavailable"
+            assert "no unified diff after heavy-code retry" in stored["inline_report"]["error"]
         assert services.delegate_calls == 3  # one plan and exactly two edit attempts
         assert services.delegate_complexities == ["auto", "auto", "heavy"]
         assert services.delegate_task_types == ["auto", "code", "code"]
@@ -2369,6 +2380,7 @@ def test_work_order_claim_uses_bounded_write_transaction(tmp_path, monkeypatch):
         con.commit()
 
     orchestrator = object.__new__(WorkOrchestrator)
+    orchestrator._features = SimpleNamespace(operation_enabled=lambda *_args: True)
 
     def connect():
         con = sqlite3.connect(database)

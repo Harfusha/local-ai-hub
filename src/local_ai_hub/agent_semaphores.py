@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import queue
 import sqlite3
 import threading
 import time
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .sqlite_support import connect_sqlite, initialize_wal, retry_busy, write_transaction
+from .coord_wait import valid_coord_wait
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +76,8 @@ class SemaphoreStore:
         purpose: str = "",
         timeout: float = 0.0,
     ) -> dict[str, Any]:
+        if not valid_coord_wait(timeout):
+            raise ValueError("semaphore timeout must be a finite number from 0 to 600 seconds")
         self._ensure_schema()
         clean_name = str(name).strip().lower()
         if not clean_name:
@@ -190,52 +194,51 @@ class SemaphoreStore:
         if timeout > 0 and self.pubsub is not None:
             wait_topic = f"semaphore.{clean_name}.released"
             deadline = time.monotonic() + timeout
-            while time.monotonic() < deadline:
-                rem = deadline - time.monotonic()
-                if rem <= 0:
-                    break
-                next_expiry = min(
-                    (float(holder["expires_at"]) for holder in active_holders if holder.get("expires_at") is not None),
-                    default=None,
-                )
-                wait_timeout = rem
-                if next_expiry is not None:
-                    wait_timeout = min(wait_timeout, max(0.0, next_expiry - time.time()))
-                wait_res = (
-                    self.pubsub.wait_for_event(wait_topic, timeout=wait_timeout)
-                    if wait_timeout > 0
-                    else {"success": False, "timeout": True}
-                )
-                expiry_reached = next_expiry is not None and time.time() >= next_expiry
-                if (wait_res.get("success") and not wait_res.get("timeout")) or expiry_reached:
-                    retry_res = self.acquire(clean_name, owner=owner, capacity=cap, ttl_seconds=ttl, purpose=purpose, timeout=0.0)
+            subscription = None
+            try:
+                subscribe = getattr(self.pubsub, "subscribe", None)
+                if callable(subscribe):
+                    subscription, events = subscribe(wait_topic, maxsize=10)
+                    # A release may have happened between the first transaction
+                    # and subscription. Recheck once after subscribing.
+                    retry_res = self.acquire(clean_name, owner=owner, capacity=cap, ttl_seconds=ttl, purpose=purpose)
                     if retry_res.get("acquired"):
                         return retry_res
                     active_holders = retry_res.get("active_holders", active_holders)
+                while time.monotonic() < deadline:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        break
+                    next_expiry = min(
+                        (float(holder["expires_at"]) for holder in active_holders if holder.get("expires_at") is not None),
+                        default=None,
+                    )
+                    wait_timeout = rem if next_expiry is None else min(rem, max(0.0, next_expiry - time.time()))
+                    signaled = False
+                    if wait_timeout > 0 and subscription is not None:
+                        try:
+                            events.get(timeout=wait_timeout)
+                            signaled = True
+                        except queue.Empty:
+                            pass
+                    elif wait_timeout > 0:
+                        wait_res = self.pubsub.wait_for_event(wait_topic, timeout=wait_timeout)
+                        signaled = bool(wait_res.get("success") and not wait_res.get("timeout"))
+                    expiry_reached = next_expiry is not None and time.time() >= next_expiry
+                    if signaled or expiry_reached:
+                        retry_res = self.acquire(clean_name, owner=owner, capacity=cap, ttl_seconds=ttl, purpose=purpose)
+                        if retry_res.get("acquired"):
+                            return retry_res
+                        active_holders = retry_res.get("active_holders", active_holders)
+            except BaseException:
+                self._remove_waiter(clean_name, owner)
+                raise
+            finally:
+                if subscription is not None:
+                    self.pubsub.unsubscribe(wait_topic, subscription)
 
             # A timed-out waiter cancels its queue entry.
-            with self._lock:
-                con = self._connect()
-                try:
-                    with con:
-                        row = con.execute(
-                            "SELECT queue_json FROM agent_semaphores WHERE name = ?",
-                            (clean_name,),
-                        ).fetchone()
-                        if row is not None:
-                            wait_queue = json.loads(row[0])
-                            remaining_queue = [w for w in wait_queue if w.get("owner") != owner]
-                            if len(remaining_queue) != len(wait_queue):
-                                con.execute(
-                                    "UPDATE agent_semaphores SET queue_json = ?, updated_at = ? WHERE name = ?",
-                                    (
-                                        json.dumps(remaining_queue, separators=(",", ":")),
-                                        time.time(),
-                                        clean_name,
-                                    ),
-                                )
-                finally:
-                    con.close()
+            self._remove_waiter(clean_name, owner)
 
         return {
             "success": True,
@@ -249,6 +252,21 @@ class SemaphoreStore:
             "active_holders": [{"lease_id": h["lease_id"], "owner": h["owner"], "expires_at": h["expires_at"]} for h in active_holders],
         }
 
+    def _remove_waiter(self, name: str, owner: str) -> None:
+        with self._lock:
+            con = self._connect()
+            try:
+                with write_transaction(con, rollback_label="semaphore wait cleanup"):
+                    row = con.execute("SELECT queue_json FROM agent_semaphores WHERE name = ?", (name,)).fetchone()
+                    if row is not None:
+                        wait_queue = json.loads(row[0])
+                        remaining = [entry for entry in wait_queue if entry.get("owner") != owner]
+                        if len(remaining) != len(wait_queue):
+                            con.execute("UPDATE agent_semaphores SET queue_json = ?, updated_at = ? WHERE name = ?",
+                                        (json.dumps(remaining, separators=(",", ":")), time.time(), name))
+            finally:
+                con.close()
+
     def release(self, name: str, lease_id: str, owner: str = "") -> dict[str, Any]:
         self._ensure_schema()
         clean_name = str(name).strip().lower()
@@ -258,7 +276,7 @@ class SemaphoreStore:
         with self._lock:
             con = self._connect()
             try:
-                with con:
+                with write_transaction(con, rollback_label="semaphore release"):
                     row = con.execute(
                         "SELECT capacity, holders_json, queue_json FROM agent_semaphores WHERE name = ?",
                         (clean_name,),
@@ -278,9 +296,6 @@ class SemaphoreStore:
                                 released = True
                         else:
                             remaining_holders.append(h)
-
-                    if owner:
-                        wait_queue = [w for w in wait_queue if w.get("owner") != owner]
 
                     con.execute(
                         "UPDATE agent_semaphores SET holders_json = ?, queue_json = ?, updated_at = ? WHERE name = ?",

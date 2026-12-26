@@ -228,6 +228,8 @@ class AgentStateStore:
         ("table", "leases", "leases"): '7a4ef9cfe8d7f31cef9ee8918b214495454dc551e5888a6125e03b95f93f2254',
         ("index", "idx_lease_waits_blocked", "lease_waits"): "366fe3b81e54f9032edecf9d798a2b2d23160bba578438a89591b929c1e87cab",
         ("table", "agent_swarms", "agent_swarms"): "5ccda29c6b858caae83c2ca78296c4ff939f7ae41cdab14054e67bf374592a81",
+        ("index", "idx_agent_swarms_root_updated", "agent_swarms"): "2258c8c46acbb7f17c729c2c43bf36a06cc6653ee5d3a763679b141346b74560",
+        ("index", "idx_agent_swarms_root_created", "agent_swarms"): "dc0f8a578109c68d4bf64aab10974f93b4875df87e5627f5deef06cc8d1929e0",
         ("table", "sqlite_sequence", "sqlite_sequence"): "9e042902d97481bf7dccaaff2183d686b3344691bb622fdfc017096ef4080c65",
         ("index", "idx_agent_budgets_task", "agent_budgets"): "bcf430cc5b43169c32c9a6493b85943f219431ea8e688bdfe76f7284734c20f9",
         ("index", "idx_agent_external_reservations_task", "agent_external_call_reservations"): "71514ebd4a598ecdd304919dfefaa78e4067ce63bb3ee39efef29ada1512e864",
@@ -1505,10 +1507,10 @@ class SwarmPubSub:
         filter_payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         clean_topic = bounded_name(topic, "topic").lower()
-        if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
-                or (isinstance(timeout, float) and not math.isfinite(timeout)) or timeout < 0):
-            raise ValueError("pubsub timeout must be a finite non-negative number")
-        timeout_val = float(min(timeout, 600.0))
+        from .coord_wait import valid_coord_wait
+        if not valid_coord_wait(timeout):
+            raise ValueError("pubsub timeout must be finite non-negative and at most 600 seconds")
+        timeout_val = float(timeout)
         deadline = time.monotonic() + timeout_val
         sub_id, q = self.subscribe(clean_topic)
         try:

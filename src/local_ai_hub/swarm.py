@@ -151,6 +151,11 @@ class SwarmCoordinator:
                     )
                     """
                 )
+                # Scoped and registered inventories filter by root before sorting.
+                con.execute("CREATE INDEX IF NOT EXISTS idx_agent_swarms_root_updated "
+                            "ON agent_swarms(root, updated_at DESC, swarm_id DESC)")
+                con.execute("CREATE INDEX IF NOT EXISTS idx_agent_swarms_root_created "
+                            "ON agent_swarms(root, created_at DESC, swarm_id DESC)")
 
     def _append_event(self, con: sqlite3.Connection, event: AgentEvent, published: list[AgentEvent]) -> None:
         if not self.state_store.enabled:

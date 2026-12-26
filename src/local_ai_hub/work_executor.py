@@ -639,7 +639,10 @@ class WorkExecutorMixin:
                 result["artifact_id"] = artifact
                 result["available_details"] = ["plan", "steps", "validation", "applied_patches"]
             except Exception:
-                result["error"] = "work handoff artifact unavailable"
+                result["inline_report"] = report
+                result["artifact_id"] = None
+                result["artifact_status"] = "unavailable"
+                result["available_details"] = ["inline_report"]
 
         active_outcome = None
         try:
@@ -1222,13 +1225,9 @@ class WorkExecutorMixin:
             try:
                 artifact=self.artifacts.put(json_dumps(report,ensure_ascii=False,indent=2),kind="work-handoff")
             except Exception:
-                if task_id:
-                    raise
                 artifact = None
             inline_report = None
             if not _usable_work_artifact_id(artifact):
-                if task_id:
-                    raise RuntimeError("task-linked handoff artifact unavailable")
                 # The work result is itself durable. Preserve the handoff there
                 # when the optional artifact store cannot publish it.
                 inline_report = report
@@ -1257,7 +1256,7 @@ class WorkExecutorMixin:
                 handoff["needs_agent"] = True
                 handoff["question"] = (
                     "Review the diff, any commands that ran, and integration before accepting this work. "
-                    + ("Task-linked acceptance still requires its own durable receipts." if task_id else
+                    + ("Task-linked acceptance follows the task's configured contract." if task_id else
                        "No separate broker receipt is required for this untracked bounded handoff.")
                 )
             if task_guard is not None and journal:
@@ -1467,16 +1466,14 @@ class WorkExecutorMixin:
                 report["failed_step"] = failed_step
             try:
                 artifact=self.artifacts.put(json_dumps(report,ensure_ascii=False,indent=2),kind="work-failure")
-                if mode == "bounded" and not _usable_work_artifact_id(artifact):
+                if not _usable_work_artifact_id(artifact):
                     raise RuntimeError("artifact store returned no identifier")
             except Exception:
-                if mode != "bounded":
-                    raise
                 artifact = None
             failure_error = str(exc)[:1200]
-            if mode == "bounded" and not artifact:
-                failure_error = "failure artifact unavailable; original error: " + str(exc)[:1000]
             failure={"summary":"whole task failed" + (" and was rolled back" if rolled else ""),"error":failure_error,"changed_files":changed,"validation":{"passed":False,"commands":len(validation)},"verification":verification,"verification_receipts":serialized_receipts,"artifact_id":artifact,"available_details":["plan","steps","validation","verification","verification_receipts","failure_report"] if artifact else []}
+            if not artifact:
+                failure.update(inline_report=report, artifact_status="unavailable", available_details=["inline_report"])
             if mode == "bounded":
                 exploration_status = _local_exploration_status(step_results + ([active_outcome] if isinstance(active_outcome, dict) else []))
                 if exploration_status is not None:

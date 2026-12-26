@@ -247,14 +247,19 @@ class ServiceCoordinationMixin:
             arguments["include"] = include
         arguments.update(task_offset=task_offset, task_limit=task_limit)
         ws = self._plan_workspace(root, "plan_validate", arguments)
-        result = ws.validate_plan(plan_id)
+        from .operational_mode import load_operational_mode, scoped_plan_execution_read
+        state_dir = self.config.get("server", {}).get("state_dir")
+        mode = load_operational_mode(state_dir) if state_dir and scoped_plan_execution_read(arguments) else None
+        restricted = mode is not None and not mode.degraded and mode.mode in {"gaming", "preprocessing"}
+        result = ws.validate_plan(plan_id, canonical_only=True) if restricted else ws.validate_plan(plan_id)
         if result.get("valid") and include and "execution" in include:
             from .plan_execution import plan_execution_preview
 
             try:
+                options = {"restricted": True} if restricted else {}
                 result["execution"] = plan_execution_preview(
                     ws, plan_id, self.task_store, self.verification_store, self.repo_state,
-                    task_offset=task_offset, task_limit=task_limit,
+                    task_offset=task_offset, task_limit=task_limit, **options,
                 )
             except (OSError, RuntimeError, ValueError, KeyError):
                 result["execution"] = {"complete": False, "status": "verification_unavailable"}
@@ -270,7 +275,12 @@ class ServiceCoordinationMixin:
                         worktree_id: str = "", limit: int = 50, offset: int = 0) -> dict[str, Any]:
         arguments = dict(plan_id=plan_id, query=query, worktree_id=worktree_id,
                          limit=limit, offset=offset)
-        return self._plan_workspace(root, "plan_board_view", arguments).get_board_view(**arguments)
+        workspace = self._plan_workspace(root, "plan_board_view", arguments)
+        from .operational_mode import load_operational_mode, scoped_plan_board_read
+        state_dir = self.config.get("server", {}).get("state_dir")
+        mode = load_operational_mode(state_dir) if state_dir and scoped_plan_board_read(arguments) else None
+        restricted = mode is not None and not mode.degraded and mode.mode in {"gaming", "preprocessing"}
+        return workspace.get_board_view(**arguments, **({"canonical_only": True} if restricted else {}))
 
     def plan_bind_task(self, root: str = "", task_id: str = "", plan_id: str = "",
                        plan_task_id: str = "", expected_revision: str | None = None,
@@ -316,6 +326,8 @@ class ServiceCoordinationMixin:
             return {"success": False, "error": "code index disabled"}
         if include_body:
             return self.code_index.find_symbol(root, pattern, depth=depth, include_body=True, include_info=include_info, relative_path=relative_path, limit=limit)
+        if relative_path:
+            return self.code_index.find_symbol(root, pattern, depth=depth, include_body=False, include_info=include_info, relative_path=relative_path, limit=limit)
         params = {"pattern": pattern, "depth": depth, "include_body": include_body, "include_info": include_info, "path": relative_path, "limit": limit, "index_generation": self._code_index_generation()}
         return self._repo_cached("ci:find_symbol", root, params, lambda: self.code_index.find_symbol(root, pattern, depth=depth, include_body=include_body, include_info=include_info, relative_path=relative_path, limit=limit))
 
@@ -339,12 +351,16 @@ class ServiceCoordinationMixin:
     def code_find_referencing_symbols(self, root: str, symbol: str, path: str | None = None) -> dict[str, Any]:
         if self.code_index is None:
             return {"success": False, "error": "code index disabled"}
+        if path:
+            # Scoped results depend on the current file stat even when the
+            # index generation has not changed.
+            return self.code_index.find_referencing_symbols(root, symbol, path=path)
         return self._repo_cached("ci:find_referencing_symbols", root, {"symbol": symbol, "path": path, "index_generation": self._code_index_generation()}, lambda: self.code_index.find_referencing_symbols(root, symbol, path=path))
 
     def code_symbols_overview(self, root: str, path: str, depth: int = 1) -> dict[str, Any]:
         if self.code_index is None:
             return {"success": False, "error": "code index disabled"}
-        return self._repo_cached("ci:symbols_overview", root, {"path": path, "depth": depth, "index_generation": self._code_index_generation()}, lambda: self.code_index.get_symbols_overview(root, path, depth=depth))
+        return self.code_index.get_symbols_overview(root, path, depth=depth)
 
     def code_diagnostics(self, root: str, path: str) -> dict[str, Any]:
         if self.code_index is None:

@@ -153,6 +153,71 @@ def test_invalid_record_page_is_rejected(query):
         business_record_page_target(query)
 
 
+def test_incomplete_inventory_cannot_certify_a_business_record_page():
+    from local_ai_hub.business_logic_record_pages import business_record_page
+
+    records = [{"record": {"kind": "business_rule", "id": str(index), "provenance": {}, "payload": {}},
+                "revision": str(index)} for index in range(2)]
+    catalog = {"project_id": "project", "complete": False, "records": records,
+               "issues": [{"kind": "business_rule", "code": "inventory_limit"}]}
+    result = business_record_page(catalog, 0, None, 1)
+    page = result["business_logic_record_page"]
+    assert page["status"] == "inventory_incomplete"
+    assert page["total_is_complete"] is False
+    assert result["complete"] is False and result["truncated"] is True
+    assert result["records"] == records[:1] and page["next_query"]
+    last = business_record_page(catalog, 1, page["catalog_revision"], 1)
+    assert last["records"] == records[1:] and last["truncated"] is True
+    assert last["business_logic_record_page"]["next_query"] is None
+    assert result["issues"] == catalog["issues"]
+
+
+def test_large_repository_catalog_reports_partial_pages(tmp_path, monkeypatch):
+    root = tmp_path / "project"
+    metadata = root / ".local-ai-hub"
+    metadata.mkdir(parents=True)
+    project_id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+    (metadata / "project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": project_id, "mode": "shared",
+    }), encoding="utf-8")
+    source = b"paid = True\n"
+    (root / "source.py").write_bytes(source)
+    record = {"schema_version": 1, "project_id": project_id, "kind": "business_rule",
+              "id": "rule-0", "payload": {"title": "Paid", "statement": "Paid orders", "layer": "intended"},
+              "provenance": {"origin_kind": "manual"}, "relations": [],
+              "evidence": [{"schema_version": 1, "path": "source.py", "content_digest": hashlib.sha256(source).hexdigest(),
+                            "start_line": 1, "end_line": 1}]}
+    store = RepoKnowledgeStore(root)
+    assert store.save(record, expected_revision="", owner="operator", idempotency_key="seed",
+                      authorize_write=lambda: True)["success"]
+    directory = metadata / "knowledge" / "rules"
+    for index in range(1, 129):
+        (directory / f"rule-{index}.json").write_text(json.dumps({**record, "id": f"rule-{index}"}), encoding="utf-8")
+    def reject_full_catalog(*args, **kwargs):
+        raise AssertionError("Paged browsing must not parse the full catalog")
+
+    monkeypatch.setattr(RepoKnowledgeStore, "catalog", reject_full_catalog)
+    result = query_repository_knowledge({}, {"root": str(root), "query": "business logic records page 0", "limit": 2})
+    assert result["success"] and not result["complete"] and result["truncated"]
+    page = result["business_logic_record_page"]
+    assert page["status"] == "inventory_incomplete" and not page["total_is_complete"]
+    assert len(result["records"]) == 2 and page["next_query"]
+    revision = page["catalog_revision"]
+    last = query_repository_knowledge({}, {"root": str(root),
+        "query": f"business logic records page 128 {revision}", "limit": 2})
+    assert last["success"] and len(last["records"]) == 1
+    assert last["records"][0]["dependency_status"] == "not_applicable"
+    assert last["records"][0]["freshness"] == "matching_sources"
+    assert last["business_logic_record_page"]["next_query"] is None
+    assert last["business_logic_record_page"]["total"] == 129
+    (directory / "rule-1.json").write_text(json.dumps({**record, "id": "rule-1",
+        "payload": {**record["payload"], "statement": "Changed paid orders"}}), encoding="utf-8")
+    changed = query_repository_knowledge({}, {"root": str(root),
+        "query": page["next_query"], "limit": 2})
+    assert changed["business_logic_record_page"]["status"] == "catalog_changed"
+    assert not changed["records"]
+
+
 def test_mcp_record_page_is_complete_or_rejected():
     from local_ai_hub import mcp_server
     from local_ai_hub.mcp_response_compact import _compact
@@ -166,3 +231,68 @@ def test_mcp_record_page_is_complete_or_rejected():
     finally:
         mcp_server._CURRENT_RESPONSE_OPTIONS.reset(token)
     assert result["status_code"] == 413
+
+
+def test_large_business_pages_through_mcp(reviewed_observation, monkeypatch):
+    import asyncio
+    from local_ai_hub import mcp_server
+
+    root, config, _ = reviewed_observation
+    directory = root / ".local-ai-hub" / "knowledge" / "observations"
+    original = json.loads((directory / "note-refund.json").read_text(encoding="utf-8"))
+    for index in range(129):
+        record = {**original, "id": f"note-extra-{index}"}
+        (directory / f"note-extra-{index}.json").write_text(json.dumps(record), encoding="utf-8")
+
+    class QueryClient:
+        def post(self, path, payload, **kwargs):
+            assert path == "/api/repo/knowledge/query"
+            return query_repository_knowledge(config, payload)
+
+    monkeypatch.setattr(mcp_server, "CLIENT", QueryClient())
+    monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda *a, **k: None)
+
+    async def call(query, budget=4096):
+        _, result = await mcp_server.mcp.call_tool("local_ai_repo", {
+            "action": "knowledge_query", "root": str(root), "query": query,
+            "limit": 1, "max_response_tokens": budget,
+        })
+        return result
+
+    first = asyncio.run(call("business logic records page 0"))
+    assert first["success"] and len(first["records"]) == 1
+    page = first["business_logic_record_page"]
+    assert page["total"] == 131 and not page["total_is_complete"]
+    following = asyncio.run(call(page["next_query"]))
+    assert following["success"] and len(following["records"]) == 1
+    assert following["records"][0]["record"]["id"] != first["records"][0]["record"]["id"]
+    small = asyncio.run(call("business logic records page 0", 256))
+    if small.get("success"):
+        assert small["records"] == first["records"]
+        assert small["business_logic_record_page"] == page
+    else:
+        assert small["status_code"] == 413
+
+
+def test_paged_dependency_verification_uses_real_record_revisions(reviewed_observation):
+    from local_ai_hub.business_inventory_pages import _verify_page_dependencies
+
+    root, _, _ = reviewed_observation
+    store = RepoKnowledgeStore(root)
+    target = store.get("observation", "note-other", verify_sources=False)
+    directory = root / ".local-ai-hub" / "knowledge" / "observations"
+    source_path = directory / "note-refund.json"
+    source = json.loads(source_path.read_text(encoding="utf-8"))
+    source["relations"] = [{"type": "depends_on", "target_kind": "observation",
+                            "target_id": "note-other", "target_revision": target["revision"]}]
+    source_path.write_text(json.dumps(source), encoding="utf-8")
+    row = store.get("observation", "note-refund", verify_sources=False)
+    projected, _ = _verify_page_dependencies(store, [row])
+    assert projected[0]["dependency_status"] == "matching_sources"
+    target_path = directory / "note-other.json"
+    changed = json.loads(target_path.read_text(encoding="utf-8"))
+    changed["payload"]["statement"] = "Updated observation."
+    target_path.write_text(json.dumps(changed), encoding="utf-8")
+    projected, issues = _verify_page_dependencies(store, [row])
+    assert projected[0]["dependency_status"] == "stale"
+    assert issues[0]["code"] == "dependency_revision_changed"

@@ -565,15 +565,40 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
 
     def _canonical(self, row: sqlite3.Row) -> dict[str, Any]:
         payload = json.loads(str(row["payload_json"] or "{}"))
-        result = json.loads(str(row["result_json"] or "{}"))
-        state = self._visible_state(str(row["state"]), result)
+        state = str(row["state"])
+        result, result_unreadable = self._decode_result_payload(row["result_json"])
+        if result_unreadable:
+            result = {
+                "result_unreadable": True,
+                "error_code": "stored_result_unreadable",
+                "error": "work order result payload unavailable",
+            }
+            if state in _TERMINAL:
+                result.update(
+                    outcome_unknown=True,
+                    task_barrier_status="reconciliation_required",
+                    rollback_status="reconciliation_required",
+                )
+        state = self._visible_state(state, result)
         out = {"success": state in {"queued", "planning", "executing", "integrating", "verifying", "complete", "needs_agent", "partial"},
                "status": state, "work_id": str(row["work_id"]), **result}
+        if result_unreadable:
+            out["success"] = False
+            if str(row["state"]) not in _TERMINAL:
+                out["in_progress"] = True
         if payload.get("mode") == "bounded" and str(row["state"]) in {"partial", "needs_agent", "failed", "cancelled"}:
             out["success"] = False
         self._report_active_deadline(out, payload)
         out.setdefault("progress", result.get("progress", {}))
         return self._project(out, payload)
+
+    @staticmethod
+    def _decode_result_payload(raw: Any) -> tuple[dict[str, Any], bool]:
+        try:
+            result = json.loads(str(raw or "{}"))
+        except (TypeError, ValueError, RecursionError):
+            return {}, True
+        return (result, False) if isinstance(result, dict) else ({}, True)
 
     @staticmethod
     def _visible_state(state: str, result: dict[str, Any]) -> str:
@@ -625,12 +650,15 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
         where = "root=?" + (" AND state=?" if status else "")
         values: tuple[Any, ...] = (str(root_path), status) if status else (str(root_path),)
         with closing(self._connect()) as con:
+            # Count and rows must describe the same snapshot during concurrent writes.
+            con.execute("BEGIN")
             total = int(con.execute(f"SELECT COUNT(*) FROM work_orders WHERE {where}", values).fetchone()[0])
             rows = con.execute(
                 "SELECT work_id,state,created_at,updated_at,cancel_requested,payload_json "
                 f"FROM work_orders WHERE {where} ORDER BY {sort_column} {direction},work_id DESC LIMIT ? OFFSET ?",
                 (*values, limit + 1, offset),
             ).fetchall()
+            con.rollback()
         has_more = len(rows) > limit
         work_orders = []
         for row in rows[:limit]:
@@ -662,12 +690,27 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
         if profile: payload["response_profile"] = profile
         if return_fields is not None: payload["return_fields"] = return_fields
         if max_output_tokens: payload["max_output_tokens"] = max_output_tokens
-        result = json.loads(str(row["result_json"] or "{}"))
+        result, result_unreadable = self._decode_result_payload(row["result_json"])
         state = self._visible_state(str(row["state"]), result)
         success = state not in {"failed", "cancelled", "finalizing"}
         if payload.get("mode") == "bounded" and state in {"partial", "needs_agent"}:
             success = False
         output = {"success": success, "status": state, "work_id": work_id, **result}
+        if result_unreadable:
+            output.update({
+                "success": False,
+                "result_unreadable": True,
+                "error_code": "stored_result_unreadable",
+                "error": "work order result payload unavailable",
+            })
+            if str(row["state"]) in _TERMINAL:
+                output.update(
+                    outcome_unknown=True,
+                    task_barrier_status="reconciliation_required",
+                    rollback_status="reconciliation_required",
+                )
+            else:
+                output["in_progress"] = True
         if payload.get("mode") == "bounded" and state in {"partial", "needs_agent", "failed", "cancelled", "finalizing"}:
             output["success"] = False
         self._report_active_deadline(output, payload)
@@ -683,7 +726,9 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
                 self._record_wait(result, started)
                 return result
             state = str(row["state"])
-            result = json.loads(str(row["result_json"] or "{}"))
+            result, result_unreadable = self._decode_result_payload(row["result_json"])
+            if result_unreadable:
+                result = {}
             if state in _TERMINAL and self._visible_state(state, result) == state:
                 result = self._canonical(row)
                 self._record_wait(result, started)
@@ -716,11 +761,24 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
         if row["state"] in {"queued", "needs_agent"}:
             # No worker owns a queued order or a completed handoff. Preserve
             # its report and workspace changes while cancelling the order.
-            result = json.loads(str(row["result_json"] or "{}"))
+            result, result_unreadable = self._decode_result_payload(row["result_json"])
+            if result_unreadable:
+                # The row is idle, so cancellation is safe. Its previous
+                # effects are not: replace corrupt result text with a bounded
+                # reconciliation marker that prevents a later continuation.
+                result = {
+                    "outcome_unknown": True,
+                    "task_barrier_status": "reconciliation_required",
+                    "rollback_status": "reconciliation_required",
+                    "error_code": "stored_result_unreadable",
+                }
             result.pop("status", None)
             result.pop("success", None)
             result["summary"] = "work order cancelled; existing workspace changes retained"
-            result["cancellation"] = {"workspace_changes": "retained"}
+            result["cancellation"] = {
+                "workspace_changes": "retained",
+                **({"prior_result": "unreadable"} if result_unreadable else {}),
+            }
             with closing(self._connect()) as con:
                 idle_changed = con.execute(
                     "UPDATE work_orders SET state='cancelled',cancel_requested=1,result_json=?,updated_at=? "
@@ -735,7 +793,13 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
                         active_event.set()
                 self._wake.set(); self._event(work_id).set()
                 return {"success": True, "status": "cancelled", "work_id": work_id,
-                        "cancellation": {"workspace_changes": "retained"}}
+                        "cancellation": {"workspace_changes": "retained"},
+                        **({"outcome_unknown": True} if result.get("outcome_unknown") is True else {}),
+                        **({"task_barrier_status": result["task_barrier_status"]}
+                           if result.get("task_barrier_status") in {"pending_finalization", "reconciliation_required"} else {}),
+                        **({"rollback_status": result["rollback_status"]}
+                           if result.get("rollback_status") == "reconciliation_required" else {}),
+                        **({"result_unreadable": True} if result_unreadable else {})}
         terminal_marks = ",".join("?" for _ in _TERMINAL)
         with closing(self._connect()) as con:
             changed = con.execute(
@@ -776,7 +840,8 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
             if (previous_result.get("task_barrier_status", "released") != "released"
                     or previous_result.get("rollback_status", "clear") != "clear"):
                 return {"success": False, "error": "work handoff requires reconciliation before continuing", "work_id": work_id}
-            if previous_result.get("handoff_id") or not isinstance(previous_result.get("question"), str) or not previous_result["question"].strip():
+            if (previous_result.get("handoff_id") or previous_result.get("requires_primary_review") is True
+                    or not isinstance(previous_result.get("question"), str) or not previous_result["question"].strip()):
                 return {"success": False, "error": "work handoff requires primary review, not continuation", "work_id": work_id}
         payload["agent_answer"] = str(answer).strip()[:8000]
         if not payload["agent_answer"]:

@@ -570,6 +570,56 @@ def test_wire_shortens_revision_page_without_losing_claims_or_sources():
     assert page["omitted_counts"]["rules"] == 2
 
 
+def test_native_project_watcher_reconciles_directory_rename(tmp_path):
+    import time
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from local_ai_hub.preprocess import ProjectPreprocessor
+    from local_ai_hub.repo_tools import RepositoryTools
+
+    root = tmp_path / "project"
+    (root / "src").mkdir(parents=True)
+    (root / ".local-ai-hub").mkdir()
+    (root / ".local-ai-hub" / "project.json").write_text(
+        '{"schema_version":1,"project_id":"41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb","mode":"shared"}',
+        encoding="utf-8",
+    )
+    (root / ".local-ai.toml").write_text('skip_phases = ["rag", "call_graph"]\n', encoding="utf-8")
+    (root / "src" / "rule.py").write_text("def rule(): return True\n", encoding="utf-8")
+    config = {"server": {"state_dir": str(tmp_path / "state")},
+              "preprocessing": {"enabled": True, "disable_llm_card_synthesis": True,
+                                "startup_delay_seconds": 0, "poll_seconds": 0.2,
+                                "watcher_refresh_seconds": 1, "hot_queries_enabled": False,
+                                "discover_worktrees": False, "exclusive": {"max_projects": 1}}}
+    scheduler = SimpleNamespace(foreground_busy=lambda: False, background_allowed=lambda: True,
+                                note_background_yield=lambda: None)
+    worker = ProjectPreprocessor(config, SimpleNamespace(repo_profile=lambda *_: {}, repo_map=lambda *_: {}),
+                                 SimpleNamespace(workspace_id=lambda _: "project"), scheduler, None,
+                                 RepositoryTools(config))
+    try:
+        key = worker._root(str(root))
+        assert worker.register(key)["success"]
+
+        def wait_for_path(path, absent=()):
+            deadline = time.monotonic() + 45
+            while time.monotonic() < deadline:
+                with closing(worker._connect()) as con:
+                    paths = {r[0] for r in con.execute("SELECT path FROM file_refs WHERE root=?", (key,))}
+                if path in paths and not any(old in paths for old in absent) and worker._watcher_covers(key):
+                    return paths
+                time.sleep(0.1)
+            raise AssertionError((path, paths, dict(worker._project_row(key)), worker._watcher_covers(key)))
+
+        wait_for_path("src/rule.py")
+        (root / "src").rename(root / "lib")
+        wait_for_path("lib/rule.py", absent=("src/rule.py",))
+        (root / "lib" / "rule.py").rename(root / "lib" / "renamed.py")
+        wait_for_path("lib/renamed.py", absent=("lib/rule.py",))
+    finally:
+        worker.close()
+
+
 def test_registered_project_refreshes_business_rules_autonomously(tmp_path, monkeypatch):
     import time
     from types import SimpleNamespace
@@ -739,13 +789,20 @@ def test_watchdog_edit_during_project_completion_requeues_inventory(tmp_path, mo
         assert worker._dirty_paths_pending(key)
         worker._set_project(key, paused=True)
         assert worker._next_cpu_project() is None
-        worker._set_project(key, paused=False, retry_after=10**11)
+        # _set_project cannot undo an operator pause. Simulate the explicit
+        # resume boundary while retaining the completed phase for this fixture.
+        worker._write_retry(lambda con: con.execute(
+            "UPDATE projects SET paused=0,retry_after=? WHERE root=?", (10**11, key)))
         assert worker._next_cpu_project() is None
         assert worker._project_row(key)["phase"] == "complete"
         worker._set_project(key, retry_after=0)
         selected = worker._next_cpu_project()
         assert selected is not None and selected["phase"] == "inventory"
         assert worker._run_project_step(dict(selected))
+        # Inventory detects the change; hashing must commit the new source
+        # identity before a project card can cite it.
+        assert worker._project_row(key)["phase"] == "hash"
+        assert worker._run_project_step(dict(worker._project_row(key)))
         assert worker._step_project(dict(worker._project_row(key)))
         draft = worker.project_business_logic_draft(key)["business_logic"]
         assert "days <= 45" in draft["rules"][0]["statement"]
@@ -828,8 +885,8 @@ def test_registered_mcp_reads_cited_pages_through_http(tmp_path, monkeypatch, re
 
     def open_store():
         return ProjectPreprocessor(
-            {"server": {"state_dir": str(tmp_path / "state")},
-             "preprocessing": {"enabled": False, "disable_llm_card_synthesis": True}},
+                {"server": {"state_dir": str(tmp_path / "state")},
+                 "preprocessing": {"enabled": False, "model": "fixture-model", "disable_llm_card_synthesis": True}},
             SimpleNamespace(repo_profile=lambda *_: {}, repo_map=lambda *_: {}),
             None, SimpleNamespace(foreground_busy=lambda: False), None, None,
         )
@@ -850,6 +907,9 @@ def test_registered_mcp_reads_cited_pages_through_http(tmp_path, monkeypatch, re
             # starting competing background threads in the fixture.
             for _ in range(6):
                 selected = writer._next_cpu_project()
+                if selected is None and writer._project_row(str(root))["phase"] == "project":
+                    # Selection can enqueue a completed project on a policy change.
+                    continue
                 assert selected is not None and selected["phase"] == "project"
                 assert writer._run_project_step(dict(selected))
                 if writer._project_row(str(root))["phase"] != "project":
@@ -865,7 +925,8 @@ def test_registered_mcp_reads_cited_pages_through_http(tmp_path, monkeypatch, re
             writer.cfg["disable_llm_card_synthesis"] = disabled
             assert writer._next_cpu_project() is None
             assert writer._project_row(str(root))["phase"] == "complete"
-            writer._set_project(str(root), paused=False, retry_after=10**11)
+            writer._write_retry(lambda con: con.execute(
+                "UPDATE projects SET paused=0,retry_after=? WHERE root=?", (10**11, str(root))))
             assert writer._next_cpu_project() is None
             assert writer._project_row(str(root))["phase"] == "complete"
             writer._set_project(str(root), retry_after=0)

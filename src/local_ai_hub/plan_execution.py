@@ -14,6 +14,11 @@ MAX_TASK_PAGE_SIZE = 128
 MAX_CROSS_PLAN_TASKS = 4096
 MAX_PENDING_DEPENDENCIES = 4096
 MAX_CROSS_PLAN_SECONDS = 15.0
+RESTRICTED_VERIFICATION_PAGE = 64
+RESTRICTED_EXTERNAL_TASKS = 32
+RESTRICTED_EXTERNAL_PLANS = 16
+RESTRICTED_EXTERNAL_ATTEMPTS = 64
+RESTRICTED_EXTERNAL_SECONDS = 2.0
 
 
 def partition_coverage(configs: list[dict[str, Any]], *,
@@ -167,7 +172,7 @@ def _revision(tracker: Any, root: str) -> str:
 
 def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
                            verifier: Any, tracker: Any, *, task_offset: int = 0,
-                           task_limit: int = DEFAULT_TASK_PAGE_SIZE) -> dict[str, Any]:
+                           task_limit: int = DEFAULT_TASK_PAGE_SIZE, restricted: bool = False) -> dict[str, Any]:
     """Bounded advisory snapshot; does not change plan status or issue receipts."""
     from .agent_tasks import _task_scope_root
     from .repo_plan.agent_bridge import TaskBindingManager
@@ -177,11 +182,28 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
             or type(task_limit) is not int or not 1 <= task_limit <= MAX_TASK_PAGE_SIZE):
         raise ValueError("task page offset must be non-negative and page size must be between 1 and 128")
 
-    snapshot = workspace.get_plan(plan_id)
+    snapshot = workspace.get_plan(plan_id, canonical_only=True) if restricted else workspace.get_plan(plan_id)
     root = str(workspace.repo_root)
     tasks = snapshot["plan"].get("tasks", {})
-    revision = _revision(tracker, root)
-    if not revision or task_store is None or verifier is None:
+    has_external = any(dep.get("plan_id") != plan_id for spec in tasks.values() for dep in spec.get("depends_on", []))
+    edge_count = sum(len(spec.get("depends_on", [])) for spec in tasks.values())
+    manager = TaskBindingManager(root)
+    binding_snapshots = {plan_id: manager.bindings_for_plan(plan_id)}
+    # Large graphs are read page by page. A page cannot authorize plan-wide
+    # actionability, even when its bounded dependency proofs are available.
+    page_verification = restricted and (has_external or edge_count > MAX_PENDING_DEPENDENCIES
+        or len(binding_snapshots[plan_id]) > 64 or (len(tasks) > 32 and bool(binding_snapshots[plan_id])))
+    if page_verification and task_limit > RESTRICTED_VERIFICATION_PAGE:
+        return {"complete": False, "status": "restricted_budget_exceeded", "total_tasks": len(tasks),
+                "tasks": [], "truncated": True, "task_page": {"offset": task_offset, "limit": task_limit,
+                "total": len(tasks), "next_offset": None, "has_more": False},
+                "maximum_verification_page": RESTRICTED_VERIFICATION_PAGE}
+    selected_tasks: set[str] = set()
+    # Unbound restricted previews contain no repository verification claims.
+    # Avoid a forced repository fingerprint for this structural-only read.
+    needs_revision = not restricted or bool(binding_snapshots[plan_id]) or has_external
+    revision = _revision(tracker, root) if needs_revision else ""
+    if (needs_revision and not revision) or task_store is None or verifier is None:
         return {"complete": False, "status": "verification_unavailable",
                 "total_tasks": len(tasks), "scanned_tasks": 0, "graph_tasks": 0,
                 "truncated": bool(tasks), "tasks": [],
@@ -189,11 +211,11 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
                               "next_offset": None, "has_more": False},
                 "obligation_coverage": {"tasks_with_coverage": 0, "counts": {},
                                         "dimensions": {}, "partial": True}}
-    manager = TaskBindingManager(root)
     from .repo_plan.schema_validation import RepoPlanConflictError, RepoPlanNotFoundError, RepoPlanValidationError
 
     snapshots = {plan_id: snapshot}
-    binding_snapshots = {plan_id: manager.bindings_for_plan(plan_id)}
+    # Unbound tasks require no verification-store evaluation. Their structural
+    # projection is bounded by the plan schema and dependency-edge limit.
     binding_indexes: dict[str, dict[str, list[Any]]] = {}
 
     def bindings_index(ref_plan: str) -> dict[str, list[Any]]:
@@ -203,6 +225,14 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
                 index[binding.plan_task_id].append(binding)
             binding_indexes[ref_plan] = index
         return binding_indexes[ref_plan]
+
+    if page_verification:
+        remaining_attempts = RESTRICTED_VERIFICATION_PAGE
+        for task_key in sorted(tasks)[task_offset:task_offset + task_limit]:
+            attempts = len(bindings_index(plan_id).get(task_key, []))
+            if attempts <= remaining_attempts:
+                selected_tasks.add(task_key)
+                remaining_attempts -= attempts
 
     rows: list[dict[str, Any]] = []
     configs: list[dict[str, Any]] = []
@@ -266,10 +296,17 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
     omitted_dependency_preview: set[tuple[str, str]] = set()
     dependency_truncated = False
 
-    def enqueue_dependencies(spec: dict[str, Any]) -> None:
+    def enqueue_dependencies(spec: dict[str, Any], *, eligible: bool = True) -> None:
         nonlocal dependency_truncated, omitted_dependency_edges
+        if page_verification and not eligible:
+            return
         for dep in spec.get("depends_on", []):
             key = (dep["plan_id"], dep["task_id"])
+            if page_verification:
+                # All local rows already exist or will be added by the root
+                # loop. Unchecked local prerequisites remain unverified.
+                if key[0] == plan_id:
+                    continue
             if key in queued or key in graph_rows:
                 continue
             if len(pending) >= MAX_PENDING_DEPENDENCIES:
@@ -282,7 +319,10 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
             pending.append(key)
 
     for plan_task_id, spec in tasks.items():
-        row, config = evaluate_row(plan_id, plan_task_id, spec)
+        if page_verification and plan_task_id not in selected_tasks and bindings_index(plan_id).get(plan_task_id):
+            row, config = {"plan_task_id": plan_task_id, "status": "unchecked"}, None
+        else:
+            row, config = evaluate_row(plan_id, plan_task_id, spec)
         coverage = row.get("coverage", {})
         dimensions = row.pop("_dimensions", {})
         if coverage:
@@ -298,15 +338,17 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
         rows.append(row)
         graph_specs[(plan_id, plan_task_id)] = spec
         graph_rows[(plan_id, plan_task_id)] = row
-        enqueue_dependencies(spec)
+        enqueue_dependencies(spec, eligible=not page_verification or plan_task_id in selected_tasks)
 
     missing: set[tuple[str, str]] = set()
     unavailable_plans: set[str] = set()
     dependency_scan_started = time.monotonic()
     scanned_dependency_tasks = 0
+    external_attempts = 0
     while pending:
-        if (scanned_dependency_tasks >= MAX_CROSS_PLAN_TASKS
-                or time.monotonic() - dependency_scan_started >= MAX_CROSS_PLAN_SECONDS):
+        if (scanned_dependency_tasks >= (RESTRICTED_EXTERNAL_TASKS if page_verification else MAX_CROSS_PLAN_TASKS)
+                or time.monotonic() - dependency_scan_started >= (
+                    RESTRICTED_EXTERNAL_SECONDS if page_verification else MAX_CROSS_PLAN_SECONDS)):
             dependency_truncated = True
             break
         key = pending.popleft()
@@ -318,8 +360,13 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
             missing.add(key)
             continue
         if ref_plan not in snapshots:
+            if page_verification and len(snapshots) - 1 >= RESTRICTED_EXTERNAL_PLANS:
+                dependency_truncated = True
+                missing.add(key)
+                continue
             try:
-                snapshots[ref_plan] = workspace.get_plan(ref_plan)
+                snapshots[ref_plan] = (workspace.get_plan(ref_plan, canonical_only=True) if page_verification
+                                       else workspace.get_plan(ref_plan))
                 binding_snapshots[ref_plan] = manager.bindings_for_plan(ref_plan)
             except (RepoPlanNotFoundError, RepoPlanValidationError, RepoPlanConflictError, OSError, ValueError):
                 snapshots.pop(ref_plan, None)
@@ -331,7 +378,13 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
         if not isinstance(spec, dict):
             missing.add(key)
             continue
-        row, config = evaluate_row(ref_plan, ref_task, spec)
+        attempts = len(bindings_index(ref_plan).get(ref_task, []))
+        if page_verification and external_attempts + attempts > RESTRICTED_EXTERNAL_ATTEMPTS:
+            dependency_truncated = True
+            row, config = {"plan_task_id": ref_task, "status": "unchecked"}, None
+        else:
+            external_attempts += attempts
+            row, config = evaluate_row(ref_plan, ref_task, spec)
         coverage = row.get("coverage", {})
         dimensions = row.pop("_dimensions", {})
         if coverage:
@@ -359,14 +412,24 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
     partitions = partition_coverage(configs, verified=[key in verified for key in config_task_ids])
     try:
         stable = (
-            all(workspace.get_plan(ref)["file_revision"] == item["file_revision"]
+            all((workspace.get_plan(ref, canonical_only=True) if restricted else workspace.get_plan(ref))["file_revision"] == item["file_revision"]
                 for ref, item in snapshots.items())
-            and _revision(tracker, root) == revision
+            and (not needs_revision or _revision(tracker, root) == revision)
             and all(manager.bindings_for_plan(ref) == items for ref, items in binding_snapshots.items())
             and all(task_store.get(task_id) == task for task_id, task in observed)
         )
     except (RepoPlanNotFoundError, RepoPlanValidationError, RepoPlanConflictError, OSError, ValueError):
         stable = False
+    if not stable:
+        # A changed snapshot cannot support any of the sampled proof claims.
+        return {"complete": False, "status": "snapshot_changed", "total_tasks": len(tasks),
+                "scanned_tasks": 0, "graph_tasks": 0, "truncated": True, "tasks": [],
+                "task_page": {"offset": task_offset, "limit": task_limit, "total": len(tasks),
+                              "next_offset": None, "has_more": False},
+                "obligation_coverage": {"tasks_with_coverage": 0, "counts": {},
+                                        "dimensions": {}, "partial": True},
+                "actionability": {"status": "partial_or_changed_snapshot", "next_plan_task": None},
+                "advisory": True}
     external_rows = {key: row for key, row in graph_rows.items() if key[0] != plan_id}
     external_verified = {key for key in verified if key[0] != plan_id}
     unresolved_pending = {key for key in pending if key not in graph_rows}
@@ -377,7 +440,7 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
     unresolved_pending_preview = sorted(unresolved_pending)[:12]
     dependency_truncated = dependency_truncated or bool(unresolved_pending)
     exhaustive = len(rows) == len(tasks)
-    complete = bool(tasks) and stable and exhaustive and not dependency_truncated and not unresolved and counts["verified"] == len(tasks) and all(
+    complete = not page_verification and bool(tasks) and stable and exhaustive and not dependency_truncated and not unresolved and counts["verified"] == len(tasks) and all(
         group["verified_complete"] for group in partitions
     )
     hierarchy_rows = [
@@ -391,7 +454,8 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
         }
         for (ref_plan, task_id), row in sorted(graph_rows.items())
     ]
-    task_page = hierarchy_rows[task_offset:task_offset + task_limit]
+    page_rows = [row for row in hierarchy_rows if row["plan_id"] == plan_id] if page_verification else hierarchy_rows
+    task_page = page_rows[task_offset:task_offset + task_limit]
     next_offset = task_offset + len(task_page)
     binding_fingerprints = {
         ref_plan: sorted(
@@ -403,25 +467,30 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
     }
     snapshot_id = hashlib.sha256(json.dumps({
         "repository_revision": revision,
-        "plan_revisions": sorted((ref, item["file_revision"]) for ref, item in snapshots.items()),
-        "bindings": binding_fingerprints,
-        "pending_dependencies": sorted(unresolved_pending),
-        "omitted_dependency_edges": omitted_dependency_edges,
-        "omitted_dependency_preview": sorted(omitted_dependency_preview),
-        "tasks": [(plan, task, row["status"], row.get("coverage", {}), row.get("next_obligation"))
+        "plan_revisions": [(plan_id, snapshot["file_revision"])] if page_verification else sorted(
+            (ref, item["file_revision"]) for ref, item in snapshots.items()),
+        "bindings": {plan_id: binding_fingerprints[plan_id]} if page_verification else binding_fingerprints,
+        "pending_dependencies": [] if page_verification else sorted(unresolved_pending),
+        "omitted_dependency_edges": 0 if page_verification else omitted_dependency_edges,
+        "omitted_dependency_preview": [] if page_verification else sorted(omitted_dependency_preview),
+        "verification_scope": "page" if page_verification else "graph",
+        # A page-scoped identity fences structure and bindings. Individual
+        # verification results are sampled afresh and never certify the graph.
+        "tasks": [] if page_verification else [(plan, task, row["status"], row.get("coverage", {}), row.get("next_obligation"))
                   for (plan, task), row in sorted(graph_rows.items())],
     }, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
     return {
         "complete": complete, "status": "snapshot" if stable else "snapshot_changed",
-        "total_tasks": len(tasks), "scanned_tasks": len(rows),
+        "total_tasks": len(tasks), "scanned_tasks": sum(row["status"] != "unchecked" for row in rows),
         "graph_tasks": len(graph_rows),
-        "truncated": not exhaustive or dependency_truncated, "counts": dict(counts),
+        "truncated": page_verification or not exhaustive or dependency_truncated, "counts": dict(counts),
+        "verification_scope": "page" if page_verification else "graph",
         "repository_revision": revision, "plan_revision": snapshot["file_revision"],
         "execution_snapshot_id": snapshot_id,
         "partition_groups": partitions, "tasks": task_page,
-        "task_page": {"offset": task_offset, "limit": task_limit, "total": len(hierarchy_rows),
-                       "next_offset": next_offset if next_offset < len(hierarchy_rows) else None,
-                       "has_more": next_offset < len(hierarchy_rows)},
+        "task_page": {"offset": task_offset, "limit": task_limit, "total": len(page_rows),
+                       "next_offset": next_offset if next_offset < len(page_rows) else None,
+                       "has_more": next_offset < len(page_rows)},
         "referenced_dependencies": {"scanned_plans": len((set(snapshots) | unavailable_plans) - {plan_id}),
                                     "scanned_tasks": len(external_rows),
                                     "scanned_references": scanned_dependency_tasks,
@@ -434,18 +503,20 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
                                         {"plan_id": p, "task_id": t}
                                         for p, t in sorted(omitted_dependency_preview)
                                     ],
-                                    "limits": {"cross_plan_task_references": MAX_CROSS_PLAN_TASKS,
+                                    "limits": {"cross_plan_task_references": (RESTRICTED_EXTERNAL_TASKS if page_verification else MAX_CROSS_PLAN_TASKS),
                                                "pending_dependency_edges": MAX_PENDING_DEPENDENCIES,
-                                               "evaluation_seconds": MAX_CROSS_PLAN_SECONDS},
+                                               "evaluation_seconds": (RESTRICTED_EXTERNAL_SECONDS if page_verification else MAX_CROSS_PLAN_SECONDS),
+                                               **({"cross_plan_plans": RESTRICTED_EXTERNAL_PLANS,
+                                                   "cross_plan_attempts": RESTRICTED_EXTERNAL_ATTEMPTS} if page_verification else {})},
                                     "truncated": dependency_truncated},
         "actionability": plan_actionability(plan_id, tasks, rows, external_verified=external_verified,
-                                             external_observed=external_observed) if stable and exhaustive and not dependency_truncated else {
+                                             external_observed=external_observed) if stable and exhaustive and not dependency_truncated and not page_verification else {
             "status": "partial_or_changed_snapshot", "next_plan_task": None,
         },
         "obligation_coverage": {"tasks_with_coverage": tasks_with_coverage,
                                 "counts": dict(obligation_counts),
                                 "dimensions": {name: dict(values) for name, values in sorted(dimension_counts.items())},
-                                "partial": (not exhaustive or tasks_with_coverage != len(graph_rows)
+                                "partial": (page_verification or not exhaustive or tasks_with_coverage != len(graph_rows)
                                             or dependency_truncated or bool(unresolved) or not stable)},
         "advisory": True,
     }

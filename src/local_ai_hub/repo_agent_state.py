@@ -57,7 +57,9 @@ class _ProjectionGenerationWatch:
         self.cached_version = -1
         self.checkout: tuple[Any, ...] | None = None
         self.generation: tuple[Any, ...] | None = None
-        self.failed = False
+        # start() may return before the worker arms its first directory read.
+        # Until the armed notification arrives, use uncached scans.
+        self.failed = True
         metadata_stat = self.metadata_root.lstat()
         self.metadata_identity = (metadata_stat.st_dev, metadata_stat.st_ino)
         self.watcher = _create_projection_watcher(self.metadata_root, self._on_event)
@@ -128,6 +130,7 @@ def _create_projection_watcher(metadata_root: Path, callback: Callable[[Any], No
 
         watcher = IOCPFileWatcher(
             directory=metadata_root, recursive=True, debounce_ms=0.0, callback=callback,
+            notify_initial_arm=True, queue_events=False,
         )
         watcher.start()
         return watcher

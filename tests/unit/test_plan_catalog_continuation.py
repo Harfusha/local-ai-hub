@@ -1,8 +1,64 @@
 import json
+import time
+import pytest
 
 from local_ai_hub import project_config, registered_plan_catalog as catalog
 from local_ai_hub.operation_contracts import validate_operation_arguments
 from local_ai_hub.registered_project_snapshot import RegisteredProjectRow, RegisteredProjectSnapshot
+
+
+def test_interrupted_directory_scan_is_not_a_stable_page(tmp_path, monkeypatch):
+    from local_ai_hub.repo_plan.storage import RepoPlanStorage
+
+    (tmp_path / ".local-ai-hub" / "plans").mkdir(parents=True)
+    monkeypatch.setattr(RepoPlanStorage, "catalog_plan_snapshot",
+                        lambda *_args, **_kwargs: (["plan_a.plan.json"], True, None))
+    row, reads = catalog._root_catalog(str(tmp_path), deadline=time.monotonic() + 5, limit=10)
+    assert row["state"] == "unknown" and row["partial"] and reads == 0
+    with pytest.raises(catalog.CatalogUnavailable):
+        catalog._root_catalog(str(tmp_path), deadline=time.monotonic() + 5, limit=10,
+                              plan_offset=1, plan_revision="a" * 64)
+
+
+def test_catalog_never_offers_a_differently_named_duplicate_on_another_page(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    plans = root / ".local-ai-hub" / "plans"
+    plans.mkdir(parents=True)
+    for i in range(25):
+        plan_id = f"plan_{i:02}"
+        (plans / f"{plan_id}.plan.json").write_text(json.dumps({
+            "schema_version": 1, "id": plan_id, "title": plan_id, "lifecycle": "active", "tasks": {},
+        }), encoding="utf-8")
+    (plans / "z_duplicate.plan.json" ).write_text(json.dumps({
+        "schema_version": 1, "id": "plan_00", "title": "Wrong file", "lifecycle": "active", "tasks": {},
+    }), encoding="utf-8")
+    snapshot = RegisteredProjectSnapshot(1, (RegisteredProjectRow(str(root), 1.),), True, "a" * 64)
+    monkeypatch.setattr(catalog, "registered_project_roots", lambda *a, **k: snapshot)
+    monkeypatch.setattr(project_config, "_git_common_dir", lambda _root: None)
+    config = {"security": {"allowed_roots": [str(tmp_path)]}}
+    _, first = catalog.build_plan_catalog(config, object())
+    _, second = catalog.build_plan_catalog(config, object(), root_offset=first["next_root_offset"],
+        registry_revision=first["registry_revision"], plan_offset=first["next_plan_offset"],
+        plan_revision=first["next_plan_revision"])
+    row = second["projects"][0]
+    assert row["plans"] == [] and row["invalid_plan_count"] == 1 and row["partial"]
+
+
+def test_catalog_preserves_unique_alternate_filename_but_rejects_ambiguous_ids(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    plans = root / ".local-ai-hub" / "plans"
+    plans.mkdir(parents=True)
+    for filename, plan_id in [("old_name", "plan_unique"), ("first", "plan_ambiguous"), ("second", "plan_ambiguous")]:
+        (plans / f"{filename}.plan.json").write_text(json.dumps({
+            "schema_version": 1, "id": plan_id, "title": filename, "lifecycle": "active", "tasks": {},
+        }), encoding="utf-8")
+    snapshot = RegisteredProjectSnapshot(1, (RegisteredProjectRow(str(root), 1.),), True, "a" * 64)
+    monkeypatch.setattr(catalog, "registered_project_roots", lambda *a, **k: snapshot)
+    monkeypatch.setattr(project_config, "_git_common_dir", lambda _root: None)
+    status, result = catalog.build_plan_catalog({"security": {"allowed_roots": [str(tmp_path)]}}, object())
+    row = result["projects"][0]
+    assert status == 200 and [plan["id"] for plan in row["plans"]] == ["plan_unique"]
+    assert row["invalid_plan_count"] == 2 and row["partial"]
 
 
 def test_catalog_continues_inside_root_and_detects_directory_change(tmp_path, monkeypatch):
@@ -38,6 +94,62 @@ def test_catalog_continues_inside_root_and_detects_directory_change(tmp_path, mo
     (plans / "plan_00.plan.json").unlink()
     status, changed = catalog.build_plan_catalog(config, object(), **args)
     assert status == 409 and changed["error_code"] == "catalog_changed"
+
+
+def test_catalog_budget_includes_alternate_name_index_reads(tmp_path, monkeypatch):
+    roots = [tmp_path / "first", tmp_path / "second"]
+    for root in roots:
+        plans = root / ".local-ai-hub" / "plans"
+        plans.mkdir(parents=True)
+    for root, names in zip(roots, [("plan_a", "plan_b"), ("old_name", "plan_d", "plan_e")]):
+        for name in names:
+            plan_id = "plan_c" if name == "old_name" else name
+            (root / ".local-ai-hub" / "plans" / f"{name}.plan.json").write_text(json.dumps({
+                "schema_version": 1, "id": plan_id, "title": name, "lifecycle": "active", "tasks": {},
+            }), encoding="utf-8")
+    snapshot = RegisteredProjectSnapshot(2, tuple(RegisteredProjectRow(str(r), 1.) for r in roots), True, "a" * 64)
+    monkeypatch.setattr(catalog, "registered_project_roots", lambda *a, **k: snapshot)
+    monkeypatch.setattr(project_config, "_git_common_dir", lambda _root: None)
+    monkeypatch.setattr(catalog, "CATALOG_PLAN_READ_BUDGET", 4)
+    reads = []
+    original = catalog.RepoPlanWorkspace
+    def workspace(*args, **kwargs):
+        ws = original(*args, **kwargs)
+        read = ws.storage.read_catalog_plan_bytes
+        def counted(path):
+            reads.append(path)
+            return read(path)
+        ws.storage.read_catalog_plan_bytes = counted
+        return ws
+    monkeypatch.setattr(catalog, "RepoPlanWorkspace", workspace)
+    config = {"security": {"allowed_roots": [str(tmp_path)]}}
+    status, first = catalog.build_plan_catalog(config, object())
+    assert status == 200 and len(reads) <= 4 and first["next_root_offset"] == 1
+    reads.clear()
+    status, second = catalog.build_plan_catalog(config, object(), root_offset=1, registry_revision="a" * 64)
+    assert status == 200 and len(reads) <= 4
+    ids = {p["id"] for p in second["projects"][0]["plans"]}
+    assert second["next_plan_offset"] is not None
+    reads.clear()
+    status, third = catalog.build_plan_catalog(
+        config, object(), root_offset=1, registry_revision="a" * 64,
+        plan_offset=second["next_plan_offset"], plan_revision=second["next_plan_revision"],
+    )
+    assert status == 200 and len(reads) <= 4
+    ids.update(p["id"] for p in third["projects"][0]["plans"])
+    assert ids == {"plan_c", "plan_d", "plan_e"}
+
+
+def test_unverified_alternate_filename_is_unknown_not_invalid(tmp_path, monkeypatch):
+    plans = tmp_path / ".local-ai-hub" / "plans"
+    plans.mkdir(parents=True)
+    (plans / "old.plan.json").write_text(json.dumps({
+        "schema_version": 1, "id": "plan_a", "title": "Fixture", "lifecycle": "active", "tasks": {},
+    }), encoding="utf-8")
+    monkeypatch.setattr(catalog, "_plan_name_index", lambda *args: None)
+    row, _ = catalog._root_catalog(str(tmp_path.resolve()), deadline=time.monotonic() + 5, limit=10)
+    assert row["partial"] and row["plans"] == []
+    assert row["unreadable_plan_count"] == 1 and row["invalid_plan_count"] == 0
 
 
 def test_catalog_continuation_contract_requires_both_revisions():
