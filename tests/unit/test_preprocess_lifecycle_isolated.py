@@ -428,6 +428,24 @@ def test_registered_project_runs_to_completion_after_pause_and_reopen(tmp_path, 
         assert paused["paused"] == 1
         assert prep._step(dict(paused)) is False
         prep.resume(str(root))
+        # A failed checkpoint must not become runnable before its retry time.
+        prep._record_project_step_failure(str(root), RuntimeError("temporary fixture failure"), 0.1)
+        failed = prep._project_row(str(root))
+        assert failed["status"] == "error" and failed["paused"] == 0
+        assert failed["retry_after"] > time.time()
+        assert prep._next_cpu_project(rebalance=False) is None
+        prep._set_project(str(root), retry_after=0)
+        assert prep._next_cpu_project(rebalance=False)["root"] == str(root)
+
+        class TerminalFixtureError(RuntimeError):
+            retryable = False
+            error_code = "source_access_denied"
+
+        prep._record_project_step_failure(str(root), TerminalFixtureError("terminal fixture failure"), 0.1)
+        failed = prep._project_row(str(root))
+        assert failed["status"] == "error" and failed["paused"] == 1
+        assert prep._next_cpu_project(rebalance=False) is None
+        assert prep.resume(str(root))["success"]
         def finish():
             phases = []
             for _ in range(100):
