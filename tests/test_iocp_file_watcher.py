@@ -85,6 +85,7 @@ def test_callback_only_watcher_does_not_accumulate_events_or_paths(tmp_path):
     struct.pack("<III", 0, 99, 2) + "x".encode("utf-16le"),
     struct.pack("<III", 1, 3, 2) + "x".encode("utf-16le"),
     struct.pack("<III", 0, 3, 4) + "..".encode("utf-16le"),
+    struct.pack("<III", 0, 3, 2) + "x".encode("utf-16le") + b"hidden record",
     struct.pack("<III", 16, 3, 2) + "x".encode("utf-16le") + b"\0\0" + b"bad",
 ])
 def test_malformed_notification_batch_invalidates_without_partial_delivery(tmp_path, batch):

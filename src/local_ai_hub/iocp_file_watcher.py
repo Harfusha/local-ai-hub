@@ -266,6 +266,8 @@ class IOCPFileWatcher:
                     raise ValueError("invalid relative path")
                 records.append((rel_path, ACTION_NAMES[action]))
                 if not next_offset:
+                    if length - end > 3:
+                        raise ValueError("unexpected data after final notification")
                     break
                 if next_offset % 4 or next_offset < 12 + name_len or offset + next_offset >= length:
                     raise ValueError("invalid next notification offset")
