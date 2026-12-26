@@ -532,7 +532,7 @@ class PreprocessControlsMixin:
         with self._step_locks_guard:
             clean = not any(t and t.is_alive() for t in workers) and not any(
                 lock.locked() for lock in self._step_locks.values()
-            ) and not self._unconfirmed_writes
+            ) and not self._unconfirmed_writes and not self._startup_repair_unconfirmed
         if clean:
             try:
                 # Only release checkpoints after every worker has stopped.

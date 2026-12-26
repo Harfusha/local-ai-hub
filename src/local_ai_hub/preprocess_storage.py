@@ -632,8 +632,11 @@ class PreprocessStorageMixin:
                 self._rebalance_processing_slots(con)
                 con.commit()
         except (services_module.sqlite3.Error, OSError, RuntimeError) as exc:
-            # Registry repair is optional; keep startup available, but expose
-            # expected storage/filesystem failures without leaking project paths.
+            # A failed repair cannot establish which running checkpoints were
+            # acknowledged. Keep foreground service available, but close
+            # preprocessing admission until explicit global recovery.
+            self._startup_repair_unconfirmed = True
+            self._paused.set()
             services_module.logger.warning("Preprocessing registry repair skipped (%s)", type(exc).__name__)
 
     def _recover_db(self) -> None:

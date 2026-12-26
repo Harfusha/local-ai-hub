@@ -1367,6 +1367,9 @@ class PreprocessRegistryMixin:
     def _resume_all_projects(self, source: str, *, recheck_completed: bool = False) -> dict[str, Any]:
         from . import preprocess as services_module
         if source == "battery":
+            if getattr(self, "_startup_repair_unconfirmed", False):
+                self._paused.set()
+                return self.status()
             try:
                 marker = self.battery_pause_marker.read_text(encoding="utf-8")
             except FileNotFoundError:
@@ -1389,6 +1392,8 @@ class PreprocessRegistryMixin:
             now = services_module.time.time()
             fenced = tuple(getattr(self, "_unconfirmed_writes", ()))
             if source == "manual":
+                if getattr(self, "_startup_repair_unconfirmed", False):
+                    con.execute("UPDATE projects SET paused=1,status='paused' WHERE status='running'")
                 con.executemany("UPDATE projects SET paused=1,status='paused' WHERE root=?", ((root,) for root in fenced))
             # A global pause also marks completed projects paused. Ordinary
             # resume must preserve their inventory and scheduled check time.
@@ -1424,6 +1429,8 @@ class PreprocessRegistryMixin:
         if source == "manual" and getattr(self, "_unconfirmed_writes", None):
             with self._step_locks_guard:
                 self._unconfirmed_writes.clear()
+        if source == "manual":
+            self._startup_repair_unconfirmed = False
         self._paused.clear()
         self._wake_all()
         return self.status()

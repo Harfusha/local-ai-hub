@@ -622,6 +622,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         self._step_locks_guard = threading.Lock()
         self._step_locks: dict[str, threading.Lock] = {}
         self._unconfirmed_writes: set[str] = set()
+        self._startup_repair_unconfirmed = False
         self._registration_locks: dict[str, threading.Lock] = {}
         # Metadata only for owners currently executing an admitted step. The
         # existing owner lock guard also protects this small in-memory map.

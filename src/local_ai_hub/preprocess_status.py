@@ -1411,6 +1411,8 @@ def _derive_preprocess_status(
         projects=projects,
         bg_allowed=bg_allowed,
     )
+    if getattr(preprocessor, "_startup_repair_unconfirmed", False):
+        global_diagnostic = "Preprocessing startup recovery is unconfirmed. Restore state storage and resume all projects."
     route_error_reader = getattr(getattr(preprocessor, "background_gpu", None), "preprocessing_route_error", None)
     route_error = route_error_reader() if callable(route_error_reader) else None
     if route_error != "registered_preprocessing_cpu_route_unavailable":
