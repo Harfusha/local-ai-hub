@@ -275,3 +275,8 @@ The offline desktop build from `84c1f453eabc1abf71a164bb57b7a49b3221daea` succee
 After restart, targeted resume succeeded for MutagenApp and home-crypto, which had exhausted auxiliary budgets. Both entered `running` in the database; their old error strings still existed at observation time. Four explicitly paused projects were left paused. Completion and retrieval remain unverified.
 
 Live foreground classification request `req_806b5e2f3182` selected MiniCPM5 15B Q4 and received HTTP 503 `vram_budget_after_unload` before physical inference. No retry or model switch was performed. Earlier malformed requests were rejected by argument validation before dispatch.
+### Python package deployment verification
+
+The first restart used the old package from the virtual environment. Built a wheel from Git revision `b08f7e15b962e54873f1626081c8c72d8a448fc1` and installed it offline with no dependency changes after stopping the service. Wheel SHA-256 `d694654ab90c660ff2071c300a799b8115c1b156847b78226bfd4df2e167a793`. Service start succeeded with `hub_ready=true`. All 680 installed Python files matched the wheel byte for byte. Effective CPU fallback is false.
+
+The two resumed projects later had no current error and were queued or running. Latest read-only inventory showed 7 errors, 4 paused, 8 queued, 1 running and 42 waiting. Six errors are missing worktree roots. The remaining staging root reported `language routes returned different embedding spaces`. Preserve its index until embedding identity is resolved. No unknown card outcomes were replayed.
