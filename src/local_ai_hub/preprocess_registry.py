@@ -1205,15 +1205,17 @@ class PreprocessRegistryMixin:
                 key for key in getattr(self, "_deterministic_pruned_generations", set()) if key[0] != resolved
             }
         def _register_tx(con: sqlite3.Connection) -> None:
-            row = con.execute("SELECT root,generation FROM projects WHERE root=?", (resolved,)).fetchone()
+            row = con.execute("SELECT root,generation,paused FROM projects WHERE root=?", (resolved,)).fetchone()
             if row is None:
                 con.execute(
                     "INSERT INTO projects(root,workspace,status,phase,generation,force_refresh,registered_at,updated_at,next_check_at,paused,last_requested_at,registration_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                     (resolved, workspace, "queued", "inventory", 0, int(force), now, now, now, 0, now, str(source or "agent")[:32]),
                 )
             elif force:
+                # Refresh requests new work without overriding an operator pause.
+                # Explicit resume is the only operation that reopens admission.
                 con.execute(
-                    "UPDATE projects SET status='queued', phase='inventory', paused=0, force_refresh=1, inventory_request_generation=inventory_request_generation+1, updated_at=?, last_requested_at=?, next_check_at=?, registration_source=? WHERE root=?",
+                    "UPDATE projects SET status=CASE WHEN paused=1 THEN status ELSE 'queued' END, phase='inventory', force_refresh=1, inventory_request_generation=inventory_request_generation+1, updated_at=?, last_requested_at=?, next_check_at=?, registration_source=? WHERE root=?",
                     (now, now, now, str(source or "agent")[:32], resolved),
                 )
                 # A forced rebuild must not expose old backend failures while the
@@ -1226,7 +1228,7 @@ class PreprocessRegistryMixin:
                 )
             # Repeated agent registration is common. Avoid scanning every
             # registered root when this request made no scheduling transition.
-            if row is None or force:
+            if row is None or (force and not row["paused"]):
                 self._rebalance_processing_slots(con, preferred_root=resolved)
         self._write_retry(_register_tx, actor_priority=0)
         try:
@@ -1313,6 +1315,11 @@ class PreprocessRegistryMixin:
             self.resume(source="battery")
 
     def pause(self, root: str | None = None, *, source: str = "manual") -> dict[str, Any]:
+        # Serialize marker, database and admission changes with resume.
+        with self._control_lock:
+            return self._pause_owned(root, source=source)
+
+    def _pause_owned(self, root: str | None = None, *, source: str = "manual") -> dict[str, Any]:
         from . import preprocess as services_module
         if source not in {"manual", "battery"}:
             raise ValueError("unsupported preprocessing pause source")
@@ -1409,6 +1416,10 @@ class PreprocessRegistryMixin:
         return self.status()
 
     def resume(self, root: str | None = None, *, source: str = "manual") -> dict[str, Any]:
+        with self._control_lock:
+            return self._resume_owned(root, source=source)
+
+    def _resume_owned(self, root: str | None = None, *, source: str = "manual") -> dict[str, Any]:
         from . import preprocess as services_module
         if source not in {"manual", "battery"}:
             raise ValueError("unsupported preprocessing resume source")
@@ -1441,7 +1452,8 @@ class PreprocessRegistryMixin:
         """
         if not self.enabled:
             return {"success": False, "error": "preprocessing is disabled"}
-        return self._resume_all_projects("manual", recheck_completed=True)
+        with self._control_lock:
+            return self._resume_all_projects("manual", recheck_completed=True)
 
     def cancel(self, root: str) -> dict[str, Any]:
         # Cancel means stop scheduling this project but keep all reusable derived cache.

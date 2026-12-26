@@ -7,6 +7,8 @@ from urllib import request
 from urllib.parse import urlsplit
 import time
 
+import pytest
+
 from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.repo_tools import RepositoryTools
 from tests.test_http_route_operation_acceptance import running_http_hub
@@ -100,12 +102,21 @@ def test_http_registration_and_battery_recovery_preserve_project_pause(running_h
             post('register', root)
         post('pause', roots[0])
         post('register', roots[0])
+        with monkeypatch.context() as scoped:
+            scoped.setattr(pre, '_rebalance_processing_slots',
+                           lambda *args, **kwargs: pytest.fail('paused refresh must not rebalance'))
+            post('refresh', roots[0])
         pre.pause(source='battery')
         pre.resume(source='battery')
         status = post('status')
         projects = {p['root']: p for p in status['projects']}
         assert projects[str(roots[0])]['paused'] is True
         assert projects[str(roots[1])]['paused'] is False
+        with closing(pre._connect()) as con:
+            row = con.execute('SELECT status,force_refresh,inventory_request_generation FROM projects WHERE root=?',
+                              (str(roots[0]),)).fetchone()
+            assert row['status'] == 'paused' and row['force_refresh'] == 1
+            assert row['inventory_request_generation'] > 0
         post('resume', roots[0])
         with closing(pre._connect()) as con:
             assert con.execute('SELECT paused FROM projects WHERE root=?', (str(roots[0]),)).fetchone()[0] == 0
