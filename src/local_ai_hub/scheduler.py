@@ -979,10 +979,11 @@ class AffinityScheduler:
             return False
         if not isinstance(required_context, int) or isinstance(required_context, bool) or required_context <= 0:
             return False
-        target = str(model or "").strip().casefold()
+        target = str(model or "").strip()
         candidates = [row for row in rows if (
             isinstance(row, dict)
-            and str(row.get("name", row.get("model", ""))).strip().casefold() == target
+            and isinstance(row.get("name", row.get("model")), str)
+            and bool(row.get("name", row.get("model")).strip())
             and row.get("placement_observed") is True
             and type(row.get("size_bytes")) is int and row["size_bytes"] > 0
             and type(row.get("vram_bytes")) is int and 0 < row["vram_bytes"] <= row["size_bytes"]
@@ -993,8 +994,9 @@ class AffinityScheduler:
         )] if isinstance(rows, list) and target else []
         if not candidates:
             return False
-        # A mutable tag can point to new weights while its old runner is warm.
-        # Only a matching installed artifact grants zero-increment residency.
+        # A different alias may share the same resident artifact. Conversely,
+        # a mutable tag may point to new weights while its old runner is warm.
+        # Only a fresh matching artifact grants zero-increment residency.
         try:
             route_reader = getattr(runtime, "resident_model_digest", None)
             reader = getattr(runtime, "model_digest", None)

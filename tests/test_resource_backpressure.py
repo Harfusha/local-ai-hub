@@ -1436,6 +1436,26 @@ def test_resident_budget_requires_current_artifact_identity(resident, installed,
         scheduler.close()
 
 
+@pytest.mark.parametrize(("digest", "context", "expected"), [
+    ("a" * 64, 8192, True),
+    ("b" * 64, 8192, False),
+    ("a" * 64, 4096, False),
+    (None, 8192, False),
+])
+def test_resident_budget_accepts_other_alias_only_for_same_artifact(digest, context, expected):
+    scheduler = _scheduler(None)
+    scheduler.runtime.model_policy = SimpleNamespace(profile=lambda *_a, **_kw: SimpleNamespace(num_ctx=8192))
+    scheduler.runtime.loaded_model_details = lambda **_kw: [{
+        "name": "previous-alias", "size_bytes": 100, "vram_bytes": 80, "cpu_bytes": 20,
+        "context_length": context, "placement_observed": True, "digest": digest,
+    }]
+    scheduler.runtime.model_digest = lambda *_a, **_kw: "a" * 64
+    try:
+        assert scheduler._is_gpu_resident_for_model("requested-alias") is expected
+    finally:
+        scheduler.close()
+
+
 @pytest.mark.parametrize("changes", [
     {"placement_observed": False},
     {"size_bytes": True},
