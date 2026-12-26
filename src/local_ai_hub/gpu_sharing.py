@@ -9,12 +9,24 @@ import time
 import urllib.request
 import uuid
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlparse
 
 _GIB = 1024**3
 _PREFIX = "capacity:"
+_ORDINARY_CUDA_KINDS: ContextVar[frozenset[str]] = ContextVar("ordinary_cuda_kinds", default=frozenset())
+
+
+def ordinary_cuda_route_matches(kind: str, backend: Any, device: Any) -> bool:
+    expected = {"embedding": "sentence-transformers", "reranker": "torch"}.get(kind)
+    return expected is not None and backend == expected and isinstance(device, str) and device.casefold() in {"cuda", "cuda:0"}
+
+
+def ordinary_cuda_route_allowed(kind: str, backend: Any, device: Any, gpu_route: bool) -> bool:
+    # The measured lease covers this exact CUDA route, not a later GPU fallback.
+    return not gpu_route or kind not in _ORDINARY_CUDA_KINDS.get() or ordinary_cuda_route_matches(kind, backend, device)
 
 
 def sharing_budget(resource: dict[str, Any], config: dict[str, Any]) -> tuple[int, int] | None:
@@ -217,9 +229,14 @@ def capacity_guard(store: Any, token: str, generation: str) -> Iterator[threadin
 
     worker = threading.Thread(target=monitor, name="gpu-capacity-guard", daemon=True)
     worker.start()
+    identity = _shared_identity(token)
+    kind = identity[1].split(":", 2)[1] if identity and identity[1].startswith("auxiliary-share:") else None
+    route_token = _ORDINARY_CUDA_KINDS.set(_ORDINARY_CUDA_KINDS.get() | {kind}) if kind in {"embedding", "reranker"} else None
     try:
         yield lost
     finally:
+        if route_token is not None:
+            _ORDINARY_CUDA_KINDS.reset(route_token)
         stop.set()
         worker.join(timeout=1.0)
         if not shared_capacity_valid(store, token, generation):

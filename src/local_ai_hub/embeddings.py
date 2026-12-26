@@ -1004,6 +1004,10 @@ class EmbeddingModel:
         if index < 0 or index >= len(candidates):
             return False
         backend, device = candidates[index]
+        from .gpu_sharing import ordinary_cuda_route_allowed
+
+        if not ordinary_cuda_route_allowed("embedding", backend, device, _uses_gpu_route(backend, device)):
+            return False
         previous_candidates = self._st_candidates
         previous_index = self._st_candidate_index
         # Record the attempted generation even if model construction fails. Without
@@ -1375,6 +1379,10 @@ class EmbeddingModel:
                 return None, self.active_backend or "sentence-transformers"
             backend = self.active_backend or "sentence-transformers"
             device = str(self.active_device or self.device)
+            from .gpu_sharing import ordinary_cuda_route_allowed
+
+            if not ordinary_cuda_route_allowed("embedding", backend, device, _uses_gpu_route(backend, device)):
+                return None, backend
             model_name = self._loaded_model_name
             identity = f"{backend}:{device}:{model_name}"
             provenance = self._model_provenance(identity)
@@ -1558,15 +1566,23 @@ class EmbeddingModel:
         opencode_priority = opencode_has_priority()
         ordinary_cuda = False
         if (not opencode_priority and self.model_name == "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
-                and self.backend in {"auto", "sentence-transformers"}
-                and str(getattr(self, "device", "")).casefold() in {"cuda", "cuda:0"}):
+                and self.backend in {"auto", "sentence-transformers"}):
             from .trained_models import TRAINED_BGE_REVISION, TRAINED_BGE_WEIGHT_SHA256
+            from .gpu_sharing import ordinary_cuda_route_matches
 
             models = self.config.get("models", {})
-            ordinary_cuda = (models.get("embedding_revision") == TRAINED_BGE_REVISION
-                             and models.get("embedding_sha256") == TRAINED_BGE_WEIGHT_SHA256
-                             and getattr(self, "active_backend", None) in {None, "sentence-transformers"}
-                             and str(getattr(self, "active_device", None) or self.device).casefold() in {"cuda", "cuda:0"})
+            if (models.get("embedding_revision") == TRAINED_BGE_REVISION
+                    and models.get("embedding_sha256") == TRAINED_BGE_WEIGHT_SHA256):
+                active_backend = getattr(self, "active_backend", None)
+                configured_device = str(getattr(self, "device", "")).casefold()
+                route = (active_backend or "sentence-transformers", getattr(self, "active_device", None) or self.device)
+                if active_backend is None and configured_device == "auto":
+                    route = getattr(execution_local, "qualified_candidate", None)
+                    if route is None:
+                        candidates = self._candidate_specs()
+                        index = max(0, self._st_candidate_index + 1) if self._st_candidates == candidates else 0
+                        route = candidates[index] if index < len(candidates) else (None, None)
+                ordinary_cuda = configured_device in {"auto", "cuda", "cuda:0"} and ordinary_cuda_route_matches("embedding", *route)
         if opencode_priority or ordinary_cuda:
             from .gpu_sharing import (cached_snapshot, claim_shared_capacity, estimate_weight_budget,
                                       local_weight_bytes, ollama_weight_bytes)
@@ -2064,7 +2080,9 @@ class EmbeddingModel:
     ) -> dict[str, Any]:
         # A loaded CPU model can satisfy requests without acquiring the GPU gate.
         # If its route changes during preflight, enter the gate before proceeding.
-        if (getattr(self, "_snapshot_pin", None) is None and self.backend == "sentence-transformers" and uses_torch_cuda(self.backend, self.device)
+        if (getattr(self, "_snapshot_pin", None) is None
+                and ((self.backend == "sentence-transformers" and uses_torch_cuda(self.backend, self.device))
+                     or (self.backend == "auto" and str(self.device).casefold() == "auto" and "/" in self.model_name))
                 and self.active_backend == "sentence-transformers" and self.active_device == "cpu"
                 and self._model is not None):
             result = self._encode_owned_impl(texts, query, priority, wait_timeout_seconds, cpu_preflight_only=True)
@@ -2136,7 +2154,7 @@ class EmbeddingModel:
 
         cuda_candidate = (
             (backend in {"auto", "sentence-transformers"} and uses_torch_cuda("sentence-transformers", device))
-            or (backend == "auto" and any(
+            or (backend == "auto" and not cpu_preflight_only and any(
                 candidate_backend == "sentence-transformers" and uses_torch_cuda(candidate_backend, candidate_device)
                 for candidate_backend, candidate_device in get_candidate_specs()
             ))
@@ -2144,7 +2162,7 @@ class EmbeddingModel:
         cuda_loaded = uses_torch_cuda(getattr(self, "active_backend", None), getattr(self, "active_device", None))
         active_gpu_route = _uses_gpu_route(getattr(self, "active_backend", None), getattr(self, "active_device", None))
         planned_gpu_route = False
-        if texts:
+        if texts and not cpu_preflight_only:
             try:
                 planned_candidates = get_candidate_specs()
                 planned_index = self._st_candidate_index if self._st_candidates == planned_candidates else 0
@@ -2163,7 +2181,9 @@ class EmbeddingModel:
                     and self._embedding_load_generation(cache_identity) == cache_generation):
                 self._memory_hits += int(cached.get("cache_hits", 0))
                 return cached
-        if (texts and backend == "sentence-transformers" and cuda_candidate
+        if (texts and ((backend == "sentence-transformers" and cuda_candidate)
+                       or (backend == "auto" and str(device).casefold() == "auto" and "/" in self.model_name
+                           and (cpu_preflight_only or cuda_candidate)))
                 and getattr(self, "_model", None) is not None
                 and getattr(self, "active_backend", None) == "sentence-transformers"
                 and str(getattr(self, "active_device", "")).lower() == "cpu"):

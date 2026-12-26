@@ -726,6 +726,10 @@ class Reranker:
         if index < 0 or index >= len(candidates):
             return False
         backend, device = candidates[index]
+        from .gpu_sharing import ordinary_cuda_route_allowed
+
+        if not ordinary_cuda_route_allowed("reranker", backend, device, self._uses_gpu_route(backend, device)):
+            return False
         previous_candidates, previous_index = getattr(self, "_candidates", None), getattr(self, "_candidate_index", -1)
         self._candidates = candidates
         self._candidate_index = index
@@ -1193,6 +1197,11 @@ class Reranker:
                     model = self._model
                     if model is None:
                         continue
+                    from .gpu_sharing import ordinary_cuda_route_allowed
+
+                    if not ordinary_cuda_route_allowed("reranker", self.active_backend, self.active_device,
+                                                       self._uses_gpu_route(self.active_backend, self.active_device)):
+                        return None
                     is_openvino_npu = (
                         self.active_backend == "openvino"
                         and str(self.active_device or "").upper().startswith("NPU")
@@ -1291,16 +1300,22 @@ class Reranker:
             return False
         opencode_priority = opencode_has_priority()
         ordinary_cuda = False
-        if (not opencode_priority and getattr(self, "backend", None) in {"auto", "torch"}
-                and str(getattr(self, "device", "")).casefold() in {"cuda", "cuda:0"}):
+        if not opencode_priority and getattr(self, "backend", None) in {"auto", "torch"}:
             from .reranker_contracts import BGE_RERANKER, BGE_REVISION, BGE_WEIGHT_SHA256
+            from .gpu_sharing import ordinary_cuda_route_matches
 
             models = self.config.get("models", {})
-            ordinary_cuda = (getattr(self, "model_name", None) == BGE_RERANKER
-                             and models.get("reranker_revision") == BGE_REVISION
-                             and models.get("reranker_sha256") == BGE_WEIGHT_SHA256
-                             and getattr(self, "active_backend", None) in {None, "torch"}
-                             and str(getattr(self, "active_device", None) or self.device).casefold() in {"cuda", "cuda:0"})
+            if (getattr(self, "model_name", None) == BGE_RERANKER
+                    and models.get("reranker_revision") == BGE_REVISION
+                    and models.get("reranker_sha256") == BGE_WEIGHT_SHA256):
+                active_backend = getattr(self, "active_backend", None)
+                configured_device = str(getattr(self, "device", "")).casefold()
+                route = (active_backend or "torch", getattr(self, "active_device", None) or self.device)
+                if active_backend is None and configured_device == "auto":
+                    candidates = self._candidate_specs()
+                    index = max(0, self._candidate_index + 1) if self._candidates == candidates else 0
+                    route = candidates[index] if index < len(candidates) else (None, None)
+                ordinary_cuda = configured_device in {"auto", "cuda", "cuda:0"} and ordinary_cuda_route_matches("reranker", *route)
         if opencode_priority or ordinary_cuda:
             from .gpu_sharing import claim_shared_capacity, estimate_weight_budget, local_weight_bytes
 
