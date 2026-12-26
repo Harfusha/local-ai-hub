@@ -587,3 +587,15 @@ paths. All three existed at the subsequent filesystem check, including two
 actively edited plan documents. Existence alone does not establish a successful
 index read. The normal RAG index path retries uncertain paths and clears them
 only after publication. No duplicate search or forced reindex was issued.
+
+### Preparation outcome propagation
+
+Source commit eff88ba5 propagates an explicitly confirmed unstarted model
+preparation to the caller as `operation_not_started` and `request_not_sent`.
+Unknown GPU or CPU outcomes still take precedence. The scheduler and Basalt
+focused suites passed 63/63. This follow-up is not yet installed.
+
+The three DRD-OS uncertain source paths were subsequently readable using the
+bounded no-follow reader, but their current hashes differed from stored RAG
+hashes. The normal index publication must refresh those records before they
+can be considered current.
