@@ -92,6 +92,7 @@ def test_low_budget_batch_exposes_recovery_id_through_mcp_wire(tmp_path, monkeyp
     content, structured = mcp_server._mcp_budget_payload("local_ai_task", args, response)
     artifact_id = structured["output_artifact_id"]
     assert structured["outcome_unknown"] is True
+    assert structured.get("retryable") is False, structured
     assert structured["request_id"] == "req_0123456789ab"
     assert json.loads(content[0].text)["output_artifact_id"] == artifact_id
     wire = {"content": [item.model_dump(mode="json", exclude_none=True) for item in content],

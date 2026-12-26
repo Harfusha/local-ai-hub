@@ -1948,12 +1948,12 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
         })
         if not enabled:
             return None
-        recover = {"success": False, "error": "batch result truncated", "outcome_unknown": True,
+        recover = {"success": False, "outcome_unknown": True, "retryable": False, "do_not_retry": True,
                    "output_artifact_id": artifact_id}
         if isinstance(source.get("request_id"), str):
             recover["request_id"] = source["request_id"]
         recover["response_budget"] = {"requested_tokens": requested, "returned_tokens": 0, "truncated": True}
-        text_value = {"outcome_unknown": True, "output_artifact_id": artifact_id}
+        text_value = {"output_artifact_id": artifact_id}
         content = [services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps(text_value))]
         wire = {"content": [item.model_dump(mode="json", exclude_none=True) for item in content],
                 "structuredContent": recover, "isError": False}
@@ -2243,6 +2243,7 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
                     rejection["request_not_sent"] = True
                 else:
                     rejection["outcome_unknown"] = True
+                    rejection["retryable"] = False
                 if isinstance(value.get("request_id"), str):
                     rejection["request_id"] = value["request_id"]
                 if isinstance(value.get("output_artifact_id"), str):
