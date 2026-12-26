@@ -8458,7 +8458,7 @@ passed 3/3 in 4.21 s. Rust source and a cursor regression were updated;
 native compilation and interaction remain unverified while other builds run.
 
 - `desktop/src/main.rs`: `92BFD498320522CB52F32D694BDD7D1642487970BF7D419BFBB8325F015B8B05`
-- `desktop/src/global_operations.rs`: `1167A95E6D802AE455C95C7115C8D93FE35C91FF9FF02C0D247B20CFAAF52910`
+- `desktop/src/global_operations.rs`: `0845BB19DD6C7274B54A0A9138F5F8B237D3A57F589CCC118FAD2600AF71F356`
 - `tools/desktop_dispatch_observability.py`: `2164C80D880E8A928DB36C50CA77DA5B1F391D6D396BB23F056C8B6CBA38D72D`
 - `tests/unit/test_desktop_offline_plan_catalog.py`: `36E43CCEB4C4FD7B339953EB7A40CE296C65475BDCC86FDD09FBD7B7798DB7F9`
 

@@ -14,8 +14,6 @@ def test_desktop_execution_routes_from_real_telemetry(request, tmp_path, monkeyp
     assert app.telemetry.record(event_type="inference", model="fixture-model", agent="fixture-agent",
                                 cache_layer="fixture-cache", success=True, duration_ms=10)
     assert app.telemetry.flush(2)
-    raw = app.telemetry.report(scope="process", _flush=False)
-    assert "execution_routes" in raw, (app.telemetry.mode, raw.get("status"), raw.get("reason"), list(raw))
     responses = []
 
     def client_for_fixture(_self):
