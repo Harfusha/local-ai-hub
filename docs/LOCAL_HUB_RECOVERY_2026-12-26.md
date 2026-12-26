@@ -363,3 +363,36 @@ The offline wheel SHA-256
 `08117f650d192c09f45d4b66e153a8155825f1d11ea06d3a59b3178f04e82354`
 installed successfully and the service reported ready. No new benchmark
 was dispatched. New uncommitted changes remain outside the wheel.
+
+### Installed master and remaining acceptance, 2026-12-26
+
+The Python wheel built from master 43716362 was installed offline after the
+supported service stop. SHA-256
+`f63a425e53a860cf3366c3e6679b217f1a9cf078953cfc256fc2d7e6177b8b04`.
+The service reported hub_ready=true, PID 65440 and supervisor PID 12904.
+All 680 installed Python files matched the wheel. The native desktop built
+from 5d6ea4d8 is installed and running as PID 51704. Its SHA-256 is
+`78c2f4de54bd653b28c1f7568bdfa9608d3e260c71805f16391bb9bad82fe1e6`.
+The Windows Run entry points to that executable with --tray. The earlier
+desktop executable was retained under C:/AI/benchmarks/hub-master-3c6b9a88.
+The later desktop cancellation control is source-only until the next build.
+
+A restart fenced interrupted checkpoints. Read-only inspection of nine
+deterministic roots found their existing source-index hashes matched the
+corresponding inventory hashes. Supported scoped resume requests succeeded:
+req_7c60d0dcffef, req_5116c5a8d6ee, req_51d497ff1e8a,
+req_4bf90527732f, req_c4a8547a9ccb, req_5765463566a6,
+req_f964e802b6ff, req_675fe3e3da29 and req_fe1485f3cac2.
+This confirms admission, not completed indexing. Three RAG checkpoints
+remained unconfirmed. Two of their projects contained running card claims.
+Six missing roots and four operator-paused projects were left untouched.
+One project still reported different embedding spaces. No GPU reservation
+was forcibly released. The installed service has not established a new
+successful end-to-end Qwen generation. Earlier isolated CUDA card evidence
+remains separate from installed-desktop acceptance.
+
+Interactive desktop acceptance remains blocked by the unrelated Windows
+Firewall prompt previously observed. No permission was granted. Full indexing
+and all real AI routes remain unverified. The source-only changes after
+43716362 include further asynchronous admission and desktop cancellation
+work. No further service restart was performed for those changes.
