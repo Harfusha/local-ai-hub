@@ -99,6 +99,12 @@ class PreprocessRegistryMixin:
         )
         self._invalidate_status_cache()
 
+    @staticmethod
+    def _project_waits_for_root(row: Any) -> bool:
+        return row["status"] == "waiting" and row["last_error"] in {
+            "project_root_missing", "project root volume unavailable", "project root is not a directory",
+        }
+
     def _is_internal_root(self, resolved: str) -> bool:
         from . import preprocess as services_module
         if not bool(self.cfg.get("ignore_internal_install", True)):
@@ -1666,7 +1672,7 @@ class PreprocessRegistryMixin:
         from . import preprocess as services_module
         pruned: list[str] = []
         with self._db_lock, services_module.closing(self._connect()) as con:
-            rows = con.execute("SELECT root,workspace,paused,status,last_error FROM projects").fetchall()
+            rows = con.execute("SELECT root,workspace,paused,status,last_error,next_check_at,retry_after FROM projects").fetchall()
         failed: list[str] = []
         deferred: list[str] = []
         for row in rows:
@@ -1674,11 +1680,28 @@ class PreprocessRegistryMixin:
             if not prune_missing and row["last_error"] == "project_cleanup_pending":
                 # Only an explicit purge retry may finish an interrupted removal.
                 continue
+            if (not prune_missing and self._project_waits_for_root(row)
+                    and max(row["next_check_at"] or 0, row["retry_after"] or 0) > services_module.time.time()):
+                # Another project's maintenance must not postpone this retry.
+                continue
             # A paused project may be temporarily offline by operator intent.
             if row["paused"] and not (row["status"] == "error" and row["last_error"] == "project_cleanup_pending"):
                 continue
             state = self._project_root_state(root)
             if state == "directory":
+                now = services_module.time.time()
+                if (not prune_missing and self._project_waits_for_root(row)
+                        and max(row["next_check_at"] or 0, row["retry_after"] or 0) <= now):
+                    # The checkout may have changed while detached. Request a
+                    # full inventory, without overriding an operator pause.
+                    self._write_retry(lambda con: con.execute(
+                        "UPDATE projects SET status='queued',phase='inventory',force_refresh=1,"
+                        "inventory_request_generation=inventory_request_generation+1,"
+                        "retry_after=0,next_check_at=0,last_error=NULL,updated_at=? "
+                        "WHERE root=? AND paused=0 AND status='waiting' AND last_error=?",
+                        (now, root, row["last_error"]),
+                    ), actor_priority=0)
+                    self._invalidate_status_cache()
                 continue
             if state == "not_directory":
                 self._mark_project_waiting_for_unavailable_root(
