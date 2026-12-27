@@ -10158,3 +10158,36 @@ Test SHA-256: `test_preprocess_status_scaling.py`
 `98A0C950D05B89223EA418BA404B3FC9AEE578F183BA8244ECF08E1764CDC5F6`.
 These are source fixtures only; installed lifecycle timing and native desktop
 progress rendering remain unverified.
+
+### Preprocessing register/edit/delete/resume/recovery fixtures — 27 December, 00:02 UTC
+
+A serial run passed 12/12 in 31.49 s:
+`.venv/Scripts/python.exe -B -m pytest -n 0 -q --tb=short tests/test_preprocess_registered_lifecycle.py tests/test_preprocess_deleted_source_lifecycle.py tests/test_preprocess_resume_inventory.py tests/test_preprocess_root_recovery.py tests/test_http_preprocess_pause_lifecycle.py::test_http_registration_and_battery_recovery_preserve_project_pause`.
+It covers temporary-project registration and source change, delete/recreate,
+resume reconciliation, root failure projection, and a temporary HTTP/MCP pause
+recovery path. These are isolated source fixtures. Post-run worktree inventory
+found dirty `preprocess_controls.py` (last write 00:00:58 UTC) and dirty
+`tests/test_preprocess_hierarchy.py`. No pre-run hashes were captured for those
+paths, so this run cannot establish whether it exercised their current bytes.
+Do not treat it as verification of either WIP or installed lifecycle.
+
+Source SHA-256 at post-run readback: `preprocess.py`
+`25AEEDC5A6B463680D4D4985878A186055895A6A4078355DC061B714177DCE01`,
+`preprocess_status.py`
+`203417DF9AE34C4CA68486E1343E81E542EDB1A4A16FDE3AC2B0D707BAE9D26C`,
+`preprocess_project_page.py`
+`E2A0FE27247248867D83F150AF589BA8C8B815C59C9FC4E8170D87D7D065275C`,
+`http_api_get.py`
+`4C54F86C141224F76ED775C52036F9F0CFDB84680D73875A95F36BB5F9C37335`, and
+`http_api_post.py`
+`B381CA195D48B0947A3E43681D02B3F016A898D67EE2B87300065988A95D09A5`.
+Test SHA-256: `test_preprocess_registered_lifecycle.py`
+`D3486DC475C3F83E98A052320439C761C32BCC56E5ABA39207ED18094CFAB3AF`,
+`test_preprocess_deleted_source_lifecycle.py`
+`1790241DBBFEAB16EED37834183A80767A5995992DFB3B27848F357BD9CDB110`,
+`test_preprocess_resume_inventory.py`
+`D68A2254AC75B310DFA240D68A019963D27085B9E9FE0206DE3FFB228CDCA8FE`,
+`test_preprocess_root_recovery.py`
+`CCB9A6D9FB163E119D06973B46AB7A6BF14074EFA76391ED266D6D91350129CF`, and
+`test_http_preprocess_pause_lifecycle.py`
+`FB11C39495CBCB5AAA85AAE7C81C63B174708B837B53A51860280870088E1F9F`.
