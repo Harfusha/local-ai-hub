@@ -1,6 +1,16 @@
 # Local model defaults by hardware
 
-Updated 2026-12-25. This document states the desired hardware profile policy and current measured reference; the [development status](DEVELOPMENT_STATUS.md) tracks work in progress. Operator choices override automatic defaults. CPU-only / integrated defaults are auxiliary + deterministic, not autonomous coding. Underloaded devices may run additional explicitly configured models, but unavailable capabilities must not be advertised.
+Updated 2026-12-27. This document states the desired hardware profile policy and current measured reference; the [development status](DEVELOPMENT_STATUS.md) tracks work in progress. Operator choices override automatic defaults. CPU-only / integrated defaults are auxiliary + deterministic, not autonomous coding. Underloaded devices may run additional explicitly configured models, but unavailable capabilities must not be advertised.
+
+## Current AdamPC rollout checkpoint (27 December 2026)
+
+This checkpoint supersedes older routing/residency statements below where they differ. It records configured intent and evidence, not an installed release or completed hardware qualification.
+
+- Qwen4 35B-A3B STQ3: configured eligible Basalt general/Smart/Max/OpenCode at 262,144 tokens with NVFP4 KV. The earlier real 128k NVFP4 run completed 26 of 27 tasks (20 correct; one incomplete loop). A 256k native placement plan is not inference proof: the last managed cold attempt admitted the plan but the owned server exited before generation. Diagnose startup after the next managed update; retain exact native fallback and no claim of 256k success.
+- MiniCPM5 15B-A2.5B DSpark: a dedicated fast plain-text Basalt route was saved in the runtime override on 27 December, with 65,536 tokens, FP16 KV, spec8, and explicit native Q4 fallback. This override has **not** been activated or witnessed through the ordinary delegated route. The historical plain-text quality and speed evidence does not qualify tool/schema/vision work or experimental lower KV. Existing structured/background routes remain unchanged.
+- GPU preprocessing: the existing canonical Qwen3.5 4B Q4_K_M GGUF and dedicated CUDA route target 65,536 tokens with Q4_0 K/V. The prior shorter-context result is not proof of this new managed path; verify the ordinary worker and durable card. Do not fetch a duplicate model just to register this role.
+- Mistral95 IQ2_XXS: historical Magnitude run produced 14 exact of 16 completed cases, 17 attempted overall (including failed or incomplete cases); the remaining 11 frozen cases require a safe exclusive model window. It is not a production/default model recommendation. Basalt MXFP4 uses a different artifact and protocol, so throughput is not directly interchangeable.
+- AdamPC and notebook are intentionally offline. No new native inference or driver/accelerator qualification since disconnection. The next steps are the managed Hub update with exact runtime readback, followed by one bounded ordinary-route witness per Mini/Qwen/4B and the remaining Mistral cases only with measured headroom. Keep the existing notebook NPU/iGPU auxiliary policy, no main LLM by default. Lower precision is promoted only with matched quality and reliability evidence.
 
 ## Foreground model selection
 
