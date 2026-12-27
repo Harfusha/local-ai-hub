@@ -24,7 +24,11 @@ def validate_install_paths(install_dir: Path, state_dir: Path, *, source_root: P
     for label, path in (("Installation", install), ("State", state)):
         if path == path.parent or home.is_relative_to(path):
             raise ValueError(f"{label} directory cannot be the home directory or its parent: {path}")
-        if path.is_relative_to(source) or source.is_relative_to(path):
+        in_place = install == source and (
+            (label == "Installation" and path == source)
+            or (label == "State" and path == source / "state")
+        )
+        if not in_place and (path.is_relative_to(source) or source.is_relative_to(path)):
             raise ValueError(f"{label} directory overlaps the source checkout: {path}")
         for component in (*reversed(path.parents), path):
             if component.exists() and not component.is_dir():

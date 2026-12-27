@@ -9,6 +9,15 @@ from tools import setup_wizard
 from tools.setup_preflight import expand_directory, validate_install_paths
 
 
+def test_in_place_install_preserves_reserved_state_boundaries(tmp_path):
+    source = tmp_path / "hub"
+    validate_install_paths(source, source / "state", source_root=source)
+    with pytest.raises(ValueError):
+        validate_install_paths(source, source / "src" / "state", source_root=source)
+    with pytest.raises(ValueError):
+        validate_install_paths(source / "nested", source / "state", source_root=source)
+
+
 @pytest.fixture
 def locations(tmp_path, monkeypatch):
     home = tmp_path / "home"
