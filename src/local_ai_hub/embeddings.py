@@ -847,7 +847,8 @@ class EmbeddingModel:
                     return dimension
         return self._configured_embedding_dimension()
 
-    def _remember_dimension(self, identity: str, dimension: int, *, persist: bool = True) -> None:
+    def _remember_dimension(self, identity: str, dimension: int, *, persist: bool = True,
+                            persist_if_new: bool = False) -> None:
         lock = getattr(self, "_identity_dimension_lock", None)
         if lock is None:
             lock = threading.Lock()
@@ -858,7 +859,13 @@ class EmbeddingModel:
             self._dimensions_by_identity = dimensions
         identity_key = self._dimension_identity_key(identity)
         with lock:
+            previous_dimension = dimensions.get(identity_key)
             dimensions[identity_key] = int(dimension)
+        # A cache-only hit or the final publication of an already observed
+        # batch supplies no new dimension. Keep the first/new proof, not a
+        # write-through refresh of identical derived metadata on every hit.
+        if persist_if_new and previous_dimension == dimension:
+            return
         cache = getattr(self, "cache", None)
         if (
             persist
@@ -2054,10 +2061,13 @@ class EmbeddingModel:
             unique = list(dict.fromkeys(clean_texts))
             batch_size = 1 if self.active_backend == "openvino" and str(self.active_device).upper().startswith("NPU") else self.batch_size
             batches = [unique[start:start + batch_size] for start in range(0, len(unique), batch_size)]
+            cache_preflight = self._local_cache_preflight_stamp()
             cached = (
                 self._encode_uncached(clean_texts, query=query, priority=priority, cache_only=True)
                 if self.cache_enabled else None
             )
+            if cache_preflight != self._local_cache_preflight_stamp():
+                cache_preflight = None
             if cached is not None and cached.get("success") is True:
                 check_auxiliary_budget("cached embedding")
                 return cached
@@ -2069,17 +2079,70 @@ class EmbeddingModel:
                 return {"success": False, "timed_out": True, "terminal": True, "retryable": False,
                         "operation_not_started": True, "request_not_sent": True}
             return run_auxiliary_shared(self.flight_group, key,
-                lambda: self._encode_owned(clean_texts, query=query, priority=priority),
+                lambda: self._encode_owned(clean_texts, query=query, priority=priority,
+                                           cache_preflight=cache_preflight),
                 model=self.model_name, kind="embedding",
                 batch_input_tokens=[self._embedding_input_tokens(batch, query) for batch in batches],
                 wait_timeout=remaining_wait, drain_event=lambda: getattr(self._model, "cleanup_event", None))
         except (AuxiliaryAdmissionError, BudgetExceededError) as error:
             return error.result()
 
+    def _local_cache_preflight_stamp(self) -> tuple[int, str, str, str] | None:
+        """Bind one local all-hit preflight to the exact resident load and qualification."""
+        model = getattr(self, "_model", None)
+        if (model is None or not getattr(self, "cache_enabled", False)
+                or getattr(self, "_snapshot_pin", None) is not None
+                or getattr(self._execution_local, "qualified_pin_digest", None)
+                or not (self.backend in {"sentence-transformers", "openvino"}
+                        or (self.backend == "auto" and "/" in self.model_name))):
+            return None
+        backend = getattr(self, "active_backend", None)
+        device = getattr(self, "active_device", None)
+        identity = getattr(self, "_active_cache_identity", None)
+        if (backend not in {"sentence-transformers", "openvino"} or not device
+                or identity != f"{backend}:{device}:{self._loaded_model_name}"):
+            return None
+        qualification = getattr(self._execution_local, "qualification_id", "")
+        if not isinstance(qualification, str):
+            return None
+        return (id(model), identity, self._embedding_load_generation(identity), qualification)
+
+    def _local_cached_preflight(self, texts: list[str], query: bool, priority: int,
+                                stamp: tuple[int, str, str, str]) -> dict[str, Any] | None:
+        if stamp != self._local_cache_preflight_stamp():
+            return None
+        identity = stamp[1]
+        if not self._identity_cacheable(identity) or self._dimension_for_identity(identity) is None:
+            return None
+        local = self._execution_local
+        previous_snapshot = getattr(local, "snapshot", None)
+        local.snapshot = None
+        try:
+            cached = self._encode_uncached(texts, query=query, priority=priority, cache_only=True)
+        finally:
+            local.snapshot = previous_snapshot
+        if (stamp == self._local_cache_preflight_stamp() and isinstance(cached, dict)
+                and cached.get("success") is True and cached.get("computed") == 0):
+            self._memory_hits += int(cached.get("cache_hits", 0))
+            return cached
+        return None
+
     def _encode_owned(
         self, texts: list[str], query: bool = False, priority: int = 3,
         wait_timeout_seconds: float | None = None,
+        *, cache_preflight: tuple[int, str, str, str] | None = None,
     ) -> dict[str, Any]:
+        # An exact local cache hit needs no GPU gate or physical reservation.
+        # The budgeted entry already checked this same stamp; a miss will
+        # still read current vectors in the ordinary admitted compute path.
+        device = str(getattr(self, "device", "")).lower()
+        if texts and (device == "auto" or device.startswith(("cuda", "gpu"))):
+            stamp = self._local_cache_preflight_stamp()
+            if stamp is not None and stamp != cache_preflight:
+                result = self._local_cached_preflight(texts, query, priority, stamp)
+                if result is not None:
+                    return result
+                cache_preflight = stamp if stamp == self._local_cache_preflight_stamp() else None
         # A loaded CPU model can satisfy requests without acquiring the GPU gate.
         # If its route changes during preflight, enter the gate before proceeding.
         if (getattr(self, "_snapshot_pin", None) is None
@@ -2087,13 +2150,16 @@ class EmbeddingModel:
                      or (self.backend == "auto" and str(self.device).casefold() == "auto" and "/" in self.model_name))
                 and self.active_backend == "sentence-transformers" and self.active_device == "cpu"
                 and self._model is not None):
-            result = self._encode_owned_impl(texts, query, priority, wait_timeout_seconds, cpu_preflight_only=True)
+            result = self._encode_owned_impl(texts, query, priority, wait_timeout_seconds,
+                                             cpu_preflight_only=True, cache_preflight=cache_preflight)
             if result is not None:
                 return result
-        return self._encode_gpu_admitted(texts, query, priority, wait_timeout_seconds)
+        return self._encode_gpu_admitted(texts, query, priority, wait_timeout_seconds,
+                                         cache_preflight=cache_preflight)
 
     def _encode_gpu_admitted(
         self, texts: list[str], query: bool, priority: int, wait_timeout_seconds: float | None,
+        *, cache_preflight: tuple[int, str, str, str] | None = None,
     ) -> dict[str, Any]:
         # Serialize this model's GPU admission with its physical execution.
         # Separate flights otherwise race the same external reservation.
@@ -2111,7 +2177,8 @@ class EmbeddingModel:
                         gate_timeout = min(gate_timeout, max(0.0, float(wait_timeout_seconds)))
                     with gate.slot(priority, timeout=gate_timeout):
                         started = True
-                        return self._encode_owned_impl(texts, query, priority, wait_timeout_seconds)
+                        return self._encode_owned_impl(texts, query, priority, wait_timeout_seconds,
+                                                       cache_preflight=cache_preflight)
                 except TimeoutError:
                     if started:
                         raise
@@ -2119,7 +2186,8 @@ class EmbeddingModel:
                             "error": "Embedding GPU admission timed out",
                             "gpu_admission_reason": "gpu_gate_busy",
                             "operation_not_started": True, "request_not_sent": True, "retryable": True}
-        return self._encode_owned_impl(texts, query, priority, wait_timeout_seconds)
+        return self._encode_owned_impl(texts, query, priority, wait_timeout_seconds,
+                                       cache_preflight=cache_preflight)
 
     def _encode_owned_impl(
         self,
@@ -2128,6 +2196,7 @@ class EmbeddingModel:
         priority: int = 3,
         wait_timeout_seconds: float | None = None,
         *, cpu_preflight_only: bool = False,
+        cache_preflight: tuple[int, str, str, str] | None = None,
     ) -> dict[str, Any] | None:
         self._execution_local.snapshot = None
         self._execution_local.ollama_gpu_fenced = False
@@ -2174,6 +2243,7 @@ class EmbeddingModel:
                 planned_gpu_route = False
         cache_identity = getattr(self, "_active_cache_identity", None)
         if (texts and (cuda_candidate or cuda_loaded) and getattr(self, "cache_enabled", False)
+                and not (cache_preflight is not None and cache_preflight == self._local_cache_preflight_stamp())
                 and self._identity_cacheable(cache_identity)
                 and self._dimension_for_identity(cache_identity) is not None):
             cache_generation = self._embedding_load_generation(cache_identity)
@@ -2703,6 +2773,7 @@ class EmbeddingModel:
                     response_cache_identity,
                     result_dimension,
                     persist=self.cache_enabled and self._identity_cacheable(response_cache_identity),
+                    persist_if_new=True,
                 )
 
         if cached_items and self._embedding_load_generation(cache_identity) != cache_generation:
