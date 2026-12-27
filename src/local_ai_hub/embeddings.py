@@ -416,6 +416,10 @@ def _persist_openvino_export(model: Any, path: Path) -> bool:
             shutil.rmtree(temp_path, ignore_errors=True)
 
 
+class _EmbeddingGPUAdmissionRequired(RuntimeError):
+    """Cold constructor has not entered its physical GPU admission lane."""
+
+
 def _uses_gpu_route(backend: Any, device: Any) -> bool:
     backend_name = str(backend or "").lower()
     device_name = str(device or "").upper()
@@ -1011,6 +1015,11 @@ class EmbeddingModel:
         if index < 0 or index >= len(candidates):
             return False
         backend, device = candidates[index]
+        # The candidate list is re-resolved here. An NPU/CPU cold-load lane
+        # must stop before a newly selected GPU constructor or generation update.
+        if (getattr(getattr(self, "_execution_local", None), "cold_gpu_load_admitted", None) is False
+                and _uses_gpu_route(backend, device)):
+            raise _EmbeddingGPUAdmissionRequired()
         from .gpu_sharing import ordinary_cuda_route_allowed
 
         if not ordinary_cuda_route_allowed("embedding", backend, device, _uses_gpu_route(backend, device)):
@@ -1905,74 +1914,113 @@ class EmbeddingModel:
             token = CURRENT_REQUEST_CANCEL_EVENT.set(work.cancel_event)
             try:
                 with deadline_scope(MonotonicDeadline.from_deadline(work.deadline)):
-                    candidates = self._candidate_specs()
-                    candidate_index = self._st_candidate_index if self._st_candidates == candidates else 0
-                    candidate_index = max(0, min(candidate_index, len(candidates) - 1)) if candidates else 0
-                    gpu_load = bool(candidates and _uses_gpu_route(*candidates[candidate_index]))
                     cpu_gate = getattr(self, "_cpu_gate", None)
                     gpu_gate = getattr(self, "_embedding_gpu_gate", None)
-                    remaining = max(0.0, float(work.deadline) - time.monotonic())
+                    managed = (gpu_gate is not None or getattr(self, "_gpu_reservation_store", None) is not None
+                               or getattr(self, "_gpu_reservation_path", None) is not None)
 
-                    def load_model() -> bool:
-                        if cpu_gate is None:
-                            return self._ensure_model()
-                        with cpu_gate.slot(priority, timeout=max(0.0, float(work.deadline) - time.monotonic())):
-                            return self._ensure_model()
+                    def next_index(candidates: list[tuple[str, str]]) -> int:
+                        return max(0, self._st_candidate_index + 1) if self._st_candidates == candidates else 0
 
-                    if gpu_load and gpu_gate is not None:
+                    def gpu_denied() -> dict[str, Any]:
+                        return {"success": False, "error_code": "gpu_reserved",
+                                "error": "GPU admission is unavailable",
+                                "operation_not_started": True, "request_not_sent": True,
+                                "retryable": True}
+
+                    def load_model(gpu_admitted: bool | None, fallback_index: int | None = None) -> bool:
+                        previous = getattr(self._execution_local, "cold_gpu_load_admitted", None)
+                        self._execution_local.cold_gpu_load_admitted = gpu_admitted
+                        try:
+                            def selected_load() -> bool:
+                                if work.cancel_event.is_set():
+                                    return False
+                                return (self._ensure_model() if fallback_index is None
+                                        else self._load_candidate(fallback_index))
+                            if cpu_gate is None:
+                                return selected_load()
+                            with cpu_gate.slot(priority, timeout=max(0.0, float(work.deadline) - time.monotonic())):
+                                return selected_load()
+                        finally:
+                            self._execution_local.cold_gpu_load_admitted = previous
+
+                    candidates = self._candidate_specs()
+                    candidate_index = next_index(candidates)
+                    gpu_load = (candidate_index < len(candidates)
+                                and _uses_gpu_route(*candidates[candidate_index]))
+                    ready = None
+                    if not gpu_load or gpu_gate is None:
+                        try:
+                            with self._encoder_lock:
+                                if work.cancel_event.is_set():
+                                    return {"success": False, "cancelled": True}
+                                ready = load_model(False if managed else None)
+                        except _EmbeddingGPUAdmissionRequired:
+                            # Neither the CPU slot nor encoder lock may be held
+                            # when entering the normal GPU -> encoder lock order.
+                            if gpu_gate is None:
+                                return gpu_denied()
+
+                    if ready is None and gpu_gate is not None:
                         reservation = None
                         try:
-                            with gpu_gate.slot(priority, timeout=remaining):
+                            with gpu_gate.slot(priority, timeout=max(0.0, float(work.deadline) - time.monotonic())):
                                 with self._encoder_lock:
                                     if work.cancel_event.is_set():
                                         return {"success": False, "cancelled": True}
-                                    reservation = self._claim_embedding_gpu()
-                                    if reservation is False:
-                                        candidates = self._candidate_specs()
-                                        openvino_cfg = self.config.get("openvino") if isinstance(self.config, dict) else None
-                                        cpu_fallback = (
-                                            (self.backend == "auto" and str(self.device).strip().lower() == "auto")
-                                            or (self.backend == "openvino" and (
-                                                not isinstance(openvino_cfg, dict) or openvino_cfg.get("cpu_fallback", True)
-                                            ))
-                                        )
-                                        fallback_index = next((i for i, item in enumerate(candidates)
-                                                               if not _uses_gpu_route(*item)), None) if cpu_fallback else None
-                                        if fallback_index is None:
-                                            return {"success": False, "error_code": "gpu_reserved",
-                                                    "error": "GPU admission is unavailable",
-                                                    "operation_not_started": True, "request_not_sent": True,
-                                                    "retryable": True}
-                                        if cpu_gate is None:
-                                            ready = self._load_candidate(fallback_index)
-                                        else:
-                                            with cpu_gate.slot(
-                                                priority, timeout=max(0.0, float(work.deadline) - time.monotonic()),
-                                            ):
-                                                ready = self._load_candidate(fallback_index)
+                                    # The model/attempt generation may change
+                                    # while waiting for admission. Do not claim a
+                                    # GPU for a route that now resolves to CPU/NPU.
+                                    if self._model is not None:
+                                        ready = self._ensure_model()
                                     else:
-                                        from .gpu_sharing import capacity_guard
-                                        store = getattr(self, "_gpu_reservation_store", None)
-                                        guard = (capacity_guard(store, reservation[0], reservation[1])
-                                                 if isinstance(reservation, tuple) and store is not None
-                                                 else nullcontext(None))
-                                        with guard as lost:
-                                            if lost is not None and lost.is_set():
-                                                return {"success": False, "error_code": "gpu_reservation_lost",
-                                                        "operation_not_started": True, "retryable": True}
-                                            ready = load_model()
-                                            if lost is not None and lost.is_set():
-                                                self.release()
-                                                return {"success": False, "error_code": "gpu_reservation_lost",
-                                                        "operation_not_started": True, "retryable": True}
+                                        candidates = self._candidate_specs()
+                                        candidate_index = next_index(candidates)
+                                        if (candidate_index >= len(candidates)
+                                                or not _uses_gpu_route(*candidates[candidate_index])):
+                                            try:
+                                                ready = load_model(False)
+                                            except _EmbeddingGPUAdmissionRequired:
+                                                pass
+                                    if ready is None:
+                                        reservation = self._claim_embedding_gpu()
+                                        if reservation is False:
+                                            candidates = self._candidate_specs()
+                                            openvino_cfg = self.config.get("openvino") if isinstance(self.config, dict) else None
+                                            cpu_fallback = (
+                                                (self.backend == "auto" and str(self.device).strip().lower() == "auto")
+                                                or (self.backend == "openvino" and (
+                                                    not isinstance(openvino_cfg, dict) or openvino_cfg.get("cpu_fallback", True)
+                                                ))
+                                            )
+                                            # A failed NPU/CPU candidate is not
+                                            # retried merely because GPU entry is denied.
+                                            fallback_index = next((i for i in range(next_index(candidates), len(candidates))
+                                                                   if not _uses_gpu_route(*candidates[i])), None) if cpu_fallback else None
+                                            if fallback_index is None:
+                                                return gpu_denied()
+                                            try:
+                                                ready = load_model(False, fallback_index)
+                                            except _EmbeddingGPUAdmissionRequired:
+                                                return gpu_denied()
+                                        else:
+                                            from .gpu_sharing import capacity_guard
+                                            store = getattr(self, "_gpu_reservation_store", None)
+                                            guard = (capacity_guard(store, reservation[0], reservation[1])
+                                                     if isinstance(reservation, tuple) and store is not None
+                                                     else nullcontext(None))
+                                            with guard as lost:
+                                                if lost is not None and lost.is_set():
+                                                    return {"success": False, "error_code": "gpu_reservation_lost",
+                                                            "operation_not_started": True, "retryable": True}
+                                                ready = load_model(True)
+                                                if lost is not None and lost.is_set():
+                                                    self.release()
+                                                    return {"success": False, "error_code": "gpu_reservation_lost",
+                                                            "operation_not_started": True, "retryable": True}
                         finally:
                             if isinstance(reservation, tuple):
                                 self._release_embedding_gpu(reservation)
-                    else:
-                        with self._encoder_lock:
-                            if work.cancel_event.is_set():
-                                return {"success": False, "cancelled": True}
-                            ready = load_model()
                     if work.cancel_event.is_set():
                         return {"success": False, "cancelled": True}
                     return {"success": bool(ready), "error": None if ready else self._load_error or "embedding model disabled"}
