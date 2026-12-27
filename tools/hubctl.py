@@ -293,7 +293,7 @@ def status_inventory_lines(st: dict) -> tuple[str, str]:
 
 def main() -> int:
     parser = HubctlArgumentParser(description="Control the Local AI Hub singleton")
-    parser.add_argument("action", choices=["status", "start", "stop", "restart", "watch", "desktop", "service-status", "agent-state", "cleanup", "clean", "generate", "tasks", "plans", "memory", "doctor", "logs", "pause", "resume", "mode", "compress-instructions", "client", "knowledge", "changes", "execution"])
+    parser.add_argument("action", choices=["status", "start", "stop", "restart", "watch", "desktop", "service-status", "agent-state", "cleanup", "clean", "generate", "tasks", "plans", "memory", "doctor", "logs", "pause", "resume", "mode", "compress-instructions", "refresh-policy", "client", "knowledge", "changes", "execution"])
     parser.add_argument("sub_arg", nargs="?", default=None, metavar="ARG", help="Mode name (for mode action) or client subcommand (status, detect, inject, remove, config)")
     parser.add_argument("--client", dest="client_name", type=str, default="", help="Client ID for client commands (antigravity, codex, claude, opencode, cursor, windsurf, devin, vscode, gemini_cli)")
     parser.add_argument("--dry-run", action="store_true", help="Preview changes without writing files")
@@ -514,6 +514,18 @@ def main() -> int:
             parser.error("--apply for client config currently requires 'config --client vscode'")
         if args.apply and args.root is None:
             parser.error("client config --apply requires an explicit --root workspace path")
+        requested_mode = None
+    elif args.action == "refresh-policy":
+        from tools.agent_policy_refresh import CLIENTS
+
+        supplied_options = {item.split("=", 1)[0] for item in raw_args if item.startswith("-")}
+        allowed = {"--config", "--client", "--all-agents", "--apply", "--dry-run", "--json"}
+        if supplied_options - allowed or args.sub_arg is not None:
+            parser.error("refresh-policy accepts only client/all-agents, config, apply/dry-run and json")
+        if bool(args.client_name) == bool(args.all_agents) or (args.apply and args.dry_run):
+            parser.error("refresh-policy requires exactly one --client or --all-agents; apply conflicts with dry-run")
+        if args.client_name and args.client_name not in (*CLIENTS, "gemini_cli"):
+            parser.error("refresh-policy client must be codex, claude, gemini, antigravity or opencode")
         requested_mode = None
     elif args.action == "compress-instructions":
         if args.apply:
@@ -1137,6 +1149,17 @@ def main() -> int:
                     print(f"\n--- {cname} ---")
                     print(json.dumps(cdata, indent=2, ensure_ascii=False))
             return 0
+    if args.action == "refresh-policy":
+        from tools.agent_policy_refresh import CLIENTS, refresh_policy
+
+        selected = CLIENTS if args.all_agents else ("gemini" if args.client_name == "gemini_cli" else args.client_name,)
+        try:
+            result = refresh_policy(_config_arg(args.config), selected, apply=args.apply)
+        except (OSError, ValueError, RuntimeError) as error:
+            result = {"success": False, "complete": False, "error": type(error).__name__,
+                      "runtime_changed": False, "mcp_or_plugin_changed": False}
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0 if result.get("complete") is True else 1
     if args.action == "generate":
         cfg = load_config(_config_arg(args.config))
         from local_ai_hub.generator import should_include_profiled_plugin_assets, write_all_generated

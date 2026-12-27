@@ -186,6 +186,24 @@ After changing relevant feature/model settings, regenerate from the active insta
 python tools/hubctl.py generate --install
 ```
 
+To refresh only already-installed, Hub-owned global instruction blocks, without
+changing MCP routes, hooks, plugin caches, skills or the running service:
+
+```sh
+python tools/hubctl.py refresh-policy --all-agents
+python tools/hubctl.py refresh-policy --client codex --apply
+python tools/hubctl.py refresh-policy --all-agents --apply
+```
+
+The first command is read-only. The explicit apply command checks current
+ownership and refuses edited, linked, ambiguous or unowned blocks; it preserves
+all unmarked user content and respects configured backups. It targets the
+current account (including explicit configured provider paths) for Codex,
+Claude, Gemini/Antigravity and OpenCode. The result reports missing or
+unconfirmed targets individually; it does not install missing integrations.
+A running client may still need to reload its instructions. A separate
+reviewed provider refresh is required for installed skill/plugin changes.
+
 Generated stdio entries define the adapter command, environment and working directory; a selected HTTP MCP entry contains a URL instead. Regardless of transport or `cwd`, repository-scoped calls must pass the caller's explicit absolute `root`; the installation directory is not the project root. A global host manifest and a project-local manifest need not use the same `cwd`. Check the installed manifest rather than inferring scope from process location.
 
 ## Verify the installed instance
