@@ -1291,3 +1291,99 @@ fn recovery_journal_applies_and_clears_exact_action_only_when_read_is_idle() {
         assert!(app.operations[0].key.contains("\"journal_action\":\"\""));
     }
 }
+
+#[test]
+fn request_history_page_authority_requires_exact_http_query_arguments() {
+    let source = json!({"before":0,"limit":100,"event_type":"http","search":"alpha"});
+    let key = format!("timeline_page:{source}");
+    let authority = RequestHistoryPageAuthority::from_read_key(&key).unwrap();
+    assert!(authority.matches(0,100," alpha "));
+    assert!(!authority.matches(0,100,"beta"));
+    assert!(!authority.matches(50,100,"alpha"));
+    assert!(!authority.matches(0,250,"alpha"));
+    assert!(RequestHistoryPageAuthority::from_read_key("timeline_page:{}").is_none());
+    assert!(RequestHistoryPageAuthority::from_read_key(&format!("read:{source}")).is_none());
+    let wrong = json!({"before":0,"limit":100,"event_type":"stage","search":"alpha"});
+    assert!(RequestHistoryPageAuthority::from_read_key(&format!("timeline_page:{wrong}")).is_none());
+}
+
+#[test]
+fn request_history_older_cursor_never_crosses_pending_search_or_cached_roundtrip() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = Desktop::ready_for_test();
+    let (page, view) = view_destination("Requests").unwrap();
+    assert!(app.navigate(page, view));
+    app.filter = "alpha".into();
+    app.refresh(&ctx);
+    let initial = app.next_request_id;
+    complete_history_query(&mut app, initial, Ok(json!({
+        "success":true,"enabled":true,"timeline":[{"id":51,"request_id":"alpha-51"}],
+        "has_more":true,"next_cursor":51
+    })));
+    assert!(app.request_history_page_is_current());
+
+    // A changed query intentionally retains the last page until its new receipt.
+    app.filter = "beta".into();
+    app.refilter();
+    app.reset_telemetry_paging();
+    app.fence_request_search_read();
+    let fenced = app.next_request_id;
+    let output = recovery_journal_frame(&mut app, &ctx, vec![]);
+    let update = output.platform_output.accesskit_update.unwrap();
+    let older = update.nodes.iter().find_map(|(_,node)| {
+        (node.role() == egui::accesskit::Role::Button && node.label() == Some("Older requests"))
+            .then_some(node)
+    }).unwrap();
+    assert!(older.is_disabled());
+    assert_eq!(app.snapshot.as_ref().unwrap()["next_cursor"], 51);
+    assert_eq!(app.telemetry_before, 0);
+    assert_eq!(app.next_request_id, fenced);
+
+    let (other_page, other_view) = view_destination("Telemetry history").unwrap();
+    assert!(app.navigate(other_page, other_view));
+    assert!(app.navigate(page, view));
+    assert_eq!(app.filter, "beta");
+    assert!(!app.request_history_page_is_current());
+    assert_eq!(app.snapshot.as_ref().unwrap()["next_cursor"], 51);
+
+    app.refresh(&ctx);
+    let latest = app.next_request_id;
+    assert!(!app.request_history_page_is_current());
+    complete_history_query(&mut app, latest, Ok(json!({
+        "success":true,"enabled":true,"timeline":[{"id":151,"request_id":"beta-151"}],
+        "has_more":true,"next_cursor":151
+    })));
+    assert!(app.request_history_page_is_current());
+    click_recovery_journal_button(&mut app, &ctx, "Older requests");
+    assert_eq!(app.telemetry_before, 151);
+    assert_eq!(app.telemetry_page_back, vec![0]);
+    assert!(app.operations[0].key.contains("\"search\":\"beta\""));
+    assert!(app.operations[0].key.contains("\"before\":151"));
+}
+
+#[test]
+fn request_history_aba_does_not_reauthorize_old_cursor_and_failed_read_does_not_unlock_it() {
+    let ctx = egui::Context::default();
+    let mut app = Desktop::ready_for_test();
+    let (page, view) = view_destination("Requests").unwrap();
+    assert!(app.navigate(page, view));
+    app.filter = "alpha".into();
+    app.refresh(&ctx);
+    let initial = app.next_request_id;
+    complete_history_query(&mut app, initial, Ok(json!({
+        "success":true,"enabled":true,"timeline":[{"id":51,"request_id":"alpha-51"}],
+        "has_more":true,"next_cursor":51
+    })));
+    assert!(app.request_history_page_is_current());
+    app.filter = "beta".into();
+    app.fence_request_search_read();
+    app.filter = "alpha".into();
+    app.fence_request_search_read();
+    assert!(!app.request_history_page_is_current());
+    app.refresh(&ctx);
+    let latest = app.next_request_id;
+    complete_history_query(&mut app, latest, Err("fixture unavailable".into()));
+    assert!(!app.request_history_page_is_current());
+    assert!(app.operations.is_empty());
+}

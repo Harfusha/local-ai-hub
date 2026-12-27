@@ -397,10 +397,37 @@ struct TaskSearchState {
 }
 
 #[derive(Clone)]
+struct RequestHistoryPageAuthority {
+    before: i64,
+    limit: i64,
+    search: String,
+}
+
+impl RequestHistoryPageAuthority {
+    fn from_read_key(key: &str) -> Option<Self> {
+        // The accepted operation key binds the actual adapter arguments;
+        // the telemetry response itself does not echo the search.
+        let args: Value = serde_json::from_str(key.strip_prefix("timeline_page:")?).ok()?;
+        if args["event_type"] != "http" {
+            return None;
+        }
+        let before = args["before"].as_i64().filter(|value| *value >= 0)?;
+        let limit = args["limit"].as_i64().filter(|value| [50, 100, 250].contains(value))?;
+        let search = args["search"].as_str().filter(|value| value.chars().count() <= 200)?;
+        Some(Self { before, limit, search: search.to_owned() })
+    }
+
+    fn matches(&self, before: i64, limit: i64, search: &str) -> bool {
+        self.before == before && self.limit == limit && self.search == search.trim()
+    }
+}
+
+#[derive(Clone)]
 struct TelemetryPageState {
     before: i64,
     back: Vec<i64>,
     limit: i64,
+    request_history_authority: Option<RequestHistoryPageAuthority>,
 }
 
 #[derive(Clone)]
@@ -487,7 +514,8 @@ impl CachedView {
             + self
                 .telemetry_page
                 .as_ref()
-                .map_or(0, |page| page.back.len() * std::mem::size_of::<i64>())
+                .map_or(0, |page| page.back.len() * std::mem::size_of::<i64>()
+                    + page.request_history_authority.as_ref().map_or(0, |authority| authority.search.len()))
             + self.task_form.lists.as_ref().map_or(0, |lists| {
                 json_bytes(&lists.observed_task)
                     + lists
@@ -935,6 +963,7 @@ struct Desktop {
     telemetry_before: i64,
     telemetry_page_back: Vec<i64>,
     telemetry_limit: i64,
+    request_history_page_authority: Option<RequestHistoryPageAuthority>,
     selected_pricing_profile: String,
     work_order_offset: i64,
     work_order_limit: i64,
@@ -1241,6 +1270,7 @@ impl Desktop {
             telemetry_before: 0,
             telemetry_page_back: Vec::new(),
             telemetry_limit: 100,
+            request_history_page_authority: None,
             selected_pricing_profile: String::new(),
             work_order_offset: 0,
             work_order_limit: 50,
@@ -1571,6 +1601,7 @@ impl Desktop {
                         before: self.telemetry_before,
                         back: self.telemetry_page_back.clone(),
                         limit: self.telemetry_limit,
+                        request_history_authority: self.request_history_page_authority.clone(),
                     },
                 ),
                 plan_task: self.plan_task.clone(),
@@ -1751,6 +1782,7 @@ impl Desktop {
             self.telemetry_before = page.before;
             self.telemetry_page_back = page.back;
             self.telemetry_limit = page.limit;
+            self.request_history_page_authority = page.request_history_authority;
         }
         self.plan_task = cached.plan_task;
         self.plan_execution_id = cached.plan_execution_id;
@@ -2678,6 +2710,14 @@ impl Desktop {
                 );
                 self.snapshot = Some(value);
                 self.snapshot_view = views::execution::result_view(&done.label).to_owned();
+                self.request_history_page_authority = if self.snapshot_view == "Requests"
+                    && self.snapshot.as_ref().is_some_and(|snapshot| snapshot["success"] == true
+                        && snapshot["timeline"].is_array() && snapshot["has_more"].is_boolean())
+                {
+                    RequestHistoryPageAuthority::from_read_key(&operation.key)
+                } else {
+                    None
+                };
                 if auto_open_archive {
                     self.pending_archive_result_auto_open = Some((
                         done.scope_id,
@@ -2823,6 +2863,7 @@ impl Desktop {
         self.detail = None;
         self.record_detail = None;
         self.snapshot = None;
+        self.request_history_page_authority = None;
         self.archive_index_observation = None;
         self.inventory_loaded_at = None;
         self.snapshot_view.clear();

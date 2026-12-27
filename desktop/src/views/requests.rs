@@ -586,6 +586,9 @@ fn retained_result_summary_locale(
 
 impl Desktop {
     fn fence_request_search_read(&mut self) {
+        // Retained rows are useful while typing, but their cursor is not
+        // authority for the latest search (including A → B → A).
+        self.request_history_page_authority = None;
         // Reserve a newer read identity so an older query cannot win during debounce.
         self.next_request_id = self.next_request_id.wrapping_add(1);
         self.latest_view_read = Some((self.scope_id, self.view_id, self.next_request_id));
@@ -618,11 +621,21 @@ impl Desktop {
         let previous_request_id = self.next_request_id;
         self.submit(ctx, "Requests".into(), payload);
         if self.next_request_id != previous_request_id {
+            self.request_history_page_authority = None;
             if let Some(mut pending) = pending {
                 pending.dispatched_request = Some(self.next_request_id);
                 ctx.data_mut(|data| data.insert_temp(pending_id, pending));
             }
         }
+    }
+
+    fn request_history_page_is_current(&self) -> bool {
+        self.snapshot_view == "Requests"
+            && self.response_error.is_none()
+            && !self.current_read_is_pending()
+            && self.request_history_page_authority.as_ref().is_some_and(|authority| {
+                authority.matches(self.telemetry_before, self.telemetry_limit, &self.filter)
+            })
     }
 
     pub(crate) fn reset_request_history_controls(&mut self, ctx: &egui::Context) {
@@ -1443,7 +1456,7 @@ impl Desktop {
                 self.refresh(ctx);
                 return;
             }
-            let next = self
+            let reported_next = self
                 .snapshot
                 .as_ref()
                 .filter(|_| self.snapshot_view == "Requests")
@@ -1452,7 +1465,11 @@ impl Desktop {
                 .filter(|next| {
                     *next > 0 && (self.telemetry_before == 0 || *next < self.telemetry_before)
                 });
-            if next.is_some() || self.telemetry_before != 0 || !self.telemetry_page_back.is_empty() {
+            let next = reported_next.filter(|_| self.request_history_page_is_current());
+            if reported_next.is_some() && next.is_none() {
+                ui.small(translations::text(self.locale, "Older pages require results for the current search."));
+            }
+            if reported_next.is_some() || self.telemetry_before != 0 || !self.telemetry_page_back.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     let newest = ui
                         .add_enabled(

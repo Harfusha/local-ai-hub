@@ -79,6 +79,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Apply action filter", "Použít filtr akce"),
     ("Clear action filter", "Zrušit filtr akce"),
     ("Action filter not applied. Current query:", "Filtr akce není použit. Aktuální dotaz:"),
+    ("Older pages require results for the current search.", "Starší stránky vyžadují výsledky aktuálního hledání."),
     ("Enter a valid exact action (up to 128 characters).", "Zadejte platnou přesnou akci (nejvýše 128 znaků)."),
     ("Recovery journal period", "Období záznamu obnovy"),
     ("All time", "Celé období"),

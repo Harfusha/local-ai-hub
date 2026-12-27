@@ -9149,6 +9149,14 @@ mod event_follow_tests {
                 "has_more": true,
                 "next_cursor": 900
             }));
+            if view_name == "Requests" {
+                // This synthetic snapshot represents an accepted exact query.
+                app.request_history_page_authority = Some(RequestHistoryPageAuthority {
+                    before: app.telemetry_before,
+                    limit: app.telemetry_limit,
+                    search: app.filter.trim().to_owned(),
+                });
+            }
 
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
