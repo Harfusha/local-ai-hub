@@ -1478,6 +1478,22 @@ class EmbeddingModel:
             except (AuxiliaryAdmissionError, BudgetExceededError):
                 raise
             except Exception as exc:
+                if "cleanup unconfirmed" in str(exc).casefold():
+                    # An uncertain worker termination must never fall back to a
+                    # second accelerator (or CPU) and report a terminal result.
+                    # Bind the drain to the exact failed owned model while the
+                    # encoder lock still protects it, not to a later replacement.
+                    self._execution_local.gpu_cleanup_event_bound = True
+                    self._execution_local.gpu_cleanup_event = (
+                        getattr(model, "cleanup_event", None)
+                        if getattr(model, "owned_process", False) is True else None
+                    )
+                    raise AuxiliaryAdmissionError({
+                        "success": False, "error": str(exc),
+                        "error_code": "embedding_backend_failed", "terminal": True,
+                        "retryable": False, "cleanup_unconfirmed": True,
+                        "outcome_unknown": True,
+                    }) from exc
                 if current_execution_budget() is not None:
                     # Repeated device/model attempts require a new explicit
                     # bounded operation; the subscriber reserved this batch once.
@@ -2248,6 +2264,8 @@ class EmbeddingModel:
     ) -> dict[str, Any] | None:
         self._execution_local.snapshot = None
         self._execution_local.ollama_gpu_fenced = False
+        self._execution_local.gpu_cleanup_event_bound = False
+        self._execution_local.gpu_cleanup_event = None
         self._execution_local.gpu_admission_reason = None
         backend = getattr(self, "backend", "")
         device = getattr(self, "device", None)
@@ -2458,7 +2476,11 @@ class EmbeddingModel:
             if isinstance(reservation, tuple) and (terminal_response or not physical_callback_started):
                 self._release_embedding_gpu(reservation)
             elif isinstance(reservation, tuple):
-                drained = getattr(getattr(self, "_model", None), "cleanup_event", None)
+                drained = (
+                    self._execution_local.gpu_cleanup_event
+                    if self._execution_local.gpu_cleanup_event_bound
+                    else getattr(getattr(self, "_model", None), "cleanup_event", None)
+                )
                 if isinstance(drained, threading.Event):
                     def release_after_drain() -> None:
                         drained.wait()
