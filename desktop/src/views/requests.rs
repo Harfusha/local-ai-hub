@@ -15,43 +15,44 @@ const REQUEST_SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
 #[derive(Clone)]
 struct PendingRequestSearch {
     scope_id: u64,
+    view_id: u64,
     query: String,
     changed_at: Instant,
-    dispatched: bool,
+    dispatched_request: Option<u64>,
 }
 
 fn schedule_request_search(
     pending: &mut Option<PendingRequestSearch>,
     scope_id: u64,
+    view_id: u64,
     query: &str,
     now: Instant,
 ) {
     *pending = Some(PendingRequestSearch {
         scope_id,
+        view_id,
         query: query.to_owned(),
         changed_at: now,
-        dispatched: false,
+        dispatched_request: None,
     });
 }
 
 fn request_search_dispatch_due(
     pending: &mut Option<PendingRequestSearch>,
     scope_id: u64,
+    view_id: u64,
     query: &str,
     now: Instant,
 ) -> bool {
-    let Some(search) = pending.as_mut() else {
+    let Some(search) = pending.as_ref() else {
         return false;
     };
-    if search.scope_id != scope_id || search.query != query {
+    if search.scope_id != scope_id || search.view_id != view_id || search.query != query {
         *pending = None;
         return false;
     }
-    if search.dispatched || now.duration_since(search.changed_at) < REQUEST_SEARCH_DEBOUNCE {
-        return false;
-    }
-    search.dispatched = true;
-    true
+    search.dispatched_request.is_none()
+        && now.duration_since(search.changed_at) >= REQUEST_SEARCH_DEBOUNCE
 }
 
 pub(crate) fn request_history_filter_count(
@@ -575,6 +576,40 @@ impl Desktop {
         self.latest_view_read = Some((self.scope_id, self.view_id, self.next_request_id));
     }
 
+    pub(crate) fn submit_request_history_refresh(&mut self, ctx: &egui::Context, payload: Value) {
+        let pending_id = egui::Id::unique(("request_history_search_debounce", self.scope_id));
+        let pending = ctx.data_mut(|data| {
+            let pending = data.get_temp::<PendingRequestSearch>(pending_id).filter(|search| {
+                search.scope_id == self.scope_id
+                    && search.view_id == self.view_id
+                    && search.query == self.filter.trim()
+            });
+            if pending.is_none() {
+                data.remove::<PendingRequestSearch>(pending_id);
+            }
+            pending
+        });
+        if pending.as_ref().is_some_and(|search| search.dispatched_request.is_none()) {
+            let (key, mutating) = request_operation_key(&payload);
+            // An earlier A read can still be in flight after A → B → A. It
+            // has lost result ownership; wait for its exact key to retire
+            // rather than dropping the latest, independently requested A.
+            if !self.can_edit_context()
+                || self.operation_conflicts_in_scope(&key, mutating, &self.repo)
+            {
+                return;
+            }
+        }
+        let previous_request_id = self.next_request_id;
+        self.submit(ctx, "Requests".into(), payload);
+        if self.next_request_id != previous_request_id {
+            if let Some(mut pending) = pending {
+                pending.dispatched_request = Some(self.next_request_id);
+                ctx.data_mut(|data| data.insert_temp(pending_id, pending));
+            }
+        }
+    }
+
     pub(crate) fn reset_request_history_controls(&mut self, ctx: &egui::Context) {
         let page_changed = self.telemetry_before != 0 || !self.telemetry_page_back.is_empty();
         let filters_changed = request_history_filter_count(
@@ -588,14 +623,16 @@ impl Desktop {
         ctx.data_mut(|data| data.remove::<PendingRequestSearch>(pending_id));
         self.reset_request_filters();
         if page_changed || filters_changed {
+            self.fence_request_search_read();
             ctx.data_mut(|data| {
                 data.insert_temp(
                     pending_id,
                     PendingRequestSearch {
                         scope_id: self.scope_id,
+                        view_id: self.view_id,
                         query: String::new(),
                         changed_at: Instant::now(),
-                        dispatched: true,
+                        dispatched_request: None,
                     },
                 );
             });
@@ -1151,6 +1188,7 @@ impl Desktop {
                             schedule_request_search(
                                 &mut pending,
                                 self.scope_id,
+                                self.view_id,
                                 self.filter.trim(),
                                 Instant::now(),
                             );
@@ -1166,34 +1204,26 @@ impl Desktop {
                         self.scope_id,
                     ));
                     let now = Instant::now();
-                    let latest_read_pending = self.latest_view_read.is_some_and(
-                        |(scope, view, request)| {
-                            scope == self.scope_id
-                                && view == self.view_id
-                                && self
-                                    .operations
-                                    .iter()
-                                    .any(|operation| operation.request_id == request)
-                        },
-                    );
                     let dispatch_search = ctx.data_mut(|data| {
                         let mut pending = data.get_temp::<PendingRequestSearch>(pending_id);
-                        if pending.as_ref().is_some_and(|search| search.dispatched)
-                            && !latest_read_pending
-                        {
-                            data.remove::<PendingRequestSearch>(pending_id);
-                            return false;
+                        if pending.as_ref().is_some_and(|search| {
+                            search.dispatched_request.is_some_and(|request| {
+                                !self.operations.iter().any(|operation| operation.request_id == request)
+                            })
+                        }) {
+                            pending = None;
                         }
                         let dispatch = request_search_dispatch_due(
                             &mut pending,
                             self.scope_id,
+                            self.view_id,
                             self.filter.trim(),
                             now,
                         );
-                        if dispatch {
-                            data.insert_temp(pending_id, pending.expect("pending search exists"));
-                        } else if let Some(pending) = pending {
+                        if let Some(pending) = pending {
                             data.insert_temp(pending_id, pending);
+                        } else {
+                            data.remove::<PendingRequestSearch>(pending_id);
                         }
                         dispatch
                     });

@@ -464,37 +464,48 @@ fn request_search_explains_history_and_page_filter_scopes() {
 fn request_search_debounce_coalesces_typing_and_keeps_scope() {
     let start = std::time::Instant::now();
     let mut pending = None;
-    super::schedule_request_search(&mut pending, 7, "q", start);
+    super::schedule_request_search(&mut pending, 7, 11, "q", start);
     assert!(!super::request_search_dispatch_due(
         &mut pending,
         7,
+        11,
         "q",
         start + std::time::Duration::from_millis(249),
     ));
 
     let changed = start + std::time::Duration::from_millis(249);
-    super::schedule_request_search(&mut pending, 7, "qwen", changed);
+    super::schedule_request_search(&mut pending, 7, 11, "qwen", changed);
     assert!(!super::request_search_dispatch_due(
         &mut pending,
         7,
+        11,
         "qwen",
         start + std::time::Duration::from_millis(498),
     ));
     assert!(super::request_search_dispatch_due(
         &mut pending,
         7,
+        11,
         "qwen",
         start + std::time::Duration::from_millis(499),
     ));
+    // A due intent is not a dispatched request until submit admits it.
+    assert!(super::request_search_dispatch_due(
+        &mut pending, 7, 11, "qwen",
+        start + std::time::Duration::from_millis(500),
+    ));
+    pending.as_mut().unwrap().dispatched_request = Some(42);
     assert!(!super::request_search_dispatch_due(
         &mut pending,
         7,
+        11,
         "qwen",
         start + std::time::Duration::from_millis(600),
     ));
     assert!(!super::request_search_dispatch_due(
         &mut pending,
         8,
+        11,
         "qwen",
         start + std::time::Duration::from_secs(2),
     ));
@@ -540,9 +551,10 @@ fn due_request_search_dispatches_once_and_shows_waiting_state() {
             pending_id,
             super::PendingRequestSearch {
                 scope_id: app.scope_id,
+                view_id: app.view_id,
                 query: "qwen".into(),
                 changed_at: std::time::Instant::now() - std::time::Duration::from_millis(300),
-                dispatched: false,
+                dispatched_request: None,
             },
         );
     });
@@ -561,6 +573,124 @@ fn due_request_search_dispatches_once_and_shows_waiting_state() {
 
     let _ = crate::run_ui_frame(&ctx, Default::default(), |ui| app.requests(ui, &ctx));
     assert_eq!(app.operations.len(), 1, "same query must not dispatch twice");
+}
+
+fn stage_due_history_query(app: &mut Desktop, ctx: &egui::Context, query: &str) {
+    app.filter = query.into();
+    app.refilter();
+    app.reset_telemetry_paging();
+    app.fence_request_search_read();
+    let pending_id = egui::Id::unique(("request_history_search_debounce", app.scope_id));
+    let mut pending = None;
+    super::schedule_request_search(
+        &mut pending,
+        app.scope_id,
+        app.view_id,
+        query,
+        std::time::Instant::now() - std::time::Duration::from_millis(300),
+    );
+    ctx.data_mut(|data| data.insert_temp(pending_id, pending.unwrap()));
+}
+
+fn complete_history_query(app: &mut Desktop, id: u64, result: Result<Value, String>) {
+    let scope_id = app.scope_id;
+    let view_id = *app.operation_views.get(&id).unwrap();
+    app.test_transport.as_mut().unwrap().remove(&id).unwrap()
+        .send(crate::Completed {
+            request_id: id,
+            scope_id,
+            view_id,
+            label: "Requests".into(),
+            result,
+            probe: false,
+            live: false,
+        }).unwrap();
+    app.receive();
+}
+
+#[test]
+fn request_search_aba_waits_for_exact_old_read_and_dispatches_latest_once() {
+    let ctx = egui::Context::default();
+    let mut app = Desktop::ready_for_test();
+    let (page, view) = view_destination("Requests").unwrap();
+    assert!(app.navigate(page, view));
+    app.filter = "alpha".into();
+    app.refresh(&ctx);
+    let old_a = app.next_request_id;
+
+    stage_due_history_query(&mut app, &ctx, "beta");
+    let _ = crate::run_ui_frame(&ctx, Default::default(), |ui| app.requests(ui, &ctx));
+    let old_b = app.next_request_id;
+    assert_ne!(old_a, old_b);
+    assert_eq!(app.operations.len(), 2);
+
+    stage_due_history_query(&mut app, &ctx, "alpha");
+    let fenced_id = app.next_request_id;
+    for _ in 0..2 {
+        let _ = crate::run_ui_frame(&ctx, Default::default(), |ui| app.requests(ui, &ctx));
+        assert_eq!(app.next_request_id, fenced_id);
+        assert_eq!(app.operations.len(), 2);
+    }
+    complete_history_query(&mut app, old_b, Ok(json!({
+        "success": true, "enabled": true, "timeline":[{"request_id":"stale-b"}]
+    })));
+    complete_history_query(&mut app, old_a, Ok(json!({
+        "success": true, "enabled": true, "timeline":[{"request_id":"stale-a"}]
+    })));
+    assert!(app.snapshot.is_none());
+    let _ = crate::run_ui_frame(&ctx, Default::default(), |ui| app.requests(ui, &ctx));
+    let new_a = app.next_request_id;
+    assert_ne!(new_a, fenced_id);
+    assert_eq!(app.operations.len(), 1);
+    let _ = crate::run_ui_frame(&ctx, Default::default(), |ui| app.requests(ui, &ctx));
+    assert_eq!(app.next_request_id, new_a);
+    complete_history_query(&mut app, new_a, Ok(json!({
+        "success": true, "enabled": true, "timeline":[{"request_id":"fresh-a"}]
+    })));
+    assert_eq!(app.snapshot.as_ref().unwrap()["timeline"][0]["request_id"], "fresh-a");
+    let _ = crate::run_ui_frame(&ctx, Default::default(), |ui| app.requests(ui, &ctx));
+    assert!(app.operations.is_empty());
+    assert_eq!(app.next_request_id, new_a);
+}
+
+#[test]
+fn explicit_history_refresh_consumes_pending_search_and_failure_does_not_retry() {
+    let ctx = egui::Context::default();
+    let mut app = Desktop::ready_for_test();
+    let (page, view) = view_destination("Requests").unwrap();
+    assert!(app.navigate(page, view));
+    stage_due_history_query(&mut app, &ctx, "alpha");
+    app.refresh(&ctx);
+    let explicit = app.next_request_id;
+    assert_eq!(app.operations.len(), 1);
+    let _ = crate::run_ui_frame(&ctx, Default::default(), |ui| app.requests(ui, &ctx));
+    assert_eq!(app.next_request_id, explicit);
+    complete_history_query(&mut app, explicit, Err("fixture read unavailable".into()));
+    let _ = crate::run_ui_frame(&ctx, Default::default(), |ui| app.requests(ui, &ctx));
+    assert_eq!(app.next_request_id, explicit);
+    assert!(app.operations.is_empty());
+}
+
+#[test]
+fn request_history_search_intent_cannot_cross_view_roundtrip() {
+    let ctx = egui::Context::default();
+    let mut app = Desktop::ready_for_test();
+    let (page, view) = view_destination("Requests").unwrap();
+    assert!(app.navigate(page, view));
+    stage_due_history_query(&mut app, &ctx, "alpha");
+    let old_view = app.view_id;
+    let (other_page, other_view) = view_destination("Telemetry history").unwrap();
+    assert!(app.navigate(other_page, other_view));
+    assert!(app.navigate(page, view));
+    assert_ne!(app.view_id, old_view);
+    assert_eq!(app.filter, "alpha");
+    let before = app.next_request_id;
+    let _ = crate::run_ui_frame(&ctx, Default::default(), |ui| app.requests(ui, &ctx));
+    assert_eq!(app.next_request_id, before);
+    let pending_id = egui::Id::unique(("request_history_search_debounce", app.scope_id));
+    assert!(ctx.data(|data| data.get_temp::<super::PendingRequestSearch>(pending_id).is_none()));
+    app.refresh(&ctx);
+    assert_eq!(app.operations.len(), 1);
 }
 
 #[test]

@@ -3614,7 +3614,11 @@ impl Desktop {
             _ => self.current_read_request(),
         };
         if !self.adopt_inventory_prefetch(&data) {
-            self.submit(ctx, view.into(), data);
+            if view == "Requests" {
+                self.submit_request_history_refresh(ctx, data);
+            } else {
+                self.submit(ctx, view.into(), data);
+            }
         }
     }
 }
