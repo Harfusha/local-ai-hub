@@ -264,6 +264,24 @@ def test_startup_output_only_fixed_category_no_raw_or_after_ready():
     assert diagnostic._tail==b'' and secret.decode() not in str(vars(diagnostic))
 
 
+@pytest.mark.parametrize("line,expected,reason", [
+    (b"error: unknown option '--moe-cache-secret-path' private-value", "Basalt native launch option unsupported", "native_launch_option_unsupported"),
+    (b"failed to load model /private/model-path private-value", "Basalt native model load failed", "native_model_load_failed"),
+    (b"listen failed: address already in use private-value", "Basalt native listener bind failed", "native_listener_bind_failed"),
+    (b"host allocation failed private-value", "Basalt native host allocation failed", "native_host_allocation_failed"),
+])
+def test_startup_output_classifies_common_owned_child_failures_without_raw_text(line, expected, reason):
+    import io
+    from local_ai_hub.basalt_runtime import _NativeStartupOutput, _safe_preparation_error
+
+    diagnostic = _NativeStartupOutput(io.BytesIO(line + b"\n"))
+
+    assert diagnostic.failure_detail() == expected
+    assert _safe_preparation_error("native_readiness", RuntimeError(expected)).preparation_reason == reason
+    assert b"private-value" not in diagnostic._tail
+    assert "private-value" not in str(vars(diagnostic))
+
+
 @pytest.mark.parametrize('delta',[0,-1,1])
 def test_base_reserve_dominant_native_dry_replay_exact_low_free(delta):
     # Actual corrected native GPU-plan/replay measured on AdamPC (no serve):

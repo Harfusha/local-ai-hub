@@ -149,6 +149,10 @@ _PREPARATION_REASONS = {
     "Basalt owned server exited before readiness": "owned_server_exited",
     "Basalt native expert cache capacity refused": "native_expert_cache_capacity_refused",
     "Basalt native CUDA allocation failed": "native_cuda_allocation_failed",
+    "Basalt native host allocation failed": "native_host_allocation_failed",
+    "Basalt native launch option unsupported": "native_launch_option_unsupported",
+    "Basalt native model load failed": "native_model_load_failed",
+    "Basalt native listener bind failed": "native_listener_bind_failed",
     "Basalt native launcher dependency unavailable": "native_launcher_dependency_unavailable",
     "Basalt owned process could not be stopped": "owned_cleanup_unconfirmed",
 }
@@ -217,6 +221,18 @@ class _NativeStartupOutput:
         if any(word in line for word in (b"cuda out of memory", b"cuda_error_out_of_memory",
                                          b"cudaerrormemoryallocation")):
             return "Basalt native CUDA allocation failed"
+        if any(word in line for word in (b"unknown option", b"unrecognized option",
+                                         b"unknown argument", b"unrecognized argument", b"invalid option")):
+            return "Basalt native launch option unsupported"
+        if any(word in line for word in (b"failed to load model", b"unable to load model",
+                                         b"could not load model", b"failed to open model")):
+            return "Basalt native model load failed"
+        if any(word in line for word in (b"address already in use", b"failed to bind",
+                                         b"cannot bind", b"listen failed")):
+            return "Basalt native listener bind failed"
+        if any(word in line for word in (b"std::bad_alloc", b"cannot allocate memory",
+                                         b"failed to allocate memory", b"host allocation failed")):
+            return "Basalt native host allocation failed"
         if b"no module named" in line or b"modulenotfounderror:" in line or b"dll load failed" in line:
             return "Basalt native launcher dependency unavailable"
         return None
