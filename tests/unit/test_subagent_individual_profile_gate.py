@@ -9,6 +9,16 @@ from local_ai_hub.operation_contracts import operation_input_schema
 NAMES = ("qwen-explorer", "qwen-drafter", "qwen-critic")
 
 
+@pytest.mark.parametrize("value", ["false", 1, None])
+def test_malformed_subagent_flags_do_not_enable_dispatch(value):
+    cfg = config({}, section_enabled=value)
+    assert not FeatureSet(cfg).subagents
+    assert not OllamaSubagentCatalog(cfg).enabled
+    cfg = config({name: {"enabled": value} for name in NAMES})
+    assert FeatureSet(cfg).subagent_profiles == ()
+    assert not OllamaSubagentCatalog(cfg).enabled
+
+
 def disabled(*names):
     return {name: {"enabled": False} for name in names}
 

@@ -94,7 +94,7 @@ def available_subagent_profile_names(profiles: Any) -> tuple[str, ...]:
                                       and name not in SUBAGENT_PROFILE_NAMES))
     return tuple(name for name in names
                  if not isinstance(table.get(name), dict)
-                 or table[name].get("enabled", True) is not False)
+                 or table[name].get("enabled", True) is True)
 
 
 def valid_subagent_profile_name(name: Any) -> bool:
@@ -226,17 +226,18 @@ class FeatureSet:
             )
         vision_route = basalt_vision if vision_model_is_valid and vision_model in basalt_routes else (
             self.ollama or native_vision)
-        self.vision: bool = self.task_tools_enabled and bool(feat.get("vision", True)) and vision_route
+        self.vision: bool = self.task_tools_enabled and feat.get("vision", True) is True and vision_route
 
         # Code-intelligence backends
-        self.code_intelligence: bool = self.repo and bool(feat.get("code_intelligence", True)) and bool(ci.get("enabled", True))
-        self.serena: bool = self.code_intelligence and bool(ci.get("serena_enabled", True))
+        self.code_intelligence: bool = (self.repo and feat.get("code_intelligence", True) is True
+                                        and ci.get("enabled", True) is True)
+        self.serena: bool = self.code_intelligence and ci.get("serena_enabled", True) is True
         # Preprocessing & Subagents & Agent OS & Laya
         self.preprocessing: bool = (self.repo and feat.get("preprocessing", True) is True
                                     and prep.get("enabled", True) is True)
         self.subagent_profiles = available_subagent_profile_names(sub.get("profiles"))
         self.subagents: bool = (self.tasks and feature_allowed(clean_cfg, "subagents")
-                                and bool(sub.get("enabled", True)) and bool(self.subagent_profiles))
+                                and sub.get("enabled", True) is True and bool(self.subagent_profiles))
         self.agent_os: bool = self.coord and bool(feat.get("agent_os", True))
         # Existing work orders remain inspectable and cancellable when new
         # model or command execution is disabled.

@@ -67,7 +67,7 @@ class OllamaSubagentCatalog:
         section = config.get("ollama_subagents", {})
         if not isinstance(section, dict):
             section = {}
-        self.enabled = (feature_allowed(config, "subagents") and bool(section.get("enabled", True))
+        self.enabled = (feature_allowed(config, "subagents") and section.get("enabled", True) is True
                         and bool(available_subagent_profile_names(section.get("profiles"))))
         self.default_profile = str(section.get("default_profile", "qwen-explorer"))
         self.language = str(section.get("language", "match_input"))
@@ -117,7 +117,7 @@ class OllamaSubagentCatalog:
         raw = self.raw_profiles.get(requested, {})
         if not isinstance(raw, dict):
             raw = {}
-        if raw.get("enabled", True) is False:
+        if raw.get("enabled", True) is not True:
             raise ValueError(f"Ollama subagent profile is disabled: {requested}")
         from .router import ModelRouter
         from .model_retirement import is_retired_model_on_host
