@@ -390,7 +390,7 @@
         "Laya device preference follows NPU, GPU, iGPU, CPU where the exact provider supports each device. Embedding/reranker NPU routes and fallback require real capability and same-workload quality evidence; no silent CPU/iGPU promotion.",
         "Hash model/runtime assets at process start or actual same-role artifact replacement, not during ordinary model switching. Process-bound evidence must prove runtime identity and actual device placement."
       ],
-      "blocker": "Six registered project paths do not exist on disk, so those indexes cannot be restored without original source/worktree contents. Qwen3.5 4B GPU-only CUDA worker and real inference remain unverified; CPU/iGPU fallback is prohibited by user. Installed runtime still 8.2.1 and source update, data/settings/autostart preservation, resident identity, and installed desktop Projects UI are unverified. Existing targeted suite failures/timeouts remain as documented; do not report full pass.",
+      "blocker": "Current setup-report says requires_manual_migration with migration error 'Legacy project database exceeds the 512 MiB snapshot size limit'; no update attempted. Live Hub/desktop processes remain active. Six registered roots are absent from disk. Qwen3.5 4B GPU worker/inference and installed Projects UI remain unverified; no CPU/iGPU fallback. Existing targeted test failures/timeouts remain documented.",
       "clarifications": [],
       "depends_on": [
         {
@@ -400,7 +400,7 @@
       ],
       "description": "Resolve the release-copy/source mismatch using the supported service update path. Preserve state/config/provider and Active mode. Verify actual Hub process identity, background progress, file-card enrichment, RAG embedding space and a fresh query; restore cap 7 only after progress. Recheck Klinika SQLite write-budget/selector findings and endpoint reliability on current runtime.",
       "kind": "code",
-      "next_action": "Current master HEAD f82ae01d3ab316bc9c7633bc12e8cf62424a9127. Shared preprocessing and UI source/test evidence is documented through f82ae01d; exact limits remain source fixtures, not installed desktop proof. User clarified Qwen3.5 4B must use GPU only; do not configure CPU/iGPU fallback. Six registered project paths remain unavailable because their source directories do not exist. Next verify active runtime identity, preserve user data/settings/autostart during supported source update, restore every available registered project root, and prove the real GPU route and installed Projects UI. Do not claim complete indexing or end-to-end acceptance until blocked roots and runtime/UI evidence close.",
+      "next_action": "Current shared master HEAD 2301bc2a05df10da6d16adfa8805be5717fb9577; checkout clean. User requirement is Qwen3.5 4B GPU-only, no CPU/iGPU fallback. Live process inspection identified desktop 8.2.1 and Hub service launched from this checkout's .venv; config install_dir is checkout root and state_dir is checkout/state. The source installer has an in-place source-install path. Before any update, resolve setup-report status requires_manual_migration and error 'Legacy project database exceeds the 512 MiB snapshot size limit'; do not raise limits or bypass migration. Service processes are active, so establish safe maintenance window/idle state before supported update. Then preserve config/state/autostart, recover all available registered roots, and prove installed UI and real GPU route.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",

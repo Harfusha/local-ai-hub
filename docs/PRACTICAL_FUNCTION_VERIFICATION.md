@@ -5530,3 +5530,13 @@ fixture creates Hub and host roots under pytest `tmp_path`, so this did not
 refresh the actual installed clients. The source documents that refresh does
 not alter MCP, hooks, plugin caches, installed skills, service, or runtime
 configuration. Live refresh across installed hosts remains unverified.
+
+## Live `hubctl refresh-policy` all-agent dry run (LAH-548)
+
+Ran `.venv/Scripts/python.exe -B tools/hubctl.py refresh-policy --all-agents
+--dry-run --json` against the local installation. CLI returned exit 0,
+`success=true`, `complete=true`, `applied=false`, and both
+`runtime_changed=false` and `mcp_or_plugin_changed=false`, with five target
+records. This verifies live client discovery/planning without applying policy.
+It does not prove that written policy is adopted by any client or that client
+reload/restart behavior works.
