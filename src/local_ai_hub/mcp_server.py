@@ -175,6 +175,7 @@ _STATIC_SURFACE_FEATURES: FeatureSet | None = None
 _STATIC_SURFACE_LOCK = threading.Lock()
 _STATIC_SURFACE_TASK: asyncio.Task[bool] | None = None
 _CATALOG_SCHEMA_RECEIPT: dict[str, Any] | None = None
+_CATALOG_ACCOUNTING_ESTIMATE = 0
 AGENT_NAME = "agent" if _SHARED_HTTP_TRANSPORT else os.environ.get("LOCAL_AI_AGENT", "agent")
 _workspace = canonical_root(Path.cwd())
 if "LOCAL_AI_TENANT" in os.environ:
@@ -502,6 +503,20 @@ def _remember_catalog_schemas(fresh: FeatureSet, registered_tools: dict[str, Any
         _CATALOG_SCHEMA_RECEIPT = None
 
 
+def _publish_catalog_accounting_estimate(descriptions: dict[str, str]) -> None:
+    """Publish a whole-generation estimate only after its catalog is installed."""
+    global _CATALOG_ACCOUNTING_ESTIMATE
+    from .mcp_accounting import tool_catalog_schema_tokens
+    # Reuse the raw descriptions already rendered for this catalog generation.
+    # Maintain the descriptor estimator and canonical tool order, not a claim
+    # about the host's actual prompt cache or repeated schema injection.
+    builders = {
+        name: (lambda description=descriptions[name]: description)
+        for name in _all_desc_map if name in descriptions
+    }
+    _CATALOG_ACCOUNTING_ESTIMATE = tool_catalog_schema_tokens(builders, fn_lookup=globals())
+
+
 def _reconcile_feature_catalog(fresh: FeatureSet) -> bool:
     """Replace the published feature-aware schemas, including work and aux tools."""
     global FEATURES, _CATALOG_SCHEMA_RECEIPT
@@ -556,10 +571,11 @@ def _reconcile_feature_catalog(fresh: FeatureSet) -> bool:
     # Build every outgoing contract before mutating FastMCP's registry.
     # This runs on the MCP event loop, not the passive-read worker.
     try:
+        raw_descriptions = {name: _all_desc_map[name]() for name in schemas}
         details = {
             name: (
                 operation_tool_output_schema(name, fresh),
-                _client_adapter.mutate_tool_description(name, _all_desc_map[name]()),
+                _client_adapter.mutate_tool_description(name, raw_descriptions[name]),
             )
             for name in schemas
         }
@@ -585,6 +601,7 @@ def _reconcile_feature_catalog(fresh: FeatureSet) -> bool:
             getattr(registered, "__dict__", {}).pop("output_schema", None)
         registered.description = description
     _remember_catalog_schemas(fresh, registered_tools, actions, schemas)
+    _publish_catalog_accounting_estimate(raw_descriptions)
     return True
 
 
@@ -1446,6 +1463,7 @@ _all_desc_map = {
     "local_ai_artifact": _desc_artifact,
     "local_ai_work": _desc_work,
 }
+_initial_catalog_descriptions: dict[str, str] = {}
 if hasattr(mcp, "_tool_manager") and hasattr(mcp._tool_manager, "_tools"):
     def _async_mcp_adapter(sync_fn: Any) -> Any:
         @functools.wraps(sync_fn)
@@ -1471,8 +1489,22 @@ if hasattr(mcp, "_tool_manager") and hasattr(mcp._tool_manager, "_tools"):
     for _tool_name, _desc_fn in _all_desc_map.items():
         if _tool_name in _ALL_REGISTERED_TOOLS:
             description = _desc_fn()
+            _initial_catalog_descriptions[_tool_name] = description
             description = _client_adapter.mutate_tool_description(_tool_name, description)
             _ALL_REGISTERED_TOOLS[_tool_name].description = description
+else:
+    # The import-safe missing-SDK path has no live catalog; preserve optional
+    # direct-Python accounting without making description failures fatal.
+    try:
+        _initial_enabled_tools = set(_client_adapter.filter_tools(FEATURES.enabled_tools))
+        _initial_catalog_descriptions = {
+            name: builder() for name, builder in _all_desc_map.items()
+            if name in _initial_enabled_tools
+        }
+    except Exception:
+        _initial_catalog_descriptions = {}
+_publish_catalog_accounting_estimate(_initial_catalog_descriptions)
+del _initial_catalog_descriptions
 
 if hasattr(mcp, "_tool_manager") and hasattr(mcp, "_mcp_server") and mcp_types is not None:
     # FastMCP 1.x reads `parameters` and `fn_metadata.output_schema` when listing

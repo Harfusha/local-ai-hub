@@ -203,36 +203,22 @@ def _telemetry_status_projection(value: Any) -> dict[str, Any]:
         projected.update(services_module._telemetry_failure(value if value.get("error") else report))
     return projected
 
-@functools.lru_cache(maxsize=32)
 def _schema_descriptor(tool_name: str) -> dict[str, Any]:
-    """Return one stable public-tool descriptor for token-cost estimation."""
+    """Return a current public-tool descriptor for token-cost estimation."""
     services_module = _get_services_module()
-    try:
-        fn = services_module.__dict__.get(tool_name)
-        desc_map = services_module.__dict__.get("_all_desc_map", {})
-        builder = desc_map.get(tool_name) if isinstance(desc_map, dict) else None
-        description = builder() if callable(builder) else (getattr(fn, "__doc__", "") or "")
-        signature = str(services_module.inspect.signature(fn)) if callable(fn) else ""
-        return {"name": tool_name, "description": description, "signature": signature}
-    except Exception:
-        return {"name": tool_name}
+    from .mcp_accounting import schema_descriptor
+    return schema_descriptor(tool_name, services_module.__dict__, services_module._all_desc_map)
 
-@functools.lru_cache(maxsize=1)
+
 def _tool_catalog_schema_tokens() -> int:
-    """Estimate enabled MCP schema exposure once per process.
+    """Read the immutable estimate of the currently published MCP catalog.
 
-    Hosts differ in how often the catalog is re-injected, so this value is kept as
-    a separate conservative/upper-bound adjustment rather than folded into the
-    default protocol cost.  Caching avoids repeated inspect/description work on
-    every foreground tool call.
+    The estimate is separate from protocol cost; it does not establish how
+    often a particular host actually reinjected the catalog. Publishing it at
+    reconciliation keeps worker accounting independent of mutable features.
     """
     services_module = _get_services_module()
-    try:
-        desc_map = services_module.__dict__.get("_all_desc_map", {})
-        names = [name for name in desc_map if name not in set(getattr(services_module.FEATURES, "disabled_tools", []) or [])]
-        return services_module.json_tokens({"tools": [services_module._schema_descriptor(name) for name in names]})
-    except Exception:
-        return 0
+    return services_module._CATALOG_ACCOUNTING_ESTIMATE
 
 
 def _operation_outcome(payload: Any) -> str:
@@ -285,7 +271,7 @@ def _record_tool_accounting(
         outcome = _operation_outcome(outcome_payload)
         event = services_module.finalize_tool_accounting(
             tool_name=tool_name, arguments=arguments, response=response, measured=measured,
-            schema_tokens_est=services_module._tool_catalog_schema_tokens(), metadata=metadata,
+            schema_tokens_est=services_module._CATALOG_ACCOUNTING_ESTIMATE, metadata=metadata,
         )
         event.update({"agent": services_module.AGENT_NAME, "created_at": services_module.time.time()})
         if event_id:
