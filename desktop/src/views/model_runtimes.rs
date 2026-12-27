@@ -51,21 +51,29 @@ impl Signal {
     }
 }
 
-fn source_signal(snapshot: Option<&Value>, key: &str) -> Signal {
+fn whole_hub_report_stale(snapshot: &Value, online: bool) -> bool {
+    !online || snapshot["hub_online"] == false || snapshot["snapshot_stale"] == true
+}
+
+fn source_signal(snapshot: Option<&Value>, key: &str, online: bool) -> Signal {
     let Some(snapshot) = snapshot else {
         return Signal::NotLoaded;
     };
-    if snapshot["snapshot_warming"] == true {
+    let hub_report_stale = whole_hub_report_stale(snapshot, online);
+    if snapshot["snapshot_warming"] == true && !hub_report_stale {
         return Signal::Warming;
     }
     let source = &snapshot[key];
     let dependency = &snapshot["dependency_status"][key];
-    if dependency["degraded"] == true || source["healthy"] == false {
+    if dependency["degraded"] == true || source["healthy"] == false
+        || snapshot["outcome_unknown"] == true || source["outcome_unknown"] == true
+    {
         return Signal::Unavailable;
     }
-    if snapshot["snapshot_stale"] == true
+    if hub_report_stale
         || dependency["stale"] == true
         || source["telemetry_stale"] == true
+        || source["stale"] == true
     {
         return Signal::Stale;
     }
@@ -194,6 +202,7 @@ fn card(
     locale: crate::settings::Locale,
     snapshot: &Value,
     key: &str,
+    signal: Signal,
     title: &'static str,
     description: &'static str,
     content: impl FnOnce(&mut egui::Ui),
@@ -201,7 +210,6 @@ fn card(
     theme::card(ui).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 8.0;
-        let signal = source_signal(Some(snapshot), key);
         ui.horizontal_wrapped(|ui| {
             ui.add(egui::Label::new(theme::title(translations::text(locale, title), 17.0)).wrap());
             theme::badge(ui, signal.label(locale), signal.color(ui));
@@ -265,11 +273,13 @@ fn managed_profile_card(
     snapshot: &Value,
     online: bool,
 ) {
+    let signal = source_signal(Some(snapshot), "ollama_profile", online);
     card(
         ui,
         locale,
         snapshot,
         "ollama_profile",
+        signal,
         "Managed Ollama profiles",
         "Process ownership and configuration verification reported by the Hub",
         |ui| {
@@ -283,7 +293,7 @@ fn managed_profile_card(
             }
             let current = online
                 && !matches!(
-                    source_signal(Some(snapshot), "ollama_profile"),
+                    signal,
                     Signal::Stale | Signal::Warming | Signal::Unavailable
                 );
             let profiles = managed_profiles(data);
@@ -412,17 +422,27 @@ fn static_sequence_label(
     Some(reported_runtime_value(locale, signal, value, present))
 }
 
+fn last_reported_value(locale: crate::settings::Locale, historical: bool, value: String) -> String {
+    if historical && value != translations::text(locale, "Not reported") {
+        format!("{}: {value}", translations::text(locale, "Last reported"))
+    } else {
+        value
+    }
+}
+
 fn runtime_card(
     ui: &mut egui::Ui,
     locale: crate::settings::Locale,
     snapshot: &Value,
+    online: bool,
     key: &str,
     title: &'static str,
     description: &'static str,
 ) {
-    card(ui, locale, snapshot, key, title, description, |ui| {
+    let signal = source_signal(Some(snapshot), key, online);
+    let observed = |value| last_reported_value(locale, signal == Signal::Stale, value);
+    card(ui, locale, snapshot, key, signal, title, description, |ui| {
         let data = &snapshot[key];
-        let signal = source_signal(Some(snapshot), key);
         ui.add(egui::Label::new(theme::title(scalar(locale, &data["model"]), 15.0)).wrap());
         ui.columns(2, |columns| {
             field(
@@ -448,10 +468,12 @@ fn runtime_card(
                 &mut columns[1],
                 locale,
                 "Loaded",
-                if matches!(signal, Signal::Stale | Signal::Unavailable) {
-                    reported_runtime_value(locale, signal, scalar(locale, &data["loaded"]), data["loaded"].is_boolean())
-                } else {
-                    scalar(locale, &data["loaded"])
+                match signal {
+                    Signal::Stale | Signal::Unavailable => reported_runtime_value(
+                        locale, signal, scalar(locale, &data["loaded"]), data["loaded"].is_boolean()),
+                    Signal::Warming | Signal::Unknown | Signal::NotLoaded =>
+                        translations::text(locale, "Not reported").into(),
+                    _ => scalar(locale, &data["loaded"]),
                 },
             );
             field(
@@ -495,13 +517,13 @@ fn runtime_card(
                 &mut columns[0],
                 locale,
                 "Reused this run",
-                number(locale, &data["cache_hits_runtime"], ""),
+                observed(number(locale, &data["cache_hits_runtime"], "")),
             );
             metric(
                 &mut columns[1],
                 locale,
                 "Computed this run",
-                number(locale, &data["computed_runtime"], ""),
+                observed(number(locale, &data["computed_runtime"], "")),
             );
         });
         ui.horizontal_wrapped(|ui| {
@@ -544,7 +566,7 @@ fn runtime_card(
                 ui,
                 locale,
                 "Batch duplicates reused",
-                number(locale, &data["batch_deduplicated_runtime"], ""),
+                observed(number(locale, &data["batch_deduplicated_runtime"], "")),
             );
         }
         if data["priority_gate"].is_object() {
@@ -553,13 +575,13 @@ fn runtime_card(
                     ui,
                     locale,
                     "CPU batch active",
-                    scalar(locale, &data["priority_gate"]["active"]),
+                    observed(scalar(locale, &data["priority_gate"]["active"])),
                 );
                 field(
                     ui,
                     locale,
                     "Interactive requests waiting",
-                    number(locale, &data["priority_gate"]["foreground_waiters"], ""),
+                    observed(number(locale, &data["priority_gate"]["foreground_waiters"], "")),
                 );
             });
         }
@@ -572,7 +594,7 @@ fn observed_memory_fields(snapshot: &Value) -> Option<(&Value, &Value, &Value, &
     let data = &snapshot["vram_balancer"];
     if data["available"] != true
         || !matches!(
-            source_signal(Some(snapshot), "vram_balancer"),
+            source_signal(Some(snapshot), "vram_balancer", true),
             Signal::Observed | Signal::Healthy | Signal::Enabled
         )
         || measured(&data["vram_total_mb"]).is_none_or(|total| total <= 0.0)
@@ -598,11 +620,23 @@ fn measured_vram_percent(snapshot: &Value) -> Option<f32> {
 }
 
 fn vram_card(ui: &mut egui::Ui, locale: crate::settings::Locale, snapshot: &Value, online: bool) {
+    let signal = source_signal(Some(snapshot), "vram_balancer", online);
+    // Stale telemetry can produce a *current* conservative policy. Only a
+    // retained whole-Hub report makes the policy itself historical.
+    let historical_policy = whole_hub_report_stale(snapshot, online);
+    let policy_reported = snapshot["outcome_unknown"] != true
+        && snapshot["snapshot_warming"] != true
+        && snapshot["vram_balancer"]["outcome_unknown"] != true;
+    let policy = |value| {
+        if policy_reported { last_reported_value(locale, historical_policy, value) }
+        else { translations::text(locale, "Not reported").into() }
+    };
     card(
         ui,
         locale,
         snapshot,
         "vram_balancer",
+        signal,
         "Memory & background work",
         "GPU measurements and the current scheduling policy",
         |ui| {
@@ -615,7 +649,7 @@ fn vram_card(ui: &mut egui::Ui, locale: crate::settings::Locale, snapshot: &Valu
                     ui,
                     locale,
                     "Pressure",
-                    scalar(locale, &data["pressure_level"]),
+                    policy(scalar(locale, &data["pressure_level"])),
                 );
             });
             if let Some(percent) = measured_vram_percent(snapshot).filter(|_| online) {
@@ -660,19 +694,19 @@ fn vram_card(ui: &mut egui::Ui, locale: crate::settings::Locale, snapshot: &Valu
                     &mut columns[0],
                     locale,
                     "Policy headroom",
-                    number(locale, &data["policy_headroom_mb"], "MB"),
+                    policy(number(locale, &data["policy_headroom_mb"], "MB")),
                 );
                 metric(
                     &mut columns[1 % count],
                     locale,
                     "Context budget",
-                    number(locale, &data["dynamic_context_tokens"], "tokens"),
+                    policy(number(locale, &data["dynamic_context_tokens"], "tokens")),
                 );
                 metric(
                     &mut columns[2 % count],
                     locale,
                     "Background throttled",
-                    scalar(locale, &data["throttle_background"]),
+                    policy(scalar(locale, &data["throttle_background"])),
                 );
             });
             field(
@@ -706,13 +740,13 @@ fn vram_card(ui: &mut egui::Ui, locale: crate::settings::Locale, snapshot: &Valu
                         ui,
                         locale,
                         "Speculative inference recommended",
-                        scalar(locale, &speculative["recommended"]),
+                        policy(scalar(locale, &speculative["recommended"])),
                     );
                     field(
                         ui,
                         locale,
                         "Actually active",
-                        scalar(locale, &speculative["runtime_active"]),
+                        policy(scalar(locale, &speculative["runtime_active"])),
                     );
                 });
                 for (label, key) in [("Draft model", "draft_model"), ("Target model", "target_model")] {
@@ -740,18 +774,18 @@ fn vram_card(ui: &mut egui::Ui, locale: crate::settings::Locale, snapshot: &Valu
                     ui,
                     locale,
                     "Pin expires in",
-                    number(
+                    policy(number(
                         locale,
                         &data["pinned_model"]["ttl_remaining_seconds"],
                         "seconds",
-                    ),
+                    )),
                 );
             }
         },
     );
 }
 
-fn optimization_cards(ui: &mut egui::Ui, locale: crate::settings::Locale, snapshot: &Value) {
+fn optimization_cards(ui: &mut egui::Ui, locale: crate::settings::Locale, snapshot: &Value, online: bool) {
     let count = if ui.available_width() >= 700.0 { 2 } else { 1 };
     ui.columns(count, |columns| {
         for (index, (key, title, description)) in [
@@ -780,7 +814,8 @@ fn optimization_cards(ui: &mut egui::Ui, locale: crate::settings::Locale, snapsh
         .enumerate()
         {
             let ui = &mut columns[index % count];
-            card(ui, locale, snapshot, key, title, description, |ui| {
+            let signal = source_signal(Some(snapshot), key, online);
+            card(ui, locale, snapshot, key, signal, title, description, |ui| {
                 let data = &snapshot[key];
                 match key {
                     "autotune" => {
@@ -988,7 +1023,8 @@ impl Desktop {
             }
             return;
         };
-        if snapshot["snapshot_stale"] == true || self.service == Some(false) {
+        let online = self.service != Some(false);
+        if whole_hub_report_stale(snapshot, online) {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
                 translations::text(
@@ -1015,7 +1051,7 @@ impl Desktop {
                 let mut label = translations::text(self.locale, title).to_string();
                 if search && index < 2 {
                     let key = ["embeddings", "reranker"][index];
-                    let state = source_signal(Some(snapshot), key);
+                    let state = source_signal(Some(snapshot), key, online);
                     if matches!(state, Signal::Failed | Signal::Unavailable | Signal::Disabled) {
                         label.push_str(" · ");
                         label.push_str(state.label(self.locale));
@@ -1030,16 +1066,16 @@ impl Desktop {
         ui.add_space(10.0);
         match (search, selected) {
             (true, 0) => runtime_card(
-                ui, self.locale, snapshot, "embeddings", "Embeddings",
+                ui, self.locale, snapshot, online, "embeddings", "Embeddings",
                 "Turns indexed content and queries into search vectors",
             ),
             (true, 1) => runtime_card(
-                ui, self.locale, snapshot, "reranker", "Reranker",
+                ui, self.locale, snapshot, online, "reranker", "Reranker",
                 "Reorders retrieved results for the current query",
             ),
-            (true, 2) => vram_card(ui, self.locale, snapshot, self.service != Some(false)),
-            (true, _) => managed_profile_card(ui, self.locale, snapshot, self.service != Some(false)),
-            (false, 0) => optimization_cards(ui, self.locale, snapshot),
+            (true, 2) => vram_card(ui, self.locale, snapshot, online),
+            (true, _) => managed_profile_card(ui, self.locale, snapshot, online),
+            (false, 0) => optimization_cards(ui, self.locale, snapshot, online),
             (false, _) => {
                 let query_id = egui::Id::unique(("optimization_model_search", self.scope_id));
                 let mut query =
