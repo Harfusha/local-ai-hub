@@ -175,9 +175,10 @@ route is selected based on measured hardware capacity; no Vulkan by default.
 The low profile defaults to E2B on CPU. One observed dedicated NVIDIA adapter
 with at least 5663 MiB total VRAM and 12 GiB installed RAM may retain Qwen3.5 4B
 Q4 on GPU (estimated full weights plus 8192-token context and 1 GiB reserve).
-Current free capacity must still pass admission; explicit settings win. The
-separate CPU lane remains eligible during a GPU-only cooldown, with its own
-resource and retry guards. The broader CPU context is unchanged at 32768 tokens.
+Qwen3.5 4B is GPU-only: failed GPU admission defers or reports the work and
+never moves that model to CPU or iGPU. The separate CPU lane uses its configured
+CPU model, with its own resource and retry guards. The broader CPU context is
+unchanged at 32768 tokens.
 The optional cascade is disabled by default after matched comparisons showed
 additional latency without a material semantic improvement.
 

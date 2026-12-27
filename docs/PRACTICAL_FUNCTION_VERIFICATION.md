@@ -5591,3 +5591,115 @@ configured route or present manifest. The tool explicitly labels this a
 configuration check, not a live handshake; Hub readiness and MCP probes were
 skipped. No client cache or policy was changed. The Codex/Claude cache findings
 remain unresolved pending a safe install/update window.
+
+## Bounded all-project metadata and operations previews (LAH-554)
+
+At `HEAD f0c6ab6edb7dda95a13ed3ca27559c972219b1ad`, the focused Python cohort
+for cached Git observations, incident metadata, physical lease previews,
+project-config metadata, recorded task boards and events, registered process
+metadata, and session briefing scope passed **22/22 runnable tests**; one
+incident-preview case was skipped because synthetic directory symlinks are
+unavailable (`WinError 1314`). Runtime was 15.00 seconds. The cases check
+bounded metadata reads, exact-root/individual-task scoping, incomplete versus
+empty states, and that previews do not trigger current Git probes, settings
+loads, RAG, editor actions, source verification, or plan-body scans. These are
+isolated `tmp_path` source tests. They do not prove live all-project data
+completeness, desktop rendering, or behavior of the installed Hub. The earlier
+bounded `plan_catalog` call traversed only two catalog pages; 62 registered
+roots remained untraversed, so whole-install coverage is still unknown.
+
+## Current-head desktop catalog and operations UI logic (LAH-555)
+
+On unchanged source at `HEAD f0c6ab6edb7dda95a13ed3ca27559c972219b1ad`,
+`cargo test --manifest-path desktop/Cargo.toml global_scope::tests:: --
+--test-threads=1` passed **7/7**, and the matching `global_operations::tests::`
+filter passed **7/7**. The first run compiled in 47.32 seconds; the second
+reused that build and completed in 0.43 seconds. Cases cover page scope and
+counts, owner-fenced continuation, previous-page retention on refresh failure,
+project/catalog rendering and open actions, partial/incomplete inventory
+labels, and operation cursor validation. Cargo emitted seven warnings in
+`retrieval_review.rs` and `ui_visual_review.rs`. These are Rust UI-logic tests
+with test state; they do not prove installed desktop rendering or live Hub
+catalog/operations behavior.
+
+## Completion route and fallback regression on current source (LAH-556)
+
+After the strict provider route-switch change, the same focused routing cohort
+passed **84/84** in 1.44 seconds at `HEAD f0c6ab6edb7dda95a13ed3ca27559c972219b1ad`:
+`tests/test_completion_model_routing.py`,
+`tests/test_execution_route_preference.py`, and
+`tests/test_model_fallback_scope.py`. Fixtures cover completion limits and
+validation, measured-quality route preference, confirmed non-start fallback,
+contradictory failure rejection, task-scope preservation, and explicit custom
+model handling. No inference ran; this still does not prove that the configured
+Basalt STQ3 artifact exists, loads, or succeeds on the installed host.
+
+## Managed model hash verification lifecycle (LAH-557)
+
+At `HEAD f0c6ab6edb7dda95a13ed3ca27559c972219b1ad`,
+`tests/unit/test_model_hash_switch_lifecycle.py` passed **3/3** in 2.19 seconds.
+It checks that concurrent verification shares one hash, repeated use within
+one process avoids rehashing unchanged weights but detects replacement, and a
+fresh process rebuilds its own hash proof. All weights are temporary fixtures;
+this does not measure large-model hashing cost or prove that the installed
+Hub has verified its current model files. One compact live readiness read
+returned Hub `status_code=200` and Ollama online with `active_model=null`;
+VRAM telemetry was still stale/sample-pending, so no inference or device
+placement is established.
+
+## Live bounded assist admission check (LAH-558)
+
+One schema-correct, single-call `local_ai_task(action="assist")` smoke request
+reached model preparation and returned HTTP **409**: `vram_budget_after_unload`,
+with `terminal=true`, `retryable=false`, and `operation_not_started=true`
+(`req_bd718dd71489`). The earlier readiness response said VRAM pressure was
+nominal, but its telemetry was stale/sample-pending. No model call or inference
+started, and no native provider fallback was attempted because it would bypass
+the Hub's rejected admission. This is a real runtime limitation, not evidence
+that the requested model or route works. Three preceding request-shape checks
+were rejected before dispatch (400) while resolving the action's required
+`purpose`, `task_kind`, and classification labels; they caused no model work.
+
+## Live provider model catalog and resident projection (LAH-559)
+
+Read-only Ollama `GET /api/tags` returned **14** tags. It includes the routed
+`minicpm5:15b-a2.5b-q4-k-m` (9.12 GB); no `qwen3.5:4b` tag appeared. This
+catalog does not enumerate the separately managed GGUF store or Basalt packs.
+`GET /api/ps` returned one resident `gemma4:12b-it-q4_K_M` runner with
+`size_vram=1,140,819,228` bytes and `runner=llamacpp`, while the nearby Hub
+status read returned `active_model=null`. The calls do not establish which
+owner loaded that resident or whether both fields represent the same identity;
+status telemetry was stale. No model was loaded, unloaded, or pulled. Runtime
+correlation and truthful desktop residency display remain open.
+
+## Shared-worktree provider catalog identity projection (LAH-560)
+
+At `HEAD 77f8f01d`, with the current shared working-tree changes present,
+`tests/unit/test_catalog_identity_projection.py` passed **2/2** in 1.72 seconds.
+The source and test are uncommitted shared WIP; this run provides fixture
+evidence only and does not establish live provider-to-Hub resident identity.
+No source or test edits were made during this check.
+
+## Native GPU admission cross-check (LAH-561)
+
+After the Hub returned terminal `vram_budget_after_unload`, one read-only
+`nvidia-smi` sample showed the RTX 5070 Ti at **8,893 MiB used / 7,103 MiB
+free** of 16,303 MiB, with 73% utilization. The selected MiniCPM5 Ollama tag
+reports 9,115,884,085 bytes on disk, larger than the sampled free VRAM before
+runtime overhead. The admission refusal is consistent with current capacity
+pressure; it is not proof of a routing defect. Windows WDDM process-level
+memory attribution returned `[N/A]`, so the consuming workloads remain
+unidentified. No process or model was stopped or unloaded.
+
+## Shared-worktree preprocessing and inventory guards (LAH-562)
+
+At `HEAD 77f8f01d`, `tests/test_mcp_preprocess_projects.py` passed **7/7** in
+9.73 seconds after adding a single-row oversized project case. The regression
+checks summary compaction, root/status/phase retention, and the 1200-token wire
+limit; the existing continuation case still passes. The source change is
+uncommitted shared WIP and has not been applied to the installed Hub.
+`tests/unit/test_features_hardening_wave19.py -k preprocessing_feature_gate`
+passed **4/4** in 1.81 seconds for malformed opt-out values. The full file run
+had **1 failure, 5 passes**: its existing profile-catalog expectation includes
+two arbitrary profile names and fails independently of the new boolean gate.
+Neither fixture cohort proves live desktop or runtime behavior.
