@@ -113,6 +113,8 @@ const CATALOG: &[(&str, &str)] = &[
     ("Models used · calls in period", "Použité modely · volání v období"),
     ("No recorded inference", "Není zaznamenána inference"),
     ("None loaded", "Žádný načtený"),
+    ("No confirmed loaded models", "Žádný potvrzený načtený model"),
+    ("Partial model inventory", "Částečný seznam modelů"),
     ("Not reported", "Bez údajů"),
     ("Last reported", "Poslední hlášení"),
     ("Cloud token balance (est.)", "Bilance cloudových tokenů (odhad)"),

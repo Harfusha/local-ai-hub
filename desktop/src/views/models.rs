@@ -732,26 +732,50 @@ fn loaded_models_preview(
             || inventory["loaded_model_inventory_stale"] == true
             || inventory["stale"] == true
             || dependency["stale"] == true;
+        let resident_state = crate::summary::resident_inventory(inventory);
+        let partial = resident_state == "Partial";
         if snapshot["success"] == false || inventory["success"] == false
+            || snapshot["outcome_unknown"] == true || inventory["outcome_unknown"] == true
             || inventory["degraded"] == true || dependency["degraded"] == true
-            || stale || inventory["loaded_models_available"] == false
-            || inventory["model_inventory_available"] == false
+            || stale || resident_state == "Stale"
+            || (!partial && (inventory["loaded_models_available"] == false
+                || inventory["model_inventory_available"] == false
+                || inventory["loaded_model_inventory_partial"] == true))
         {
             ui.small(t("Loaded model inventory is unavailable or stale."));
             return;
         }
-        let names = inventory["loaded_models"].as_array().into_iter().flatten()
-            .filter_map(Value::as_str).filter(|name| !name.trim().is_empty())
-            .collect::<Vec<_>>();
+        if resident_state == "Unknown" {
+            ui.small(t(if inventory.get("loaded_models").is_some() || inventory.get("loaded_model_details").is_some() {
+                "Loaded model inventory is unavailable or stale."
+            } else {
+                "Loaded model inventory is not included in this snapshot."
+            }));
+            return;
+        }
+        // Partial producer receipts prove only the confirmed detail rows. The
+        // absent remainder of the runtime inventory is not a measured zero.
+        let names = if partial {
+            Vec::new()
+        } else {
+            inventory["loaded_models"].as_array().into_iter().flatten()
+                .filter_map(Value::as_str).filter(|name| !name.trim().is_empty())
+                .collect::<Vec<_>>()
+        };
         let names = if names.is_empty() {
             inventory["loaded_model_details"].as_array().into_iter().flatten()
                 .filter_map(|row| row["name"].as_str()).filter(|name| !name.trim().is_empty())
                 .collect::<Vec<_>>()
         } else { names };
+        if partial {
+            ui.small(t("Some runtimes could not be checked. Showing confirmed loaded models."));
+            if names.is_empty() {
+                ui.small(t("No confirmed loaded models reported."));
+                return;
+            }
+        }
         if names.is_empty() {
-            if (inventory["loaded_models"].is_array() || inventory["loaded_model_details"].is_array())
-                && inventory["loaded_model_inventory_partial"] != true
-            {
+            if resident_state == "None loaded" {
                 ui.small(t("None loaded"));
             } else {
                 ui.small(t("Loaded model inventory is not included in this snapshot."));
@@ -2680,6 +2704,55 @@ mod tests {
             );
         }
         assert!(app.operations.is_empty());
+    }
+
+    #[test]
+    fn model_overview_shows_first_entry_confirmed_partial_residency_without_claiming_empty() {
+        use crate::settings::Locale;
+        let confirmed = json!({"name":"native:35b","backend":"basalt-cuda","status":"loaded","context_length":65536});
+        for locale in [Locale::English, Locale::Czech] {
+            let t = |label| super::translations::text(locale,label);
+            for (inventory, partial, resident, empty, unverified) in [
+                (json!({"success":true,"loaded_models_available":false,"loaded_model_inventory_partial":true,
+                    "loaded_model_details":[confirmed.clone()]}),true,true,false,false),
+                (json!({"success":true,"loaded_models_available":false,"loaded_model_inventory_partial":true,
+                    "loaded_model_details":[],"loaded_models":["not-confirmed"]}),true,false,false,false),
+                (json!({"success":true,"loaded_models_available":false,"loaded_model_inventory_partial":false,
+                    "loaded_model_details":[]}),false,false,false,true),
+                (json!({"success":true,"loaded_models_available":false,"loaded_model_inventory_partial":true,
+                    "loaded_model_details":[confirmed.clone()],"snapshot_stale":true}),false,false,false,true),
+                (json!({"success":true,"loaded_models_available":false,"loaded_model_inventory_partial":true,
+                    "loaded_model_details":[confirmed.clone()],"outcome_unknown":true}),false,false,false,true),
+                (json!({"success":true,"loaded_models_available":true,"loaded_model_inventory_partial":false,
+                    "loaded_model_details":[]}),false,false,true,false),
+            ] {
+                let mut app = crate::Desktop::ready_for_test();
+                app.repo.clear();
+                app.locale = locale;
+                app.auto_probe = false;
+                (app.page,app.view) = crate::view_destination("Models & search").unwrap();
+                app.snapshot_view = "Models & search".into();
+                app.snapshot = Some(json!({"success":true,"overview_resident_models":inventory}));
+                let ctx = egui::Context::default();
+                crate::theme::install(&ctx);
+                ctx.enable_accesskit();
+                let output = crate::run_ui_frame(&ctx,egui::RawInput {
+                    screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.0,900.0))),
+                    ..Default::default()
+                },|ui| app.model_overview(ui,&ctx));
+                let tree=output.platform_output.accesskit_update.unwrap();
+                let visible=|label:&str| tree.nodes.iter().any(|(_,node)|
+                    node.label().or_else(||node.value())==Some(label));
+                assert_eq!(visible(t("Some runtimes could not be checked. Showing confirmed loaded models.")),partial);
+                assert_eq!(visible("native:35b"),resident);
+                assert_eq!(visible("65536 tokens"),resident);
+                assert_eq!(visible(t("None loaded")),empty);
+                assert_eq!(visible(t("No confirmed loaded models reported.")),partial && !resident);
+                assert_eq!(visible(t("Loaded model inventory is unavailable or stale.")),unverified);
+                assert!(!visible("not-confirmed"));
+                assert!(app.operations.is_empty(), "overview rendering does not start another read");
+            }
+        }
     }
 
     #[test]

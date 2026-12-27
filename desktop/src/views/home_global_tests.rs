@@ -950,6 +950,38 @@ fn overview_shows_isolated_worker_when_main_inventory_empty_without_false_idle_b
 }
 
 #[test]
+fn overview_partial_main_inventory_keeps_only_confirmed_resident_rows() {
+    use crate::settings::Locale;
+    for locale in [Locale::English, Locale::Czech] {
+        let t = |label| translations::text(locale,label);
+        let mut snapshot = observed();
+        snapshot["overview_resident_models"] = json!({
+            "success":true,"loaded_models_available":false,"loaded_model_inventory_partial":true,
+            "loaded_model_details":[{"name":"native:35b","backend":"basalt-cuda","status":"loaded"}],
+            "loaded_models":["not-confirmed"]
+        });
+        let (loaded,_,_) = model_metric_values(locale,Some(&snapshot),None);
+        assert_eq!(loaded,format!("native:35b · {}",t("Partial model inventory")));
+        let mut desktop = app(snapshot.clone());
+        desktop.locale=locale;
+        let output=frame(&mut desktop,&context(),egui::vec2(1200.0,1800.0),vec![],false);
+        let visible=labels(&output);
+        assert!(visible.contains(&format!("{} · {loaded}",t("Main loaded models")).as_str()));
+        assert!(!visible.contains(&t("None loaded")));
+        snapshot["overview_resident_models"]["loaded_model_details"] = json!([]);
+        let (loaded,_,_) = model_metric_values(locale,Some(&snapshot),None);
+        assert_eq!(loaded,format!("{} · {}",t("No confirmed loaded models"),t("Partial model inventory")));
+        for field in ["snapshot_stale","snapshot_cached","snapshot_warming","outcome_unknown","degraded"] {
+            let mut failed=snapshot.clone();
+            failed["overview_resident_models"][field]=json!(true);
+            assert_eq!(model_metric_values(locale,Some(&failed),None).0,t("Not reported"));
+        }
+        snapshot["overview_resident_models"]["loaded_models_available"]=json!(true);
+        assert_eq!(model_metric_values(locale,Some(&snapshot),None).0,t("Not reported"));
+    }
+}
+
+#[test]
 fn overview_distinguishes_resident_models_from_recorded_inference() {
     let mut snapshot = observed();
     snapshot["overview_resident_models"] = json!({

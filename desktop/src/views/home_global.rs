@@ -324,6 +324,7 @@ fn model_metric_values(
         if details_status["degraded"] == true
             || sample["success"] == false
             || inventory["success"] == false
+            || sample["outcome_unknown"] == true || inventory["outcome_unknown"] == true
             || inventory["degraded"] == true
         {
             return None;
@@ -368,7 +369,31 @@ fn model_metric_values(
             };
             return Some(format!("{} · {}", last_known, t("Last reported")));
         }
-        match summary::resident_inventory(inventory) {
+        let resident_state = summary::resident_inventory(inventory);
+        if inventory["loaded_model_inventory_partial"] == true && resident_state != "Partial" {
+            return None;
+        }
+        match resident_state {
+            "Partial" => {
+                // A separately read resident receipt may accompany a cached
+                // light aggregate; a cached direct inventory is not current.
+                if sample["hub_online"] == false || sample["snapshot_warming"] == true
+                    || inventory["snapshot_cached"] == true || inventory["snapshot_warming"] == true
+                    || (sample["snapshot_cached"] == true && sample.get("overview_resident_models").is_none())
+                {
+                    return None;
+                }
+                let mut models = inventory["loaded_model_details"].as_array()?.iter()
+                    .filter_map(|row| row["name"].as_str())
+                    .filter(|name| !name.trim().is_empty());
+                let confirmed = if let Some(first) = models.next() {
+                    let rest = models.count();
+                    if rest == 0 { first.to_owned() } else { format!("{first} +{rest}") }
+                } else {
+                    t("No confirmed loaded models").to_owned()
+                };
+                Some(format!("{confirmed} · {}", t("Partial model inventory")))
+            }
             "None loaded" => Some(t("None loaded").to_owned()),
             "Loaded" => {
                 let names = inventory["loaded_models"].as_array();
