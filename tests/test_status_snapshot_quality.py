@@ -280,12 +280,19 @@ def make_realtime_app():
     return app
 
 
-def test_runtime_profile_marks_kv_cache_as_configured_but_unverified():
+@pytest.mark.parametrize("configured,expected", [
+    ({}, "q4_0"), ({"kv_cache_type": "q4_0"}, "q4_0"),
+    ({"kv_cache_type": "q8_0"}, "q8_0"), ({"kv_cache_type": "f16"}, "f16"),
+    ({"kv_cache_type": "invalid-private-text"}, None), ({"kv_cache_type": None}, None),
+])
+def test_runtime_profile_marks_kv_cache_as_configured_but_unverified(configured, expected):
     app = make_realtime_app()
+    app.config["ollama"] = configured
 
     profile = app.realtime_status(light=True)["runtime_profile"]
 
-    assert profile["kv_cache_type_configured"] == "q4_0"
+    assert profile["kv_cache_type_configured"] == expected
+    assert profile["kv_cache_type_configured_backend"] == "ollama"
     assert profile["kv_cache_type_runtime_verified"] is False
     assert "kv_cache_type" not in profile
 
@@ -1639,3 +1646,42 @@ def test_full_status_exposes_partial_resident_inventory_and_unknown_empty_separa
     assert empty["loaded_models"] == []
     assert empty["loaded_models_available"] is True
     assert empty["loaded_model_inventory_partial"] is False
+
+
+@pytest.mark.parametrize('state',['cold','resident','unverified','incomplete','unavailable'])
+def test_full_status_reports_native_installation_and_residency_without_falsifying_legacy_online(state):
+    from unittest.mock import Mock
+    model='basalt:fixture'
+    runtime=RuntimeProbe(online=False)
+    runtime.basalt=SimpleNamespace(supports=lambda target: target==model) if state!='unavailable' else None
+    listing={'complete':state!='incomplete','models':[{'name':model,'backend':'basalt-cuda','installed':True,
+        'digest':None if state=='unverified' else 'a'*64}]}
+    resident_rows=[] if state not in {'resident','unverified'} else [{'name':model,'backend':'basalt-cuda','status':'loaded',
+        'context_length':65536,'placement_observed':False,'identity_verified':state=='resident',
+        'digest':'a'*64 if state=='resident' else None}]
+    runtime.model_listing_inventory=Mock(return_value=listing)
+    runtime.loaded_model_inventory=Mock(return_value={'complete':state not in {'incomplete','unavailable'},
+        'backend_available':state not in {'incomplete','unavailable'},'models':resident_rows})
+    runtime.ensure_running=Mock(side_effect=AssertionError('passive status must not start a provider'))
+    app=make_app(runtime=runtime)
+    app.config['basalt']={'enabled':True,'models':{model:{'pack':'fixture.basalt','alias':'fixture','executable':'fixture.exe','python':'fixture-python.exe'}}}
+    result=app.status()
+    assert result['ollama_online'] is False and result['online'] is False and result['ollama_version'] is None
+    backend=result['native_backend']
+    assert backend['enabled'] is True and backend['configured_models']==1
+    assert backend['provider_available'] is (state!='unavailable')
+    row=backend['models'][0]
+    assert row['name']==model and 'digest' not in row
+    if state in {'incomplete','unavailable'}:
+        assert row['installed'] is None and row['artifact_identity_verified'] is None
+        assert row['resident'] is None and backend['running'] is None
+        assert result['installed_models']==[]
+    else:
+        assert row['installed'] is True and row['artifact_identity_verified'] is (state!='unverified')
+        assert row['resident'] is (state in {'resident','unverified'})
+        assert row['resident_identity_verified'] is (True if state=='resident' else False if state=='unverified' else None)
+        assert backend['running'] is (state in {'resident','unverified'})
+        assert result['installed_models']==[model]
+    assert runtime.model_listing_inventory.call_count==int(state!='unavailable')
+    assert runtime.loaded_model_inventory.call_count==1
+    runtime.ensure_running.assert_not_called()

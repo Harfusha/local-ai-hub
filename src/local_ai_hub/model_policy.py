@@ -368,6 +368,26 @@ class ModelExecutionPolicy:
             return None
         return limit if limit >= 4096 else None
 
+    def _configured_context_range(self, model: str, tier: str, cfg: Mapping[str, Any]) -> tuple[int, int, int, int, int | None]:
+        """Normalize declared tier/route context without any device observation."""
+        default_hint = 32768 if tier in {"fast", "background"} else 49152
+        default_ctx = _safe_int(cfg.get("context_tokens", default_hint), default_hint, minimum=4096)
+        large_ctx = _safe_int(cfg.get("large_context_tokens", default_ctx), default_ctx, minimum=default_ctx)
+        max_ctx = _safe_int(cfg.get("max_context_tokens", large_ctx), large_ctx, minimum=large_ctx)
+        background_ctx = _safe_int(
+            cfg.get("background_context_tokens", min(default_ctx, 16384)),
+            min(default_ctx, 16384),
+            minimum=4096,
+        )
+        runtime_ctx_limit = self._configured_runtime_context_limit(model)
+        model_ctx_limit = runtime_ctx_limit
+        if model_ctx_limit is not None:
+            default_ctx = min(default_ctx, model_ctx_limit)
+            large_ctx = min(large_ctx, model_ctx_limit)
+            max_ctx = min(max_ctx, model_ctx_limit)
+            background_ctx = min(background_ctx, model_ctx_limit)
+        return default_ctx, large_ctx, max_ctx, background_ctx, runtime_ctx_limit
+
     def profile(
         self,
         model: str,
@@ -392,22 +412,7 @@ class ModelExecutionPolicy:
         role_l = _clean_str(role).strip().lower()
         tier = self.resolve_task_strategy(model, role=role_l, task_strategy=task_strategy, background=background)
         cfg = self._tier_cfg(tier)
-        default_hint = 32768 if tier in {"fast", "background"} else 49152
-        default_ctx = _safe_int(cfg.get("context_tokens", default_hint), default_hint, minimum=4096)
-        large_ctx = _safe_int(cfg.get("large_context_tokens", default_ctx), default_ctx, minimum=default_ctx)
-        max_ctx = _safe_int(cfg.get("max_context_tokens", large_ctx), large_ctx, minimum=large_ctx)
-        background_ctx = _safe_int(
-            cfg.get("background_context_tokens", min(default_ctx, 16384)),
-            min(default_ctx, 16384),
-            minimum=4096,
-        )
-        runtime_ctx_limit = self._configured_runtime_context_limit(model)
-        model_ctx_limit = runtime_ctx_limit
-        if model_ctx_limit is not None:
-            default_ctx = min(default_ctx, model_ctx_limit)
-            large_ctx = min(large_ctx, model_ctx_limit)
-            max_ctx = min(max_ctx, model_ctx_limit)
-            background_ctx = min(background_ctx, model_ctx_limit)
+        default_ctx, large_ctx, max_ctx, background_ctx, runtime_ctx_limit = self._configured_context_range(model, tier, cfg)
         from .basalt_profiles import experimental_mini
         mini = experimental_mini(model) and runtime_ctx_limit in (32768, 65536, 131072)
         gpu_foreground = not background and _clean_str(resource_device).strip().lower() not in {"cpu", "none"}
@@ -831,11 +836,24 @@ class ModelExecutionPolicy:
                 models[key]["roles"].append(role)
                 continue
             p = self.profile(model, task_strategy=strategy)
+            # summary() has no active device/admission receipt. Preserve its
+            # conservative preview and separately expose the declared range;
+            # the real admitted context belongs to a physical request/runner.
+            default, large, maximum, background, runtime_limit = self._configured_context_range(
+                model, strategy, self._tier_cfg(strategy)
+            )
             capability = capability_for(model, role="vision" if role == "vision" else "")
             models[key] = {
                 "model": model,
                 "roles": [role],
                 **p.cache_scope(),
+                "configured_context_tokens": default,
+                "configured_large_context_tokens": large,
+                "configured_max_context_tokens": maximum,
+                "configured_runtime_context_limit_tokens": runtime_limit,
+                **({"configured_background_context_tokens": background} if strategy == "background" else {}),
+                "context_preview_basis": "conservative_without_runtime_observation",
+                "admitted_context_tokens": None,
                 "capability_tier": capability.tier,
                 "can": list(capability.can),
                 "cannot": list(capability.cannot),

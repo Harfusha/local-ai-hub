@@ -1188,11 +1188,35 @@ class ServiceCommandMixin:
         checks = []
 
         selected = llama_cpp_backend_selection(self.config)
+        native_cfg = self.config.get("basalt", {})
+        native_enabled = isinstance(native_cfg, dict) and native_cfg.get("enabled") is True
+        native_status = None
+        installed_snapshot = None
+        if native_enabled:
+            from .resident_model_projection import native_backend_summary
+
+            owner = getattr(getattr(self.runtime, "fast", self.runtime), "basalt", None)
+            if owner is not None and callable(getattr(self.runtime, "model_listing_inventory", None)):
+                # Explicit diagnostics reuse one installed inventory for all
+                # backend rows. No native health probe or model load here.
+                try:
+                    installed_snapshot = self.runtime.model_listing_inventory()
+                except Exception as exc:
+                    logger.warning("doctor native inventory unavailable error_type=%s", type(exc).__name__)
+                    installed_snapshot = {"complete": False, "models": []}
+            native_status = native_backend_summary(self.config, self.runtime, installed_snapshot, None)
         if selected == "disabled":
-            checks.append({"component": "Inference Backend", "status": "OFF", "detail": "Ollama and llama.cpp are disabled."})
+            checks.append({"component": "Inference Backend (legacy)" if native_enabled else "Inference Backend",
+                           "status": "OFF", "detail": "Ollama and llama.cpp are disabled."})
         if selected in {"ollama", "ollama + llama.cpp (managed)"}:
             online = self.runtime.is_online()
-            checks.append({"component": "Inference Backend (Ollama)", "status": "OK" if online else "FAIL", "detail": f"Installed models: {len(self.runtime.installed_models())}"})
+            if native_enabled:
+                rows = installed_snapshot.get("models") if isinstance(installed_snapshot, dict) else None
+                count = str(len(rows)) if isinstance(rows, list) and installed_snapshot.get("complete") is True else "unavailable"
+                detail = f"Combined installed inventory: {count}"
+            else:
+                detail = f"Installed models: {len(self.runtime.installed_models())}"
+            checks.append({"component": "Inference Backend (Ollama)", "status": "OK" if online else "FAIL", "detail": detail})
         if selected not in {"disabled", "ollama"}:
             online = self.runtime.llama_cpp.is_online()
             managed = selected in {"llama.cpp (managed)", "ollama + llama.cpp (managed)"}
@@ -1204,6 +1228,14 @@ class ServiceCommandMixin:
                 if not online and runtime_status.get("last_error"):
                     detail += f"; {runtime_status['last_error']}"
             checks.append({"component": "Inference Backend (llama.cpp)", "status": "OK" if online else "FAIL", "detail": detail})
+        if native_status is not None:
+            count = native_status["configured_models"]
+            verified = sum(row["artifact_identity_verified"] is True for row in native_status["models"])
+            complete = native_status["installed_inventory_complete"] is True
+            detail = (f"Installed identity verified: {verified}/{count}; residency not checked" if complete else
+                      f"Installed inventory unavailable or incomplete ({count} configured); residency not checked")
+            checks.append({"component": "Inference Backend (Basalt)",
+                           "status": "OK" if count and complete and verified == count else "WARN", "detail": detail})
 
         gpu = get_gpu_telemetry()
         checks.append({
@@ -1219,7 +1251,8 @@ class ServiceCommandMixin:
         prep_status = self.preprocessor.status() if self.preprocessor else {}
         checks.append({"component": "Preprocessor", "status": "OK" if prep_status.get("enabled") else "OFF", "detail": f"{len(prep_status.get('projects', []))} projects tracked"})
 
-        return {"success": True, "timestamp": time.time(), "checks": checks}
+        return {"success": True, "timestamp": time.time(), "checks": checks,
+                **({"native_backend": native_status} if native_status is not None else {})}
 
     @request_budgeted
     def eval_suite(self, payload: dict[str, Any]) -> dict[str, Any]:

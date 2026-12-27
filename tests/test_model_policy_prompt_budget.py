@@ -335,3 +335,54 @@ def test_explicit_smaller_context_does_not_allocate_default_window():
     profile = policy.profile("fixture", task_strategy="fast", requested_ctx=8192,
                              resource_device="cpu")
     assert profile.num_ctx == 8192
+
+
+
+def test_execution_summary_separates_configured_context_from_unobserved_preview():
+    mini = "minicpm5:15b-a2.5b-q4-k-m"
+    qwen = "basalt:qwen4-35b-a3b-stq3"
+    vision = "qwen3.5:9b-nvfp4-vision"
+    config = {
+        "models": {"fast_code": mini, "heavy_code": qwen, "reasoning": qwen, "general": qwen,
+                   "opencode": qwen, "vision": vision},
+        "llama_cpp": {"mode": "on", "models": {mini: {"context_length": 131072}, vision: {"context_length": 8192}}},
+        "basalt": {"enabled": True, "models": {qwen: {"context_tokens": 262144, "pack": "fixture.basalt",
+                    "alias": "fixture", "executable": "fixture.exe", "python": "fixture-python.exe"}}},
+        "model_execution": {tier: {"context_tokens": 65536, "large_context_tokens": 131072,
+                                     "max_context_tokens": 262144, "max_prompt_tokens": 240000}
+                            for tier in ("fast", "smart", "opencode", "generic")},
+    }
+    policy = ModelExecutionPolicy(config)
+    rows = policy.summary()["models"]
+    assert len(rows) == 5
+    for row in rows:
+        model, tier = row["model"], row["tier"]
+        assert row["context_preview_basis"] == "conservative_without_runtime_observation"
+        assert row["admitted_context_tokens"] is None
+        # All existing cache and admission fields remain exact. The summary
+        # does not pretend the unobserved preview was a native allocation.
+        for key, value in policy.profile(model, task_strategy=tier).cache_scope().items():
+            assert row[key] == value
+        if model == vision:
+            assert [row[name] for name in ("configured_context_tokens", "configured_large_context_tokens", "configured_max_context_tokens", "configured_runtime_context_limit_tokens", "num_ctx", "max_ctx")] == [8192]*6
+        else:
+            cap = 131072 if model == mini else 262144
+            assert [row[name] for name in ("configured_context_tokens", "configured_large_context_tokens", "configured_max_context_tokens", "configured_runtime_context_limit_tokens", "num_ctx", "max_ctx")] == [65536, 131072, cap, cap, 16384, 65536]
+            assert policy.profile(model, task_strategy=tier, vram_free_mb=13346).num_ctx == 65536
+    # The qualified exact fixed native path still owns the larger admission.
+    qualified = policy.profile(qwen, task_strategy="smart", requested_ctx=262144,
+                               fixed_resident_context_tokens=262144, explicit_native_context_limit=262144)
+    assert qualified.num_ctx == qualified.max_ctx == 262144
+    assert "configured_context_tokens" not in qualified.cache_scope()
+
+
+def test_execution_summary_never_treats_operator_tier_maximum_as_native_capacity():
+    policy = ModelExecutionPolicy({"models": {"fast_code": "plain-model", "background_code": "plain-model"},
+                                   "model_execution": {"fast": {"context_tokens": 32768, "large_context_tokens": 65536, "max_context_tokens": 131072},
+                                                       "background": {"context_tokens": 8192, "background_context_tokens": 4096}}})
+    fast, background = sorted(policy.summary()["models"], key=lambda row: row["tier"], reverse=True)
+    assert fast["tier"] == "fast" and fast["configured_max_context_tokens"] == 131072
+    assert fast["configured_runtime_context_limit_tokens"] is None and fast["admitted_context_tokens"] is None
+    assert fast["num_ctx"] == 16384 and fast["max_ctx"] == 65536
+    assert background["tier"] == "background" and background["configured_context_tokens"] == 8192
+    assert background["configured_background_context_tokens"] == 4096

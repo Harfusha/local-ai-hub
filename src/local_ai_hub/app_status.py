@@ -420,6 +420,12 @@ class AppStatusMixin:
                 _status_probe_affects_core_health(name, healthy=not item["degraded"])
                 for name, item in dependency_status.items()
             )
+            # This is the base Ollama server setting, not a loaded native
+            # model's KV format or a physical runtime measurement.
+            ollama_config = self.config.get("ollama", {})
+            configured_kv = ollama_config.get("kv_cache_type", "q4_0") if isinstance(ollama_config, dict) else None
+            if configured_kv not in ("q4_0", "q8_0", "f16"):
+                configured_kv = None
             result = {
                 "success": not core_degraded, "hub_online": True, "version": __version__,
                 "snapshot_cached": False, "degraded": core_degraded,
@@ -456,7 +462,8 @@ class AppStatusMixin:
                     "max_parallel": int(self.config.get("scheduler", {}).get("max_parallel", 1)),
                     "execution": model_execution,
                     "flash_attention": bool(self.config.get("ollama", {}).get("flash_attention", True)),
-                    "kv_cache_type_configured": "q4_0",
+                    "kv_cache_type_configured": configured_kv,
+                    "kv_cache_type_configured_backend": "ollama",
                     "kv_cache_type_runtime_verified": False,
                 },
                 "ollama_online": ollama, "ollama_status": ollama_status, "scheduler": scheduler,
@@ -642,7 +649,7 @@ class AppStatusMixin:
 
             # Resident inventory is independent of the legacy online/version probe:
             # a Basalt or native runner can be loaded while Ollama is offline.
-            from .resident_model_projection import resident_model_snapshot
+            from .resident_model_projection import resident_model_snapshot, native_backend_summary
 
             resident_fallback = {
                 "loaded_models_available": False,
@@ -678,8 +685,25 @@ class AppStatusMixin:
             }
             ollama_status = _online_probe_status(online, runtime_healthy)
             version = read("runtime.version", self.runtime.version, None) if online else None
-            installed: list[str] = read("runtime.installed_models", self.runtime.installed_models, []) if online else []
+            native_settings = self.config.get("basalt", {})
+            native_enabled = isinstance(native_settings, dict) and native_settings.get("enabled") is True
+            native_owner = getattr(getattr(self.runtime, "fast", self.runtime), "basalt", None) if native_enabled else None
+            installed_snapshot = None
+            installed_available = None
+            if native_owner is not None and callable(getattr(self.runtime, "model_listing_inventory", None)):
+                # This replaces the existing installed-model probe, including
+                # on native-only systems whose legacy runtime is offline.
+                installed_snapshot = read("runtime.model_listing_inventory", self.runtime.model_listing_inventory,
+                                          {"complete": False, "models": []})
+                rows = installed_snapshot.get("models") if isinstance(installed_snapshot, dict) else None
+                installed_available = (isinstance(rows, list) and installed_snapshot.get("complete") is True
+                                       and all(isinstance(row, dict) and isinstance(row.get("name"), str)
+                                               and row["name"].strip() for row in rows))
+                installed = [row["name"] for row in rows] if installed_available else []
+            else:
+                installed = read("runtime.installed_models", self.runtime.installed_models, []) if online else []
             resident = read("runtime.loaded_model_details", lambda: resident_model_snapshot(self.runtime, deadline=deadline), resident_fallback)
+            native_status = native_backend_summary(self.config, self.runtime, installed_snapshot, resident) if native_enabled else None
             loaded_details = resident["loaded_model_details"]
             loaded = [row["name"] for row in loaded_details]
             # Every full-snapshot probe shares the deadline created at entry.
@@ -778,6 +802,8 @@ class AppStatusMixin:
                 "uptime_seconds": max(0, int(time.time() - self.started_at)),
                 "ollama_online": online, "ollama_status": ollama_status, "online": online, "ollama_version": version,
                 "installed_models": installed, "loaded_models": loaded, "loaded_model_details": loaded_details,
+                **({"installed_models_available": installed_available} if installed_available is not None else {}),
+                **({"native_backend": native_status} if native_status is not None else {}),
                 "loaded_models_available": resident["loaded_models_available"],
                 "loaded_model_inventory_partial": resident["loaded_model_inventory_partial"],
                 "models": dict(self.config["models"]),

@@ -103,6 +103,15 @@ def resident_model_snapshot(runtime: Any, *, deadline: float | None = None) -> d
                     row[key] = value
             if backend == "basalt-cuda":
                 row["status"] = "loaded"
+                # Occupancy is independent of the exact bound artifact proof.
+                # Reuse the one observed receipt; never expose its digest or
+                # treat missing/malformed verification as a positive result.
+                verified, digest = entry.get("identity_verified"), entry.get("digest")
+                row["identity_verified"] = (
+                    True if verified is True and isinstance(digest, str) and len(digest) == 64
+                    and all(c in "0123456789abcdef" for c in digest)
+                    else False if verified is False else None
+                )
                 alias = entry.get("served_model")
                 if isinstance(alias, str) and 0 < len(alias) <= 256 and all(c.isalnum() or c in "._:+-" for c in alias):
                     row["served_model"] = alias
@@ -146,6 +155,55 @@ def resident_model_snapshot(runtime: Any, *, deadline: float | None = None) -> d
         "loaded_model_details": models,
     }
 
+
+
+def native_backend_summary(config: dict[str, Any], runtime: Any, installed: Any, resident: Any) -> dict[str, Any]:
+    """Project existing native installation and occupancy observations separately."""
+    from .basalt_routes import configured_basalt_model_ids
+
+    settings = config.get("basalt", {})
+    enabled = isinstance(settings, dict) and settings.get("enabled") is True
+    configured = sorted(configured_basalt_model_ids(config)) if enabled else []
+    owner = getattr(getattr(runtime, "fast", runtime), "basalt", None)
+    supports = getattr(owner, "supports", None)
+    supported = {name for name in configured if callable(supports) and supports(name)}
+    installed_rows = installed.get("models") if isinstance(installed, dict) else None
+    installed_complete = (isinstance(installed_rows, list) and installed.get("complete") is True
+                          and all(isinstance(row, dict) and isinstance(row.get("name"), str)
+                                  and row["name"].strip() for row in installed_rows))
+    native_installed = {}
+    if installed_complete:
+        for row in installed_rows:
+            if row.get("backend") != "basalt-cuda" or row["name"] not in supported:
+                continue
+            if row["name"] in native_installed:
+                installed_complete = False
+                break
+            native_installed[row["name"]] = row
+    resident_rows = resident.get("loaded_model_details") if isinstance(resident, dict) else None
+    resident_complete = isinstance(resident_rows, list) and resident.get("loaded_models_available") is True
+    native_resident = {row["name"]: row for row in (resident_rows if isinstance(resident_rows, list) else []) if isinstance(row, dict)
+                       and row.get("backend") == "basalt-cuda" and row.get("status") == "loaded"
+                       and isinstance(row.get("name"), str) and row["name"] in supported}
+    models = []
+    for name in configured:
+        entry = native_installed.get(name) if installed_complete and name in supported else None
+        present = (entry.get("installed") if entry is not None and type(entry.get("installed")) is bool
+                   else False if installed_complete and name in supported and entry is None else None)
+        digest = entry.get("digest") if entry is not None else None
+        verified = (isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)) if present is True else None
+        current = native_resident.get(name)
+        occupancy = True if current is not None else False if resident_complete and name in supported else None
+        resident_verified = current.get("identity_verified") if current is not None else None
+        models.append({"name": name, "installed": present, "artifact_identity_verified": verified,
+                       "resident": occupancy, "resident_identity_verified": resident_verified if type(resident_verified) is bool else None})
+    running = True if any(row["resident"] is True for row in models) else (
+        False if models and all(row["resident"] is False for row in models) else None
+    )
+    return {"enabled": enabled, "configured_models": len(configured), "provider_available": bool(supported),
+            "installed_inventory_complete": installed_complete if installed is not None else None,
+            "resident_inventory_complete": resident_complete if supported and resident is not None else None,
+            "running": running, "models": models}
 
 
 def resident_general_route(app: Any) -> dict[str, Any]:

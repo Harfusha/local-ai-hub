@@ -88,8 +88,10 @@ pub fn column_label(field: &str) -> String {
         "vram_mb" => Some("VRAM (MB)"),
         "vram_bytes" => Some("VRAM (bytes)"),
         "size_bytes" => Some("Size (bytes)"),
-        "num_ctx" => Some("Context length"),
-        "max_ctx" => Some("Maximum context"),
+        "configured_context_tokens" => Some("Configured default"),
+        "configured_max_context_tokens" => Some("Configured max"),
+        "num_ctx" => Some("Conservative context"),
+        "max_ctx" => Some("Conservative max"),
         "think" => Some("Thinking"),
         "seq" => Some("Sequence"),
         _ => None,
@@ -179,11 +181,13 @@ fn czech_column_label(field: &str) -> Option<&'static str> {
         "lease_id" => "ID rezervace",
         "lifecycle" => "Životní cyklus",
         "local_inference_calls" => "Volání lokální inference",
-        "max_ctx" => "Maximální kontext",
+        "configured_context_tokens" => "Nastavený kontext",
+        "configured_max_context_tokens" => "Nastavené maximum",
+        "max_ctx" => "Konzervativní maximum",
         "model" => "Model",
         "modified_at" => "Upraveno",
         "name" => "Název",
-        "num_ctx" => "Délka kontextu",
+        "num_ctx" => "Konzervativní kontext",
         "object" => "Objekt",
         "operation" => "Operace",
         "operation_class" => "Třída operace",
@@ -623,6 +627,8 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
                 "model",
                 "tier",
                 "roles",
+                "configured_context_tokens",
+                "configured_max_context_tokens",
                 "num_ctx",
                 "max_ctx",
                 "parallel_limit",
@@ -1638,7 +1644,7 @@ mod tests {
         const STATIC_TABLE_FIELDS: &str = concat!(
             "action active_count active_detail age_ms agent attempts avg_load_ms avg_ms branch ",
             "cache_hit_rate calls canonical_root capacity chunks class code_index_files command ",
-            "complexity component confidence context_length context_tokens_avoided_est count ",
+            "complexity component confidence configured_context_tokens configured_max_context_tokens context_length context_tokens_avoided_est count ",
             "cpu_offload_fraction created_at cwd detail documents duration_ms duration_seconds ",
             "embedding_model error error_class error_type eta_str event_type events expires_at ",
             "failures file_cards file_revision files fingerprint git_common_dir goal gpu_fraction ",
@@ -1658,7 +1664,7 @@ mod tests {
             "wait_ms wait_reason waiting waiting_reason work_id workspace"
         );
         let fields = STATIC_TABLE_FIELDS.split_whitespace().collect::<Vec<_>>();
-        assert_eq!(fields.len(), 147);
+        assert_eq!(fields.len(), 149);
         for field in fields {
             assert!(
                 czech_column_label(field).is_some(),
@@ -1721,6 +1727,33 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(labels, expected.into_iter().map(str::to_owned).collect::<Vec<_>>());
         }
+    }
+
+    #[test]
+    fn execution_profile_distinguishes_declared_context_and_conservative_preview() {
+        use crate::settings::Locale;
+        let response = json!({"model_execution":{"models":[{"model":"basalt:fixture",
+            "configured_context_tokens":65536,"configured_max_context_tokens":262144,
+            "num_ctx":16384,"max_ctx":65536,"admitted_context_tokens":null}]},
+            "loaded_model_details":[{"name":"basalt:fixture","context_length":131072}]});
+        let profile = records("Execution profiles", &response).unwrap();
+        assert_eq!(profile.values.len(), 1);
+        assert_eq!(&profile.columns[3..7], &["configured_context_tokens", "configured_max_context_tokens", "num_ctx", "max_ctx"]);
+        let row = profile.values[0];
+        assert_eq!(row["configured_context_tokens"], 65536);
+        assert_eq!(row["configured_max_context_tokens"], 262144);
+        assert_eq!(row["num_ctx"], 16384);
+        assert_eq!(row["max_ctx"], 65536);
+        assert!(row["admitted_context_tokens"].is_null());
+        assert_eq!(records("Resident inventory", &response).unwrap().values[0]["context_length"], 131072);
+        assert_eq!(localized_column_label(Locale::English, "configured_context_tokens"), "Configured default");
+        assert_eq!(localized_column_label(Locale::Czech, "configured_max_context_tokens"), "Nastavené maximum");
+        assert_eq!(localized_column_label(Locale::English, "num_ctx"), "Conservative context");
+        assert_eq!(localized_column_label(Locale::Czech, "max_ctx"), "Konzervativní maximum");
+        // Missing fields in older/unavailable snapshots remain missing.
+        let prior = json!({"model_execution":{"models":[{"num_ctx":16384,"max_ctx":65536}]}});
+        let old = records("Execution profiles", &prior).unwrap();
+        assert!(old.values[0].get("configured_context_tokens").is_none());
     }
 
     #[test]
