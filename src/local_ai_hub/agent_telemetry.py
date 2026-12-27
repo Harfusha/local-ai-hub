@@ -19,7 +19,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +123,7 @@ class AgentTelemetryRecorder:
         tokens_est: int = 0,
         tokens_saved_est: int = 0,
         details: Optional[dict[str, Any]] = None,
+        *, write_allowed: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         """Record an agent action event according to active telemetry mode."""
         if self.mode == "off":
@@ -136,6 +137,15 @@ class AgentTelemetryRecorder:
         outc = outcome or "allow"
 
         with self._lock:
+            # Standalone MCP processes may still hold a recorder initialized in
+            # full mode. Check live consent after waiting for its writer lock,
+            # before retaining either memory counters or a diagnostic event.
+            if write_allowed is not None:
+                try:
+                    if not write_allowed():
+                        return {"recorded": False, "mode": "off"}
+                except Exception:
+                    return {"recorded": False, "mode": "off"}
             # Atomic in-memory accounting (always active in minimal, compact, full)
             self._total_events += 1
             self._total_tokens_est += tok
@@ -255,6 +265,7 @@ def record_agent_event(
     tokens_est: int = 0,
     tokens_saved_est: int = 0,
     details: Optional[dict[str, Any]] = None,
+    *, write_allowed: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Top-level helper to log an agent event."""
     rec = get_agent_telemetry()
@@ -268,4 +279,5 @@ def record_agent_event(
         tokens_est=tokens_est,
         tokens_saved_est=tokens_saved_est,
         details=details,
+        write_allowed=write_allowed,
     )

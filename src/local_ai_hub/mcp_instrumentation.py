@@ -282,7 +282,8 @@ def _record_tool_accounting(
                           "operation_outcome": outcome,
                           "root": root, "duration_ms": duration_ms, "success": call_success})
             request_id = attribution_request_id if include_request_id else ""
-            if request_id and not re.fullmatch(r"req_[0-9a-f]{12}", request_id):
+            if request_id and (not re.fullmatch(r"req_[0-9a-f]{12}", request_id)
+                               or not services_module.detailed_diagnostics_enabled(services_module.CFG)):
                 request_id = ""
             if request_id:
                 event["request_id"] = request_id
@@ -312,6 +313,7 @@ def _record_tool_accounting(
                 duration_ms=duration_ms,
                 tokens_est=event.get("agent_tool_response_tokens_est", 0),
                 tokens_saved_est=event.get("projected_response_saved_tokens_est", 0),
+                write_allowed=lambda: services_module.detailed_diagnostics_enabled(services_module.CFG),
             )
         except Exception:
             pass
@@ -938,7 +940,10 @@ def _instrumented_tool(services_module: Any = None):
             call_success = (None if outcome in {"in_progress", "outcome_unknown"}
                             else outcome in {"used", "fallback_used"})
             services_module._record_adoption(fn.__name__, arguments, clean, duration_ms, recommended=handoff_added, event_id=call_event_id, **transport_counts())
-            include_request_id = diagnostics and services_module.detailed_diagnostics_enabled(services_module.CFG)
+            # Start-of-call detail is only eligibility. Recheck a real
+            # request ID when accounting is finalized and check legacy logging
+            # after its writer lock, rather than re-reading full config here.
+            include_request_id = diagnostics
             pending = services_module._PENDING_MCP_ACCOUNTING.get()
             if pending is None:
                 services_module._record_tool_accounting(
