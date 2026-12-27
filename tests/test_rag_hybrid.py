@@ -1639,6 +1639,54 @@ def test_project_policy_identity_does_not_prune_on_transient_stat_error(
     assert "denied.py" in uncertain
 
 
+@pytest.mark.parametrize("foreign_owner", [False, True])
+def test_project_policy_prune_preserves_other_ownership(tmp_path, foreign_owner):
+    store = _store(tmp_path)
+    root = tmp_path / "policy-owner-project"
+    root.mkdir()
+    config_path = root / ".local-ai.toml"
+    config_path.write_text('exclude_paths = ["initial/**"]\n', encoding="utf-8")
+    workspace = "policy-owner-workspace"
+    initial = store.project_context(root)
+    assert initial is not None
+    store._sync_workspace_project_policy_identity(root, workspace, initial)
+    with closing(store._connect()) as con:
+        con.executemany(
+            "INSERT INTO files (workspace, path, mtime_ns, size, content_hash) VALUES(?,?,?,?,?)",
+            [(workspace, path, 1, 1, "hash") for path in ("missing.py", "other.py")],
+        )
+        con.executemany(
+            "INSERT INTO chunks VALUES(?,?,?,?,?,?,?)",
+            [(workspace, path, 0, "hash", "text", "[]", "space") for path in ("missing.py", "other.py")],
+        )
+        con.executemany(
+            "INSERT INTO rag_file_chunker_versions VALUES(?,?,?,?)",
+            [(workspace, path, "hash", "version") for path in ("missing.py", "other.py")],
+        )
+        if foreign_owner:
+            con.execute("INSERT INTO project_file_owners VALUES(?,?,?)",
+                        (workspace, str(tmp_path / "foreign"), "other.py"))
+        else:
+            con.execute("INSERT INTO rag_documents(workspace,path) VALUES(?,?)", (workspace, "other.py"))
+        con.commit()
+    config_path.write_text('exclude_paths = ["other/**"]\n', encoding="utf-8")
+    updated = store.project_context(root)
+    assert updated is not None
+    if foreign_owner:
+        with pytest.raises(rag_module.ProjectPolicySyncError) as error:
+            store._sync_workspace_project_policy_identity(root, workspace, updated)
+        assert error.value.retryable is False
+    else:
+        assert store._sync_workspace_project_policy_identity(root, workspace, updated) == 1
+    with closing(store._connect()) as con:
+        paths = {row[0] for row in con.execute("SELECT path FROM files WHERE workspace=?", (workspace,))}
+        chunks = {row[0] for row in con.execute("SELECT path FROM chunks WHERE workspace=?", (workspace,))}
+        versions = {row[0] for row in con.execute(
+            "SELECT path FROM rag_file_chunker_versions WHERE workspace=?", (workspace,)
+        )}
+    assert paths == chunks == versions == ({"missing.py", "other.py"} if foreign_owner else {"other.py"})
+
+
 def test_project_policy_identity_prunes_confirmed_missing_path(tmp_path):
     store = _store(tmp_path)
     root = tmp_path / "policy-missing-project"
