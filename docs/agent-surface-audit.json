@@ -237,8 +237,8 @@
     "GET /api/agent-state/incidents": {
       "decision": "retain",
       "role": "agent",
-      "reason": "Scoped task/memory/verification/event/board/lease coordination backing MCP and desktop. Caller-owned records and actionable lifecycle state must survive projection.",
-      "response_policy": "Preserve scoped incident identity, lifecycle and evidence. Heuristic suggested_fix is advisory. State migration 10\u219211 normalizes persisted resolved placeholders; current runtime rejects new or reintroduced placeholders.",
+      "reason": "Scoped incident listing and bounded read-only navigation metadata back agent coordination and the desktop. The preview samples at most 25 directory entries for the exact authorized checkout; it is not a newest-first inventory or global count.",
+      "response_policy": "Preserve scoped incident identity, lifecycle and evidence. Heuristic suggested_fix is advisory. State migration 10→11 normalizes persisted resolved placeholders; current runtime rejects new or reintroduced placeholders. Metadata preview returns incident identity, operation/error class and recorded state only, with initialized/invalid/capped/complete coverage; it does not verify sources or establish full availability.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "do_GET",
@@ -250,7 +250,9 @@
           "success",
           "terminal"
         ],
-        "response_producers": [],
+        "response_producers": [
+          "local:preview"
+        ],
         "action_literals": []
       }
     },
@@ -812,17 +814,22 @@
     "GET /api/leases": {
       "decision": "retain",
       "role": "agent",
-      "reason": "Scoped task/memory/verification/event/board/lease coordination backing MCP and desktop. Caller-owned records and actionable lifecycle state must survive projection.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
+      "reason": "Scoped file coordination backing MCP and desktop. The separate physical preview reads bounded recorded unexpired reservations for one exact authorized checkout without claiming, renewing or releasing a lease.",
+      "response_policy": "Preserve ordinary scoped coordination lease and wait records. Physical preview reports at most 25 recorded paths with observation and coverage; shared namespace and waits are not included. Do not treat unavailable or partial preview as empty or as current process liveness. Preserve error and retry semantics.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "do_GET",
         "literal_response_fields": [
+          "error",
           "leases",
+          "retryable",
           "success",
+          "terminal",
           "waits"
         ],
-        "response_producers": [],
+        "response_producers": [
+          "local:preview"
+        ],
         "action_literals": []
       }
     },
@@ -1107,14 +1114,14 @@
     "GET /api/preprocess": {
       "decision": "retain",
       "role": "readiness_or_control",
-      "reason": "The operator reads current preprocessing progress without starting or mutating a job.",
-      "response_policy": "Preserve scoped progress, state, failure and incomplete metadata from the preprocessor status producer.",
+      "reason": "The operator reads current preprocessing observations through public_preprocess_status without starting or mutating a job. An omitted root uses bounded authorized registry inventory, not an unrestricted global scan.",
+      "response_policy": "Preserve exact authorized scoped progress, state, failures and incomplete metadata. Unpaged inventory is limited to 100 authorized registered roots and returns pagination_required when more exist; use the explicit projects page for continuation. Do not infer drafts or missing roots as current indexing.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "_handle_admin_get",
         "literal_response_fields": [],
         "response_producers": [
-          "app.preprocessor.status"
+          "local:result"
         ],
         "action_literals": []
       }
@@ -1122,14 +1129,13 @@
     "GET /api/preprocess/projects": {
       "decision": "retain",
       "role": "readiness_or_control",
-      "reason": "The desktop Projects workspace reads registered project inventory and preprocessing progress without selecting a project or starting indexing. Operator-only read of preprocessing project status; it reports state without starting or mutating indexing.",
-      "response_policy": "Preserve exact registered roots, identities, folder availability, worktree identity, indexing observations, progress, state, failures and incomplete metadata; do not infer missing project state. Preserve scoped per-project status, progress, failure and incomplete metadata from the preprocessor status producer.",
+      "reason": "The desktop Projects workspace reads authorized registered project inventory and selected preprocessing progress without selecting one project or starting indexing. Paged observations use the existing registry snapshot and revision.",
+      "response_policy": "Preserve authorized root identity, observed state, folder availability, worktree identity, progress, failure and incomplete metadata. Page summaries cover the returned page; continuation uses the authorized registry revision and rejects drift. Unpaged inventory is bounded to 100; do not infer missing project state or expose process-wide metrics outside the caller scope.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "_handle_admin_get",
         "literal_response_fields": [],
         "response_producers": [
-          "app.preprocessor.status",
           "local:result"
         ],
         "action_literals": []
@@ -1138,14 +1144,14 @@
     "GET /api/preprocess/status": {
       "decision": "retain",
       "role": "readiness_or_control",
-      "reason": "The explicit preprocessing status route reads existing progress without starting or mutating a job.",
-      "response_policy": "Preserve scoped progress, state, failure and incomplete metadata from the preprocessor status producer.",
+      "reason": "The explicit preprocessing status route reads existing scoped progress via public_preprocess_status without starting or mutating indexing. Rootless unpaged status is a bounded authorized registry observation.",
+      "response_policy": "Preserve exact authorized progress, state, failures and incomplete metadata. Rootless inventory is bounded to 100 authorized registered roots; return pagination_required rather than silently truncating larger inventory. Do not infer running or completed work beyond observed status.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "_handle_admin_get",
         "literal_response_fields": [],
         "response_producers": [
-          "app.preprocessor.status"
+          "local:result"
         ],
         "action_literals": []
       }
@@ -1153,8 +1159,8 @@
     "GET /api/project/config": {
       "decision": "retain",
       "role": "readiness_or_control",
-      "reason": "Readiness, installed capabilities/model inventory or authenticated operator configuration/control; needed with diagnostics disabled.",
-      "response_policy": "Preserve acquire outcome, lease identity, errors, retry and pre-start state (`operation_not_started`); filter internal observations outside enabled operator diagnostics.",
+      "reason": "Reads effective project configuration for one authorized root, or direct checkout layer markers for bounded desktop navigation. Neither read edits configuration.",
+      "response_policy": "Preserve the authorized effective configuration, source/revision, typed failures and root identity on the ordinary read. Metadata preview reports only project/worktree layer presence, missing, nonregular, over-limit or unknown states, with effective_settings_checked=false; it does not open TOML, invoke Git or establish inherited settings.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "do_GET",
@@ -1182,7 +1188,9 @@
           "system_prompt_prefix",
           "terminal"
         ],
-        "response_producers": [],
+        "response_producers": [
+          "local:preview"
+        ],
         "action_literals": []
       }
     },
@@ -1354,20 +1362,51 @@
         "action_literals": []
       }
     },
+    "GET /api/repo/knowledge/metadata-preview": {
+      "decision": "retain",
+      "role": "readiness_or_control",
+      "reason": "The desktop all-project Knowledge view reads bounded declaration-envelope metadata for one exact authorized checkout. This read-only navigation preview is not a full knowledge inventory, search, source verification or RAG result.",
+      "response_policy": "Require one exact root and retain manifest/epoch, project and declaration kind/layer provenance. Return only up to 12 examined records, at most two sampled entries per kind, record identifiers and layer metadata; no declaration body or source evidence. Preserve not_initialized, invalid, capped/deferred, incomplete and unavailable distinctions. Do not advertise a new generic MCP action or claim source freshness.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_server.py",
+        "handler": "do_GET",
+        "literal_response_fields": [
+          "error",
+          "retryable",
+          "success",
+          "terminal"
+        ],
+        "response_producers": [
+          "local:result",
+          "preview_knowledge_metadata"
+        ],
+        "action_literals": []
+      },
+      "review_evidence": {
+        "source": "src/local_ai_hub/registered_knowledge_metadata.py::preview_knowledge_metadata",
+        "tests": [
+          "tests/test_registered_knowledge_metadata.py::test_knowledge_metadata_fair_sample_and_content_not_returned",
+          "tests/test_registered_knowledge_metadata.py::test_knowledge_metadata_bridge_uses_exact_read_only_get"
+        ]
+      }
+    },
     "GET /api/repo/state": {
       "decision": "retain",
       "role": "agent",
-      "reason": "Repository source/navigation/analysis/change evidence backing agent work. Code diagnostics describe user code errors, not Hub diagnostic logging.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
+      "reason": "Repository source/navigation/change evidence backing agent work. The cached Git metadata option is a separate read-only observation of the last recorded exact checkout state, not a new fingerprint or current Git scan.",
+      "response_policy": "Preserve the ordinary scoped fingerprint and errors. Cached metadata must retain exact root, observation time, reported dirty/head/initial state and incomplete coverage; unknown or stale metadata must not become a current cleanliness claim. No new Git check is implied.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "do_GET",
         "literal_response_fields": [
           "error",
           "error_code",
-          "success"
+          "retryable",
+          "success",
+          "terminal"
         ],
         "response_producers": [
+          "local:metadata",
           "tracker.fingerprint"
         ],
         "action_literals": []
@@ -6922,8 +6961,8 @@
     "POST /api/browser/capability": {
       "decision": "retain",
       "role": "agent",
-      "reason": "Explicit semantic/media/browser work or retrieval primitive; generated content, captures and result artifacts are essential task outputs.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
+      "reason": "The authenticated browser bridge issues an origin/tab/window-scoped one-use capture capability. This is capability issuance, not an actual capture or artifact creation.",
+      "response_policy": "Preserve only the authorized one-use capability receipt, expiry, tab/window binding and typed errors; capture output and capture failures belong to the separate capture route. Do not expose a grant outside the authorized caller or imply that a browser capture occurred.",
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_browser_capability_1",
@@ -6939,9 +6978,7 @@
           "terminal",
           "window_id"
         ],
-        "response_producers": [
-          "capture_failure"
-        ],
+        "response_producers": [],
         "action_literals": []
       }
     },
@@ -8056,15 +8093,21 @@
     "POST /api/evidence/get": {
       "decision": "retain",
       "role": "agent",
-      "reason": "Bounded work evidence/artifact retrieval and verification backing MCP; artifact metadata gates prevent retained diagnostic bypass.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
+      "reason": "Retrieves an authorized evidence receipt for agent work, optionally transferring a bounded Unicode range or slice list rather than repeating the entire text. Verification remains the existing evidence owner's responsibility.",
+      "response_policy": "Preserve exact evidence identity, verification/stale state and authorized metadata; never infer source verification. Validate explicit offset/max_chars or up to 16 slices with a combined 50,000-character limit before reading/verification. Bounded results expose requested ranges and actual cursor/total metadata without silently returning the whole text. Preserve unpaged intentional retrieval and typed errors.",
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_evidence_get_1",
-        "literal_response_fields": [],
+        "literal_response_fields": [
+          "error",
+          "retryable",
+          "success",
+          "terminal"
+        ],
         "response_producers": [
           "APP.evidence.get",
-          "local:result"
+          "local:result",
+          "project_evidence_page"
         ],
         "action_literals": []
       }
