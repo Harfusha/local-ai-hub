@@ -84,6 +84,34 @@ def test_project_inventory_wire_budget_preserves_continuation():
     assert projected["projects"] + rest["projects"] == rows
 
 
+def test_project_inventory_wire_budget_compacts_single_oversize_project():
+    from local_ai_hub.mcp_wire import _mcp_budget_payload, _mcp_wire_view
+    from local_ai_hub.token_accounting import json_tokens
+
+    row = {
+        "root": "C:/projects/large",
+        "status": "running",
+        "phase": "file_cards",
+        "active_detail": "diagnostic " * 10000,
+        "raw_project_payload": "x" * 50000,
+    }
+    page = _preprocess_projects_page(page_for([row], 0, 1), 0, 1, None)
+    _, projected = _mcp_budget_payload("local_ai_repo", {
+        "action": "preprocess_status", "mode": "all_projects",
+        "max_response_tokens": 1200, "response_profile": "minimal",
+    }, page)
+
+    assert projected["success"] is True
+    assert projected["project_detail_level"] == "summary"
+    assert projected["projects"][0]["root"] == row["root"]
+    assert projected["projects"][0]["status"] == "running"
+    assert projected["projects"][0]["phase"] == "file_cards"
+    assert len(projected["projects"][0]["active_detail"]) == 256
+    assert "raw_project_payload" not in projected["projects"][0]
+    assert projected["next_offset"] is None
+    assert json_tokens(_mcp_wire_view(projected, structured=True)) <= 1200
+
+
 def test_all_projects_is_in_public_tool_schema():
     from jsonschema import Draft202012Validator
 

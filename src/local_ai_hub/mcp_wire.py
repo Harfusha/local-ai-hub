@@ -911,14 +911,40 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
                 "terminal": True, "retryable": False,
             }, requested, include_budget=True)
 
-        def projects_page(count: int) -> Any:
+        summary_fields = frozenset({
+            "root", "project", "workspace", "root_available", "content_state", "content_ready",
+            "content_coverage", "is_worktree", "status", "index_status", "phase", "paused", "waiting",
+            "error_class", "error_code", "error_age_seconds", "recovery_action", "retry_after",
+            "waiting_reason", "retry_in_seconds", "updated_at", "next_check_at", "next_check_in_seconds",
+            "step_activity", "phase_index", "total_phases", "phase_progress_pct", "overall_progress_pct",
+            "phase_progress_measured", "phase_progress_counts", "speed_str", "eta_str", "last_complete_at",
+            "progress_age_seconds", "files", "file_cards", "hashed_files", "rag_files", "rag_coverage_state",
+            "rag_vector_coverage_state", "module_cards", "project_cards", "pending_stub_cards",
+            "pending_file_card_enrichment", "failed_file_card_enrichment", "unknown_file_card_enrichment",
+            "terminal_file_card_enrichment", "file_card_enrichment_state", "code_index_files",
+            "code_index_coverage", "external_indexes",
+        })
+
+        def compact_project(row: Any) -> Any:
+            if not isinstance(row, dict):
+                return row
+            compact = {key: item for key, item in row.items() if key in summary_fields}
+            detail = row.get("active_detail")
+            if isinstance(detail, str) and detail:
+                compact["active_detail"] = detail[:256]
+            return compact
+
+        def projects_page(count: int, rows: list[Any] | None = None, *, compact: bool = False) -> Any:
+            rows = projects if rows is None else rows
             candidate = {key: item for key, item in value.items()
                          if key not in {"projects", "response_budget", "token_efficiency"}}
-            more = count < len(projects) or value.get("next_offset") is not None
-            candidate.update(projects=projects[:count], next_offset=offset + count if more else None)
+            more = count < len(rows) or value.get("next_offset") is not None
+            candidate.update(projects=rows[:count], next_offset=offset + count if more else None)
+            if compact:
+                candidate["project_detail_level"] = "summary"
             candidate["response_budget"] = {
                 "requested_tokens": requested, "returned_tokens": 0,
-                "truncated": count < len(projects), "unit": "estimated_tokens",
+                "truncated": count < len(rows), "unit": "estimated_tokens",
                 **({"original_tokens": original_tokens} if detail_enabled else {}),
             }
             for _ in range(16):
@@ -935,7 +961,20 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
         best = None
         while low <= high:
             count = (low + high) // 2
-            fitted = projects_page(count)
+            fitted = projects_page(count, projects)
+            if fitted is None:
+                high = count - 1
+            else:
+                best = fitted
+                low = count + 1
+        if best is not None:
+            return best
+        compact_projects = [compact_project(row) for row in projects]
+        low, high = (1 if compact_projects else 0), len(compact_projects)
+        best = None
+        while low <= high:
+            count = (low + high) // 2
+            fitted = projects_page(count, compact_projects, compact=True)
             if fitted is None:
                 high = count - 1
             else:
