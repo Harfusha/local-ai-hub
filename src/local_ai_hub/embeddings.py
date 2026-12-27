@@ -2385,6 +2385,13 @@ class EmbeddingModel:
         digest = reservation[0] if isinstance(reservation, tuple) else None
         self._execution_local.gpu_fence_digest = digest
         terminal_response = False
+        physical_callback_started = False
+
+        def compute_owned_embedding() -> dict[str, Any] | None:
+            nonlocal physical_callback_started
+            physical_callback_started = True
+            return self._encode_uncached(texts, query=query, priority=priority)
+
         try:
             store = getattr(self, "_gpu_reservation_store", None)
             from .gpu_sharing import capacity_guard
@@ -2406,7 +2413,7 @@ class EmbeddingModel:
                     request_key = self._encode_request_key(texts, query)
                     result, _coalesced = run_flight(
                         request_key,
-                        lambda: self._encode_uncached(texts, query=query, priority=priority),
+                        compute_owned_embedding,
                     )
                     output = dict(result)
                     if isinstance(output.get("embeddings"), list):
@@ -2444,7 +2451,11 @@ class EmbeddingModel:
             return output
         finally:
             self._execution_local.gpu_fence_digest = None
-            if terminal_response and isinstance(reservation, tuple):
+            # A coalesced waiter owns its admission lease but never dispatches
+            # this physical callback. Its timeout/uncertain shared result cannot
+            # justify retaining an unused lease; the executing caller still
+            # owns its separate physical fence until confirmed completion/drain.
+            if isinstance(reservation, tuple) and (terminal_response or not physical_callback_started):
                 self._release_embedding_gpu(reservation)
             elif isinstance(reservation, tuple):
                 drained = getattr(getattr(self, "_model", None), "cleanup_event", None)
