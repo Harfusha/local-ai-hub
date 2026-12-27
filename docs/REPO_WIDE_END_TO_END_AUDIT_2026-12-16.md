@@ -10128,6 +10128,37 @@ Candidate SHA-256: `mcp_tools_repo.py`
 `test_http_preprocess_pause_lifecycle.py`
 `FB11C39495CBCB5AAA85AAE7C81C63B174708B837B53A51860280870088E1F9F`.
 
+### Current-candidate preprocessing lifecycle rerun — 27 December, 00:07 UTC
+
+The earlier lifecycle run's relation to then-dirty control code was uncertain.
+After commit `294adc47be79ef28ceb11bd47e2eabf541d83c50` added explicit
+preprocessing route switches and a hierarchy regression, the current candidate
+was rerun serially at HEAD `0f89e726d1e6f1be134500ed28c149d55415f50c`:
+`.venv/Scripts/python.exe -B -m pytest -n 0 -q --tb=short tests/test_preprocess_hierarchy.py tests/test_preprocess_registered_lifecycle.py tests/test_preprocess_deleted_source_lifecycle.py tests/test_preprocess_resume_inventory.py tests/test_preprocess_root_recovery.py tests/test_http_preprocess_pause_lifecycle.py::test_http_registration_and_battery_recovery_preserve_project_pause`.
+Result: 26 passed in 41.27 s. Pre-run and post-run SHA-256 values matched for
+the tested control/status source and lifecycle test files. This is candidate-
+bound source and temporary HTTP/MCP fixture evidence. It does not prove native
+desktop behavior or lifecycle timing in the installed production service.
+
+Source SHA-256: `preprocess_controls.py`
+`23D66923B4B0174CEE7594B6302E40D304C081D693B834337A6421D9BD5DAFF7`,
+`preprocess.py`
+`25AEEDC5A6B463680D4D4985878A186055895A6A4078355DC061B714177DCE01`,
+`preprocess_status.py`
+`203417DF9AE34C4CA68486E1343E81E542EDB1A4A16FDE3AC2B0D707BAE9D26C`.
+Test SHA-256: `test_preprocess_hierarchy.py`
+`6A1D2F31B61977610B88FD50E09C9E65F24FF7BB3BED6EF5F96099F7DFE25F9A`,
+`test_preprocess_registered_lifecycle.py`
+`D3486DC475C3F83E98A052320439C761C32BCC56E5ABA39207ED18094CFAB3AF`,
+`test_preprocess_deleted_source_lifecycle.py`
+`1790241DBBFEAB16EED37834183A80767A5995992DFB3B27848F357BD9CDB110`,
+`test_preprocess_resume_inventory.py`
+`D68A2254AC75B310DFA240D68A019963D27085B9E9FE0206DE3FFB228CDCA8FE`,
+`test_preprocess_root_recovery.py`
+`CCB9A6D9FB163E119D06973B46AB7A6BF14074EFA76391ED266D6D91350129CF`,
+and `test_http_preprocess_pause_lifecycle.py`
+`FB11C39495CBCB5AAA85AAE7C81C63B174708B837B53A51860280870088E1F9F`.
+
 ### Preprocessing status progress and failure projection — 26 December, 23:58 UTC
 
 At master HEAD `84953d213687ffb0e101ddbfbc5c5d1b1839a45a`, focused serial

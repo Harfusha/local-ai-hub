@@ -5499,3 +5499,34 @@ identity, compatibility projection and inventory completeness modules passed
 `HEAD c2654627` through `HEAD 1f2af01e`. This exercises source HTTP and IPC
 against local protocol fixtures; it does not clear the installed-service 404,
 render the UI, or prove live resident identity/inference.
+
+## Prewarm fallback rejects malformed truthy config (LAH-545)
+
+After commit `275d7921` changed prewarm route eligibility from Python truthiness
+to strict `is True`, the malformed string `fallback_to_ollama="false"` negative
+case and the explicit fallback-enabled positive case passed **2/2** in 1.51
+seconds on `HEAD 0f89e726`. The malformed value now cannot silently enable
+prewarm fallback. This validates the source gate with fixtures; no model was
+prewarmed or loaded.
+
+## Native desktop global catalog and operations UI tests (LAH-546)
+
+Serial targeted Cargo cohorts passed on desktop source unchanged from
+`HEAD 0f89e726` through `HEAD f82ae01d`: `global_scope::tests::` passed **7/7**
+and `global_operations::tests::` passed **7/7**. They exercise catalog and
+operations rendering, owner-scoped open actions, partial/incomplete scope,
+and revision-fenced continuation. This is native Rust UI logic under tests,
+not an installed desktop session or live Hub response. Cargo emitted seven
+existing warnings in `retrieval_review.rs` and `ui_visual_review.rs`: four
+deprecated `egui::Id::new` uses, one unnecessary `mut`, one unused variable,
+and one overwritten assignment. No warning affected these 14 results.
+
+## Owned agent policy refresh fixture tests (LAH-547)
+
+New `tests/test_agent_policy_refresh.py` passed **12** with **2 skipped** in
+4.67 seconds at `HEAD f82ae01d`. The skipped cases require Windows symlink
+privilege (`WinError 1314`); this account lacks it. The suite's installed
+fixture creates Hub and host roots under pytest `tmp_path`, so this did not
+refresh the actual installed clients. The source documents that refresh does
+not alter MCP, hooks, plugin caches, installed skills, service, or runtime
+configuration. Live refresh across installed hosts remains unverified.
