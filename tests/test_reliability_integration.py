@@ -559,6 +559,8 @@ def test_ollama_interruptible_stream_exists_and_aggregates(tmp_path: Path, monke
 
     monkeypatch.setattr(ollama_module, "_open_interruptible_response", lambda *_args, **_kwargs: Response())
     runtime = OllamaRuntime(_ollama_config(tmp_path))
+    # A cold, fully observed inventory admits a new runner without consulting the live host.
+    monkeypatch.setattr(runtime, "loaded_model_inventory", lambda **_kwargs: {"complete": True, "models": []})
     result = runtime.request_interruptible("/api/generate", {"model": "x"}, lambda: False, timeout=1)
     assert result["response"] == "hello"
     assert result["eval_count"] == 2
@@ -662,19 +664,30 @@ def test_prepare_model_reloads_small_context_and_evicts_others(tmp_path: Path, m
         "size_bytes": 1024, "vram_bytes": 1024, "cpu_bytes": 0,
         "placement_observed": True, "placement_source": "ollama_loaded_inventory",
     }
+    fast_digest, other_digest = "a" * 64, "b" * 64
     details = iter((
-        [{"name": "fast", "context_length": 4096, **residency}, {"name": "other"}],
-        [{"name": "fast", "context_length": 8192, **residency}],
+        [
+            {"name": "fast", "backend": "ollama", "digest": fast_digest, "context_length": 4096, **residency},
+            {"name": "other", "backend": "ollama", "digest": other_digest, "context_length": 4096, **residency},
+        ],
+        [{"name": "fast", "backend": "ollama", "digest": fast_digest, "context_length": 8192, **residency}],
     ))
     monkeypatch.setattr(runtime, "loaded_model_details", lambda **_kwargs: next(details))
+    monkeypatch.setattr(runtime, "model_digest", lambda model, **_kwargs: {"fast": fast_digest, "other": other_digest}[model])
     unloaded: list[str] = []
     monkeypatch.setattr(runtime, "unload_model", lambda model, **_kwargs: (unloaded.append(model) or True))
     payloads: list[dict] = []
-    monkeypatch.setattr(runtime, "request", lambda _endpoint, payload, timeout=None, **_kwargs: (payloads.append(payload) or {"done": True}))
 
-    evicted = runtime.prepare_model("fast", unload_others=True)
-    assert evicted == ["other", "fast"]
-    assert unloaded == ["other", "fast"]
+    def load(_endpoint, payload, timeout=None, **_kwargs):
+        assert sorted(unloaded) == ["fast", "other"]
+        payloads.append(payload)
+        return {"done": True}
+
+    monkeypatch.setattr(runtime, "request", load)
+    evicted = runtime.prepare_model("fast", unload_others=True, task_strategy="fast")
+    assert sorted(evicted) == ["fast", "other"]
+    assert evicted == unloaded
+    assert len(payloads) == 1
     assert payloads[0]["options"]["num_ctx"] == 8192
 
 
