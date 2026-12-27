@@ -27,41 +27,50 @@ def _get_services_module() -> Any:
 def _sanitize_telemetry_payload(value: Any, *, field: str = "", context: str = "") -> Any:
     """Preserve metrics and known labels while removing untrusted diagnostic text."""
     services_module = _get_services_module()
-    if field in {"detail", "queue", "hotspots", "decision_grade"}:
-        context = field
-    if isinstance(value, dict):
-        return {
-            str(key): services_module._sanitize_telemetry_payload(item, field=str(key), context=context)
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [services_module._sanitize_telemetry_payload(item, field=field, context=context) for item in value]
-    if not isinstance(value, str):
-        return value
+    # Resolve the current service owner once for this synchronous projection.
+    # Keep any explicitly supplied alternate recursion hook, without caching
+    # service authority across calls.
+    recursive_hook = services_module._sanitize_telemetry_payload
 
-    if field == "writer_error_attempts_unit" and value == "attempts":
-        return value
-    if services_module._TELEMETRY_SENSITIVE_TEXT_FIELD_RE.search(field):
-        return "Error details omitted"
-    if context == "detail":
-        if field == "omitted_sections":
-            return value if value in services_module._TELEMETRY_DETAIL_LABELS["omitted_sections"] else "Error details omitted"
-        return value if value in services_module._TELEMETRY_DETAIL_LABELS.get(field, frozenset()) else "Error details omitted"
-    if context == "queue":
-        return "Error details omitted"
-    if context == "hotspots":
-        return value if value in services_module._TELEMETRY_HOTSPOT_LABELS.get(field, frozenset()) else "Error details omitted"
-    if context == "decision_grade":
-        if field in {"action", "component", "error_type", "operation", "route", "signal", "type"}:
+    def sanitize(value: Any, *, field: str = "", context: str = "") -> Any:
+        if field in {"detail", "queue", "hotspots", "decision_grade"}:
+            context = field
+        if isinstance(value, dict):
+            return {
+                str(key): recurse(item, field=str(key), context=context)
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [recurse(item, field=field, context=context) for item in value]
+        if not isinstance(value, str):
+            return value
+
+        if field == "writer_error_attempts_unit" and value == "attempts":
+            return value
+        if services_module._TELEMETRY_SENSITIVE_TEXT_FIELD_RE.search(field):
+            return "Error details omitted"
+        if context == "detail":
+            if field == "omitted_sections":
+                return value if value in services_module._TELEMETRY_DETAIL_LABELS["omitted_sections"] else "Error details omitted"
+            return value if value in services_module._TELEMETRY_DETAIL_LABELS.get(field, frozenset()) else "Error details omitted"
+        if context == "queue":
+            return "Error details omitted"
+        if context == "hotspots":
+            return value if value in services_module._TELEMETRY_HOTSPOT_LABELS.get(field, frozenset()) else "Error details omitted"
+        if context == "decision_grade":
+            if field in {"action", "component", "error_type", "operation", "route", "signal", "type"}:
+                return services_module._safe_error_metadata(value)
+            return "Error details omitted"
+        if context == "error_fingerprints" and field in {"component", "error_type", "operation"}:
             return services_module._safe_error_metadata(value)
-        return "Error details omitted"
-    if context == "error_fingerprints" and field in {"component", "error_type", "operation"}:
+        if context == "by_operation" and field in {"action", "event_type"}:
+            return services_module._safe_error_metadata(value)
+        if context == "window" and field == "scope":
+            return value if value in {"window", "process"} else "Error details omitted"
         return services_module._safe_error_metadata(value)
-    if context == "by_operation" and field in {"action", "event_type"}:
-        return services_module._safe_error_metadata(value)
-    if context == "window" and field == "scope":
-        return value if value in {"window", "process"} else "Error details omitted"
-    return services_module._safe_error_metadata(value)
+    recurse = sanitize if recursive_hook is _sanitize_telemetry_payload else recursive_hook
+    return sanitize(value, field=field, context=context)
+
 
 def _telemetry_failure(value: Any) -> dict[str, Any]:
     if isinstance(value, BaseException):
@@ -94,44 +103,50 @@ def _preserve_contract_state(raw: Any, projected: Any) -> Any:
         *services_module._RELIABILITY_PROTECTED_KEYS,
         "hub_online", "status_code", "error", "cancel", "timed_out",
     }
-    if isinstance(raw, dict) and isinstance(projected, dict):
-        for key in state_keys:
-            if key not in raw:
-                continue
-            value = raw[key]
-            if key == "success" and projected.get("success") is False and value is True:
-                continue
-            if key == "error" and isinstance(value, str):
-                value = value[:500]
-            elif key == "evidence" and isinstance(value, list):
-                value = services_module._bound_context_json(value[:services_module.MAX_EVIDENCE])
-            elif key == "evidence_ids" and isinstance(value, (list, tuple)):
-                value = [str(item)[:160] for item in value[:services_module.MAX_EVIDENCE] if str(item)]
-            elif key == "cancel":
-                value = services_module._bound_context_json(value)
-            elif key == "retry_after_seconds":
-                if isinstance(value, bool) or not isinstance(value, (int, float)) or not services_module.math.isfinite(value) or value < 0:
+    recursive_hook = services_module._preserve_contract_state
+
+    def preserve(raw: Any, projected: Any) -> Any:
+        if isinstance(raw, dict) and isinstance(projected, dict):
+            for key in state_keys:
+                if key not in raw:
                     continue
-            projected[key] = value
-        if not projected.get("evidence_ids"):
-            context_pack = raw.get("adaptive_context_pack") or raw.get("context_pack")
-            evidence = context_pack.get("evidence") if isinstance(context_pack, dict) else None
-            if isinstance(evidence, list):
-                ids = [
-                    str(item.get("evidence_id"))[:160]
-                    for item in evidence[:services_module.MAX_EVIDENCE]
-                    if isinstance(item, dict) and item.get("evidence_id")
-                ]
-                if ids:
-                    projected["evidence_ids"] = ids
-        for key, value in raw.items():
-            if key in projected and key not in state_keys:
-                projected[key] = services_module._preserve_contract_state(value, projected[key])
+                value = raw[key]
+                if key == "success" and projected.get("success") is False and value is True:
+                    continue
+                if key == "error" and isinstance(value, str):
+                    value = value[:500]
+                elif key == "evidence" and isinstance(value, list):
+                    value = services_module._bound_context_json(value[:services_module.MAX_EVIDENCE])
+                elif key == "evidence_ids" and isinstance(value, (list, tuple)):
+                    value = [str(item)[:160] for item in value[:services_module.MAX_EVIDENCE] if str(item)]
+                elif key == "cancel":
+                    value = services_module._bound_context_json(value)
+                elif key == "retry_after_seconds":
+                    if isinstance(value, bool) or not isinstance(value, (int, float)) or not services_module.math.isfinite(value) or value < 0:
+                        continue
+                projected[key] = value
+            if not projected.get("evidence_ids"):
+                context_pack = raw.get("adaptive_context_pack") or raw.get("context_pack")
+                evidence = context_pack.get("evidence") if isinstance(context_pack, dict) else None
+                if isinstance(evidence, list):
+                    ids = [
+                        str(item.get("evidence_id"))[:160]
+                        for item in evidence[:services_module.MAX_EVIDENCE]
+                        if isinstance(item, dict) and item.get("evidence_id")
+                    ]
+                    if ids:
+                        projected["evidence_ids"] = ids
+            for key, value in raw.items():
+                if key in projected and key not in state_keys:
+                    projected[key] = recurse(value, projected[key])
+            return projected
+        if isinstance(raw, list) and isinstance(projected, list):
+            for index, value in enumerate(raw[:len(projected)]):
+                projected[index] = recurse(value, projected[index])
         return projected
-    if isinstance(raw, list) and isinstance(projected, list):
-        for index, value in enumerate(raw[:len(projected)]):
-            projected[index] = services_module._preserve_contract_state(value, projected[index])
-    return projected
+    recurse = preserve if recursive_hook is _preserve_contract_state else recursive_hook
+    return preserve(raw, projected)
+
 
 def _telemetry_status_projection(value: Any) -> dict[str, Any]:
     """Keep status telemetry decision-grade instead of returning the full report."""
