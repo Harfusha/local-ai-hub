@@ -486,7 +486,7 @@ def test_show_delegates_to_native_provider_and_reports_unsupported() -> None:
 
     assert status == 200
     assert result == {"details": {"format": "gguf"}, "digest": "a" * 64, "identity_available": True}
-    assert runtime.show_calls[0][0:2] == ("/api/show", {"model": "exact-model:latest"})
+    assert runtime.show_calls[0][0:2] == ("/api/show", {"model": "exact-model:latest", "verbose": True})
 
     unsupported_status, unsupported = show_response(object(), "exact-model:latest")
     assert unsupported_status == 501
@@ -516,7 +516,7 @@ def test_post_show_route_reaches_selected_runtime_native_metadata(monkeypatch) -
     handler.do_POST()
 
     assert responses == [(200, {"details": {"format": "gguf"}, "digest": "a" * 64, "identity_available": True})]
-    assert runtime.show_calls[0][0:2] == ("/api/show", {"model": "exact-model:latest"})
+    assert runtime.show_calls[0][0:2] == ("/api/show", {"model": "exact-model:latest", "verbose": True})
 
 
 def test_show_accepts_ollama_name_and_rejects_conflicting_identity(monkeypatch) -> None:
@@ -738,7 +738,7 @@ def test_ollama_compat_routes_work_over_local_http(monkeypatch) -> None:
     assert ps["complete"] is True
     assert ps["models"][0]["identity_state"] == "verified"
     assert show["details"]["format"] == "gguf"
-    assert runtime.show_calls[0][0:2] == ("/api/show", {"model": "exact-model:latest"})
+    assert runtime.show_calls[0][0:2] == ("/api/show", {"model": "exact-model:latest", "verbose": True})
     assert chat["done"] is True
     assert chat["message"] == {"role": "assistant", "content": assistant_text}
     assert (chat["prompt_eval_count"], chat["eval_count"]) == (5, 9)

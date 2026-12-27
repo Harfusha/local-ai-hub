@@ -320,7 +320,8 @@ def show_response(runtime: Any, model: str, *, timeout_seconds: float = 2.0) -> 
         }
     try:
         with deadline_scope(MonotonicDeadline.from_deadline(deadline)):
-            result = request("/api/show", {"model": model}, timeout=max(0.001, deadline - time.monotonic()),
+            result = request("/api/show", {"model": model, "verbose": True},
+                             timeout=max(0.001, deadline - time.monotonic()),
                              **metadata_options)
     except Exception:
         return 502, {
