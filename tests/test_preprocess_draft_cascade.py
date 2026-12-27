@@ -159,9 +159,12 @@ def test_hardware_profiles_use_direct_preprocessing_by_default() -> None:
 
     for profile_name in PROFILE_OVERRIDES:
         prep = profile_overrides(profile_name)["preprocessing"]
-        # Exact per-profile identities are covered by test_config_hardware;
-        # this test owns only the direct, non-cascade preprocessing contract.
-        assert prep.get("model") in {"qwen3.5:4b-q4_K_M", "gemma4:e2b-it-qat-q4_0"}, profile_name
+        expected_model = (
+            "gemma4:e2b-it-qat-q4_0"
+            if profile_name in {"cpu", "integrated", "low"}
+            else "qwen3.5:4b-q4_K_M"
+        )
+        assert prep.get("model") == expected_model, profile_name
         assert prep.get("cascade_enabled") is False, profile_name
         assert prep.get("draft_model") == "", profile_name
         assert prep.get("refiner_model") == "", profile_name
