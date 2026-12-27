@@ -67,6 +67,186 @@ fn number(value: &Value) -> String {
         .map_or_else(|| "Unknown".into(), |n| n.to_string())
 }
 
+const MCP_CLIENTS: [(&str, &str, &str); 12] = [
+    ("codex", "Codex (reported adapter)", "adapter_identity_unverified"),
+    ("http_declared_codex", "Codex (HTTP declaration)", "protocol_declared_unverified"),
+    ("claude", "Claude", "adapter_identity_unverified"),
+    ("antigravity", "Antigravity", "adapter_identity_unverified"),
+    ("cursor", "Cursor", "adapter_identity_unverified"),
+    ("windsurf", "Windsurf", "adapter_identity_unverified"),
+    ("devin", "Devin", "adapter_identity_unverified"),
+    ("gemini_cli", "Gemini CLI", "adapter_identity_unverified"),
+    ("opencode", "OpenCode", "adapter_identity_unverified"),
+    ("vscode", "VS Code", "adapter_identity_unverified"),
+    ("generic_mcp", "Generic MCP (unidentified)", "adapter_identity_unverified"),
+    ("unknown", "Unknown client", "unknown"),
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct McpClientCounts {
+    calls: u64,
+    used: u64,
+    failed: u64,
+    blocked: u64,
+    other_outcomes: u64,
+}
+
+type McpClientWindow = [Option<McpClientCounts>; MCP_CLIENTS.len()];
+
+fn mcp_client_detail_enabled(data: &Value) -> Option<bool> {
+    let measurement = &data["measurement"];
+    if measurement["collection_enabled_now"] == false
+        || measurement["activity_detail_included"] == false
+    {
+        return Some(false);
+    }
+    if measurement["collection_enabled_now"] == true
+        && measurement["activity_detail_included"] == true
+        && measurement["client_attribution"].as_str()
+            == Some("adapter_or_protocol_declared_unverified")
+    {
+        return Some(true);
+    }
+    None
+}
+
+fn mcp_client_window(report: &Value, requested_days: u64) -> Option<McpClientWindow> {
+    let days = report["days"].as_u64()?;
+    if days == 0 || days > requested_days {
+        return None;
+    }
+    let rows = report["mcp_clients"].as_array()?;
+    if rows.len() > MCP_CLIENTS.len() {
+        return None;
+    }
+    let mut result = [None; MCP_CLIENTS.len()];
+    for row in rows {
+        let client = row["client"].as_str()?;
+        let attribution = row["client_attribution"].as_str()?;
+        let index = MCP_CLIENTS.iter().position(|&(id, _, kind)| {
+            id == client && kind == attribution
+        })?;
+        if result[index].is_some() {
+            return None;
+        }
+        let calls = row["calls"].as_u64()?;
+        let outcomes = row["outcomes"].as_object()?;
+        let accounted = outcomes.values().try_fold(0_u64, |sum, value| {
+            sum.checked_add(value.as_u64()?)
+        })?;
+        if calls != accounted {
+            return None;
+        }
+        let outcome = |key: &str| outcomes.get(key).and_then(Value::as_u64).unwrap_or(0);
+        result[index] = Some(McpClientCounts {
+            calls,
+            used: outcome("used"),
+            failed: outcome("failed"),
+            blocked: outcome("blocked"),
+            other_outcomes: calls - outcome("used") - outcome("failed") - outcome("blocked"),
+        });
+    }
+    Some(result)
+}
+
+fn mcp_action_group_coverage(report: &Value) -> Option<(u64, u64, bool)> {
+    let status = &report["mcp_activity_status"];
+    let returned = status["groups_returned"].as_u64()?;
+    let total = status["groups_total"].as_u64()?;
+    let truncated = status["truncated"].as_bool()?;
+    if returned > total
+        || returned > status["row_limit"].as_u64()?
+        || returned != report["mcp_activity"].as_array()?.len() as u64
+        || truncated != (returned < total)
+    {
+        return None;
+    }
+    Some((returned, total, truncated))
+}
+
+fn mcp_client_usage(ui: &mut egui::Ui, data: &Value, locale: crate::settings::Locale) {
+    let tr = |key: &'static str| translations::text(locale, key);
+    theme::card(ui).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.strong(tr("MCP client calls"));
+        match mcp_client_detail_enabled(data) {
+            Some(false) => {
+                ui.small(tr("Client activity detail is disabled."));
+                return;
+            }
+            None => {
+                ui.small(tr("Client activity totals are unavailable."));
+                return;
+            }
+            Some(true) => {}
+        }
+        let reports = [&data["adoption"], &data["adoption_30d"]];
+        let window = |report: &Value, requested_days, label: &'static str| {
+            let totals = mcp_client_window(report, requested_days);
+            let name = match report["days"].as_u64() {
+                Some(actual) if totals.is_some() && actual < requested_days => {
+                    format!("{} · {actual} {}", tr(label), tr("days in this report"))
+                }
+                _ => tr(label).to_owned(),
+            };
+            (name, totals)
+        };
+        let windows = [
+            window(reports[0], 7, "7 days"),
+            window(reports[1], 30, "30 days"),
+        ];
+        ui.small(tr("Recorded Hub calls, not all agent activity. Client identities are unverified."));
+        ui.small(tr("Per-client totals include all recorded groups, even if action detail is truncated."));
+        for (window_label, window) in &windows {
+            if window.is_none() {
+                ui.small(format!("{window_label}: {}", tr("Client activity totals are unavailable.")));
+            } else if window.as_ref().is_some_and(|rows| rows.iter().all(Option::is_none)) {
+                ui.small(format!("{window_label}: {}", tr("No recorded MCP calls")));
+            }
+        }
+        for (index, &(_, label, _)) in MCP_CLIENTS.iter().enumerate() {
+            if !windows.iter().any(|(_, window)| {
+                window.as_ref().is_some_and(|rows| rows[index].is_some())
+            }) {
+                continue;
+            }
+            ui.strong(tr(label));
+            ui.horizontal_wrapped(|ui| {
+                for (window_label, window) in &windows {
+                    let Some(rows) = window else { continue };
+                    if let Some(counts) = rows[index] {
+                        let mut summary = format!(
+                            "{window_label}: {} {} · {} {} · {} {} · {} {}",
+                            counts.calls, tr("Calls"), counts.used, tr("Used"),
+                            counts.failed, tr("Failed"), counts.blocked, tr("Blocked"),
+                        );
+                        if counts.other_outcomes != 0 {
+                            summary.push_str(&format!(" · {} {}", counts.other_outcomes, tr("Other outcomes")));
+                        }
+                        ui.label(summary);
+                    } else {
+                        ui.label(format!("{window_label}: {}", tr("No recorded MCP calls")));
+                    }
+                }
+            });
+        }
+        for ((window_label, window), report) in windows.iter().zip(reports) {
+            if window.is_none() {
+                continue;
+            }
+            if let Some((returned, total, truncated)) = mcp_action_group_coverage(report) {
+                ui.small(format!(
+                    "{window_label}: {} {returned}/{total}{}",
+                    tr("MCP action groups returned"),
+                    if truncated { tr(" · truncated") } else { "" },
+                ));
+            } else {
+                ui.small(format!("{window_label}: {}", tr("MCP action detail coverage unavailable.")));
+            }
+        }
+    });
+}
+
 fn task_capability_status(ui: &egui::Ui, state: Option<&str>) -> (&'static str, egui::Color32) {
     match state {
         Some("green") => ("Eligible", theme::status_color(ui, Some(true))),
@@ -1876,6 +2056,8 @@ impl Desktop {
             }
         });
         ui.add_space(8.0);
+        mcp_client_usage(ui, data, self.locale);
+        ui.add_space(8.0);
         distribution(
             ui,
             "Why work was blocked",
@@ -3120,6 +3302,131 @@ mod tests {
         assert_eq!(request["args"]["offset"], 200);
         app.repo.clear();
         assert!(app.insight_request().is_none());
+    }
+
+    fn mcp_client_row(client: &str, attribution: &str, used: u64, failed: u64) -> Value {
+        json!({
+            "client": client, "client_attribution": attribution,
+            "calls": used + failed, "attempts": used + failed, "retries": 0,
+            "outcomes": {"used": used, "failed": failed}
+        })
+    }
+
+    fn mcp_client_report(days: u64, rows: Vec<Value>) -> Value {
+        json!({
+            "days": days, "mcp_clients": rows,
+            "mcp_activity": [{"tool":"local_ai_repo","action":"search"}],
+            "mcp_activity_status": {
+                "groups_returned":1,"groups_total":5,"row_limit":1,"truncated":true
+            },
+        })
+    }
+
+    fn mcp_client_usage_fixture() -> Value {
+        json!({
+            "available":true,
+            "measurement":{
+                "collection_enabled_now":true,"activity_detail_included":true,
+                "client_attribution":"adapter_or_protocol_declared_unverified",
+                "historical_window_coverage":"unknown",
+            },
+            "adoption":mcp_client_report(7,vec![
+                mcp_client_row("http_declared_codex","protocol_declared_unverified",3,1),
+                mcp_client_row("generic_mcp","adapter_identity_unverified",7,0),
+            ]),
+            "adoption_30d":mcp_client_report(30,vec![
+                mcp_client_row("http_declared_codex","protocol_declared_unverified",5,2),
+                mcp_client_row("codex","adapter_identity_unverified",1,0),
+            ]),
+        })
+    }
+
+    #[test]
+    fn mcp_client_windows_preserve_attribution_complete_counts_and_unknown() {
+        let data = mcp_client_usage_fixture();
+        assert_eq!(mcp_client_detail_enabled(&data), Some(true));
+        let week = mcp_client_window(&data["adoption"], 7).unwrap();
+        let month = mcp_client_window(&data["adoption_30d"], 30).unwrap();
+        assert_eq!(week[0], None);
+        assert_eq!(week[1], Some(McpClientCounts{calls:4,used:3,failed:1,blocked:0,other_outcomes:0}));
+        assert_eq!(week[10], Some(McpClientCounts{calls:7,used:7,failed:0,blocked:0,other_outcomes:0}));
+        assert_eq!(month[0].unwrap().calls, 1);
+        assert_eq!(month[1].unwrap().calls, 7);
+        assert_eq!(month[10], None);
+        assert_eq!(mcp_action_group_coverage(&data["adoption"]), Some((1,5,true)));
+        assert_eq!(mcp_client_window(&json!({"days":7,"mcp_clients":[]}),7), Some([None;MCP_CLIENTS.len()]));
+        assert!(mcp_client_window(&json!({"days":7,"mcp_activity":[]}),7).is_none());
+        assert!(mcp_client_window(&data["adoption_30d"],7).is_none());
+        let mut shorter = data["adoption_30d"].clone();
+        shorter["days"] = json!(14);
+        assert!(mcp_client_window(&shorter,30).is_some());
+        shorter["days"] = json!(0);
+        assert!(mcp_client_window(&shorter,30).is_none());
+        let mut malformed = data["adoption"].clone();
+        malformed["mcp_clients"][0]["client_attribution"] = json!("adapter_identity_unverified");
+        assert!(mcp_client_window(&malformed,7).is_none());
+        malformed = data["adoption"].clone();
+        malformed["mcp_clients"][0]["outcomes"]["fallback_used"] = json!(2);
+        malformed["mcp_clients"][0]["calls"] = json!(6);
+        assert_eq!(mcp_client_window(&malformed,7).unwrap()[1].unwrap().other_outcomes,2);
+        malformed = data["adoption"].clone();
+        malformed["mcp_clients"][0]["calls"] = json!(999);
+        assert!(mcp_client_window(&malformed,7).is_none());
+        malformed = data["adoption"].clone();
+        malformed["mcp_clients"][0]["outcomes"]["used"] = json!(-1);
+        assert!(mcp_client_window(&malformed,7).is_none());
+        malformed = data["adoption"].clone();
+        let first = malformed["mcp_clients"][0].clone();
+        malformed["mcp_clients"].as_array_mut().unwrap().push(first);
+        assert!(mcp_client_window(&malformed,7).is_none());
+        malformed = data["adoption"].clone();
+        malformed["mcp_clients"][0]["client"] = json!("private vendor name");
+        assert!(mcp_client_window(&malformed,7).is_none());
+        malformed = data["adoption"].clone();
+        malformed["mcp_activity_status"]["truncated"] = json!(false);
+        assert!(mcp_action_group_coverage(&malformed).is_none());
+        let mut opt_out = data.clone();
+        opt_out["measurement"]["collection_enabled_now"] = json!(false);
+        assert_eq!(mcp_client_detail_enabled(&opt_out),Some(false));
+        assert_eq!(mcp_client_detail_enabled(&json!({})),None);
+    }
+
+    #[test]
+    fn mcp_client_usage_renders_both_windows_and_respects_consent() {
+        use crate::settings::Locale;
+        let mut shorter = mcp_client_usage_fixture();
+        shorter["adoption_30d"]["days"] = json!(14);
+        let mut empty = mcp_client_usage_fixture();
+        for key in ["adoption", "adoption_30d"] {
+            empty[key]["mcp_clients"] = json!([]);
+            empty[key]["mcp_activity"] = json!([]);
+            empty[key]["mcp_activity_status"] = json!({"groups_returned":0,"groups_total":0,"row_limit":32,"truncated":false});
+        }
+        let cases = [
+            (shorter, Locale::English, "30 days · 14 days in this report", "MCP action groups returned 1/5"),
+            (empty, Locale::English, "No recorded MCP calls", "MCP action groups returned 0/0"),
+            (mcp_client_usage_fixture(), Locale::English, "Codex (HTTP declaration)", "MCP action groups returned 1/5"),
+            (mcp_client_usage_fixture(), Locale::Czech, "Codex (deklarace HTTP)", "Vrácené skupiny akcí MCP 1/5"),
+            (json!({"measurement":{"activity_detail_included":false}}), Locale::English, "Client activity detail is disabled", ""),
+            (json!({}), Locale::English, "Client activity totals are unavailable", ""),
+        ];
+        for (data, locale, expected, coverage) in cases {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let _ = crate::run_ui_frame(&ctx, input(egui::vec2(1000.0,1000.0), vec![]), |ui| {
+                mcp_client_usage(ui, &data, locale)
+            });
+            let output = crate::run_ui_frame(&ctx, input(egui::vec2(1000.0,1000.0), vec![]), |ui| {
+                mcp_client_usage(ui, &data, locale)
+            });
+            let visible = painted(&output);
+            assert!(visible.contains(expected), "{visible}");
+            if !coverage.is_empty() {
+                assert!(visible.contains(coverage), "{visible}");
+            } else {
+                assert!(!visible.contains("Codex (HTTP declaration)"), "{visible}");
+            }
+        }
     }
 
     #[test]
