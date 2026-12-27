@@ -13,7 +13,7 @@ current agent host.
 2. Keep the workflow proportional. Review the diff and run only a focused
    check that answers a real question. Routine personal development does not
    require a plan, receipt, manual hash pin, backup, approval, or full test run.
-   This rule takes precedence over optional planner and Git workflows below.
+   This rule takes precedence over unnecessary planner and Git workflow rituals.
 3. For substantial work, reuse an existing plan if it helps. Update user-facing
    documentation when behavior changes; do not make duplicate reports.
 
@@ -38,11 +38,8 @@ Hub ownership, scope, MCP contract, lifecycle, memory, budget, GPU, and receipt
 rules. The active MCP `tools/list` schema is authoritative; bundled action lists
 are snapshots and vary with hardware profile and feature configuration.
 
-- Use the matching advertised, enabled, available and authorized Hub action first.
-  Prefer bounded indexed/source evidence; reuse fresh results without unrelated calls.
-  Use permitted cheap actions in gaming, preprocessing and eco/power-saving modes.
-- Use plans, tasks and receipts when substantial work needs durable tracking,
-  formal acceptance or coordination across owners and sessions; no routine solo rituals.
+- Follow the managed project routing block below for Hub-first actions, cheap
+  modes, authorized native fallback, and proportionate durable tracking.
 - `local_ai_work` submission requires enabled work orchestration, explicit
   bounded scope and operation permissions. Model evaluation is advisory.
   A visible tool name does not imply that `submit` is available.
@@ -53,13 +50,10 @@ are snapshots and vary with hardware profile and feature configuration.
   [Git Change Intelligence](docs/GIT_CHANGE_INTELLIGENCE.md). Native repository
   work still follows its actual authorization and project publication gates.
 
-Use the authorized native tool directly for inherently native operations or if no
-matching Hub route is exposed, enabled or available before dispatch. After a
-called Hub action, native fallback requires explicit `terminal=true` and
-`retryable=false`, except a bounded authorized native read after a positively
-read-only transport failure. Never bypass a denial or repeat a mutation with an
-unresolved outcome; `outcome_unknown` and `in_progress` are not completion. A missing Hub integration does
-not authorize inventing plan updates, receipts, claims, or model results.
+The bounded native-read transport exception requires a positively read-only
+operation and preserves authorization. `outcome_unknown` and `in_progress`
+are not completion. A missing Hub integration does not authorize inventing plan
+updates, receipts, claims, or model results.
 
 Local model policy: Model routing follows the active hardware profile and user overrides; consult `docs/MODEL_CAPABILITIES.md` for foreground role targets. Routing targets do not prove installed-model availability; check the effective backend and installed models before inference.
 
@@ -74,17 +68,20 @@ Do not start a full suite or multiple heavy builds by default.
 
 For changes to this guide, provider instructions, generated skills or API
 examples, follow [documentation maintenance](docs/DOCUMENTATION.md). Edit
-canonical instruction templates in `src/local_ai_hub/generator.py` or
+canonical instruction templates in `src/local_ai_hub/generator.py`,
+`src/local_ai_hub/agent_instruction_contracts.py` or
 `src/local_ai_hub/repo_plan/host_adapters.py`, then regenerate snapshots. Do not
 hand-edit every provider copy or copy an installed machine's generated output
 into the repository. Test results are optional; record only checks that were
 requested or run to diagnose a concrete issue.
 
 <!-- BEGIN LOCAL AI HUB PLANNER -->
-## Optional Local AI Hub Planner
-- Use a file-backed plan when the user asks for tracking, or when work spans sessions or owners.
+## Local AI Hub project routing
+
+For each needed operation, use the matching advertised, enabled, available and authorized Hub action first. Prefer indexed/deterministic evidence; reuse sufficient fresh results. No unrelated calls, duplicates or mandatory model/check rituals. Use permitted cheap actions in gaming, preprocessing and eco/power-saving modes. Use authorized native tools for inherently native, absent, or known disabled or unavailable before dispatch routes. After a Hub call, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure; never bypass authorization or repeat an unresolved mutation.
+
+- Use matching advertised task, plan, coordination and receipt actions when substantial work needs durable tracking, formal acceptance or coordination across owners or sessions. Use a file-backed plan when the user asks for tracking.
 - Routine solo changes need no plan, task record, checkpoint, receipt, or plan validation.
-- When a plan is useful, reuse an existing plan and task. Never hand-edit plan storage.
-- Use `plan_list` to find the current plan and task; update tasks with `plan_task_edit` and its current `expected_revision`.
-- Run tests or formal acceptance checks only when requested or useful for a concrete issue.
+- Reuse an existing plan and task; never hand-edit plan storage. When `plan_list` and `plan_task_edit` are advertised and applicable, use the exact root, plan and task IDs and current `expected_revision`; never resend a stale edit.
+- Run tests or formal acceptance checks only when requested, useful for a concrete issue or required by an already declared acceptance gate.
 <!-- END LOCAL AI HUB PLANNER -->

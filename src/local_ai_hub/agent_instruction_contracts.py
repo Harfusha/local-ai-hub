@@ -1,0 +1,9 @@
+"""Lightweight shared agent instruction text; no runtime or capability probes."""
+
+HUB_FIRST_ROUTING = (
+    "For each needed operation, use the matching advertised, enabled, available and authorized Hub action first. "
+    "Prefer indexed/deterministic evidence; reuse sufficient fresh results. No unrelated calls, duplicates or mandatory model/check rituals. "
+    "Use permitted cheap actions in gaming, preprocessing and eco/power-saving modes. "
+    "Use authorized native tools for inherently native, absent, or known disabled or unavailable before dispatch routes. "
+    "After a Hub call, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure; never bypass authorization or repeat an unresolved mutation."
+)

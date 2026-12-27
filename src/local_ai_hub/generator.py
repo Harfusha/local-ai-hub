@@ -7,6 +7,7 @@ Inspects the active configuration via FeatureSet and generates:
 """
 from __future__ import annotations
 
+from .agent_instruction_contracts import HUB_FIRST_ROUTING
 from .json_utils import dumps as json_dumps
 
 import logging
@@ -19,15 +20,6 @@ SINGLE_OWNER_CONTRACT = (
     "Single-owner and repository scope contract: one Local AI Hub installation on one PC serves one human. "
     "Loopback-only Hub access without auth token or tenant partitions. "
     "Repository root scopes all operations. Use durable Agent OS tasks, memory and verification receipts when substantial work needs tracking, cross-owner/session coordination, or formal acceptance; routine solo work needs none."
-)
-
-
-HUB_FIRST_ROUTING = (
-    "For each needed operation, use the matching advertised, enabled, available and authorized Hub action first. "
-    "Prefer indexed/deterministic evidence; reuse sufficient fresh results. No unrelated calls, duplicates or mandatory model/check rituals. "
-    "Use permitted cheap actions in gaming, preprocessing and eco/power-saving modes. "
-    "Use authorized native tools for inherently native, absent, or known disabled or unavailable before dispatch routes. "
-    "After a Hub call, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure; never bypass authorization or repeat an unresolved mutation."
 )
 
 

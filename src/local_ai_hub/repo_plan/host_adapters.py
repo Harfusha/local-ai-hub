@@ -16,18 +16,22 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from local_ai_hub.agent_instruction_contracts import HUB_FIRST_ROUTING
+
 logger = logging.getLogger(__name__)
 
 PLANNER_BLOCK_START = "<!-- BEGIN LOCAL AI HUB PLANNER -->"
 PLANNER_BLOCK_END = "<!-- END LOCAL AI HUB PLANNER -->"
 
 MANAGED_PLANNER_INSTRUCTIONS = f"""{PLANNER_BLOCK_START}
-## Optional Local AI Hub Planner
-- Use a file-backed plan when the user asks for tracking, or when work spans sessions or owners.
+## Local AI Hub project routing
+
+{HUB_FIRST_ROUTING}
+
+- Use matching advertised task, plan, coordination and receipt actions when substantial work needs durable tracking, formal acceptance or coordination across owners or sessions. Use a file-backed plan when the user asks for tracking.
 - Routine solo changes need no plan, task record, checkpoint, receipt, or plan validation.
-- When a plan is useful, reuse an existing plan and task. Never hand-edit plan storage.
-- Use `plan_list` to find the current plan and task; update tasks with `plan_task_edit` and its current `expected_revision`.
-- Run tests or formal acceptance checks only when requested or useful for a concrete issue.
+- Reuse an existing plan and task; never hand-edit plan storage. When `plan_list` and `plan_task_edit` are advertised and applicable, use the exact root, plan and task IDs and current `expected_revision`; never resend a stale edit.
+- Run tests or formal acceptance checks only when requested, useful for a concrete issue or required by an already declared acceptance gate.
 {PLANNER_BLOCK_END}"""
 
 

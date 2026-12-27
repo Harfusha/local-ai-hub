@@ -56,6 +56,32 @@ def test_managed_instruction_injection_collapses_duplicate_blocks():
     assert "User rule stays" in updated
 
 
+def test_project_guidance_uses_exact_shared_hub_first_without_unconditional_plans(monkeypatch, tmp_path):
+    from local_ai_hub.generator import HUB_FIRST_ROUTING
+    from local_ai_hub.repo_plan.host_adapters import get_managed_planner_instructions
+    from local_ai_hub.client_adapters.instruction_engine import InstructionEngine
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("Project routing instructions must not probe hardware or start a model")
+
+    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", forbidden)
+    block = get_managed_planner_instructions()
+    assert block.count(HUB_FIRST_ROUTING) == 1
+    assert "When `plan_list` and `plan_task_edit` are advertised and applicable" in block
+    assert "current `expected_revision`" in block
+    assert "Routine solo changes need no plan" in block
+    assert "never hand-edit plan storage" in block.lower()
+    assert "Optional Local AI Hub Planner" not in block
+    for client in ("codex", "claude", "gemini_cli", "antigravity", "cursor", "windsurf"):
+        engine = InstructionEngine(client, repo_root=tmp_path / client)
+        rows = engine.inject()
+        assert rows and all(row["success"] for row in rows.values())
+        for _, path in engine.target_paths():
+            text = path.read_text(encoding="utf-8")
+            assert text.count(HUB_FIRST_ROUTING) == 1
+            assert "When `plan_list` and `plan_task_edit` are advertised and applicable" in text
+
+
 def test_probe_host_capabilities(tmp_path: Path):
     """Test capability probing across different directory setups."""
     # Setup repo root without instructions
