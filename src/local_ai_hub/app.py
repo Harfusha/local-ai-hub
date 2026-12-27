@@ -395,7 +395,7 @@ def _prewarm_route_is_eligible(runtime: Any, model: str) -> bool:
         try:
             config = getattr(candidate, "config", {})
             llama = config.get("llama_cpp", {})
-            fallback = bool(llama.get("fallback_to_ollama", True))
+            fallback = llama.get("fallback_to_ollama", True) is True
             if str(llama.get("mode", "auto")).strip().lower() == "off" and bool(config.get("ollama", {}).get("enabled", False)):
                 continue
             if bool(supports(model)) and not bool(hardware_enabled()) and not fallback:

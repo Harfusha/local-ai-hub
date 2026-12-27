@@ -48,6 +48,12 @@ def test_prewarm_route_gate_allows_fallback() -> None:
     assert _prewarm_route_is_eligible(runtime, "qwen2.5-coder:7b") is True
 
 
+def test_prewarm_route_gate_rejects_malformed_false_fallback() -> None:
+    runtime = _ConfiguredRuntime()
+    runtime.config = {"llama_cpp": {"fallback_to_ollama": "false"}}
+    assert _prewarm_route_is_eligible(runtime, "qwen2.5-coder:7b") is False
+
+
 def test_prewarm_scheduler_gate_skips_model_that_is_not_installed() -> None:
     class _UnavailableScheduler:
         def _prewarm_model_available(self, _model: str) -> bool:
