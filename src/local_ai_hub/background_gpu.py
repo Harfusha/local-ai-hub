@@ -84,9 +84,13 @@ def _native_preprocessing_alias(model: str) -> str:
     return "hub-prep-" + hashlib.sha256(model.encode("utf-8")).hexdigest()[:16]
 
 
+def _gpu_only_preprocessing_model(model: str) -> bool:
+    return model.strip().casefold().startswith("qwen3.5:4b")
+
+
 def _isolated_igpu_config(config: dict[str, Any], model: str) -> dict[str, Any] | None:
     """Use only registered local artifacts and an unambiguous Intel integrated adapter."""
-    if os.name != "nt":
+    if os.name != "nt" or _gpu_only_preprocessing_model(model):
         return None
     gpus = config.get("_hardware", {}).get("gpus", [])
     intel = [row for row in gpus if isinstance(row, dict) and row.get("vendor") == "intel"]
@@ -234,6 +238,8 @@ def _local_preprocessing_artifacts(config: dict[str, Any], model: str) -> tuple[
 
 def _isolated_cpu_config(config: dict[str, Any], model: str, context: int, threads: int) -> dict[str, Any] | None:
     """Select a separate local-artifact CPU lane; never borrow the foreground router."""
+    if _gpu_only_preprocessing_model(model):
+        return None
     artifacts = _local_preprocessing_artifacts(config, model)
     if artifacts is None:
         return None
@@ -1314,6 +1320,8 @@ class IdleGPUWorker:
     def _acquire_cpu_session(self, requested_model: str | None = None) -> bool:
         """Start the serial CPU fallback without reserving the foreground GPU."""
         model = requested_model or self.model
+        if _gpu_only_preprocessing_model(model):
+            return False
         if not self.supports_preprocessing_model(model):
             return False
         self._refresh_registered_cpu_route()
