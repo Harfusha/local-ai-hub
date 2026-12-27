@@ -513,7 +513,7 @@ class PreprocessControlsMixin:
         if self._gpu_thread is None or not self._gpu_thread.is_alive():
             self._gpu_thread = services_module.threading.Thread(target=self._gpu_loop, name="local-ai-preprocessor-gpu", daemon=True)
             self._gpu_thread.start()
-        if bool(self.cfg.get("fs_watcher_enabled", True)) and (self._fs_watcher_thread is None or not self._fs_watcher_thread.is_alive()):
+        if self.cfg.get("fs_watcher_enabled", True) is True and (self._fs_watcher_thread is None or not self._fs_watcher_thread.is_alive()):
             self._fs_watcher_thread = services_module.threading.Thread(target=self._fs_watcher_loop, name="local-ai-fs-watcher", daemon=True)
             self._fs_watcher_thread.start()
             with self._stats_lock:

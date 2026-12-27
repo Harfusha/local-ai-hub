@@ -17,6 +17,73 @@ from local_ai_hub.rag import RAGStore
 from local_ai_hub.preprocess_write_actor import WriteOutcomeUnknown
 
 
+def test_preprocessing_string_false_does_not_start_workers(tmp_path):
+    config = {
+        "server": {"state_dir": str(tmp_path / "state")},
+        "preprocessing": {"enabled": "false"},
+    }
+    prep = ProjectPreprocessor(
+        config,
+        SimpleNamespace(),
+        SimpleNamespace(workspace_id=lambda _: "fixture"),
+        SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False),
+        None,
+        RepositoryTools(config),
+    )
+    try:
+        assert prep.enabled is False
+        assert prep._cpu_thread is None
+        assert prep._gpu_thread is None
+    finally:
+        prep.close()
+
+
+def test_malformed_idle_diagnostics_flag_does_not_run_project_commands():
+    prep = object.__new__(ProjectPreprocessor)
+    prep.cfg = {"idle_diagnostics_enabled": "false"}
+    updates = []
+    prep._set_project = lambda root, **kwargs: updates.append((root, kwargs))
+    prep.services = SimpleNamespace(repo_profile=lambda _: pytest.fail("must not inspect project commands"))
+
+    assert prep._step_diagnostics({"root": "synthetic-root"}) is True
+    assert updates and updates[0][0] == "synthetic-root"
+    assert updates[0][1]["status"] == "complete"
+
+
+def test_string_false_watcher_flag_does_not_restart_watcher(monkeypatch):
+    import local_ai_hub.preprocess as preprocess_module
+
+    created = []
+
+    class FakeThread:
+        def __init__(self, *, target, name, daemon):
+            created.append((target, name, daemon))
+
+        def start(self):
+            pass
+
+    class AliveThread:
+        def is_alive(self):
+            return True
+
+    prep = object.__new__(ProjectPreprocessor)
+    prep.enabled = True
+    prep.cfg = {"fs_watcher_enabled": "false"}
+    prep._stop = SimpleNamespace(is_set=lambda: False)
+    prep._cpu_thread = AliveThread()
+    prep._gpu_thread = AliveThread()
+    prep._fs_watcher_thread = None
+    prep._ensure_extra_cpu_threads = lambda: None
+    prep._stats_lock = threading.Lock()
+    prep._stats = {"watcher_restarts": 0}
+    monkeypatch.setattr(preprocess_module.threading, "Thread", FakeThread)
+
+    assert prep.ensure_running() is True
+    assert prep._fs_watcher_thread is None
+    assert created == []
+    assert prep._stats["watcher_restarts"] == 0
+
+
 def test_card_failure_reasons_are_bounded_and_redacted():
     from local_ai_hub.preprocess_status import fetch_card_failure_reasons
 
@@ -154,7 +221,9 @@ def test_watch_events_during_admission_pause_are_reconciled(tmp_path, monkeypatc
         monkeypatch.setattr(prep, "request_project_inventory", lambda path: requests.append(path) or True)
         prep._stop = SimpleNamespace(is_set=lambda: stopped, wait=wait_once)
         prep._fs_watcher_loop()
-        assert requests == [str(root.resolve()), str(root.resolve())]
+        # The inventory request after attaching the watch already observes the
+        # event raised during schedule; a second reconciliation would duplicate work.
+        assert requests == [str(root.resolve())]
         assert not prep._missed_watch_events
     finally:
         prep._stop = original_stop

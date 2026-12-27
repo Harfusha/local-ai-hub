@@ -3708,7 +3708,7 @@ class PreprocessCardsMixin:
     def _step_diagnostics(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module
         root = str(row["root"])
-        if not bool(self.cfg.get("idle_diagnostics_enabled", False)):
+        if self.cfg.get("idle_diagnostics_enabled", False) is not True:
             completed_at = services_module.time.time()
             interval = max(30, int(self.cfg.get("auto_recheck_seconds", 1800)))
             self._set_project(root, phase="complete", status="complete", last_complete_at=completed_at, next_check_at=completed_at + interval, force_refresh=0)

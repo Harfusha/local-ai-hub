@@ -532,7 +532,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
             self.cfg = {}
         from .features import feature_allowed
 
-        self.enabled = bool(self.cfg.get("enabled", True)) and feature_allowed(config, "preprocessing")
+        self.enabled = self.cfg.get("enabled", True) is True and feature_allowed(config, "preprocessing")
         self.cpu_priority = str(self.cfg.get("cpu_priority", "idle"))
         self.cpu_runs_during_foreground = self.cfg.get("cpu_runs_during_foreground", False) is True
         from .state_paths import configured_state_dir
@@ -697,7 +697,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
             self._ensure_extra_cpu_threads()
             self._gpu_thread = threading.Thread(target=self._gpu_loop, name="local-ai-preprocessor-gpu", daemon=True)
             self._gpu_thread.start()
-            if bool(self.cfg.get("fs_watcher_enabled", True)):
+            if self.cfg.get("fs_watcher_enabled", True) is True:
                 self._fs_watcher_thread = threading.Thread(target=self._fs_watcher_loop, name="local-ai-fs-watcher", daemon=True)
                 self._fs_watcher_thread.start()
 
