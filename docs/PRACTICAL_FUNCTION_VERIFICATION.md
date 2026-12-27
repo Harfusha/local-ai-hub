@@ -5766,5 +5766,8 @@ backend outcome. The actual response retained `outcome_unknown=true` and
 while physical execution is unsettled. Updated those assertions to require
 that behavior. The fourth failure was a fixture missing the HTTP handler's
 `authorization_config` keyword for evidence lookup. Updated its signature.
-The four affected cases then passed **4/4** in 18.72 seconds. No production
-behavior changed. The full SDK selection was not rerun after these edits.
+The four affected cases then passed **4/4** in 18.72 seconds. A concurrent
+commit had incorporated the temporary terminal override in
+`service_code_assist.py`; the working tree now removes that override so unknown
+outcomes cannot be marked terminal by this layer. The full SDK selection was
+not rerun after these edits.
