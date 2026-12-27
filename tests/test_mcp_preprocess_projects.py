@@ -92,6 +92,7 @@ def test_project_inventory_wire_budget_compacts_single_oversize_project():
         "root": "C:/projects/large",
         "status": "running",
         "phase": "file_cards",
+        "index_progress_pct": 75,
         "active_detail": "diagnostic " * 10000,
         "raw_project_payload": "x" * 50000,
     }
@@ -106,6 +107,7 @@ def test_project_inventory_wire_budget_compacts_single_oversize_project():
     assert projected["projects"][0]["root"] == row["root"]
     assert projected["projects"][0]["status"] == "running"
     assert projected["projects"][0]["phase"] == "file_cards"
+    assert projected["projects"][0]["index_progress_pct"] == 75
     assert len(projected["projects"][0]["active_detail"]) == 256
     assert "raw_project_payload" not in projected["projects"][0]
     assert projected["next_offset"] is None
