@@ -68,3 +68,20 @@ def test_preprocessing_feature_gate_requires_boolean_true(value):
     assert FeatureSet({"features": {"preprocessing": value}}).preprocessing is False
     assert FeatureSet({"preprocessing": {"enabled": value}}).preprocessing is False
     assert FeatureSet({}).preprocessing is True
+
+
+@pytest.mark.parametrize("value", ["false", 1, None, []])
+def test_primary_tool_flags_require_boolean_true(value):
+    names = ("status", "repo", "coord", "artifacts", "rag")
+    features = FeatureSet({"features": dict.fromkeys(names, value)})
+    assert all(getattr(features, name) is False for name in names)
+    assert not FeatureSet({"artifacts": {"enabled": value}}).artifacts
+
+
+@pytest.mark.parametrize("value", ["false", 1, None, []])
+def test_model_flags_require_boolean_true(value):
+    features = FeatureSet({"features": {"local_models": value}, "transcription": {"enabled": value}})
+    assert not features.task_tools_enabled
+    assert not features.embedding_retrieval_enabled
+    assert not features.transcription_enabled
+    assert not FeatureSet({"features": {"reranker": value}}).reranking_enabled

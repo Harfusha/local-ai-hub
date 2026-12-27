@@ -170,7 +170,7 @@ class FeatureSet:
                 basalt_routes.add(basalt_cfg["model"])
         self.basalt: bool = bool(basalt_routes)
         self.task_tool_available: bool = bool(feat.get("tasks", True))
-        self.task_tools_enabled: bool = self.task_tool_available and bool(feat.get("local_models", True))
+        self.task_tools_enabled: bool = self.task_tool_available and feat.get("local_models", True) is True
         text_roles = ("fast_code", "heavy_code", "reasoning", "general", "opencode", "background_code", "draft_code")
         def valid_model(value: Any) -> bool:
             return isinstance(value, str) and bool(value) and value == value.strip() and "\x00" not in value
@@ -262,7 +262,7 @@ class FeatureSet:
         self.automation_enabled: bool = self.task_tool_available and automation_cfg.get("enabled", False) is True
         self.vision_capability: dict[str, Any] = {"state": "grey", "routes": []}
         transcription_cfg = _tbl("transcription")
-        self.transcription_enabled: bool = transcription_cfg.get("enabled", True) is not False
+        self.transcription_enabled: bool = transcription_cfg.get("enabled", True) is True
         # Whisper has its own runtime and does not require a text-model backend.
         self.transcription_task_enabled: bool = self.task_tools_enabled
         # Cancellation remains reachable for an existing job after its
@@ -275,7 +275,7 @@ class FeatureSet:
         retrieval_disabled = None
         if not self.rag:
             retrieval_disabled = "rag_disabled"
-        elif feat.get("local_models", True) is False:
+        elif feat.get("local_models", True) is not True:
             retrieval_disabled = "local_models_disabled"
         self.embedding_disabled_reason = retrieval_disabled
         if not retrieval_disabled and not embedding_configured:
@@ -284,7 +284,7 @@ class FeatureSet:
         self.embedding_retrieval_capability: dict[str, Any] = {"state": "grey", "routes": []}
         self.reranking_disabled_reason = retrieval_disabled
         if not retrieval_disabled:
-            if feat.get("reranker", True) is False:
+            if feat.get("reranker", True) is not True:
                 self.reranking_disabled_reason = "reranker_disabled"
             elif not reranker_configured:
                 self.reranking_disabled_reason = "reranker_model_unconfigured"
@@ -326,7 +326,7 @@ class FeatureSet:
         )
         self.bounded_work_enabled = bool(
             self.work_orchestrator and self.bounded_work_allowed and self.task_tool_available
-            and feat.get("local_models", True) is not False
+            and feat.get("local_models", True) is True
         )
         self.capability_generation = (
             str(self.execution_manifest.get("generation_id", ""))
