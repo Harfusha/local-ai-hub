@@ -19,8 +19,8 @@ def test_featureset_profiles_and_models_hardening():
         }
     }
     fs_profiles = FeatureSet(cfg_profiles)
-    # The catalog rejects arbitrary names; omitted known profiles remain enabled.
-    assert fs_profiles.subagent_profiles == ("qwen-explorer", "qwen-critic")
+    # Configured advisory profiles join enabled built-ins; explicit false opts out.
+    assert fs_profiles.subagent_profiles == ("qwen-explorer", "qwen-critic", "agent-a", "agent-b")
 
     fs_list = FeatureSet({"ollama_subagents": {"profiles": ["agent-a", "agent-b"]}})
     assert fs_list.subagent_profiles == ("qwen-explorer", "qwen-drafter", "qwen-critic")
@@ -56,7 +56,15 @@ def test_featureset_profiles_and_models_hardening():
     fs_malformed_model = FeatureSet({"models": {"fast_code": 123}})
     # An explicit invalid selection must not silently select another model.
     assert fs_malformed_model.fast_model == ""
-    assert FeatureSet({}).fast_model == "qwen2.5-coder:3b"
+    assert FeatureSet({}).fast_model == ""
 
     fs_malformed_profile = FeatureSet({"ollama_subagents": {"profiles": {1: {}}}})
     assert "1" not in fs_malformed_profile.subagent_profiles
+
+
+@pytest.mark.parametrize("value", ["false", 0, None, []])
+def test_preprocessing_feature_gate_requires_boolean_true(value):
+    # Malformed direct config must not turn an explicit opt-out into indexing.
+    assert FeatureSet({"features": {"preprocessing": value}}).preprocessing is False
+    assert FeatureSet({"preprocessing": {"enabled": value}}).preprocessing is False
+    assert FeatureSet({}).preprocessing is True

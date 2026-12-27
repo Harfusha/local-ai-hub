@@ -232,7 +232,8 @@ class FeatureSet:
         self.code_intelligence: bool = self.repo and bool(feat.get("code_intelligence", True)) and bool(ci.get("enabled", True))
         self.serena: bool = self.code_intelligence and bool(ci.get("serena_enabled", True))
         # Preprocessing & Subagents & Agent OS & Laya
-        self.preprocessing: bool = self.repo and bool(feat.get("preprocessing", True)) and bool(prep.get("enabled", True))
+        self.preprocessing: bool = (self.repo and feat.get("preprocessing", True) is True
+                                    and prep.get("enabled", True) is True)
         self.subagent_profiles = available_subagent_profile_names(sub.get("profiles"))
         self.subagents: bool = (self.tasks and feature_allowed(clean_cfg, "subagents")
                                 and bool(sub.get("enabled", True)) and bool(self.subagent_profiles))
