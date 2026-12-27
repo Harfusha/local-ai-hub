@@ -1501,6 +1501,17 @@ class PreprocessStorageMixin:
         text = services_module.json_dumps(payload, ensure_ascii=False, separators=(",", ":"))
         return text[: max(256, int(max_chars))]
 
+    def live_counters(self) -> dict[str, Any]:
+        """Sample process-local work without reading the registry or model state."""
+        with self._stats_lock:
+            counters = {key: value for key, value in self._stats.items()
+                        if type(value) is int and value >= 0}
+            sampled_at = time.time()
+        # The public live-status projection owns the explicit field allowlist
+        # and suppresses all process-wide counters for scoped repositories.
+        return {"scope": "process_local_since_hub_start",
+                "sampled_at": sampled_at, "counters": counters}
+
     def stats(self) -> dict[str, Any]:
         from . import preprocess as services_module
         now_mono = services_module.time.monotonic()
