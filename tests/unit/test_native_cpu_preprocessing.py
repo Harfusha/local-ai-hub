@@ -2,13 +2,24 @@ import hashlib
 from types import SimpleNamespace
 import threading
 
-from local_ai_hub.background_gpu import IdleGPUWorker, _isolated_cpu_config
+from local_ai_hub.background_gpu import IdleGPUWorker, _isolated_cpu_config, _isolated_igpu_config
 from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
 from local_ai_hub.llama_cpp_runtime import MANAGED_MODEL_ASSETS
 from local_ai_hub.ollama import OllamaRuntime
 from local_ai_hub.inference_route import required_inference_device
 
-MODEL = "qwen3.5:4b-test-native"
+MODEL = "fixture:cpu-test-native"
+
+
+def test_qwen_4b_never_uses_cpu_or_integrated_preprocessing(monkeypatch):
+    model = "qwen3.5:4b-q4_K_M"
+    monkeypatch.setattr("local_ai_hub.background_gpu._local_preprocessing_artifacts",
+                        lambda *_: (_ for _ in ()).throw(AssertionError("unexpected artifact lookup")))
+    assert _isolated_cpu_config({}, model, 4096, 4) is None
+    assert _isolated_igpu_config({}, model) is None
+    worker = IdleGPUWorker.__new__(IdleGPUWorker)
+    worker.model = model
+    assert worker._acquire_cpu_session() is False
 
 
 def test_native_cpu_uses_separate_owned_router_and_known_local_artifact(tmp_path, monkeypatch):
@@ -99,7 +110,7 @@ def test_integrated_direct_managed_candidate_does_not_require_unused_drafts(tmp_
     import pytest
     if os.name != "nt":
         pytest.skip("isolated SYCL runtime is Windows only")
-    model = "qwen3.5:4b-test-fixture"
+    model = "fixture:integrated-test"
     data = b"fixture"
     directory = tmp_path / "models" / "llama.cpp"
     directory.mkdir(parents=True)
@@ -227,7 +238,7 @@ def test_native_gpu_preprocessing_prompt_cache_is_bounded_and_inherited_by_recov
     import pytest
     from local_ai_hub.background_gpu import _isolated_cuda_config, _isolated_igpu_config
 
-    model = "qwen3.5:4b-test-host-cache"
+    model = "fixture:cuda-host-cache"
     data = b"synthetic host cache fixture"
     directory = tmp_path / "models" / "llama.cpp"
     directory.mkdir(parents=True)
