@@ -12,7 +12,7 @@ def test_native_preprocessing_context_respects_card_policy(configured, expected)
     assert background_gpu._native_preprocessing_context(config) == expected
 
 
-def test_cuda_preset_uses_bounded_preprocessing_context(monkeypatch):
+def test_cuda_preset_matches_qualified_qwen4_contract(monkeypatch):
     model = "qwen3.5:4b-q4_K_M"
     config = {
         "_hardware": {"gpus": [{"vendor": "nvidia", "name": "RTX"}]},
@@ -23,21 +23,26 @@ def test_cuda_preset_uses_bounded_preprocessing_context(monkeypatch):
     from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
     monkeypatch.setattr(LlamaCppManagedRuntime, "_host_platform", staticmethod(lambda: ("win32", "amd64")))
     route = background_gpu._isolated_cuda_config(config, model)
-    assert route["llama_cpp"]["models"][model]["context_length"] == 8192
+    llama = route["llama_cpp"]
+    assert llama["backend"] == "cuda"
+    assert llama["fallback_to_ollama"] is False
+    assert llama["parallel"] == 1
+    assert llama["models"][model]["context_length"] == 65536
+    assert llama["models"][model]["gpu_layers"] == 99
+    assert llama["models"][model]["cache_type_k"] == "q4_0"
+    assert llama["models"][model]["cache_type_v"] == "q4_0"
 
 
-@pytest.mark.parametrize("configured,expected", [(4096, 4096), (65536, 8192)])
-def test_igpu_preset_uses_bounded_preprocessing_context(monkeypatch, configured, expected):
+def test_igpu_preset_rejects_gpu_only_qwen4(monkeypatch):
     model = "qwen3.5:4b-q4_K_M"
     config = {
         "_hardware": {"gpus": [{"vendor": "intel", "integrated": True, "name": "Intel GPU"}]},
-        "model_execution": {"background": {"context_tokens": configured}},
+        "model_execution": {"background": {"context_tokens": 65536}},
     }
     monkeypatch.setattr(background_gpu, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(background_gpu, "_local_preprocessing_artifacts",
                         lambda *_: (Path("C:/models"), {model: ("model.gguf", 1, "a" * 64)}))
-    route = background_gpu._isolated_igpu_config(config, model)
-    assert route["llama_cpp"]["models"][model]["context_length"] == expected
+    assert background_gpu._isolated_igpu_config(config, model) is None
 
 
 @pytest.mark.parametrize("configured,expected", [(8192, 8192), (16384, 16384), (65536, 16384)])
