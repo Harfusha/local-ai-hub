@@ -9,10 +9,12 @@ from tests.test_http_models_get_t18 import _resident_general_fixture
 
 def test_installed_digest_cannot_certify_stale_resident():
     app, router = _resident_general_fixture()
-    router.execution_identity.return_value["model_digest"] = "b" * 64
+    router.resident_role_inventory.return_value["models"][0].update(identity_verified=False, digest=None)
     route = resident_general_route(app)["role_projection"]
     assert route["eligible"] is False
     assert route["reason"] == "identity_unverified"
+    router.model_digest.assert_not_called()
+    router.execution_identity.assert_not_called()
 
 
 @pytest.mark.parametrize(("missing", "reason"), [
@@ -33,4 +35,5 @@ def test_general_resident_reports_missing_file_before_identity_probe(tmp_path, m
     assert result["eligible"] is False and result["reason"] == reason and result["model"] is None
     router.model_digest.assert_not_called()
     router.inventory.assert_not_called()
+    router.resident_role_inventory.assert_not_called()
     router.prepare.assert_not_called()

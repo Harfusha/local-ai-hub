@@ -429,9 +429,18 @@ class BasaltProviderRouter:
     def supports(self, model: str) -> bool:
         return model in self._providers
 
-    @resident_relevance_stage("router_inventory")
     def inventory(self, *, deadline: float | None = None,
                   should_stop: Callable[[], bool] | None = None) -> dict[str, Any]:
+        return self._inventory_snapshot(deadline=deadline, should_stop=should_stop)
+
+    def resident_role_inventory(self, model: str) -> dict[str, Any]:
+        """One read-only verified inventory with a final selected-owner fence."""
+        return self._inventory_snapshot(authority_model=model)
+
+    @resident_relevance_stage("router_inventory")
+    def _inventory_snapshot(self, *, deadline: float | None = None,
+                            should_stop: Callable[[], bool] | None = None,
+                            authority_model: str | None = None) -> dict[str, Any]:
         relevance = current_resident_relevance_deadline()
         if relevance is not None:
             deadline = min(deadline if deadline is not None else float("inf"), relevance.deadline)
@@ -449,8 +458,40 @@ class BasaltProviderRouter:
         try:
             if (deadline is not None and time.monotonic() >= deadline) or (should_stop and should_stop()):
                 return {"complete": False, "models": [], "error": "Basalt inventory deadline expired"}
+            authority_current = None
+            providers = self._providers.values()
+            if authority_model is not None:
+                selected = self.provider_for_model(authority_model)
+                if selected is None:
+                    return {"complete": False, "models": [], "error": "Basalt inventory identity mismatch"}
+                # Finish the other owned-process observations before the one
+                # selected artifact proof, not another potentially slow probe
+                # after it. The original authority is still fenced below.
+                providers = tuple(provider for provider in providers if provider is not selected) + (selected,)
+                runtime = selected.runtime
+                route, ready, binding = selected.route, runtime.ready, selected._loaded_proof_binding
+                process = getattr(runtime, "_process", None)
+                capture = getattr(runtime, "_stream_owner", None)
+                same_owner = getattr(runtime, "_same_stream_owner", None)
+                try:
+                    endpoint = runtime.base_url if ready is not None else None
+                    owner = capture() if ready is not None and callable(capture) else None
+                except (AttributeError, RuntimeError, TypeError, ValueError):
+                    return {"complete": False, "models": [], "error": "Basalt resident identity changed"}
+
+                def authority_current() -> bool:
+                    try:
+                        return (self.provider_for_model(authority_model) is selected and selected.runtime is runtime
+                                and selected.route is route and runtime.ready is ready
+                                and selected._loaded_proof_binding is binding
+                                and getattr(runtime, "_process", None) is process
+                                and (ready is None or (runtime.base_url == endpoint
+                                     and (not callable(same_owner) or (owner is not None and same_owner(owner))))))
+                    except (AttributeError, RuntimeError, TypeError, ValueError):
+                        return False
+
             rows: list[dict[str, Any]] = []
-            for provider in self._providers.values():
+            for provider in providers:
                 try:
                     snapshot = provider.inventory() if deadline is None else provider.inventory(deadline=deadline, should_stop=should_stop)
                     if snapshot.get("complete") is not True or not isinstance(snapshot.get("models"), list):
@@ -467,6 +508,8 @@ class BasaltProviderRouter:
                     return {"complete": False, "models": [], "error": "Basalt owned inventory incomplete"}
             if len(rows) > 1:
                 return {"complete": False, "models": [], "error": "Basalt exclusive residency violated"}
+            if authority_current is not None and not authority_current():
+                return {"complete": False, "models": [], "error": "Basalt resident identity changed"}
             return {"complete": True, "models": rows}
         finally:
             self._lock.release()
