@@ -21,6 +21,7 @@ from .token_accounting import json_tokens, token_efficiency_metadata
 LIFECYCLE_PROTECTED_KEYS = (
     "operation", "operation_id", "action", "status", "state", "accepted", "completed",
     "job_id", "task_id", "work_id", "lease_id", "released_rows", "last_admission_state", "last_admission_reason", "last_admission_model", "request_id", "execution_id", "in_progress",
+    "last_admission_vram_budget_bytes", "last_admission_vram_available_bytes", "last_admission_vram_required_bytes",
     "request_not_sent", "outcome_unknown", "mutation_applied", "operation_not_started",
     "complete", "partial", "cancel_requested", "output_truncated", "stop_reason",
     "requires_primary_review", "local_exploration_status", "rollback_status", "task_barrier_status", "task_barrier_error",

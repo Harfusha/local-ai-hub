@@ -415,7 +415,8 @@ def local_ai_task(
             return services_module.contract_error(error)
         return services_module._compact(
             _post("/api/assist", payload, timeout=services_module._timeout("model")),
-            "delegate", extra_fields=["complete", "task_kind", "purpose", "result", "model", "advisory_only", "executed_tools"],
+            "delegate", extra_fields=["complete", "task_kind", "purpose", "result", "model", "advisory_only", "executed_tools",
+                "last_admission_vram_budget_bytes", "last_admission_vram_available_bytes", "last_admission_vram_required_bytes"],
         )
     if profile and not services_module.PROFILE_CATALOG.enabled:
         return {"success": False, "unsupported": True, "error": "Ollama subagent profiles disabled"}
