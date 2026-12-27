@@ -20,9 +20,9 @@ preprocessing progress, all-projects navigation, model admission/residency
 and actual accelerator placement still require the installed Windows client
 and hardware witnesses; no new native acceptance is claimed here.
 
-### Native acceptance checkpoint — 27 December 2026, 22:52 UTC
+### Native acceptance checkpoint — 27 December 2026, 23:01 UTC
 
-These eight desktop source cohorts are published through `f0ca5638`, but
+These nine desktop source cohorts are published through `cf864f74`, but
 are not installed and have not yet been compiled or run as an integrated
 native candidate. The following checks are pending. The portable counts
 are independent synthetic or source-derived controls, not Rust/egui or
@@ -38,6 +38,7 @@ visual acceptance.
 | `d28a2ca7` runtime freshness | 8/8 | Disconnect/reconnect during a retained runtime report. Embedding/reranker active device, backend and context are historical while the Hub is offline; configured values stay distinct. A fresh bounded-cache sample and a current conservative fallback policy remain correctly identified. |
 | `c7b5b5a7` Requests history debounce | 9/9 | Hold the original A and B reads, return to A, retire old receipts and verify exactly one latest A result. Explicit Refresh consumes the pending draft; navigation discards old intent; terminal failure does not retry. |
 | `f0ca5638` Recovery journal action filter | 9/9 | Type and paste an exact action without requests or losing the existing page; Enter/Apply submits once; Clear returns to all actions. The synthetic 20-character case reduced 20 inventory reads/40 SQL SELECTs to 1/2 with an identical final receipt. Invalid text and in-flight conflicts cannot apply; state/time/paging retain their applied-query semantics. |
+| `cf864f74` Requests history cursor ownership | 8/8 | Retain the old rows while editing, but disable Older until the exact current search receipt arrives. A synthetic old cursor from alpha skipped all 100 beta rows; the corrected first and older beta pages return 50 each. Check cached navigation, ABA, failed refresh and safe existing Newer/Newest. |
 
 **Run once in the next coordinated native slot:**
 
@@ -59,8 +60,12 @@ visual acceptance.
    `request_search_aba_waits_for_exact_old_read_and_dispatches_latest_once`,
    `explicit_history_refresh_consumes_pending_search_and_failure_does_not_retry`,
    `request_history_search_intent_cannot_cross_view_roundtrip`,
-   `recovery_journal_typing_keeps_applied_results_and_enter_reads_once` and
-   `recovery_journal_applies_and_clears_exact_action_only_when_read_is_idle`.
+   `recovery_journal_typing_keeps_applied_results_and_enter_reads_once`,
+   `recovery_journal_applies_and_clears_exact_action_only_when_read_is_idle`,
+   `request_history_page_authority_requires_exact_http_query_arguments`,
+   `request_history_older_cursor_never_crosses_pending_search_or_cached_roundtrip`,
+   `request_history_aba_does_not_reauthorize_old_cursor_and_failed_read_does_not_unlock_it`
+   and `timeline_history_pagers_require_cursor_metadata_and_preserve_filters`.
    Record actual pass/fail and separate compile/link blockers from test failures.
 3. Exercise the table above in the disposable fixture Hub, starting with
    All projects (no preselection). Check both English and Czech, light and
