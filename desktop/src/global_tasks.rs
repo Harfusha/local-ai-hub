@@ -797,6 +797,25 @@ struct Project {
     error: Option<String>,
 }
 
+fn observed_project_task_counts(projects: &BTreeMap<String, Project>) -> [(Option<u64>, usize); 2] {
+    // These are sums of observed repository counts, not a deduplicated
+    // universe of tasks. Each field has its own coverage.
+    let mut result: [(Option<u64>, usize); 2] = [(None, 0), (None, 0)];
+    for (root, project) in projects {
+        if !catalog_root(root) || !project.loaded || project.error.is_some() {
+            continue;
+        }
+        for (aggregate, value) in result.iter_mut().zip([project.total, project.active]) {
+            if let Some(value) = value {
+                aggregate.0 = if aggregate.1 == 0 { Some(value) }
+                    else { aggregate.0.and_then(|total| total.checked_add(value)) };
+                aggregate.1 += 1;
+            }
+        }
+    }
+    result
+}
+
 impl Project {
     fn new(label: String) -> Self {
         Self {
@@ -1021,13 +1040,21 @@ fn page(value: &Value, root: &str, offset: i64) -> Result<Page, &'static str> {
         });
     }
     let counts = value["count_scope"].as_str() == Some("repository");
+    let total = counts.then(|| value["total_count"].as_u64()).flatten();
+    let active = counts.then(|| value["active_count"].as_u64()).flatten();
+    // An active state is a subset of the recorded total. Neither count
+    // can be treated as authoritative when a receipt contradicts itself.
+    let (total, active) = match (total, active) {
+        (Some(t), Some(a)) if a > t => (None, None),
+        observed => observed,
+    };
     Ok(Page {
         rows: result,
         next,
         more: more && next > offset,
         partial,
-        total: counts.then(|| value["total_count"].as_u64()).flatten(),
-        active: counts.then(|| value["active_count"].as_u64()).flatten(),
+        total,
+        active,
     })
 }
 
@@ -1566,7 +1593,7 @@ impl Desktop {
         if !enabled {
             ui.small(t("Hub unavailable or busy."));
         }
-        if metadata_preview && state.inventory_loaded && !service_online {
+        if state.inventory_loaded && !service_online && state.inventory_error.is_none() {
             ui.small(t("Showing previous results. Refresh to confirm current data."));
         }
         if state.cancelled {
@@ -1635,6 +1662,18 @@ impl Desktop {
                     "Results are incomplete.",
                 ));
             }
+        }
+        if state.inventory_loaded && kind == CatalogKind::Tasks && !state.projects.is_empty() {
+            let [total, active] = observed_project_task_counts(&state.projects);
+            let available = state.projects.len();
+            let observed = |(sum, roots): (Option<u64>, usize)| {
+                let value = sum.map(|n| n.to_string()).unwrap_or_else(|| t("Unknown").to_owned());
+                format!("{value} ({roots}/{available})")
+            };
+            ui.label(format!("{}: {} · {}: {}",
+                t("Observed total tasks"), observed(total),
+                t("Observed active tasks"), observed(active)));
+            ui.small(t("Observed projects / available projects. Counts are unfiltered recorded states, not live agents."));
         }
         if state.inventory_loaded && project_config {
             let previews: Vec<_> = state.projects.values().filter_map(|project| project.config_preview.as_ref()).collect();
@@ -3525,6 +3564,57 @@ mod tests {
             "next_offset":offset+1,"has_more":more,"query_truncated":partial,"count_scope":"repository",
             "total_count":2,"active_count":1,
             "tasks":[{"repo_root":root,"task_id":id,"status":"active","contract":{"goal":"work"}}]})
+    }
+
+    #[test]
+    fn observed_task_counts_keep_independent_coverage_empty_unknown_and_overflow() {
+        let mut projects = BTreeMap::new();
+        let path = |name| std::env::temp_dir().join(name).to_string_lossy().into_owned();
+        for (name, total, active, loaded, error) in [
+            ("observed-a", Some(5), Some(2), true, None),
+            ("observed-b", Some(0), None, true, None),
+            ("observed-c", None, Some(1), true, None),
+            ("failed", Some(999), Some(999), true, Some("offline")),
+            ("not-loaded", Some(999), Some(999), false, None),
+        ] {
+            let mut project = Project::new(name.into());
+            project.total = total;
+            project.active = active;
+            project.loaded = loaded;
+            project.error = error.map(str::to_owned);
+            // Row coverage can be partial while repository counts are exact.
+            project.partial = true;
+            projects.insert(path(name), project);
+        }
+        let mut relative = Project::new("relative".into());
+        relative.loaded = true;
+        relative.total = Some(999);
+        relative.active = Some(999);
+        projects.insert("relative".into(), relative);
+        assert_eq!(observed_project_task_counts(&projects), [(Some(5), 2), (Some(3), 2)]);
+        let mut too_large = Project::new("large".into());
+        too_large.loaded = true;
+        too_large.total = Some(u64::MAX);
+        projects.insert(path("large"), too_large);
+        assert_eq!(observed_project_task_counts(&projects), [(None, 3), (Some(3), 2)]);
+        assert_eq!(observed_project_task_counts(&BTreeMap::new()), [(None, 0), (None, 0)]);
+    }
+
+    #[test]
+    fn task_page_rejects_contradictory_repository_counts_without_losing_rows() {
+        let root = std::env::temp_dir().join("contradictory-count").to_string_lossy().into_owned();
+        let mut value = task_page(&root, "same", 0, false, false);
+        value["total_count"] = json!(1);
+        value["active_count"] = json!(2);
+        let parsed = page(&value, &root, 0).unwrap();
+        assert_eq!((parsed.total, parsed.active), (None, None));
+        assert_eq!(parsed.rows.len(), 1);
+        value["active_count"] = json!(0);
+        let parsed = page(&value, &root, 0).unwrap();
+        assert_eq!((parsed.total, parsed.active), (Some(1), Some(0)));
+        value["total_count"] = Value::Null;
+        let parsed = page(&value, &root, 0).unwrap();
+        assert_eq!((parsed.total, parsed.active), (None, Some(0)));
     }
 
     #[test]
