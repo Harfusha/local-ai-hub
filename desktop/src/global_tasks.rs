@@ -46,6 +46,25 @@ fn catalog_target(root: &str, id: &str, kind: CatalogKind) -> bool {
         && id.chars().count() <= (if matches!(kind,CatalogKind::RunHistory | CatalogKind::AgentEventStream) { 195 } else { 200 })
 }
 
+fn task_detail_allowed(can_navigate: bool, filter_dirty: bool, project_error: bool, inventory_error: bool,
+                       root: &str, id: &str) -> bool {
+    can_navigate && !filter_dirty && !project_error && !inventory_error
+        && catalog_target(root, id, CatalogKind::Tasks)
+}
+
+fn task_detail_button(ui: &mut egui::Ui, locale: crate::settings::Locale, id: &str,
+                      enabled: bool, width: Option<f32>) -> egui::Response {
+    let visible = text(&json!(id), 160);
+    let button = egui::Button::new(visible.as_str()).truncate();
+    let response = match width {
+        Some(width) => ui.add_enabled_ui(enabled, |ui| ui.add_sized([width, 20.0], button)).inner,
+        None => ui.add_enabled(enabled, button),
+    };
+    let label = format!("{}: {}", translations::text(locale, "Open task details"), visible);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
+    response.on_hover_text(label)
+}
+
 fn catalog_page_request(root: &str, offset: i64, status: &str, query: &str, kind: CatalogKind) -> Option<Value> {
     if matches!(kind, CatalogKind::Incidents | CatalogKind::FileLeases | CatalogKind::Worktrees | CatalogKind::ProjectConfig | CatalogKind::SessionBriefing | CatalogKind::TaskBlackboard | CatalogKind::AgentEventStream | CatalogKind::Changes | CatalogKind::Knowledge | CatalogKind::ManagedProcesses) || (kind != CatalogKind::Tasks && !catalog_root(root)) {
         return None;
@@ -2043,14 +2062,20 @@ impl Desktop {
                                 }
                                 ui.end_row();
                                 for row in &project.rows {
+                                    let detail_allowed = task_detail_allowed(can_navigate, filter_dirty,
+                                        project.error.is_some(), state.inventory_error.is_some(), root, &row.id);
+                                    if ui.push_id(("global_task_details", root, &row.id), |ui| {
+                                        task_detail_button(ui, locale, &row.id, detail_allowed, Some(width * 0.20))
+                                    }).inner.clicked() {
+                                        open_item = Some((root.clone(), row.id.clone(), "Tasks"));
+                                    }
                                     let fields = [
-                                        text(&json!(row.id), 160),
                                         views::task_state_label(locale, &row.status),
                                         row.goal.clone(),
                                         row.next_action.clone(),
                                     ];
                                     for (value, fraction) in
-                                        fields.iter().zip([0.20, 0.18, 0.34, 0.28])
+                                        fields.iter().zip([0.18, 0.34, 0.28])
                                     {
                                         ui.add_sized(
                                             [width * fraction, 20.0],
@@ -2064,7 +2089,13 @@ impl Desktop {
                     } else {
                         for row in &project.rows {
                             ui.horizontal_wrapped(|ui| {
-                                ui.strong(text(&json!(row.id), 160));
+                                let detail_allowed = task_detail_allowed(can_navigate, filter_dirty,
+                                    project.error.is_some(), state.inventory_error.is_some(), root, &row.id);
+                                if ui.push_id(("global_task_details", root, &row.id), |ui| {
+                                    task_detail_button(ui, locale, &row.id, detail_allowed, None)
+                                }).inner.clicked() {
+                                    open_item = Some((root.clone(), row.id.clone(), "Tasks"));
+                                }
                                 ui.label(views::task_state_label(locale, &row.status));
                             });
                             if !row.goal.is_empty() {
@@ -2237,6 +2268,77 @@ mod tests {
         let operation = app.operations.last().expect("selected task event read admitted");
         assert_eq!(operation.key, request_operation_key(&expected).0);
         assert!(!operation.mutating);
+    }
+
+    #[test]
+    fn global_task_catalog_opens_exact_task_owner_from_wide_and_compact_rows() {
+        for width in [1440.0, 900.0] {
+            let mut app = Desktop::ready_for_test();
+            app.repo.clear();
+            app.service = Some(true);
+            (app.page, app.view) = view_destination("Tasks").unwrap();
+            let key = app.global_tasks_key();
+            app.global_tasks.sync(key);
+            app.global_tasks.attempted = true;
+            app.global_tasks.inventory_loaded = true;
+            let roots: Vec<String> = ["task-owner-a", "task-owner-b"].into_iter().map(|name|
+                std::env::temp_dir().join(name).to_string_lossy().into_owned()).collect();
+            for root in &roots {
+                let mut project = Project::new(root.clone());
+                let value = task_page(root, "same-task", 0, false, false);
+                project.adopt(page(&value, root, 0).unwrap(), 0);
+                app.global_tasks.projects.insert(root.clone(), project);
+            }
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            theme::install(&ctx);
+            let frame = |app: &mut Desktop, events: Vec<egui::Event>| {
+                crate::run_ui_frame(&ctx, egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1100.0))),
+                    events, ..Default::default()
+                }, |ui| app.render_ui(ui)).platform_output.accesskit_update.unwrap()
+            };
+            for _ in 0..3 { frame(&mut app, vec![]); }
+            let tree = frame(&mut app, vec![]);
+            let mut buttons: Vec<_> = tree.nodes.iter().filter(|(_, node)|
+                node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Open task details: same-task") && !node.is_disabled())
+                .filter_map(|(_, node)| node.bounds()).collect();
+            buttons.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+            assert_eq!(buttons.len(), 2);
+            let button = buttons[1];
+            let pos = egui::pos2((button.x0 + button.x1) as f32 * 0.5, (button.y0 + button.y1) as f32 * 0.5);
+            frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(&mut app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                    pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            assert_eq!(app.current(), "Tasks");
+            assert_eq!(app.repo, roots[1]);
+            assert_eq!(app.entity, "same-task");
+            let expected = request("task", json!({"root":roots[1],"id":"same-task","action":"get"}));
+            assert_eq!(app.operations.len(), 1);
+            let operation = app.operations.last().expect("selected task read admitted");
+            assert_eq!(operation.key, request_operation_key(&expected).0);
+            assert!(!operation.mutating);
+        }
+    }
+
+    #[test]
+    fn global_task_catalog_detail_action_rejects_dirty_filters_errors_and_invalid_targets() {
+        let root = std::env::temp_dir().join("task-detail-owner").to_string_lossy().into_owned();
+        assert!(task_detail_allowed(true, false, false, false, &root, "same-task"));
+        for (navigate, dirty, project_error, inventory_error) in [
+            (false, false, false, false), (true, true, false, false),
+            (true, false, true, false), (true, false, false, true),
+        ] {
+            assert!(!task_detail_allowed(navigate, dirty, project_error, inventory_error, &root, "same-task"));
+        }
+        assert!(!task_detail_allowed(true, false, false, false, "", "same-task"));
+        assert!(!task_detail_allowed(true, false, false, false, "relative", "same-task"));
+        assert!(!task_detail_allowed(true, false, false, false, &root, " same-task"));
+        assert!(!task_detail_allowed(true, false, false, false, &root, &"x".repeat(201)));
     }
 
     #[test]
