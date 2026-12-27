@@ -151,6 +151,25 @@ pub(super) fn operation_state_label<'a>(locale: settings::Locale, state: &'a str
 }
 
 impl Desktop {
+    fn reset_global_operation_paging(&mut self) {
+        self.global_operation_offset = 0;
+        self.global_operation_revision = None;
+        self.global_operation_scope = None;
+    }
+
+    pub(super) fn refresh_global_operations_first_page(&mut self, ctx: &egui::Context) {
+        if kind(self.current()).is_none() || !self.repo.trim().is_empty()
+            || !self.can_edit_context() || self.current_read_is_pending()
+        {
+            return;
+        }
+        // An explicit refresh starts from a new registry receipt, not a
+        // continuation of a possibly invalidated project partition.
+        self.reset_global_operation_paging();
+        self.clear_response();
+        self.refresh_global_operations(ctx);
+    }
+
     pub(super) fn refresh_global_operations(&mut self, ctx: &egui::Context) {
         let Some(kind) = kind(self.current()) else {
             return;
@@ -160,9 +179,7 @@ impl Desktop {
         }
         if self.global_operation_kind != kind {
             self.global_operation_kind = kind.to_owned();
-            self.global_operation_offset = 0;
-            self.global_operation_revision = None;
-            self.global_operation_scope = None;
+            self.reset_global_operation_paging();
         }
         if self.global_operation_offset > 0 && self.global_operation_revision.is_none() {
             self.global_operation_offset = 0;
@@ -216,10 +233,12 @@ impl Desktop {
                 "Inventory unavailable or scope changed.",
                 "Přehled není dostupný nebo se změnil rozsah.",
             ));
-            if ui.button(t("Refresh", "Obnovit")).clicked() && self.can_edit_context() {
-                self.global_operation_offset = 0;
-                self.global_operation_revision = None;
-                self.refresh_global_operations(ctx);
+            if let Some(error) = self.response_error.as_ref().filter(|error| error.has_label(self.current())) {
+                ui.small(error.status_for(locale).chars().take(320).collect::<String>());
+            }
+            ui.small(t("Refresh starts from the first project page.", "Obnovení začne od první stránky projektů."));
+            if ui.add_enabled(self.can_edit_context(), egui::Button::new(t("Refresh", "Obnovit"))).clicked() {
+                self.refresh_global_operations_first_page(ctx);
             }
             return;
         };
@@ -327,14 +346,14 @@ impl Desktop {
             self.global_operation_revision = None;
             self.clear_response();
             self.refresh_global_operations(ctx);
+        } else if first_projects {
+            self.refresh_global_operations_first_page(ctx);
         } else if let Some(offset) = page {
             self.global_operation_offset = offset;
             // Returning to the first item page still belongs to the same
-            // project scope; only a project refresh drops the revision.
-            self.global_operation_revision = if first_projects { None } else { rev };
-            if first_projects {
-                self.global_operation_scope = None;
-            } else if let (Some(start), Some(end), Some(registry)) = (scope_offset, scope_end, registry) {
+            // project scope; only an explicit project refresh starts over.
+            self.global_operation_revision = rev;
+            if let (Some(start), Some(end), Some(registry)) = (scope_offset, scope_end, registry) {
                 self.global_operation_scope = Some((start, Some(end), registry));
             }
             self.clear_response();
@@ -357,6 +376,100 @@ mod tests {
         assert_eq!(args["scope_offset"], 2);
         assert_eq!(args["scope_end"], 5);
         assert_eq!(args["registry_revision"], revision);
+    }
+
+    fn partitioned_app(view: &'static str) -> Desktop {
+        let mut app = Desktop::ready_for_test();
+        app.repo.clear();
+        app.auto_probe = false;
+        app.service = Some(true);
+        (app.page,app.view) = view_destination(view).unwrap();
+        app.global_operation_kind = kind(view).unwrap().to_owned();
+        app.global_operation_offset = LIMIT;
+        app.global_operation_revision = Some("b".repeat(64));
+        app.global_operation_scope = Some((2,Some(5),"a".repeat(64)));
+        app
+    }
+
+    fn assert_first_request(app: &Desktop, view: &'static str) {
+        assert_eq!(app.global_operation_offset,0);
+        assert!(app.global_operation_revision.is_none() && app.global_operation_scope.is_none());
+        let expected = request("registered_operations",json!({"kind":kind(view).unwrap(),"offset":0,"limit":LIMIT}));
+        assert_eq!(app.operations.len(),1);
+        let operation=app.operations.last().expect("explicit fresh inventory request");
+        assert_eq!(operation.key,request_operation_key(&expected).0);
+        assert!(!operation.mutating);
+        assert!(app.response_error.is_none());
+    }
+
+    fn click_catalog_control(app: &mut Desktop, ctx: &egui::Context, label: &str) {
+        let frame=|app:&mut Desktop,events| crate::run_ui_frame(ctx,egui::RawInput {
+            screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1440.0,1000.0))),
+            focused:true, events, ..Default::default()
+        },|ui| app.render_global_operations(ui,ctx)).platform_output.accesskit_update.unwrap();
+        for _ in 0..3 {frame(app,vec![]);}
+        let tree=frame(app,vec![]);
+        let bounds=tree.nodes.iter().find(|(_,node)|node.role()==egui::accesskit::Role::Button
+            && node.label()==Some(label) && !node.is_disabled())
+            .and_then(|(_,node)|node.bounds()).expect("enabled catalog control");
+        let pos=egui::pos2(((bounds.x0+bounds.x1)/2.0) as f32,((bounds.y0+bounds.y1)/2.0) as f32);
+        for pressed in [true,false] {frame(app,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton {
+            pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE,
+        }]);}
+    }
+
+    #[test]
+    fn invalidated_global_operation_partition_refresh_recovers_from_first_project_in_both_languages() {
+        for view in ["Async jobs","Work orders","Agent swarms"] {
+            for locale in [settings::Locale::English,settings::Locale::Czech] {
+                let mut app=partitioned_app(view);
+                app.locale=locale;
+                app.response_error=Some(feedback::Failure::new(view,"Registered operation scope changed"));
+                let ctx=egui::Context::default();
+                ctx.enable_accesskit();
+                theme::install(&ctx);
+                assert!(app.operations.is_empty(), "failure itself does not retry");
+                click_catalog_control(&mut app,&ctx,tr(locale,"Refresh","Obnovit"));
+                assert_first_request(&app,view);
+                // The toolbar/F5 cannot replace this in-flight request.
+                app.refresh(&ctx);
+                assert_first_request(&app,view);
+            }
+            let mut app=partitioned_app(view);
+            app.response_error=Some(feedback::Failure::new(view,"Registered operation scope changed"));
+            app.refresh(&egui::Context::default()); // shared toolbar/F5 route
+            assert_first_request(&app,view);
+        }
+    }
+
+    #[test]
+    fn first_projects_resets_partition_but_previous_items_keep_exact_registry_fence() {
+        let view="Async jobs";
+        for (label,fresh) in [("Refresh",true),("First projects",true),("Previous",false)] {
+            let mut app=partitioned_app(view);
+            let root=std::env::temp_dir().join("operation-partition").to_string_lossy().into_owned();
+            let revision="b".repeat(64);
+            let registry="a".repeat(64);
+            app.snapshot_view=view.into();
+            app.snapshot=Some(json!({"success":true,"kind":"async_jobs","offset":LIMIT,"limit":LIMIT,
+                "count":1,"returned_count":1,"total":LIMIT+1,"has_more":false,"next_offset":null,
+                "scope":{"revision":revision,"partial":false,"registry_revision":registry,"offset":2,"end":5},
+                "items":[{"root":root,"job_id":"fixture-job","state":"done"}]}));
+            let ctx=egui::Context::default();ctx.enable_accesskit();theme::install(&ctx);
+            click_catalog_control(&mut app,&ctx,label);
+            if fresh {
+                assert_first_request(&app,view);
+            } else {
+                assert_eq!(app.global_operation_offset,0);
+                assert_eq!(app.global_operation_revision.as_deref(),Some(revision.as_str()));
+                assert_eq!(app.global_operation_scope,Some((2,Some(5),registry.clone())));
+                let expected=request("registered_operations",operation_page_args("async_jobs",0,
+                    Some(&revision),Some(&(2,Some(5),registry))));
+                let operation=app.operations.last().expect("scoped previous page");
+                assert_eq!(operation.key,request_operation_key(&expected).0);
+                assert!(!operation.mutating);
+            }
+        }
     }
 
     #[test]

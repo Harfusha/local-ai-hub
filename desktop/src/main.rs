@@ -3421,7 +3421,7 @@ impl Desktop {
             return;
         }
         if global_operations::kind(view).is_some() && self.repo.trim().is_empty() {
-            self.refresh_global_operations(ctx);
+            self.refresh_global_operations_first_page(ctx);
             return;
         }
         if global_tasks::catalog_view(view) && self.repo.trim().is_empty() {
