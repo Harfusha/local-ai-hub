@@ -101,9 +101,9 @@ class PreprocessControlsMixin:
         resilience = config.get("resilience", {}) if isinstance(config.get("resilience"), dict) else {}
 
         primary = str(prep_cfg.get("model") or "").strip()
-        cascade_enabled = bool(prep_cfg.get("cascade_enabled", True))
+        cascade_enabled = prep_cfg.get("cascade_enabled", True) is True
         hierarchical_semantic_enabled = prep_cfg.get("hierarchical_semantic_enabled") is True
-        fallback_enabled = bool(resilience.get("model_fallback_enabled", True))
+        fallback_enabled = resilience.get("model_fallback_enabled", True) is True
 
         draft_model = None
         refiner_model = None

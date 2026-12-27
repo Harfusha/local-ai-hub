@@ -189,3 +189,26 @@ def test_three_stage_semantic_path_requires_explicit_opt_in():
     config["preprocessing"].update(cascade_enabled=False)
     graph = PreprocessControlsMixin._role_graph(SimpleNamespace(config=config))
     assert not graph.hierarchical and graph.primary_model == TARGET and graph.draft_model is None and graph.refiner_model is None
+
+
+@pytest.mark.parametrize("value", ["false", 0, 1, None, []])
+def test_preprocessing_role_graph_rejects_non_boolean_fallback_switch(value):
+    from local_ai_hub.preprocess_controls import PreprocessControlsMixin
+
+    config = {
+        "preprocessing": {"model": TARGET, "draft_model": DRAFT, "cascade_enabled": True},
+        "resilience": {"model_fallback_enabled": value},
+    }
+    graph = PreprocessControlsMixin._role_graph(SimpleNamespace(config=config))
+    assert graph.fallback_enabled is False
+    assert graph.fallback_models == ()
+
+
+def test_preprocessing_role_graph_requires_boolean_true_for_cascade():
+    from local_ai_hub.preprocess_controls import PreprocessControlsMixin
+
+    config = {"preprocessing": {"model": TARGET, "draft_model": DRAFT, "cascade_enabled": "false"}}
+    graph = PreprocessControlsMixin._role_graph(SimpleNamespace(config=config))
+    assert graph.cascade_enabled is False
+    assert graph.draft_model is None
+    assert graph.fallback_models == ()
