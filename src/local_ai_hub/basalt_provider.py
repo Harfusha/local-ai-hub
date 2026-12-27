@@ -280,20 +280,32 @@ class BasaltProvider:
 
     def model_capability_metadata(self, model: str) -> dict[str, Any] | None:
         """Ollama-shaped metadata; configured image permission is not qualification."""
-        if not self.supports(model):
-            return None
-        if not self.native_admission_valid():
-            return {"model": model, "capabilities": [], "capabilities_complete": False, "_lah_provider": PROVIDER}
-        if not self.route.allow_images:
+        result, _reason = self._capability_metadata_observation(model)
+        return result
+
+    def _capability_metadata_observation(self, model: str) -> tuple[dict[str, Any] | None, str | None]:
+        """One current artifact observation shared by the direct and routed metadata views."""
+        route, runtime = self.route, self.runtime
+        if model != route.logical_model:
+            return None, None
+        unavailable = {"model": model, "capabilities": [], "capabilities_complete": False,
+                       "_lah_provider": PROVIDER}
+        ready = runtime.ready if route.allow_images else None
+        if (not self.native_admission_valid() or self.route is not route or self.runtime is not runtime):
+            return unavailable, "basalt_native_identity_unverified"
+        if not route.allow_images:
             return {"model": model, "capabilities": ["completion"], "capabilities_complete": True,
-                    "details": {"architecture": {"input_modalities": ["text"]}}, "_lah_provider": PROVIDER}
-        ready = self.runtime.ready
-        if ready is None or not self._native_images_ready():
+                    "details": {"architecture": {"input_modalities": ["text"]}}, "_lah_provider": PROVIDER}, None
+        if (ready is None or runtime.ready is not ready
+                or not native_image_metadata(getattr(ready, "health", None), getattr(ready, "model", None))):
             # VisionService permits an unknown preflight to reach scheduler
             # admission. Native startup/transport still enforce actual metadata.
-            return {"model": model, "capabilities": [], "capabilities_complete": False, "_lah_provider": PROVIDER}
-        return {"model": model, "capabilities": ["completion", "vision"], "capabilities_complete": True,
-                "details": {"architecture": ready.model["architecture"]}, "_lah_provider": PROVIDER}
+            return unavailable, None
+        result = {"model": model, "capabilities": ["completion", "vision"], "capabilities_complete": True,
+                  "details": {"architecture": ready.model["architecture"]}, "_lah_provider": PROVIDER}
+        if self.route is not route or self.runtime is not runtime or runtime.ready is not ready:
+            return unavailable, None
+        return result, None
 
     def unload(self, model: str, endpoint: str) -> bool:
         if not self.supports(model):
@@ -582,14 +594,26 @@ class BasaltProviderRouter:
         provider = self.provider_for_model(model)
         if provider is None:
             return None
+        route = provider.route
+
+        def current() -> bool:
+            return self.provider_for_model(model) is provider and provider.route is route
+
+        def unavailable(reason: str) -> dict[str, Any]:
+            return {"model": model, "capabilities": [], "capabilities_complete": False,
+                    "_lah_provider": PROVIDER, "unavailable_reason": reason}
+
         blocker = self.preparation_blocker(model)
+        if not current():
+            return unavailable("basalt_native_identity_unverified")
         if blocker:
-            return {"model": model, "capabilities": [], "capabilities_complete": False,
-                    "_lah_provider": PROVIDER, "unavailable_reason": blocker}
-        if not provider.native_admission_valid():
-            return {"model": model, "capabilities": [], "capabilities_complete": False,
-                    "_lah_provider": PROVIDER, "unavailable_reason": "basalt_native_identity_unverified"}
-        return provider.model_capability_metadata(model)
+            return unavailable(blocker)
+        # Provider already performs the exact artifact check. Doing it here as
+        # well repeats the whole renderer observation without a stronger fence.
+        result, reason = provider._capability_metadata_observation(model)
+        if not current():
+            return unavailable("basalt_native_identity_unverified")
+        return unavailable(reason) if reason else result
 
     def model_digest(self, model: str) -> str | None:
         provider = self.provider_for_model(model)
