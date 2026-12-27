@@ -595,6 +595,72 @@ class HttpGetMixin:
                 request_root = (query.get("root") or [""])[0]
                 if not request_root:
                     self._send(400, {"success": False, "error": "canonical task listing requires root", "error_code": "root_required", "terminal": True, "retryable": False}); return
+                if "managed_process_metadata_preview" in query:
+                    from .agent_task_models import TaskScopeSnapshot
+                    from .registered_process_metadata import preview_recorded_processes
+                    import sqlite3
+
+                    if (query.get("managed_process_metadata_preview") != ["true"] or query.get("root") != [request_root]
+                            or set(query) - {"root", "managed_process_metadata_preview"}):
+                        self._send(400, {"success": False, "error": "Invalid recorded process metadata request",
+                                         "terminal": True, "retryable": False}); return
+                    try:
+                        app = services_module.APP
+                        if services_module.authorized_repository_root(app.config, request_root) != request_root:
+                            raise ValueError("Process metadata repository scope changed")
+                        scope = TaskScopeSnapshot.capture(request_root, require_current_snapshot=False)
+                        preview = preview_recorded_processes(app.agent_tasks, app.commands, scope)
+                        if (preview.get("root") != request_root or
+                                services_module.authorized_repository_root(app.config, request_root) != request_root):
+                            raise ValueError("Process metadata repository scope changed")
+                    except (AttributeError, OSError, sqlite3.Error, RuntimeError, TypeError, ValueError, RepoPlanValidationError):
+                        self._send(503, {"success": False, "error": "Recorded process metadata unavailable",
+                                         "retryable": True}); return
+                    self._send(200, preview); return
+                if "event_metadata_preview" in query:
+                    from .agent_task_models import TaskScopeSnapshot
+                    from .registered_task_event_preview import preview_recorded_task_events
+                    import sqlite3
+
+                    if (query.get("event_metadata_preview") != ["true"] or query.get("root") != [request_root]
+                            or set(query) - {"root", "event_metadata_preview"}):
+                        self._send(400, {"success": False, "error": "Invalid task event metadata request",
+                                         "terminal": True, "retryable": False}); return
+                    try:
+                        app = services_module.APP
+                        if services_module.authorized_repository_root(app.config, request_root) != request_root:
+                            raise ValueError("Event metadata repository scope changed")
+                        scope = TaskScopeSnapshot.capture(request_root, require_current_snapshot=False)
+                        preview = preview_recorded_task_events(app.agent_tasks, app.agent_state, scope)
+                        if (preview.get("root") != request_root or
+                                services_module.authorized_repository_root(app.config, request_root) != request_root):
+                            raise ValueError("Event metadata repository scope changed")
+                    except (AttributeError, OSError, sqlite3.Error, RuntimeError, TypeError, ValueError, RepoPlanValidationError):
+                        self._send(503, {"success": False, "error": "Task event metadata unavailable",
+                                         "retryable": True}); return
+                    self._send(200, preview); return
+                if "board_metadata_preview" in query:
+                    from .agent_task_models import TaskScopeSnapshot
+                    from .registered_task_board_preview import preview_recorded_task_boards
+                    import sqlite3
+
+                    if (query.get("board_metadata_preview") != ["true"] or query.get("root") != [request_root]
+                            or set(query) - {"root", "board_metadata_preview"}):
+                        self._send(400, {"success": False, "error": "Invalid task board metadata request",
+                                         "terminal": True, "retryable": False}); return
+                    try:
+                        app = services_module.APP
+                        if services_module.authorized_repository_root(app.config, request_root) != request_root:
+                            raise ValueError("Board metadata repository scope changed")
+                        scope = TaskScopeSnapshot.capture(request_root, require_current_snapshot=False)
+                        preview = preview_recorded_task_boards(app.agent_tasks, app.agent_blackboard, scope)
+                        if (preview.get("root") != request_root or
+                                services_module.authorized_repository_root(app.config, request_root) != request_root):
+                            raise ValueError("Board metadata repository scope changed")
+                    except (AttributeError, OSError, sqlite3.Error, RuntimeError, TypeError, ValueError, RepoPlanValidationError):
+                        self._send(503, {"success": False, "error": "Task board metadata unavailable",
+                                         "retryable": True}); return
+                    self._send(200, preview); return
                 task_id = (query.get("task_id") or [""])[0]
                 if task_id:
                     task = self._request_task(task_id, request_root, history=query.get("history") == ["true"])
@@ -724,6 +790,28 @@ class HttpGetMixin:
                 request_root = (query.get("root") or [""])[0]
                 if not request_root:
                     self._send(400, {"success": False, "error": "canonical incident listing requires root", "terminal": True, "retryable": False}); return
+                if "preview" in query:
+                    from .repo_project_incidents import INCIDENT_PREVIEW_LIMIT, preview_project_incidents
+                    from .repo_plan.schema_validation import RepoPlanConflictError
+
+                    if (query.get("preview") != ["true"] or limit != INCIDENT_PREVIEW_LIMIT
+                            or set(query) - {"root", "limit", "preview"}):
+                        self._send(400, {"success": False, "error": "Invalid bounded incident preview request",
+                                         "terminal": True, "retryable": False}); return
+                    try:
+                        if services_module.authorized_repository_root(services_module.APP.config, request_root) != request_root:
+                            raise RepoPlanConflictError("Incident preview repository scope changed")
+                        preview = preview_project_incidents(request_root, limit=limit)
+                        if (preview.get("root") != request_root or
+                                services_module.authorized_repository_root(services_module.APP.config, request_root) != request_root):
+                            raise RepoPlanConflictError("Incident preview repository scope changed")
+                    except RepoPlanConflictError:
+                        self._send(409, {"success": False, "error": "Incident preview changed during read",
+                                         "terminal": True, "retryable": False}); return
+                    except (OSError, ValueError, RepoPlanValidationError):
+                        self._send(400, {"success": False, "error": "Incident preview unavailable",
+                                         "terminal": True, "retryable": False}); return
+                    self._send(200, preview); return
                 from .http_post_agent_state import _canonical_project_incidents
                 try:
                     resolved_filter = {}
@@ -1163,6 +1251,25 @@ class HttpGetMixin:
                 self._handle_get_rag_workspaces(query_params); return
             if path == "/api/leases":
                 root = (query.get("root") or [""])[0]
+                if "preview" in query:
+                    import sqlite3
+                    from .leases import LEASE_PREVIEW_LIMIT
+
+                    if (query.get("preview") != ["true"] or query.get("limit") != [str(LEASE_PREVIEW_LIMIT)]
+                            or set(query) - {"root", "limit", "preview"}):
+                        self._send(400, {"success": False, "error": "Invalid physical lease preview request",
+                                         "terminal": True, "retryable": False}); return
+                    try:
+                        if not root or services_module.authorized_repository_root(services_module.APP.config, root) != root:
+                            raise ValueError("Physical lease preview root changed")
+                        preview = services_module.APP.leases.preview_physical(root, limit=LEASE_PREVIEW_LIMIT)
+                        if (preview.get("root") != root or
+                                services_module.authorized_repository_root(services_module.APP.config, root) != root):
+                            raise ValueError("Physical lease preview root changed")
+                    except (OSError, sqlite3.Error, ValueError, RuntimeError):
+                        self._send(503, {"success": False, "error": "Physical lease preview unavailable",
+                                         "retryable": True}); return
+                    self._send(200, preview); return
                 coordination_id = services_module._lease_coordination_id(root)
                 self._send(200, {"success": True, "leases": services_module.APP.leases.list(root, coordination_id=coordination_id), "waits": services_module.APP.leases.waits(root, coordination_id=coordination_id)}); return
             if path == "/api/cross_project_graph":
@@ -1253,6 +1360,24 @@ class HttpGetMixin:
                 if not canonical:
                     self._send(400, {"success": False, "error": "root is required for project configuration", "terminal": True, "retryable": False})
                     return
+                if "metadata_preview" in query:
+                    from .project_config import ProjectConfigError, project_config_metadata_preview
+
+                    if (query.get("metadata_preview") != ["true"] or query.get("root") != [canonical]
+                            or set(query) - {"root", "metadata_preview"}):
+                        self._send(400, {"success": False, "error": "Invalid project configuration metadata request",
+                                         "terminal": True, "retryable": False}); return
+                    try:
+                        if services_module.authorized_repository_root(services_module.APP.config, canonical) != canonical:
+                            raise ProjectConfigError("root_identity_changed")
+                        preview = project_config_metadata_preview(canonical)
+                        if (preview.get("root") != canonical or
+                                services_module.authorized_repository_root(services_module.APP.config, canonical) != canonical):
+                            raise ProjectConfigError("root_identity_changed")
+                    except (OSError, RuntimeError, ValueError, ProjectConfigError):
+                        self._send(503, {"success": False, "error": "Project configuration metadata unavailable",
+                                         "retryable": True}); return
+                    self._send(200, preview); return
                 from .project_config import project_config_file_revision, resolve_project_config
                 try:
                     resolution = resolve_project_config(canonical)
@@ -1345,9 +1470,43 @@ class HttpGetMixin:
                 else:
                     self._send(200, {"success": False, "error": "deterministic engine disabled"})
                 return
+            if path == "/api/repo/knowledge/metadata-preview":
+                from .registered_knowledge_metadata import preview_knowledge_metadata
+                from .repo_plan.schema_validation import RepoPlanConflictError
+                root = (query.get("root") or [""])[0]
+                if not root or query.get("root") != [root] or set(query) != {"root"}:
+                    self._send(400, {"success": False, "error": "Invalid declaration metadata request",
+                                     "terminal": True, "retryable": False}); return
+                try:
+                    if services_module.authorized_repository_root(services_module.APP.config, root) != root:
+                        raise ValueError("Declaration metadata repository scope changed")
+                    result = preview_knowledge_metadata(root)
+                    if (result.get("root") != root or
+                            services_module.authorized_repository_root(services_module.APP.config, root) != root):
+                        raise ValueError("Declaration metadata repository scope changed")
+                except (OSError, RuntimeError, TypeError, ValueError, RepoPlanValidationError, RepoPlanConflictError):
+                    self._send(503, {"success": False, "error": "Declaration metadata unavailable",
+                                     "retryable": True}); return
+                self._send(200, result); return
             if path in {"/api/repo/state"}:
                 root = (query.get("root") or ["."])[0]
                 tracker = getattr(services_module.APP, "repo_state", None) or (getattr(services_module.APP.services, "repo_state", None) if getattr(services_module.APP, "services", None) else None)
+                if "cached_git_metadata" in query:
+                    if (query.get("cached_git_metadata") != ["true"] or query.get("root") != [root]
+                            or set(query) - {"root", "cached_git_metadata"}):
+                        self._send(400, {"success": False, "error": "Invalid cached Git metadata request",
+                                         "terminal": True, "retryable": False}); return
+                    try:
+                        if tracker is None or services_module.authorized_repository_root(services_module.APP.config, root) != root:
+                            raise ValueError("Cached Git scope unavailable")
+                        metadata = tracker.last_git_observation(root)
+                        if (metadata.get("root") != root or
+                                services_module.authorized_repository_root(services_module.APP.config, root) != root):
+                            raise ValueError("Cached Git scope changed")
+                    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+                        self._send(503, {"success": False, "error": "Cached Git metadata unavailable",
+                                         "retryable": True}); return
+                    self._send(200, metadata); return
                 if tracker is not None:
                     try:
                         self._send(200, tracker.fingerprint(root))

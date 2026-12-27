@@ -423,6 +423,58 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
         return result
     if op == "read":
         view = bridge.text_field(args, "view", 100)
+        if view == "Knowledge" and "knowledge_metadata_preview" in args:
+            from urllib.parse import urlencode
+            from tools.desktop_dispatch_observability import checked_get
+
+            root = bridge.explicit_root(args.get("root"))
+            if args.get("knowledge_metadata_preview") is not True or set(args) != {"view", "root", "knowledge_metadata_preview"}:
+                raise ValueError("Invalid declaration metadata request")
+            result = checked_get(control, "/api/repo/knowledge/metadata-preview?" + urlencode({"root": root}))
+            if (result.get("success") is not True or result.get("root") != root
+                    or result.get("scope") != "declared_knowledge_metadata"
+                    or result.get("record_limit") != 12 or result.get("kind_limit") != 2
+                    or not isinstance(result.get("kinds"), list) or len(result["kinds"]) > 11):
+                raise ValueError("Declaration metadata scope or shape mismatch")
+            return result
+        if view == "Changes & commits" and "cached_git_metadata" in args:
+            from urllib.parse import urlencode
+            from tools.desktop_dispatch_observability import checked_get
+
+            root = bridge.explicit_root(args.get("root"))
+            if args.get("cached_git_metadata") is not True or set(args) != {"view", "root", "cached_git_metadata"}:
+                raise ValueError("Invalid cached Git metadata request")
+            result = checked_get(control, "/api/repo/state?" + urlencode({
+                "root": root, "cached_git_metadata": "true",
+            }))
+            if (result.get("success") is not True or result.get("root") != root
+                    or result.get("scope") != "recorded_root_git_observation"
+                    or result.get("current_state_checked") is not False):
+                raise ValueError("Cached Git metadata scope or shape mismatch")
+            return result
+        if view == "File leases" and "preview" in args:
+            from urllib.parse import urlencode
+            from local_ai_hub.leases import LEASE_PREVIEW_LIMIT
+
+            root = bridge.explicit_root(args.get("root"))
+            if (set(args) != {"view", "root", "preview", "limit"} or args["preview"] is not True
+                    or type(args["limit"]) is not int or args["limit"] != LEASE_PREVIEW_LIMIT):
+                raise ValueError("Invalid physical lease preview request")
+            client = control._client()
+            try:
+                if not client._online(timeout=2.0):
+                    raise RuntimeError("Hub is not reachable.")
+                result = client.get("/api/leases?" + urlencode({
+                    "root": root, "preview": "true", "limit": LEASE_PREVIEW_LIMIT,
+                }), timeout=15.0, requires_heavy_work=False)
+                if (result.get("success") is not True or result.get("scope") != "physical_repository"
+                        or result.get("root") != root or result.get("limit") != LEASE_PREVIEW_LIMIT
+                        or result.get("waits_included") is not False
+                        or not isinstance(result.get("leases"), list) or len(result["leases"]) > LEASE_PREVIEW_LIMIT):
+                    raise RuntimeError("Physical lease preview scope not confirmed")
+                return result
+            finally:
+                client.close()
         if view == "RAG search":
             root = bridge.explicit_root(args.get("root"))
             query = bridge.text_field(args, "query", 2000)

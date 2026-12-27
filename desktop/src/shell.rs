@@ -576,10 +576,16 @@ impl Desktop {
             }
         }
         let open_operation = item.is_some() && matches!(destination, Some("Async jobs" | "Work orders"));
+        let open_history = item.is_some() && destination == Some("Run history");
+        let open_task = item.is_some() && destination == Some("Tasks");
         if let Some(id) = item {
             self.select_project_item(ctx, destination, id);
         }
-        if open_operation {
+        if open_history {
+            self.open_execution_history(ctx);
+        } else if open_task {
+            self.open_linked_task(ctx, &self.repo.clone(), self.scope_id, &self.entity.clone());
+        } else if open_operation {
             let op = if destination == Some("Async jobs") { "async_job" } else { "work_order" };
             self.submit(ctx, "Status".into(), request(op, json!({"id":self.entity,"action":"status"})));
         } else {
@@ -597,6 +603,12 @@ impl Desktop {
                 ctx.data_mut(|data| data.insert_temp(panel, true));
             }
             Some("Agent swarms") => self.insights.swarm_id = id,
+            Some("Task blackboard" | "Managed processes") => self.select_task_insight(id),
+            Some("Agent event stream") => {
+                self.stream_id = format!("task:{id}");
+                self.event_cursor = 0;
+            }
+            Some("Run history" | "Work Center" | "Tasks") => self.entity = id,
             _ => {}
         }
     }

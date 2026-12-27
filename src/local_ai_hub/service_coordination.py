@@ -95,14 +95,77 @@ class ServiceCoordinationMixin:
             self.semaphores = SemaphoreStore(state_dir / "agent_semaphores.sqlite", pubsub=bus)
         return self.semaphores.status(name=name)
 
+    def _session_active_task_preview(self, root: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        import sqlite3
+        from .agent_task_models import TaskScopeSnapshot, TaskStatus, _task_scope_root
+        from .repo_plan.schema_validation import RepoPlanValidationError
+        from .repository_scope import authorized_repository_root
+
+        limit = 5
+        unknown = {"state": "unknown", "scope": "recorded_checkout_tasks", "limit": limit,
+                   "complete": False, "returned_count": 0, "has_more": None}
+        task_store = getattr(self, "task_store", None)
+        if task_store is None or getattr(getattr(task_store, "state_store", None), "enabled", False) is not True:
+            return [], unknown
+        try:
+            if authorized_repository_root(self.config, root) != root:
+                return [], unknown
+            scope = TaskScopeSnapshot.capture(root, require_current_snapshot=False)
+            statuses = (TaskStatus.PLANNED, TaskStatus.ACTIVE, TaskStatus.WAITING, TaskStatus.VERIFYING)
+            page = task_store.list_tasks(
+                statuses=statuses, limit=limit + 1, repo_root=root, observed_scope=scope,
+                require_current_snapshot=False, refresh_projection=False, exact_recorded_root=True,
+            )
+            if len(page.tasks) > limit + 1:
+                return [], unknown
+            seen = set()
+            checked = []
+            invalid = False
+            for task in page.tasks:
+                if (not scope.matches(task, require_current_snapshot=False)
+                        or _task_scope_root(task) != root or task.status not in statuses
+                        or not isinstance(task.task_id, str) or not task.task_id
+                        or task.task_id.strip() != task.task_id or "\x00" in task.task_id
+                        or len(task.task_id) > 200 or task.task_id in seen):
+                    invalid = True
+                    continue
+                seen.add(task.task_id)
+                checked.append({"task_id": task.task_id, "goal": task.contract.goal,
+                                "status": task.status.value, "phase": task.checkpoint.phase})
+            if authorized_repository_root(self.config, root) != root or not scope.is_current():
+                return [], unknown
+            rows = checked[:limit]
+            has_more = True if len(checked) > limit else None if page.query_truncated or invalid else False
+            return rows, {
+                "state": "unknown" if page.query_truncated and not page.tasks else "loaded",
+                "scope": "recorded_checkout_tasks", "limit": limit,
+                "complete": not page.query_truncated and not invalid and not has_more,
+                "returned_count": len(rows), "has_more": has_more,
+            }
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error, RepoPlanValidationError):
+            return [], unknown
+
     def session_briefing(self, root: str, include: list[str] | None = None) -> dict[str, Any]:
-        from .agent_tasks import _task_scope_root
         from .repo_plan.schema_validation import RepoPlanValidationError
 
-        ws = self._plan_workspace(root, "session_briefing", {"include": include or []})
         selected = set(include or ["board", "plans", "active_tasks"])
-        result: dict[str, Any] = {"success": True, "timestamp": time.time(),
-                                  "root": str(ws.repo_root)}
+        if selected == {"active_tasks"}:
+            # The cross-project active-task briefing should never load TOML,
+            # the full plan directory, or a full board per checkout.
+            from .operation_contracts import validate_operation_arguments
+            from .repository_scope import authorized_repository_root
+
+            error = validate_operation_arguments("local_ai_coord", "session_briefing", {"root": root, "include": include or []})
+            if error or not isinstance(root, str) or not Path(root).is_absolute():
+                raise ValueError(error or "root must be an explicit absolute repository directory")
+            canonical = authorized_repository_root(self.config, root)
+            if canonical != root:
+                raise ValueError("Session briefing repository scope changed")
+            ws = None
+        else:
+            ws = self._plan_workspace(root, "session_briefing", {"include": include or []})
+            canonical = str(ws.repo_root)
+        result: dict[str, Any] = {"success": True, "timestamp": time.time(), "root": canonical}
         if "plans" in selected:
             result["plans"] = ws.list_plans()
         if "board" in selected or "plan_board" in selected:
@@ -121,23 +184,12 @@ class ServiceCoordinationMixin:
                 result["board_summary"] = counts
                 result["board"] = {"summary": summary, "recent_items": recent}
                 result["plan_board"] = board["columns"]
-        task_store = getattr(self, "task_store", None)
-        if "active_tasks" in selected and task_store is not None:
-            active_items = []
-            raw_batch = task_store.list_tasks(status=None, limit=100)
-            task_list = getattr(raw_batch, "tasks", raw_batch) if not isinstance(raw_batch, list) else raw_batch
-            for task in task_list:
-                if _task_scope_root(task) != str(ws.repo_root):
-                    continue
-                if task.status.value not in {"planned", "active", "waiting", "verifying"}:
-                    continue
-                active_items.append({"task_id": task.task_id,
-                                     "goal": task.contract.goal,
-                                     "status": task.status.value,
-                                     "phase": task.checkpoint.phase})
-                if len(active_items) >= 5:
-                    break
+        if "active_tasks" in selected:
+            active_items, preview = self._session_active_task_preview(canonical)
             result["active_tasks"] = active_items
+            result["active_tasks_preview"] = preview
+            if not preview["complete"]:
+                result["partial"] = True
         return result
 
     def _plan_workspace(self, root: str, action: str, arguments: dict[str, Any]) -> Any:

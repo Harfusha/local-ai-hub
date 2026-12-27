@@ -1430,6 +1430,14 @@ fn swarm_heading(ui: &mut egui::Ui, data: &Value, size: f32, locale: crate::sett
 }
 
 impl Desktop {
+    pub(super) fn select_task_insight(&mut self, task: String) {
+        self.insights.task_id=task;
+        self.insights.board_id.clear();
+        self.insights.section.clear();
+        self.insights.daemon_id.clear();
+        self.insights.daemon_offset=0;
+    }
+
     pub(super) fn open_observability_target(&mut self, ctx: &egui::Context, target: &str) {
         if let Some((page, view)) = view_destination(target) {
             self.open_destination(ctx, page, view);

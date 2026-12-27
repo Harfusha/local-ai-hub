@@ -303,7 +303,7 @@ impl Desktop {
         if self.repo.trim().is_empty()
             && (global_scope::plan_view(view)
                 || global_operations::kind(view).is_some()
-                || view == "Tasks")
+                || global_tasks::catalog_view(view))
         {
             if !self.current_read_is_pending() {
                 self.refresh(ctx);

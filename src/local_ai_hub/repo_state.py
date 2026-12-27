@@ -278,6 +278,38 @@ class RepoStateTracker:
             result = self._filesystem_result(root_path, limit=self.degraded_max_files, degraded_reason=reason)
         return result
 
+    def last_git_observation(self, root: str) -> dict[str, Any]:
+        """Last recorded root-path Git metadata only; never probe or reuse degraded timestamps."""
+        import math
+
+        unknown = {
+            "success": True, "scope": "recorded_root_git_observation", "root": root,
+            "state": "unknown", "observed_at": None, "head": None, "head_state": "unknown",
+            "dirty": None, "changed_paths": None, "fingerprint_truncated": None,
+            "current_state_checked": False,
+        }
+        if not isinstance(root, str) or not root or root.strip() != root or "\x00" in root or not Path(root).is_absolute():
+            return unknown
+        with self._lock:
+            record = self._last_good.get(canonical_path(root))
+            if (not isinstance(record, dict) or record.get("root") != root or record.get("success") is not True
+                    or record.get("kind") != "git" or record.get("degraded") is not False
+                    or record.get("stale") is not False):
+                return unknown
+            head, dirty, changed = record.get("head"), record.get("dirty"), record.get("changed_files")
+            observed, truncated = record.get("created_at"), record.get("truncated")
+        if (type(dirty) is not bool or type(changed) is not int or not 0 <= changed <= (1 << 64) - 1
+                or (not dirty and changed != 0) or type(truncated) is not bool
+                or type(observed) not in (int, float) or not 0 < observed <= 1e12 or not math.isfinite(observed)):
+            return unknown
+        if not isinstance(head, str) or (head and (len(head) not in (40, 64)
+                or any(ch not in "0123456789abcdef" for ch in head))):
+            return unknown
+        return {**unknown, "state": "observed", "observed_at": observed,
+                "head": head or None, "head_state": "known" if head else "initial",
+                "dirty": dirty, "changed_paths": changed if changed or not dirty else None,
+                "fingerprint_truncated": truncated}
+
     def fingerprint(self, root: str, force: bool = False) -> dict[str, Any]:
         canon = canonical_root(root)
         root_path = Path(canon)

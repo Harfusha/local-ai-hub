@@ -3424,7 +3424,7 @@ impl Desktop {
             self.refresh_global_operations(ctx);
             return;
         }
-        if view == "Tasks" && self.repo.trim().is_empty() {
+        if global_tasks::catalog_view(view) && self.repo.trim().is_empty() {
             self.refresh_global_tasks(ctx);
             return;
         }

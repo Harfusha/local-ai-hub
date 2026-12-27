@@ -187,7 +187,17 @@ def dispatch_coordination(bridge: Any, control: Any, op: str, args: dict[str, An
                 or any(type(item) is not str or item not in {"board", "plans", "active_tasks"} for item in include)
                 or len(include) != len(set(include))):
             raise ValueError("Invalid session briefing sections")
-        return bridge.checked_post(control, "/api/coord/session_briefing", {"root": root, "include": include})
+        result = bridge.checked_post(control, "/api/coord/session_briefing", {"root": root, "include": include})
+        if include == ["active_tasks"]:
+            receipt = result.get("active_tasks_preview")
+            rows = result.get("active_tasks")
+            if (result.get("success") is not True or result.get("root") != root
+                    or not isinstance(receipt, dict) or receipt.get("scope") != "recorded_checkout_tasks"
+                    or receipt.get("limit") != 5 or not isinstance(rows, list) or len(rows) > 5
+                    or receipt.get("returned_count") != len(rows)
+                    or set(result) & {"plans", "board", "board_summary", "plan_board"}):
+                raise ValueError("Active-task briefing metadata scope or shape mismatch")
+        return result
 
     if op == "plan_bind_task":
         if args.get("confirmed") is not True:
@@ -471,6 +481,23 @@ def dispatch_coordination(bridge: Any, control: Any, op: str, args: dict[str, An
             return bridge.checked_post(control, "/api/coord/" + ("plan_get" if op == "plan_detail" else "plan_validate"),
                                 {"root": root, "plan_id": bridge.text_field(args, "id", 85)})
         if op == "project_config":
+            if "metadata_preview" in args:
+                from tools.desktop_dispatch_observability import checked_get
+                from urllib.parse import urlencode
+
+                if args.get("metadata_preview") is not True or set(args) != {"root", "metadata_preview"}:
+                    raise ValueError("Invalid project configuration metadata request")
+                result = checked_get(control, "/api/project/config?" + urlencode(
+                    {"root": root, "metadata_preview": "true"}))
+                states = {"present", "missing", "unknown", "nonregular", "over_limit"}
+                if (result.get("success") is not True or result.get("scope") != "checkout_config_metadata"
+                        or result.get("root") != root or result.get("effective_settings_checked") is not False
+                        or not isinstance(result.get("project_layer"), str) or result["project_layer"] not in states
+                        or not isinstance(result.get("worktree_layer"), str) or result["worktree_layer"] not in states
+                        or set(result) != {"success", "scope", "root", "project_layer",
+                                           "worktree_layer", "effective_settings_checked"}):
+                    raise ValueError("Project configuration metadata scope or shape mismatch")
+                return result
             result = bridge.scoped_read(control, "/api/project/config", root)
             if result.get("root") != root:
                 raise ValueError("Project configuration root mismatch")

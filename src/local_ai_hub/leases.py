@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import ntpath
 import os
 import posixpath
@@ -24,6 +25,7 @@ from .sqlite_support import (
 )
 
 _COORDINATION_ID_UNSET = object()
+LEASE_PREVIEW_LIMIT = 25
 from .process_utils import canonical_root
 
 _LEASE_DURABLE_SCHEMA = {
@@ -620,6 +622,57 @@ class ScopeLeaseStore:
             {"lease_id": r[0], "owner": r[1], "root": r[2], "path": r[3], "purpose": r[4], "expires_at": r[5]}
             for r in rows
         ]
+
+    def preview_physical(self, root: str, *, limit: int = LEASE_PREVIEW_LIMIT) -> dict[str, Any]:
+        """Recorded unexpired reservations for one exact checkout, not its shared namespace."""
+        if (type(limit) is not int or limit != LEASE_PREVIEW_LIMIT or not isinstance(root, str)
+                or not root or root.strip() != root or "\x00" in root or not Path(root).is_absolute()):
+            raise ValueError("Invalid physical lease preview scope")
+        root_path, _ = self._root(root)
+        if root_path != root:
+            raise ValueError("Physical lease preview root changed")
+        observed = time.time()
+        # This intentionally uses the persisted physical root_path only: no
+        # project coordination lookup, Git probe, wait graph or alias merging.
+        # The existing read-only connection bounds even an unindexed scan.
+        with readonly_sqlite_connection(self.path, timeout_seconds=0.5, max_vm_steps=250_000) as con:
+            sampled = con.execute(
+                "SELECT CASE WHEN length(lease_id) BETWEEN 1 AND 128 THEN lease_id END, "
+                "CASE WHEN length(owner) BETWEEN 1 AND 256 THEN owner END, root_path, "
+                "CASE WHEN length(path) BETWEEN 1 AND 1024 THEN path END, "
+                "CASE WHEN length(purpose) BETWEEN 1 AND 256 THEN purpose END, expires_at "
+                "FROM leases WHERE root_path=? AND expires_at>? LIMIT ?",
+                (root_path, observed, limit + 1),
+            ).fetchall()
+
+        def metadata(value: Any, maximum: int) -> bool:
+            return (isinstance(value, str) and 0 < len(value) <= maximum and bool(value.strip())
+                    and not any(ord(ch) < 32 or ord(ch) == 127 for ch in value))
+
+        rows: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        invalid = 0
+        selected = sampled[:limit]
+        for lease_id, owner, stored_root, path, purpose, expires in selected:
+            if (stored_root != root_path or not metadata(lease_id, 128) or not metadata(owner, 256)
+                    or not metadata(path, 1024) or path.strip() != path or "\\" in path
+                    or path.startswith(("/", "..")) or PureWindowsPath(path).drive
+                    or posixpath.normpath(path) != path or not metadata(purpose, 256)
+                    or type(expires) not in (int, float) or not math.isfinite(expires) or expires <= observed
+                    or (lease_id, path) in seen):
+                invalid += 1
+                continue
+            seen.add((lease_id, path))
+            rows.append({"lease_id": lease_id, "owner": owner, "root": root_path,
+                         "path": path, "purpose": purpose, "expires_at": expires})
+        # The selected sample is not promised to represent earliest expiry.
+        rows.sort(key=lambda row: (row["expires_at"], row["lease_id"], row["path"]))
+        capped = len(sampled) > limit
+        return {"success": True, "scope": "physical_repository", "root": root_path,
+                "limit": limit, "observed_at": observed, "waits_included": False,
+                "checked_rows": len(selected), "returned_count": len(rows),
+                "invalid_count": invalid, "capped": capped, "complete": not capped and invalid == 0,
+                "leases": rows}
 
     def waits(
         self,

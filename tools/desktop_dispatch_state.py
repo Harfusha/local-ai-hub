@@ -340,6 +340,28 @@ def dispatch_state(bridge: Any, control: Any, op: str, args: dict[str, Any]) -> 
 
     if op == "incident_list":
         root = bridge.explicit_root(args.get("root"))
+        if "preview" in args:
+            from urllib.parse import urlencode
+            from local_ai_hub.repo_project_incidents import INCIDENT_PREVIEW_LIMIT
+
+            if (set(args) != {"root", "preview", "limit"} or args["preview"] is not True
+                    or type(args["limit"]) is not int or args["limit"] != INCIDENT_PREVIEW_LIMIT):
+                raise ValueError("Invalid bounded incident preview request")
+            client = control._client()
+            try:
+                if not client._online(timeout=2.0):
+                    raise RuntimeError("Hub is not reachable.")
+                result = client.get("/api/agent-state/incidents?" + urlencode({
+                    "root": root, "preview": "true", "limit": INCIDENT_PREVIEW_LIMIT,
+                }), timeout=15.0, requires_heavy_work=False)
+                if (result.get("success") is not True or result.get("scope") != "repository"
+                        or result.get("root") != root or result.get("limit") != INCIDENT_PREVIEW_LIMIT
+                        or not isinstance(result.get("incidents"), list)
+                        or len(result["incidents"]) > INCIDENT_PREVIEW_LIMIT):
+                    raise RuntimeError("Incident preview scope not confirmed")
+                return result
+            finally:
+                client.close()
         status = args.get("status", "")
         limit = args.get("limit", 100)
         if type(status) is not str or status not in {"", "ignored", "resolved", "unresolved"}:

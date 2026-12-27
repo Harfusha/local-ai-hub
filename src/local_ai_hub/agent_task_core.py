@@ -687,12 +687,25 @@ class TaskCoreMixin:
         refresh_projection: bool = True,
         observed_scope: TaskScopeSnapshot | None = None,
         bound_session_id: str | None = None,
+        statuses: tuple[TaskStatus, ...] | None = None,
+        exact_recorded_root: bool = False,
     ) -> TaskPage:
+        if statuses is not None and (status is not None or not isinstance(statuses, tuple)
+                or not statuses or not all(isinstance(item, TaskStatus) for item in statuses)
+                or len(set(statuses)) != len(statuses)):
+            raise ValueError("statuses requires distinct task states and no single status filter")
+        if exact_recorded_root and (not repo_root or refresh_projection or observed_scope is None):
+            raise ValueError("exact recorded root preview requires a captured root and no projection refresh")
         if bound_session_id is not None and (not repo_root or not bound_session_id):
             raise ValueError("session filtering requires a repository root and nonempty session")
         if not self._db_path_available():
-            return TaskPage()
-        self._init_projection_table()
+            return TaskPage(query_truncated=exact_recorded_root)
+        if exact_recorded_root:
+            # Passive preview must not initialize or rebuild a missing projection.
+            if not self._initialized:
+                return TaskPage(query_truncated=True)
+        else:
+            self._init_projection_table()
         canonical_root: str | None = None
         canonical_project_id: str | None = None
         canonical_worktree_id: str | None = None
@@ -712,7 +725,7 @@ class TaskCoreMixin:
                     if require_current_snapshot:
                         canonical_snapshot_id = repository_snapshot_id(canonical_root)
             except ValueError:
-                return TaskPage()
+                return TaskPage(query_truncated=exact_recorded_root)
             project_dir = Path(canonical_root) / ".local-ai-hub"
             if refresh_projection and (project_dir / "project.json").is_file() and (project_dir / "agent-os").is_dir():
                 from .repo_agent_state import ensure_agent_state_projection_current
@@ -742,6 +755,11 @@ class TaskCoreMixin:
                     "json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.snapshot_id') = ?"
                 )
                 scope_params.append(canonical_snapshot_id)
+        if exact_recorded_root:
+            scope_clauses.append(
+                "json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.repo_root') = ?"
+            )
+            scope_params.append(canonical_root)
         if bound_session_id is not None:
             scope_clauses.extend((
                 "json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.repo_root') = ?",
@@ -760,7 +778,11 @@ class TaskCoreMixin:
             return all(any(term in value for value in normalized_fields) for term in query_terms)
 
         def _fetch_tasks() -> tuple[list[Any], bool, tuple[int, int] | None]:
-            with closing(connect_sqlite(self.state_store.db_path)) as con:
+            read_options = {"read_only": True, "wal": False, "timeout_seconds": 0.25} if exact_recorded_root else {}
+            with closing(connect_sqlite(self.state_store.db_path, **read_options)) as con:
+                if exact_recorded_root:
+                    deadline = time.monotonic() + 1.0
+                    con.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
                 counts = None
                 if include_counts:
                     con.execute("BEGIN")
@@ -776,6 +798,9 @@ class TaskCoreMixin:
                 if status is not None:
                     where_clauses.append("status = ?")
                     params.append(status.value)
+                elif statuses is not None:
+                    where_clauses.append("status IN (" + ", ".join("?" for _ in statuses) + ")")
+                    params.extend(item.value for item in statuses)
                 if not query_terms and not include_stale:
                     where_clauses.append(
                         "(status IN ('completed', 'cancelled', 'failed', 'abandoned') "

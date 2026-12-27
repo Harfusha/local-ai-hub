@@ -9,17 +9,20 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import stat
 from collections.abc import Mapping
 from itertools import islice
 from pathlib import Path
 from typing import Any
 
+from .evidence import _evidence_path_under_root
 from .repo_knowledge import RepoKnowledgeStore, _identifier, _text, validate_knowledge_file
 from .repo_knowledge_privacy import contains_private_project_data
-from .repo_plan.schema_validation import RepoPlanValidationError
+from .repo_plan.schema_validation import RepoPlanConflictError, RepoPlanValidationError
 
 _ALLOWED_OPERATION_CLASSES = {"agent", "command", "tool", "mcp", "verification"}
 _MAX_PROJECT_INCIDENT_RECORDS = 10000
+INCIDENT_PREVIEW_LIMIT = 25
 _VAGUE_VERIFIED_FIXES = {
     "resolved", "resolved by operator", "manual fix applied",
     "operator cleared unresolved incidents", "operator manual resolve",
@@ -199,6 +202,80 @@ def list_project_incidents(repo_root: Path | str, *, resolved_only: bool = False
         if not resolved_only or rec.get("payload", {}).get("resolved") is True:
             records.append(rec)
     return records
+
+
+def preview_project_incidents(repo_root: Path | str, *, limit: int = INCIDENT_PREVIEW_LIMIT) -> dict[str, Any]:
+    """Bounded, unordered metadata sample; existing canonical inventory remains separate."""
+    if not isinstance(repo_root, (str, Path)):
+        raise _reject("Invalid incident preview scope")
+    root = Path(repo_root)
+    if type(limit) is not int or limit != INCIDENT_PREVIEW_LIMIT or not root.is_absolute():
+        raise _reject("Invalid incident preview scope")
+    store = RepoKnowledgeStore(root, read_only=True)
+    if str(store.root) != str(root):
+        raise RepoPlanConflictError("Incident preview repository identity changed")
+    epoch = store.read_epoch()
+    manifest_rel = ".local-ai-hub/project.json"
+    manifest_path = root / manifest_rel
+    if _evidence_path_under_root(str(root), manifest_rel, strict=False) != manifest_path:
+        raise _reject("Incident preview project manifest is unsafe")
+    try:
+        manifest, manifest_revision = store.manifest()
+    except FileNotFoundError:
+        store.require_read_epoch(epoch)
+        if (manifest_path.exists()
+                or _evidence_path_under_root(str(root), manifest_rel, strict=False) != manifest_path):
+            raise RepoPlanConflictError("Incident preview project manifest changed")
+        return {"success": True, "scope": "repository", "root": str(root), "project_id": None,
+                "state": "not_initialized", "limit": limit, "checked_entries": 0,
+                "returned_count": 0, "invalid_count": 0, "capped": False,
+                "complete": False, "incidents": []}
+
+    relative_dir = ".local-ai-hub/agent-os/incidents"
+    directory = root / relative_dir
+
+    def directory_identity() -> tuple[int, int, int, int] | None:
+        if _evidence_path_under_root(str(root), relative_dir, strict=False) != directory:
+            raise _reject("Incident preview directory is unsafe")
+        try:
+            observed = directory.stat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISDIR(observed.st_mode):
+            raise _reject("Incident preview directory is unavailable")
+        return observed.st_dev, observed.st_ino, observed.st_mtime_ns, observed.st_ctime_ns
+
+    before = directory_identity()
+    # Read no more than one bounded directory sample plus one lookahead.
+    # Sorting only the observed subset is for presentation, not newest/order coverage.
+    entries = list(islice(directory.iterdir(), limit + 1)) if before is not None else []
+    capped = len(entries) > limit
+    selected = sorted(entries[:limit], key=lambda item: item.name)
+    rows: list[dict[str, Any]] = []
+    invalid = 0
+    for entry in selected:
+        if entry.suffix != ".json" or not _identifier(entry.stem):
+            invalid += 1
+            continue
+        try:
+            record = store.get("incident", entry.stem, verify_sources=False)["record"]
+            if record["id"] != entry.stem or record["project_id"] != manifest["project_id"]:
+                raise _reject("Incident belongs to a different project")
+            payload = record["payload"]
+            rows.append({"incident_id": record["id"], "project_id": record["project_id"],
+                         "operation_class": payload["operation_class"], "error_class": payload["error_class"],
+                         "resolved": payload["resolved"], "ignored": payload.get("ignored", False),
+                         "updated_at": payload.get("updated_at")})
+        except (OSError, RepoPlanValidationError):
+            invalid += 1
+    if (directory_identity() != before or store.manifest()[1] != manifest_revision):
+        raise RepoPlanConflictError("Incident preview changed during read")
+    store.require_read_epoch(epoch)
+    return {"success": True, "scope": "repository", "root": str(root),
+            "project_id": manifest["project_id"], "state": "available", "limit": limit,
+            "checked_entries": len(selected), "returned_count": len(rows),
+            "invalid_count": invalid, "capped": capped, "complete": not capped and invalid == 0,
+            "incidents": rows}
 
 
 def find_project_incidents(

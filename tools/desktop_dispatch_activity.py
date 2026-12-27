@@ -128,6 +128,51 @@ def dispatch_activity(bridge: Any, control: Any, op: str, args: dict[str, Any], 
 
     if op == "task_page":
         root = bridge.explicit_root(args.get("root"))
+        if "managed_process_metadata_preview" in args:
+            from tools.desktop_dispatch_observability import checked_get
+
+            if args.get("managed_process_metadata_preview") is not True or set(args) != {"root", "managed_process_metadata_preview"}:
+                raise ValueError("Invalid recorded process metadata request")
+            result = checked_get(control, "/api/agent-state/tasks?" + urlencode({
+                "root": root, "managed_process_metadata_preview": "true",
+            }))
+            if (result.get("success") is not True or result.get("root") != root
+                    or result.get("scope") != "recorded_checkout_process_metadata"
+                    or result.get("live_status_checked") is not False
+                    or result.get("task_limit") != 5 or result.get("process_limit") != 3
+                    or result.get("registry_scan_limit") != 128 or not isinstance(result.get("tasks"), list)
+                    or len(result["tasks"]) > 5):
+                raise ValueError("Recorded process metadata scope or shape mismatch")
+            return result
+        if "event_metadata_preview" in args:
+            from tools.desktop_dispatch_observability import checked_get
+
+            if args.get("event_metadata_preview") is not True or set(args) != {"root", "event_metadata_preview"}:
+                raise ValueError("Invalid task event metadata request")
+            result = checked_get(control, "/api/agent-state/tasks?" + urlencode({
+                "root": root, "event_metadata_preview": "true",
+            }))
+            if (result.get("success") is not True or result.get("root") != root
+                    or result.get("scope") != "recorded_checkout_event_metadata"
+                    or result.get("task_limit") != 5 or result.get("event_scan_limit") != 10
+                    or result.get("event_limit") != 3 or not isinstance(result.get("tasks"), list)
+                    or len(result["tasks"]) > 5):
+                raise ValueError("Task event metadata scope or shape mismatch")
+            return result
+        if "board_metadata_preview" in args:
+            from tools.desktop_dispatch_observability import checked_get
+
+            if args.get("board_metadata_preview") is not True or set(args) != {"root", "board_metadata_preview"}:
+                raise ValueError("Invalid task board metadata request")
+            result = checked_get(control, "/api/agent-state/tasks?" + urlencode({
+                "root": root, "board_metadata_preview": "true",
+            }))
+            if (result.get("success") is not True or result.get("root") != root
+                    or result.get("scope") != "recorded_checkout_board_metadata"
+                    or result.get("task_limit") != 5 or result.get("section_limit") != 3
+                    or not isinstance(result.get("tasks"), list) or len(result["tasks"]) > 5):
+                raise ValueError("Task board metadata scope or shape mismatch")
+            return result
         offset = args.get("offset", 0)
         if type(offset) is not int or not 0 <= offset <= (1 << 31) - 1:
             raise ValueError("Invalid task offset")

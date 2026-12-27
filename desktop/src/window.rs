@@ -844,7 +844,8 @@ impl Desktop {
         let focused = ctx.input(|i| i.focused);
         let detail_snapshot_open = self.record_detail.is_some();
         let follow_activity = self.current() == "Activity" && self.activity_follow && !detail_snapshot_open;
-        let follow_agent_events = self.current() == "Agent event stream" && self.auto_live && !detail_snapshot_open;
+        let follow_agent_events = self.current() == "Agent event stream" && self.auto_live && !detail_snapshot_open
+            && !self.repo.trim().is_empty() && !self.stream_id.trim().is_empty();
         self.follow_selected_trace(ctx);
         if self.window_wake_health_check_due {
             if !self.auto_probe || self.service != Some(false) {
@@ -1345,8 +1346,22 @@ impl Desktop {
                 });
                 return;
             }
-            if self.current() == "Tasks" && self.repo.trim().is_empty() {
-                egui::ScrollArea::vertical().id_salt("global_tasks_content").show(ui, |ui| {
+            if global_tasks::catalog_view(self.current()) && self.repo.trim().is_empty() {
+                egui::ScrollArea::vertical().id_salt(match self.current() {
+                    "Run history" => "global_run_history_content",
+                    "Work Center" => "global_work_center_content",
+                    "Incidents" => "global_incidents_content",
+                    "File leases" => "global_file_leases_content",
+                    "Worktrees" => "global_registered_checkouts_content",
+                    "Project config" => "global_project_config_metadata_content",
+                    "Session briefing" => "global_session_briefing_content",
+                    "Task blackboard" => "global_task_board_metadata_content",
+                    "Agent event stream" => "global_task_event_metadata_content",
+                    "Changes & commits" => "global_recorded_changes_content",
+                    "Knowledge" => "global_declaration_metadata_content",
+                    "Managed processes" => "global_recorded_process_metadata_content",
+                    _ => "global_tasks_content",
+                }).show(ui, |ui| {
                     self.render_global_tasks(ui, ctx);
                 });
                 return;
@@ -2356,9 +2371,17 @@ impl Desktop {
                         if show_endpoint_rankings {
                             return;
                         }
-                        if self.current() == "Session briefing" && records_available && loaded_count == 0 {
-                            ui.small(translations::text(self.locale, "No active tasks in this preview."));
-                            return;
+                        if self.current() == "Session briefing" && records_available {
+                            let preview = &snapshot["active_tasks_preview"];
+                            if !preview.is_null() && preview["complete"] != true {
+                                ui.small(global_tasks::briefing_incomplete_label(self.locale));
+                            }
+                            if loaded_count == 0 {
+                                if preview.is_null() || preview["complete"] == true {
+                                    ui.small(translations::text(self.locale, "No active tasks in this preview."));
+                                }
+                                return;
+                            }
                         }
                         if filtered.is_empty() && records_available && !plan_list {
                             let trace_query_active = self.current() == "Trace index"

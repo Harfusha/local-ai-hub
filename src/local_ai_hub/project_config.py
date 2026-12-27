@@ -1362,6 +1362,47 @@ def patch_project_config(
         }
 
 
+def project_config_metadata_preview(root: str) -> dict[str, Any]:
+    """Observe two direct checkout-layer paths without opening TOML or invoking Git."""
+    try:
+        project_root = Path(root).resolve(strict=True)
+        if str(project_root) != root:
+            raise ProjectConfigError("root_identity_changed")
+        before = project_root.stat()
+        if not stat.S_ISDIR(before.st_mode) or not before.st_ino:
+            raise ProjectConfigError("invalid_root")
+
+        def layer_state(name: str) -> str:
+            try:
+                info = (project_root / name).lstat()
+            except FileNotFoundError:
+                return "missing"
+            except (OSError, RuntimeError):
+                return "unknown"
+            if (not stat.S_ISREG(info.st_mode) or
+                    getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)):
+                return "nonregular"
+            if info.st_size > _MAX_CONFIG_BYTES:
+                return "over_limit"
+            return "present"
+
+        project_layer = layer_state(_PROJECT_CONFIG)
+        worktree_layer = layer_state(".local-ai.worktree.toml")
+        after = project_root.stat()
+        if (project_root.resolve(strict=True) != project_root or not stat.S_ISDIR(after.st_mode)
+                or (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino)):
+            raise ProjectConfigError("root_identity_changed")
+    except ProjectConfigError:
+        raise
+    except (OSError, RuntimeError, ValueError):
+        raise ProjectConfigError("invalid_root") from None
+    return {
+        "success": True, "scope": "checkout_config_metadata", "root": root,
+        "project_layer": project_layer, "worktree_layer": worktree_layer,
+        "effective_settings_checked": False,
+    }
+
+
 def project_config_file_revision(root: str | os.PathLike[str]) -> str:
     try:
         project_root = Path(root).expanduser().resolve(strict=True)
