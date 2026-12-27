@@ -2328,6 +2328,7 @@ fn project_row(
     project: &Value,
     can_navigate: bool,
     status_stale: bool,
+    live_progress_stale: bool,
     columns: ProjectRowColumns,
 ) -> Option<Action> {
     let root = project["root"].as_str().expect("validated project root");
@@ -2500,6 +2501,11 @@ fn project_row(
                 draw_open(ui);
             }
         }
+        if let Some(summary) = crate::views::projects::project_live_preprocessing_summary(
+            project, locale, status_stale || live_progress_stale, Default::default(),
+        ) {
+            ui.add(egui::Label::new(egui::RichText::new(summary).small()).wrap());
+        }
         if !status_stale {
             if let Some((label @ ("Last indexing error" | "Waiting"), detail)) =
                 crate::records::project_current_detail(project)
@@ -2545,6 +2551,7 @@ fn project_cards(
     loading: bool,
     can_navigate: bool,
     status_stale: bool,
+    live_progress_stale: bool,
 ) -> Option<Action> {
     let mut action = None;
     if indexing_disabled {
@@ -2638,6 +2645,7 @@ fn project_cards(
                 group.projects[0],
                 can_navigate,
                 status_stale,
+                live_progress_stale,
                 standalone_columns,
             )
             .or(action);
@@ -2672,6 +2680,7 @@ fn project_cards(
                             project,
                             can_navigate,
                             status_stale,
+                            live_progress_stale,
                             group_columns,
                         )
                         .or(action.take());
@@ -3518,6 +3527,7 @@ impl Desktop {
                         inventory_loading,
                         can_navigate,
                         preprocessing_status_stale,
+                        using_cached_inventory,
                     )
                     .or(action);
                 }

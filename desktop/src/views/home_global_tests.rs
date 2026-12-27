@@ -2466,6 +2466,7 @@ fn aggregate_home_shows_loading_only_during_initial_or_warming_load() {
                     loading,
                     true,
                     false,
+                    false,
                 );
             },
         )
@@ -3980,6 +3981,45 @@ fn home_requests_and_projects_tabs_keep_their_content_separate_at_common_widths(
 }
 
 #[test]
+fn global_project_row_exposes_fresh_preprocessing_and_marks_cached_progress() {
+    let project = json!({
+        "root":"/projects/fixture", "project":"Fixture", "status":"running",
+        "root_available":true, "phase":"hash", "phase_index":3, "total_phases":12,
+        "phase_progress_measured":true, "overall_progress_pct":42.8,
+        "phase_progress_counts":{"basis":"hashed","unit":"files","scope":"registered_files","completed":24,"total":120},
+        "speed_str":"20.0 files/s", "eta_str":"~5s",
+        "step_activity":{"state":"executing","phase":"hash","age_seconds":2.5}
+    });
+    for (locale, phase, step, eta, stale_label) in [
+        (settings::Locale::English, "Current phase: File hashing", "Configured step 3/12", "Phase time remaining: ~5s", "Live progress unavailable (stale or cached)"),
+        (settings::Locale::Czech, "Aktuální fáze: Hašování souborů", "Krok preprocessingu 3/12", "Zbývající čas fáze: ~5s", "Živý průběh nedostupný (zastaralý nebo uložený stav)"),
+    ] {
+        for (status_stale, cached) in [(false, false), (true, false), (false, true)] {
+            let ctx = context();
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO, egui::vec2(440.0, 360.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let columns = super::project_row_columns(ui, locale, &[&project], status_stale);
+                    project_row(ui, locale, &project, true, status_stale, cached, columns);
+                },
+            );
+            let items = labels(&output);
+            let fresh = !status_stale && !cached;
+            for expected in [phase, step, eta, "24/120", "20.0 files/s", "42%"] {
+                assert_eq!(items.iter().any(|label| label.contains(expected)), fresh, "{items:?}");
+            }
+            assert_eq!(items.iter().any(|label| label.contains(stale_label)), !fresh, "{items:?}");
+        }
+    }
+}
+
+#[test]
 fn project_row_preserves_badge_width_and_full_identity_when_narrow() {
     let root = "/projects/a-very-long-parent-folder/Shared-worktree-project-with-a-long-name";
     let name = "Shared worktree project with a deliberately long display name";
@@ -4003,7 +4043,7 @@ fn project_row_preserves_badge_width_and_full_identity_when_narrow() {
                 },
                 |ui| {
                     let columns = super::project_row_columns(ui, locale, &[&project], false);
-                    project_row(ui, locale, &project, true, false, columns);
+                    project_row(ui, locale, &project, true, false, false, columns);
                 },
             );
             let nodes = output.platform_output.accesskit_update.unwrap().nodes;
@@ -4076,7 +4116,7 @@ fn project_row_localizes_gpu_wait_without_duplicate_detail_line() {
                 false,
             );
             for project in &projects {
-                project_row(ui, locale, project, false, false, columns);
+                project_row(ui, locale, project, false, false, false, columns);
             }
         },
     );
@@ -4114,7 +4154,7 @@ fn project_rows_align_path_status_and_open_columns_across_statuses() {
                     false,
                 );
                 for project in &projects {
-                    project_row(ui, locale, project, true, false, columns);
+                    project_row(ui, locale, project, true, false, false, columns);
                 }
             },
         );
