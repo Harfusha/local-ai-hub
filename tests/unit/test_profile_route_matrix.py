@@ -28,3 +28,14 @@ def test_profile_routes_respect_observed_capacity(profile, gpu, ram, discrete, m
     assert config["scheduler"]["max_parallel"] == 1
     assert config["preprocessing"]["model"]
     assert not config["preprocessing"]["cascade_enabled"]
+
+
+@pytest.mark.parametrize("profile", ["balanced", "medium", "high", "max"])
+def test_preprocessing_route_uses_observed_cuda_capacity(profile):
+    host = {"platform": "win32", "arch": "AMD64", "ram": {"total_gb": 32}, "gpus": []}
+    cpu = profile_overrides(profile, host)
+    assert cpu["preprocessing"]["model"] == "gemma4:e2b-it-qat-q4_0"
+    assert cpu["background_gpu"]["enabled"] is False
+    host["gpus"] = [{"vendor": "nvidia", "name": "Synthetic CUDA", "vram_mb": 16384, "integrated": False}]
+    cuda = profile_overrides(profile, host)
+    assert cuda["preprocessing"]["model"] == "qwen3.5:4b-q4_K_M"

@@ -770,7 +770,7 @@ def test_sdk_convenience_methods_map_to_production_http_handlers(live_client, tm
         routes.append(("cancel", job_id))
         return {"success": True, "job_id": job_id, "cancelled": True}
 
-    def evidence(evidence_id, *, verify=True):
+    def evidence(evidence_id, *, verify=True, authorization_config=None):
         routes.append(("evidence", evidence_id, verify))
         return {"success": True, "evidence_id": evidence_id, "verified": verify}
 
