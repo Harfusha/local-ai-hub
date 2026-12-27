@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sqlite3
 import threading
@@ -17,6 +18,12 @@ from local_ai_hub.telemetry import TelemetryStore
 
 
 _STATUS_EXECUTOR = None
+
+
+def live_status_cache_key(app, *, light=False, scope="process"):
+    security = app.config.get("security", {})
+    identity = hashlib.sha256(repr(security).encode("utf-8")).hexdigest()
+    return f"{'light' if light else 'full'}:{scope}:{identity}"
 
 
 def test_light_status_reuses_loaded_capability_evidence(monkeypatch):
@@ -450,14 +457,15 @@ def test_cold_concurrent_status_request_returns_warming_without_waiting():
 
 def test_cold_realtime_status_contention_returns_warming_without_waiting():
     app = make_app()
-    app._live_status_refresh_locks = {"light:process": threading.Lock()}
-    app._live_status_refresh_locks["light:process"].acquire()
+    cache_key = live_status_cache_key(app, light=True)
+    app._live_status_refresh_locks = {cache_key: threading.Lock()}
+    app._live_status_refresh_locks[cache_key].acquire()
     try:
         started = time.perf_counter()
         warming = app.realtime_status(light=True)
         elapsed = time.perf_counter() - started
     finally:
-        app._live_status_refresh_locks["light:process"].release()
+        app._live_status_refresh_locks[cache_key].release()
 
     assert elapsed < 0.05
     assert warming["snapshot_warming"] is True
@@ -662,6 +670,31 @@ def test_local_ai_status_keeps_telemetry_timeout_visible_without_global_degraded
     # Agent status keeps only the degraded flag; detailed timeout reasons are
     # available through full telemetry mode.
     assert result["dependency_status"] == {"telemetry.summary": {"degraded": True}}
+
+
+def test_local_ai_status_preserves_snapshot_freshness(monkeypatch):
+    status = {
+        "success": True,
+        "hub_online": True,
+        "version": "test",
+        "degraded": False,
+        "snapshot_cached": True,
+        "snapshot_stale": True,
+        "status_age_ms": 250,
+    }
+    monkeypatch.setattr(
+        mcp_server,
+        "FEATURES",
+        SimpleNamespace(status=True, hardware_profile="low", capability_status=lambda: {}),
+    )
+    monkeypatch.setattr(mcp_server, "CLIENT", SimpleNamespace(get=lambda _path: status))
+    monkeypatch.setattr(mcp_server, "agent_diagnostics_enabled", lambda *_args: True)
+
+    result = mcp_server.local_ai_status()
+
+    assert result["snapshot_cached"] is True
+    assert result["snapshot_stale"] is True
+    assert result["status_age_ms"] == 250
 
 
 def test_status_dependency_reports_probe_exception_without_exception_text():
@@ -1065,7 +1098,7 @@ def test_live_status_cache_ttl_starts_after_snapshot_collection(monkeypatch):
     cached = app.realtime_status(light=True)
 
     assert cached["snapshot_cached"] is True
-    assert app._live_status_cache["light:process"][0] == 16.0
+    assert app._live_status_cache[live_status_cache_key(app, light=True)][0] == 16.0
 
 
 def test_live_status_reads_vram_snapshot_without_forcing_probe(monkeypatch):
@@ -1422,8 +1455,9 @@ def test_expired_live_status_cache_returns_degraded_snapshot_while_refresh_runs(
     release = threading.Event()
     app = make_live_app(monkeypatch)
     app.realtime_status(light=True)
-    cached_at, cached_data = app._live_status_cache["light:process"]
-    app._live_status_cache["light:process"] = (cached_at - 6.0, cached_data)
+    cache_key = live_status_cache_key(app, light=True)
+    cached_at, cached_data = app._live_status_cache[cache_key]
+    app._live_status_cache[cache_key] = (cached_at - 6.0, cached_data)
 
     def slow_status():
         entered.set()
