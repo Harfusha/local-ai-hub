@@ -49,6 +49,18 @@ def test_projects_page_preserves_unknown_and_rejects_malformed_inventory():
     assert not _preprocess_projects_page(status, 0, 101, None)["success"]
 
 
+def test_projects_page_rejects_boolean_and_missing_cursor_fields():
+    rows = [{"root": "A"}, {"root": "B"}]
+    first = page_for(rows, 0, 1)
+    assert _preprocess_projects_page(first, 0, 1, None)["success"] is True
+    for malformed in ({**first, "offset": False}, {**first, "next_offset": True},
+                      {key: value for key, value in first.items() if key != "next_offset"}):
+        assert _preprocess_projects_page(malformed, 0, 1, None)["success"] is False
+    last = page_for(rows, 1, 1)
+    del last["next_offset"]
+    assert _preprocess_projects_page(last, 1, 1, first["inventory_revision"])["success"] is False
+
+
 def test_projects_page_requires_membership_fence_and_unique_roots():
     rows = [{"root": "A"}, {"root": "B"}]
     status = page_for(rows, 0, 1)

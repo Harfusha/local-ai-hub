@@ -53,7 +53,10 @@ def preprocessing_projects_page(preprocessor: Any, *, offset: int, limit: int,
 
 def validate_preprocess_projects_page(status: Any, offset: int, limit: int, revision: str | None) -> dict[str, Any]:
     """Validate the server's bounded page without re-reading all projects."""
-    if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:
+    if (type(offset) is not int or not 0 <= offset <= MAX_REGISTRY_OFFSET
+            or type(limit) is not int or not 1 <= limit <= 100
+            or (revision is not None and (type(revision) is not str or len(revision) != 64
+                or any(c not in "0123456789abcdef" for c in revision)))):
         return {"success": False, "error_code": "invalid_inventory_page", "terminal": True, "retryable": False}
     if not isinstance(status, dict) or status.get("success") is not True:
         return status if isinstance(status, dict) else {"success": False, "error": "Invalid preprocessing status"}
@@ -61,7 +64,9 @@ def validate_preprocess_projects_page(status: Any, offset: int, limit: int, revi
         return {"success": False, "error_code": "inventory_outcome_unknown", "outcome_unknown": True}
     projects = status.get("projects")
     identity, total, next_offset = (status.get(k) for k in ("inventory_revision", "total_projects", "next_offset"))
-    if (status.get("scope") != "all_projects" or status.get("offset") != offset
+    if (status.get("scope") != "all_projects" or type(status.get("offset")) is not int
+            or status["offset"] != offset or "next_offset" not in status
+            or (next_offset is not None and type(next_offset) is not int)
             or type(identity) is not str or len(identity) != 64
             or any(c not in "0123456789abcdef" for c in identity)
             or type(total) is not int or total < offset
