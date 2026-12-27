@@ -287,7 +287,7 @@ class IdleGPUWorker:
             self._exclusive_parallel = min(32, max(1, int(exclusive_cfg.get("model_parallel", self.parallel))))
         except (ValueError, TypeError, OverflowError):
             self._exclusive_parallel = self.parallel
-        self.cpu_fallback_enabled = bool(self.cfg.get("cpu_fallback_enabled", False))
+        self.cpu_fallback_enabled = self.cfg.get("cpu_fallback_enabled", False) is True
         self.cpu_parallel = 1
         self.cpu_endpoint = str(self.cfg.get("cpu_ollama_url", "http://127.0.0.1:11439")).rstrip("/")
         self.request_timeout = max(5.0, float(self.cfg.get("request_timeout_seconds", 75.0)))

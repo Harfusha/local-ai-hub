@@ -307,6 +307,22 @@ def test_intentional_cpu_preprocessing_status_does_not_claim_missing_igpu(tmp_pa
         worker._executor.shutdown(wait=True)
 
 
+def test_cpu_preprocessing_fallback_requires_boolean_true(tmp_path, monkeypatch):
+    from local_ai_hub import background_gpu as module
+
+    monkeypatch.setattr(module, "OllamaRuntime", lambda *_a, **_kw: SimpleNamespace())
+    cfg = {"server": {"state_dir": str(tmp_path)},
+           "preprocessing": {"model": "local-prep"},
+           "background_gpu": {"enabled": False, "cpu_fallback_enabled": "false"}}
+    worker = module.IdleGPUWorker(cfg, SimpleNamespace(foreground_idle_seconds=lambda: 0.0))
+    try:
+        assert worker.cpu_fallback_enabled is False
+        assert worker.status()["cpu_fallback"]["enabled"] is False
+        assert not worker._acquire_cpu_session()
+    finally:
+        worker._executor.shutdown(wait=True)
+
+
 def test_missing_registered_preprocessing_graph_never_starts_cpu_provider(tmp_path, monkeypatch):
     from local_ai_hub import background_gpu as module
     from local_ai_hub.llama_cpp_runtime import MANAGED_MODEL_ASSETS
