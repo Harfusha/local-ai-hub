@@ -5805,3 +5805,17 @@ The three `test_client_sdk_routes.py` cases selected by
 passed **3/3** in 8.87 seconds with the LAH-570 source change. These use a real
 local HTTP server and SDK client with a simulated backend. They verify the
 uncertainty flags survive serialization. No physical model was invoked.
+
+## Admission diagnostics and live resource change (LAH-572)
+
+`hubctl doctor --no-auto-start --json` returned five OK checks, including
+llama.cpp server online on `CUDA0` and 1,362 / 16,303 MB GPU usage
+(`req_c6aecb76f011`). One new bounded assist request after this resource change
+still returned `vram_budget_after_unload` with `operation_not_started=true`
+(`req_a94fee7502a6`). The doctor snapshot and admission decision can use
+different budgets, so free device memory alone does not explain the rejection.
+The source now preserves nonnegative integer budget, available, and required
+VRAM byte counts in `last_admission_vram_*` fields of generation failures.
+`test_model_admission_wire_summary.py` passed **1/1** in 0.94 seconds with a
+simulated rejection. The installed service has not been updated, so the actual
+rejected byte counts remain unknown.
