@@ -270,7 +270,7 @@ def test_registered_local_ai_repo_passes_public_path_hints(monkeypatch, tmp_path
     ]
 
 
-def test_api_search_forwards_path_hints_to_repo_search(monkeypatch):
+def test_api_search_forwards_path_hints_to_repo_search(monkeypatch, tmp_path):
     captured = {}
     responses = []
 
@@ -299,7 +299,7 @@ def test_api_search_forwards_path_hints_to_repo_search(monkeypatch):
     handler._begin_trace = lambda _path: None
     handler._require_authorized = lambda: True
     handler._read_json = lambda: {
-        "root": "repo",
+        "root": str(tmp_path),
         "query": "button",
         "path_hints": [
             {"path": "templates/element", "purpose": "repository_search", "scope": "repo_search"}
