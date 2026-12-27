@@ -210,6 +210,7 @@ def resident_general_route(app: Any) -> dict[str, Any]:
     """One bounded, read-only general-role observation, never load permission."""
     import re
     from copy import deepcopy
+    from .basalt_profiles import experimental_mini
     from .basalt_routes import configured_basalt_routes
     from .features import FeatureSet
     from .monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope
@@ -232,6 +233,12 @@ def resident_general_route(app: Any) -> dict[str, Any]:
         route["reason"] = "general_not_basalt"
         return result
     route["configured_model"] = model
+    # The resident-only general POST explicitly requires a structured JSON
+    # response. Other ordinary configured roles can enable global tasks, but
+    # cannot qualify this exact experimental plain-text-only native alias.
+    if experimental_mini(model):
+        route["reason"] = "general_model_plain_text_only"
+        return result
     if not enabled:
         route["reason"] = "text_model_tasks_disabled"
         return result
