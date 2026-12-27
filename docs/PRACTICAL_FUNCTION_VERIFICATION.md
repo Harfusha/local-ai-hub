@@ -5737,3 +5737,22 @@ returned `routed=true`, `deterministic_selector_sufficient=true`,
 `local_selector_used=false`, and an input line-range citation
 (`req_f2b2237a4ac9`). The 22-token input was retained without reduction.
 This verifies the small deterministic route, not model-based selection.
+
+## Search path hints HTTP fixture recovery (LAH-566)
+
+The focused path-hint cohort initially had 6 passes and 2 failures. Both HTTP
+fixtures supplied relative root `repo`, which the current authorization gate
+rejected with `invalid_root` before reaching `repo_search`. Updated those
+fixtures to use absolute temporary roots. The same two-module cohort then
+passed **8/8** in 9.26 seconds. This verifies HTTP forwarding in fixtures.
+Public `path` on MCP search becomes a ranking hint, according to
+`repo_tools_workspace.py`, and does not guarantee strict search scope.
+The low-level search method supports a separate strict `path` parameter.
+
+## Client search hints (LAH-567)
+
+The focused `test_client_path_hints.py` and `test_client_sdk_routes.py` selection
+with `-k 'path_hint or search'` passed **9/9** in 7.56 seconds, with 54 deselected.
+This covers client request construction in fixtures. Together with LAH-566 it
+covers client serialization and HTTP forwarding in isolation. It does not
+establish that a running installed client receives the same search results.
