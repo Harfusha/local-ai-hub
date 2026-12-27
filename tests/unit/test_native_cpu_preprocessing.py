@@ -131,7 +131,7 @@ def test_integrated_direct_managed_candidate_does_not_require_unused_drafts(tmp_
 
 def test_cuda_native_preprocessing_router_is_distinct_and_never_uses_cpu_or_vulkan(tmp_path, monkeypatch):
     from local_ai_hub.background_gpu import _isolated_cuda_config
-    model = "qwen3.5:4b-test-cuda"
+    model = "qwen3.5:4b-q4_K_M"
     data = b"synthetic"
     directory = tmp_path / "models" / "llama.cpp"
     directory.mkdir(parents=True)
