@@ -173,6 +173,8 @@ _STATIC_SURFACE_ATTEMPTED = False
 _STATIC_SURFACE_RECEIPT: dict[str, Any] | None = None
 _STATIC_SURFACE_FEATURES: FeatureSet | None = None
 _STATIC_SURFACE_LOCK = threading.Lock()
+_STATIC_SURFACE_TASK: asyncio.Task[bool] | None = None
+_CATALOG_SCHEMA_RECEIPT: dict[str, Any] | None = None
 AGENT_NAME = "agent" if _SHARED_HTTP_TRANSPORT else os.environ.get("LOCAL_AI_AGENT", "agent")
 _workspace = canonical_root(Path.cwd())
 if "LOCAL_AI_TENANT" in os.environ:
@@ -481,9 +483,28 @@ def _live_input_schema(tool_name: str, features: FeatureSet) -> dict[str, Any]:
     return schema
 
 
+def _remember_catalog_schemas(fresh: FeatureSet, registered_tools: dict[str, Any],
+                              actions: dict[str, tuple[str, ...]], schemas: dict[str, Any]) -> None:
+    """One detached comparison receipt; never alias FastMCP's mutable parameters."""
+    global _CATALOG_SCHEMA_RECEIPT
+    try:
+        _CATALOG_SCHEMA_RECEIPT = {
+            "features": copy.deepcopy(vars(fresh)),
+            "adapter": _client_adapter,
+            "compact": _client_adapter.capabilities.compact_mcp_schemas,
+            "lean": LEAN_SCHEMAS,
+            "registered": dict(registered_tools),
+            "actions": dict(actions),
+            "schemas": copy.deepcopy(schemas),
+        }
+    except Exception:
+        # Comparison reuse is optional, not part of feature authority.
+        _CATALOG_SCHEMA_RECEIPT = None
+
+
 def _reconcile_feature_catalog(fresh: FeatureSet) -> bool:
     """Replace the published feature-aware schemas, including work and aux tools."""
-    global FEATURES
+    global FEATURES, _CATALOG_SCHEMA_RECEIPT
     previous = FEATURES
     old_manifest = getattr(previous, "assist_manifest", None)
     new_manifest = getattr(fresh, "assist_manifest", None)
@@ -492,23 +513,44 @@ def _reconcile_feature_catalog(fresh: FeatureSet) -> bool:
 
     registered_tools = _ALL_REGISTERED_TOOLS
     enabled = {name for name in registered_tools if operation_enabled(fresh, name)}
-    schemas = {
-        name: _live_input_schema(name, fresh)
-        for name in enabled if hasattr(registered_tools[name], "parameters")
-    }
+    actions = {name: operation_actions(name, fresh) for name in registered_tools}
+    schema_names = {name for name in enabled if hasattr(registered_tools[name], "parameters")}
     manager = getattr(getattr(mcp, "_tool_manager", None), "_tools", None)
     membership_changed = isinstance(manager, dict) and any(
-        (name in manager) != (name in enabled) for name in registered_tools
+        manager.get(name) is not registered_tools[name] if name in enabled else name in manager
+        for name in registered_tools
     )
+    receipt = _CATALOG_SCHEMA_RECEIPT
+    if (receipt is not None and isinstance(manager, dict) and not membership_changed
+            and receipt["adapter"] is _client_adapter
+            and receipt["compact"] == _client_adapter.capabilities.compact_mcp_schemas
+            and receipt["lean"] == LEAN_SCHEMAS
+            and receipt["registered"].keys() == registered_tools.keys()
+            and all(receipt["registered"][name] is registered for name, registered in registered_tools.items())
+            and receipt["features"] == vars(fresh)
+            and receipt["actions"] == actions and receipt["schemas"].keys() == schema_names
+            and all(getattr(registered_tools[name], "parameters", None) == schema
+                    for name, schema in receipt["schemas"].items())):
+        # A fresh FeatureSet and any verified static receipt still determine
+        # discovery; reuse only the identical, untouched published schemas.
+        FEATURES = fresh
+        return False
+
+    _CATALOG_SCHEMA_RECEIPT = None
+    schemas = {
+        name: _live_input_schema(name, fresh)
+        for name in schema_names
+    }
     actions_changed = any(
         operation_enabled(previous, name) != operation_enabled(fresh, name)
-        or operation_actions(name, previous) != operation_actions(name, fresh)
+        or operation_actions(name, previous) != actions[name]
         for name in registered_tools
     )
     schemas_changed = any(registered_tools[name].parameters != schema for name, schema in schemas.items())
     generation_changed = old_manifest.get("generation_id") != new_manifest.get("generation_id")
     FEATURES = fresh
     if not (membership_changed or actions_changed or schemas_changed or generation_changed):
+        _remember_catalog_schemas(fresh, registered_tools, actions, schemas)
         return False
 
     # Build every outgoing contract before mutating FastMCP's registry.
@@ -542,6 +584,7 @@ def _reconcile_feature_catalog(fresh: FeatureSet) -> bool:
             metadata.output_schema = output_schema
             getattr(registered, "__dict__", {}).pop("output_schema", None)
         registered.description = description
+    _remember_catalog_schemas(fresh, registered_tools, actions, schemas)
     return True
 
 
@@ -594,6 +637,43 @@ def _adopt_static_surface(response: Any) -> bool:
         _STATIC_SURFACE_RECEIPT = None
         _STATIC_SURFACE_FEATURES = None
         return False
+
+
+async def _bootstrap_static_surface() -> bool:
+    """Own the one passive read and its adoption on the MCP event loop."""
+    try:
+        response = await asyncio.to_thread(_read_static_surface_once)
+        return _adopt_static_surface(response)
+    except Exception:
+        return False
+
+
+async def _await_static_surface() -> bool:
+    """Join the one bounded bootstrap, independent of any individual list waiter."""
+    global _STATIC_SURFACE_TASK
+    if _SHARED_HTTP_TRANSPORT:
+        return False
+    task = _STATIC_SURFACE_TASK
+    if task is None:
+        if _STATIC_SURFACE_ATTEMPTED:
+            return False
+        task = asyncio.create_task(_bootstrap_static_surface())
+        _STATIC_SURFACE_TASK = task
+    if task.cancelled():
+        if _STATIC_SURFACE_TASK is task:
+            _STATIC_SURFACE_TASK = None
+        return False
+    # A stdio server has one event loop. Never start a second passive read
+    # or await a foreign pending loop task if embedded by an external caller.
+    if not task.done() and task.get_loop() is not asyncio.get_running_loop():
+        return False
+    changed = await asyncio.shield(task)
+    if _STATIC_SURFACE_TASK is task:
+        # Exactly one surviving caller owns the tool-list-change notification.
+        # A cancelled waiter leaves the task/result for another caller.
+        _STATIC_SURFACE_TASK = None
+        return changed
+    return False
 
 
 def _refresh_assist_capability_projection(*, probe_host: bool = False, refresh_evidence: bool = True) -> bool:
@@ -1427,12 +1507,9 @@ if hasattr(mcp, "_tool_manager") and hasattr(mcp, "_mcp_server") and mcp_types i
         def _refresh_before_tools_list(handler: Any) -> Any:
             @functools.wraps(handler)
             async def _wrapped(request: Any) -> Any:
-                changed = False
-                if not _STATIC_SURFACE_ATTEMPTED and not _SHARED_HTTP_TRANSPORT:
-                    # Do not block the MCP event loop on the single bounded
-                    # passive bootstrap observation. Later lists never poll.
-                    response = await asyncio.to_thread(_read_static_surface_once)
-                    changed = _adopt_static_surface(response)
+                # Concurrent initial lists share the single passive observation;
+                # a cancelled request cannot discard it for the surviving session.
+                changed = await _await_static_surface()
                 if not changed:
                     changed = _refresh_assist_capability_projection(refresh_evidence=False)
                 if changed:
@@ -1477,7 +1554,7 @@ def prepare_shared_http_transport(owned_config: dict[str, Any] | None = None) ->
     stdio adapter or a different loaded configuration must never be reused.
     """
     global _SHARED_HTTP_TRANSPORT, AGENT_NAME, CFG, PROFILE_CATALOG, PROJECTOR
-    global _STATIC_SURFACE_RECEIPT, _STATIC_SURFACE_FEATURES, _STATIC_SURFACE_ATTEMPTED
+    global _STATIC_SURFACE_RECEIPT, _STATIC_SURFACE_FEATURES, _STATIC_SURFACE_ATTEMPTED, _STATIC_SURFACE_TASK
     if getattr(_client_adapter, "client_id", None) != "generic_mcp":
         raise RuntimeError("shared HTTP MCP cannot reuse a provider-specific stdio adapter")
     if owned_config is not None:
@@ -1510,6 +1587,7 @@ def prepare_shared_http_transport(owned_config: dict[str, Any] | None = None) ->
         _reconcile_feature_catalog(FeatureSet(CFG))
     _STATIC_SURFACE_ATTEMPTED = True
     _SHARED_HTTP_TRANSPORT = True
+    _STATIC_SURFACE_TASK = None  # Any in-flight stdio result is rejected by _adopt_static_surface.
     AGENT_NAME = "agent"
     CLIENT.agent = "generic_mcp"
 
