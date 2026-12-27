@@ -99,7 +99,23 @@ def validate_plan(plan: dict[str, Any], cfg: BasaltConfig, physical_available: i
         if not isinstance(plan['model'], str) or not plan['model'] or not isinstance(plan['arch'], str) or not plan['arch']:
             raise RuntimeError('Basalt model identity missing')
         advertised_kv = plan.get('kv')
-        if isinstance(advertised_kv, dict) and 'supported' in advertised_kv:
+        if cfg.kv == 'nvfp4':
+            # v0.11 native plans publish the adapter's supported/default/
+            # experimental formats. A matching selected memory.kv string alone
+            # is not positive nonexperimental four-bit capability evidence.
+            if not isinstance(advertised_kv, dict):
+                raise RuntimeError('Basalt native KV mode unsupported')
+            supported = advertised_kv.get('supported')
+            experimental = advertised_kv.get('experimental')
+            default = advertised_kv.get('default')
+            if (not isinstance(supported, list) or not isinstance(experimental, list)
+                    or not all(isinstance(mode, str) and mode for mode in supported + experimental)
+                    or len(set(supported)) != len(supported) or len(set(experimental)) != len(experimental)
+                    or not isinstance(default, str) or default not in supported
+                    or not set(experimental).issubset(supported)
+                    or cfg.kv not in supported or cfg.kv in experimental):
+                raise RuntimeError('Basalt native KV mode unsupported')
+        elif isinstance(advertised_kv, dict) and 'supported' in advertised_kv:
             supported = advertised_kv['supported']
             if not isinstance(supported, list) or cfg.kv not in supported:
                 raise RuntimeError('Basalt native KV mode unsupported')
