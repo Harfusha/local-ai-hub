@@ -153,13 +153,16 @@ class FeatureSet:
         # In mixed mode the router deliberately rejects leftover mappings that
         # are not in its managed logical model list. Mirror that static scope.
         from local_ai_hub.managed_routes import loopback_url, managed_cuda_admission, managed_model_names, managed_model_scope
+        from local_ai_hub.basalt_routes import configured_basalt_routes, is_basalt_model_id
         llama_allowed = set(managed_model_names(llama)) if managed_model_scope(llama) else set(llama_models)
-        llama_routes = {name for name in llama_allowed if llama_enabled and isinstance(llama_models.get(name), dict)
+        # Dispatch reserves these identities for Basalt even if a stale
+        # Ollama/llama.cpp declaration exists. Do not advertise that fallback.
+        llama_routes = {name for name in llama_allowed if llama_enabled and not is_basalt_model_id(name)
+                        and isinstance(llama_models.get(name), dict)
                         and loopback_url(llama_models[name].get("url"))}
         self.llama_cpp: bool = bool(llama_routes)
         basalt_cfg = _tbl("basalt")
         basalt_inventory = detected_hardware.get("basalt", {})
-        from local_ai_hub.basalt_routes import configured_basalt_routes
         basalt_models = {}
         if isinstance(basalt_inventory, dict) and basalt_inventory.get("compatible") is True and basalt_inventory.get("candidate"):
             basalt_models = configured_basalt_routes({"basalt": basalt_cfg})
@@ -180,7 +183,8 @@ class FeatureSet:
         resolved_text = {role: router.model_for_role(role) for role in text_roles}
         configured_text = {
             role: model for role, model in resolved_text.items()
-            if model and (self.ollama or model in llama_routes or model in basalt_routes)
+            if model and (model in basalt_routes
+                          or (not is_basalt_model_id(model) and (self.ollama or model in llama_routes)))
         }
         self._text_route_configured = bool(configured_text)
         self._configured_text_models = tuple(dict.fromkeys(configured_text.values()))
@@ -238,8 +242,11 @@ class FeatureSet:
                 len(route[key]) == 64 and all(ch in "0123456789abcdef" for ch in route[key])
                 for key in ("model_sha256", "mmproj_sha256")
             )
-        vision_route = basalt_vision if vision_model_is_valid and vision_model in basalt_routes else (
-            self.ollama or native_vision)
+        vision_route = (
+            basalt_vision
+            if vision_model_is_valid and (is_basalt_model_id(vision_model) or vision_model in basalt_routes)
+            else (self.ollama or native_vision)
+        )
         self.vision: bool = (
             self.task_tools_enabled and feat.get("vision", True) is True
             and vision_model_is_valid and vision_route
