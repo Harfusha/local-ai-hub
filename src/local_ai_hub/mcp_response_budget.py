@@ -872,16 +872,36 @@ def _validate_context_pack_inputs(
         )
     return None
 
-def _bound_context_json(value: Any, depth: int = 0) -> Any:
-    services_module = get_mcp_server_module()
+def _bound_context_json_impl(value: Any, depth: int, recurse: Callable[[Any, int], Any]) -> Any:
     if depth > 5:
         return "[…depth…]"
     if isinstance(value, str):
         return value[:6000]
     if isinstance(value, list):
-        return [services_module._bound_context_json(item, depth + 1) for item in value[:64]]
+        return [recurse(item, depth + 1) for item in value[:64]]
     if isinstance(value, dict):
-        return {str(key)[:160]: services_module._bound_context_json(item, depth + 1) for key, item in list(value.items())[:64]}
+        return {str(key)[:160]: recurse(item, depth + 1) for key, item in list(value.items())[:64]}
     if value is None or isinstance(value, (bool, int, float)):
         return value
     return str(value)[:600]
+
+
+def _bound_context_json_recursor(services_module: Any) -> Callable[..., Any]:
+    # Capture the supplied owner once within the current synchronous projection.
+    # An explicit alternate hook still owns its recursive calls.
+    hook = services_module._bound_context_json
+    if hook is not _bound_context_json:
+        return hook
+
+    def bound(value: Any, depth: int = 0) -> Any:
+        return _bound_context_json_impl(value, depth, bound)
+
+    return bound
+
+
+def _bound_context_json(value: Any, depth: int = 0) -> Any:
+    if depth > 5 or not isinstance(value, (list, dict)):
+        # Scalar and terminal depth projection never consult service authority.
+        return _bound_context_json_impl(value, depth, _bound_context_json)
+    recurse = _bound_context_json_recursor(get_mcp_server_module())
+    return _bound_context_json_impl(value, depth, recurse)

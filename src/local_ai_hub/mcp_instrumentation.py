@@ -104,6 +104,14 @@ def _preserve_contract_state(raw: Any, projected: Any) -> Any:
         "hub_online", "status_code", "error", "cancel", "timed_out",
     }
     recursive_hook = services_module._preserve_contract_state
+    bound_context = None
+
+    def bound(value: Any) -> Any:
+        nonlocal bound_context
+        if bound_context is None:
+            from .mcp_response_budget import _bound_context_json_recursor
+            bound_context = _bound_context_json_recursor(services_module)
+        return bound_context(value)
 
     def preserve(raw: Any, projected: Any) -> Any:
         if isinstance(raw, dict) and isinstance(projected, dict):
@@ -116,11 +124,11 @@ def _preserve_contract_state(raw: Any, projected: Any) -> Any:
                 if key == "error" and isinstance(value, str):
                     value = value[:500]
                 elif key == "evidence" and isinstance(value, list):
-                    value = services_module._bound_context_json(value[:services_module.MAX_EVIDENCE])
+                    value = bound(value[:services_module.MAX_EVIDENCE])
                 elif key == "evidence_ids" and isinstance(value, (list, tuple)):
                     value = [str(item)[:160] for item in value[:services_module.MAX_EVIDENCE] if str(item)]
                 elif key == "cancel":
-                    value = services_module._bound_context_json(value)
+                    value = bound(value)
                 elif key == "retry_after_seconds":
                     if isinstance(value, bool) or not isinstance(value, (int, float)) or not services_module.math.isfinite(value) or value < 0:
                         continue
