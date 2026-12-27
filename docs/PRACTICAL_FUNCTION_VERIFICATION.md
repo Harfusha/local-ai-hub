@@ -5549,3 +5549,45 @@ passed **2/2** in 0.21 seconds (50.48-second incremental compile) at
 classes, unknown/partial values, action-detail truncation, and consent gating
 in the rendered UI. Input is synthetic. No live client attribution was
 verified, and the same seven unrelated Rust warnings remain.
+
+## Exact static preprocessing model identities by profile (LAH-550)
+
+One-off source execution showed static `profile_overrides` map `cpu`,
+`integrated`, and `low` to `gemma4:e2b-it-qat-q4_0`; `balanced`, `medium`,
+`high`, and `max` map to `qwen3.5:4b-q4_K_M`. Tightened
+`test_hardware_profiles_use_direct_preprocessing_by_default` to assert that
+exact map rather than accept either model for every profile. That regression
+plus the hardware-capacity adaptive selection matrix passed **12/12** in 1.04
+seconds. `hardware.py` and `test_config_hardware.py` stayed unchanged from
+`HEAD ba5cdf09` through `HEAD 275fedc9`; the tightened test is a local working
+tree change. No model was loaded or measured; this verifies configured routing
+identity, not performance or quality.
+
+## Managed project agent guidance idempotence (LAH-551)
+
+`tests/unit/test_instruction_engine.py` passed **16/16** in 0.78 seconds at
+`HEAD 275fedc9`. The fixture cohort checks adapter round-trip and repeated
+injection/removal idempotence, preservation of user bytes, malformed-marker
+fail-closed behavior, and no project-file operations for system-prompt-only
+adapters. Tests use temporary paths; installed client guidance was not
+modified. This verifies source contract, not adoption by installed clients.
+
+## Codex plugin cache candidate verification (LAH-552)
+
+`tests/test_provider_generation_cache.py` passed **23/23** in 4.95 seconds
+against candidates unchanged from commit `214cefa2` through `HEAD 275fedc9`.
+Fixture cases verify that newer, mismatched, or uncomparable plugin caches are
+preserved and reported as unverified, including a concurrent newer candidate
+appearing during refresh. Test homes and plugin caches are temporary; no real
+Codex cache was refreshed. This proves safe source behavior, not which cache a
+running Codex process has activated.
+
+## Read-only installed-agent configuration check (LAH-553)
+
+Ran `.venv/Scripts/python.exe -B tools/verify_agent_handshake.py` with no probe
+flags. It reported Codex and Claude Code as `STALE_PLUGIN_CACHE`; Antigravity,
+Gemini CLI, Cursor, Windsurf, Devin Local, Copilot, and OpenCode had a
+configured route or present manifest. The tool explicitly labels this a
+configuration check, not a live handshake; Hub readiness and MCP probes were
+skipped. No client cache or policy was changed. The Codex/Claude cache findings
+remain unresolved pending a safe install/update window.

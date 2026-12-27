@@ -10128,6 +10128,27 @@ Candidate SHA-256: `mcp_tools_repo.py`
 `test_http_preprocess_pause_lifecycle.py`
 `FB11C39495CBCB5AAA85AAE7C81C63B174708B837B53A51860280870088E1F9F`.
 
+### Native desktop All projects and missing-root recovery — 27 December, 00:22 UTC
+
+Read-only inspection of the running Local AI Hub desktop 8.2.1 showed the
+All-projects page with 64 registrations reported, 32/64 checkout-candidate
+coverage, eight projects indexing, six missing folders, and model-backed
+indexing waiting for capacity while CPU indexing remained allowed. Six missing
+registrations were rendered as five Shpotify worktrees and one harfusha
+worktree. Their Open and Knowledge actions were disabled; the page said to
+restore project access and reload, or choose another project. This verifies
+native rendering of the missing-root recovery path only. No folder was restored
+or reloaded.
+
+The visible counters changed during the same inspection: attention count moved
+from 22 to six, known inventory from 21 to 26 nonempty projects, and unknown
+inventory from ten to five. A registered 8.2.1 plugin-cache project showed
+15/15 files, configured step 6/14, no admitted step observed, and a last
+`OperationalError`. These are point-in-time installed UI observations, not a
+stable runtime snapshot. The installed binary was not bound to current master
+HEAD `ba5cdf0940b0cd2ef292e685681ae3179057aae7`; current-candidate desktop
+behavior, actual recovery, and completed project preprocessing remain open.
+
 ### Current-candidate preprocessing lifecycle rerun — 27 December, 00:07 UTC
 
 The earlier lifecycle run's relation to then-dirty control code was uncertain.
