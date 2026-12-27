@@ -400,6 +400,8 @@ class ExternalGpuReservationStore:
                 return None
 
             capacity = self._read_capacity_leases_unlocked()
+            if capacity is not None:
+                capacity = self._reap_dead_auxiliary_capacity_leases_unlocked(capacity)
             if capacity is None or available_bytes < requested_bytes + protected_free_bytes:
                 return None
             if any(item["reservation_generation"] != reservation_generation
@@ -429,6 +431,10 @@ class ExternalGpuReservationStore:
                 "reservation_generation": reservation_generation,
                 "created_at": self._clock(),
             }
+            if owner.strip().startswith("auxiliary-share:"):
+                identity = self._current_process_identity()
+                if identity is not None:
+                    lease["owner_process_identity"] = identity
             if len(capacity["leases"]) >= 64:
                 return None
             if not self._write_capacity_leases({
@@ -437,6 +443,71 @@ class ExternalGpuReservationStore:
             }):
                 return None
             return dict(lease)
+
+    @staticmethod
+    def _current_process_identity() -> dict[str, Any] | None:
+        try:
+            from .process_utils import process_identity
+
+            identity = process_identity(os.getpid())
+        except Exception:
+            return None
+        if not isinstance(identity, dict):
+            return None
+        pid = identity.get("pid")
+        executable = identity.get("executable")
+        creation_identity = identity.get("creation_identity")
+        identity_type = identity.get("creation_identity_type")
+        if (type(pid) is not int or pid != os.getpid() or not isinstance(executable, str) or not executable
+                or type(creation_identity) is not int or creation_identity <= 0
+                or not isinstance(identity_type, str) or not identity_type):
+            return None
+        return {
+            "pid": pid,
+            "executable": executable,
+            "creation_identity": creation_identity,
+            "creation_identity_type": identity_type,
+        }
+
+    def _reap_dead_auxiliary_capacity_leases_unlocked(self, capacity: dict[str, Any]) -> dict[str, Any] | None:
+        """Reap only new auxiliary leases whose owning Hub process is proven gone."""
+        from .process_utils import process_identity, process_is_alive
+
+        stale: list[dict[str, Any]] = []
+        for lease in capacity["leases"]:
+            if (not lease["owner"].startswith("auxiliary-share:")
+                    or lease["reservation_generation"] is not None):
+                continue
+            expected = lease.get("owner_process_identity")
+            if not isinstance(expected, dict):
+                continue  # Legacy or unknown ownership remains fenced.
+            current = process_identity(expected["pid"])
+            if current is None:
+                if process_is_alive(expected["pid"]) is False:
+                    stale.append(lease)
+                continue
+            if (current.get("pid") != expected["pid"]
+                    or current.get("creation_identity_type") != expected["creation_identity_type"]
+                    or current.get("creation_identity") != expected["creation_identity"]
+                    or current.get("executable") != expected["executable"]):
+                stale.append(lease)  # PID now belongs to a different process.
+        if not stale:
+            return capacity
+        remaining_ids = {id(item) for item in stale}
+        remaining = [item for item in capacity["leases"] if id(item) not in remaining_ids]
+        updated = {"schema_version": 1, "leases": remaining}
+        if not self._write_capacity_leases(updated):
+            return None
+        try:
+            self._append_audit({
+                "action": "reaped_dead_auxiliary_capacity_leases",
+                "lease_ids": [item["lease_id"] for item in stale],
+                "released_at": self._clock(),
+            })
+        except OSError:
+            self._write_capacity_leases(capacity)
+            return None
+        return updated
 
     def bind_scheduler_native_capacity_lease(
         self, lease: dict[str, Any], required_bytes: int, *, total_bytes: int,
@@ -1228,6 +1299,18 @@ class ExternalGpuReservationStore:
                         or resident <= 0 or lease["requested_bytes"] != resident + 1024**3
                         or type(observed) not in (int, float) or not math.isfinite(observed)
                         or observed < lease["created_at"]):
+                    return None
+            if "owner_process_identity" in lease:
+                identity = lease["owner_process_identity"]
+                if (not lease["owner"].startswith("auxiliary-share:")
+                        or lease["reservation_generation"] is not None
+                        or not isinstance(identity, dict)
+                        or type(identity.get("pid")) is not int or identity["pid"] <= 0
+                        or not isinstance(identity.get("executable"), str) or not identity["executable"]
+                        or type(identity.get("creation_identity")) is not int
+                        or identity["creation_identity"] <= 0
+                        or not isinstance(identity.get("creation_identity_type"), str)
+                        or not identity["creation_identity_type"]):
                     return None
             if lease["lease_id"] in lease_ids or lease["generation"] in generations:
                 return None

@@ -665,3 +665,119 @@ def test_observed_preprocessing_capacity_reconciles_exact_generation_and_two_bou
     assert release_shared_capacity(store, *accepted)
     assert store.release_capacity_lease(old["lease_id"], old["owner"], old["generation"])
     assert store.capacity_snapshot()["leases"] == []
+
+
+def test_auxiliary_capacity_lease_records_current_process_identity(tmp_path, monkeypatch):
+    import os
+    import local_ai_hub.process_utils as process_utils
+
+    identity = {
+        "pid": os.getpid(), "executable": "C:/python.exe", "creation_identity": 12345,
+        "creation_identity_type": "test-process-start",
+    }
+    monkeypatch.setattr(process_utils, "process_identity", lambda pid: identity if pid == os.getpid() else None)
+    store = ExternalGpuReservationStore(tmp_path / "gpu")
+
+    lease = store.acquire_capacity_lease(
+        owner="auxiliary-share:embedding:test", requested_bytes=200,
+        total_bytes=1000, available_bytes=800, require_unreserved=True,
+    )
+
+    assert lease is not None
+    assert lease["owner_process_identity"] == identity
+    assert store.capacity_snapshot()["leases"] == [lease]
+
+
+def test_auxiliary_capacity_reaps_only_proven_dead_process_lease(tmp_path, monkeypatch):
+    import os
+    import local_ai_hub.process_utils as process_utils
+
+    identity = {
+        "pid": os.getpid(), "executable": "C:/python.exe", "creation_identity": 12345,
+        "creation_identity_type": "test-process-start",
+    }
+    monkeypatch.setattr(process_utils, "process_identity", lambda pid: identity if pid == os.getpid() else None)
+    store = ExternalGpuReservationStore(tmp_path / "gpu")
+    stale = store.acquire_capacity_lease(
+        owner="auxiliary-share:embedding:stale", requested_bytes=400,
+        total_bytes=1000, available_bytes=800, require_unreserved=True,
+    )
+    assert stale is not None
+    events = []
+    monkeypatch.setattr(store, "_append_audit", events.append)
+    monkeypatch.setattr(process_utils, "process_identity", lambda _pid: None)
+    monkeypatch.setattr(process_utils, "process_is_alive", lambda _pid: False)
+
+    admitted = store.acquire_capacity_lease(
+        owner="auxiliary-share:reranker:new", requested_bytes=700,
+        total_bytes=1000, available_bytes=800, require_unreserved=True,
+    )
+
+    assert admitted is not None
+    assert store.capacity_snapshot()["leases"] == [admitted]
+    assert len(events) == 1
+    assert events[0]["action"] == "reaped_dead_auxiliary_capacity_leases"
+    assert events[0]["lease_ids"] == [stale["lease_id"]]
+    assert isinstance(events[0]["released_at"], (int, float))
+
+
+def test_auxiliary_capacity_preserves_legacy_unknown_and_live_owner_leases(tmp_path, monkeypatch):
+    import os
+    import local_ai_hub.process_utils as process_utils
+
+    identity = {
+        "pid": os.getpid(), "executable": "C:/python.exe", "creation_identity": 54321,
+        "creation_identity_type": "test-process-start",
+    }
+    monkeypatch.setattr(process_utils, "process_identity", lambda _pid: None)
+    store = ExternalGpuReservationStore(tmp_path / "gpu")
+    unknown = store.acquire_capacity_lease(
+        owner="auxiliary-share:embedding:legacy", requested_bytes=100,
+        total_bytes=1000, available_bytes=900, require_unreserved=True,
+    )
+    assert unknown is not None and "owner_process_identity" not in unknown
+    monkeypatch.setattr(process_utils, "process_identity", lambda pid: identity if pid == os.getpid() else None)
+    live = store.acquire_capacity_lease(
+        owner="auxiliary-share:reranker:live", requested_bytes=100,
+        total_bytes=1000, available_bytes=900, require_unreserved=True,
+    )
+    assert live is not None
+    monkeypatch.setattr(process_utils, "process_identity", lambda pid: identity if pid == os.getpid() else None)
+    monkeypatch.setattr(process_utils, "process_is_alive", lambda _pid: True)
+
+    admitted = store.acquire_capacity_lease(
+        owner="hub:other", requested_bytes=100,
+        total_bytes=1000, available_bytes=900,
+    )
+
+    assert admitted is not None
+    assert store.capacity_snapshot()["leases"] == [unknown, live, admitted]
+
+
+def test_auxiliary_capacity_reaps_reused_pid_but_preserves_new_process(tmp_path, monkeypatch):
+    import os
+    import local_ai_hub.process_utils as process_utils
+
+    original = {
+        "pid": os.getpid(), "executable": "C:/python.exe", "creation_identity": 111,
+        "creation_identity_type": "test-process-start",
+    }
+    replacement = {**original, "creation_identity": 222}
+    monkeypatch.setattr(process_utils, "process_identity", lambda _pid: original)
+    store = ExternalGpuReservationStore(tmp_path / "gpu")
+    stale = store.acquire_capacity_lease(
+        owner="auxiliary-share:embedding:old-pid", requested_bytes=400,
+        total_bytes=1000, available_bytes=800, require_unreserved=True,
+    )
+    assert stale is not None
+    monkeypatch.setattr(process_utils, "process_identity", lambda _pid: replacement)
+    monkeypatch.setattr(process_utils, "process_is_alive", lambda _pid: True)
+
+    admitted = store.acquire_capacity_lease(
+        owner="auxiliary-share:embedding:new-pid", requested_bytes=700,
+        total_bytes=1000, available_bytes=800, require_unreserved=True,
+    )
+
+    assert admitted is not None
+    assert admitted["owner_process_identity"] == replacement
+    assert store.capacity_snapshot()["leases"] == [admitted]
