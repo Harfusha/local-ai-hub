@@ -174,27 +174,27 @@ class BasaltProvider:
             "ram_reserve_mib": c.ram_reserve_mib, "vram_reserve_mib": c.vram_reserve_mib}, proof)
 
     def execution_identity(self, model: str, payload: Any = None) -> dict[str, Any] | None:
-        if not self.supports(model) or self.runtime.ready is None:
-            return None
-        proof = self._read_identity_proof()
-        binding = self._loaded_proof_binding
-        if (proof is None or binding is None or binding[0] is not self.runtime.ready
-                or binding[1] != self._proof_identity(proof)):
-            return None
-        # The authoritative observation below verifies the receipt and renderer
-        # after fresh inventory; do not repeat that filesystem scan beforehand.
-        # A stale native readiness object alone is not a new qualified execution.
-        if proof is None or self.inventory().get("complete") is not True:
+        route, runtime, binding = self.route, self.runtime, self._loaded_proof_binding
+        ready = runtime.ready
+        if route.logical_model != model or ready is None or binding is None or binding[0] is not ready:
             return None
         if isinstance(payload, dict):
             options = payload.get("options", {})
             context = options.get("num_ctx") if isinstance(options, dict) else None
-            if context is not None and (type(context) is not int or not 1 <= context <= self.route.native.context):
+            if context is not None and (type(context) is not int or not 1 <= context <= route.native.context):
                 return None
-        identity = observe_basalt_identity(self.route, self.runtime.ready, proof)
-        if identity:
-            identity["endpoint_url"] = self.runtime.base_url
-        return identity
+        # The same fresh, stat-verified inventory observation supplies the
+        # identity. A second proof read/renderer walk cannot strengthen it and
+        # could accidentally use a different worker's readiness object.
+        snapshot, identity = self._inventory_observation()
+        if (snapshot.get("complete") is not True or identity is None
+                or self.route is not route or self.runtime is not runtime or runtime.ready is not ready
+                or self._loaded_proof_binding is not binding):
+            return None
+        try:
+            return identity if runtime.base_url == identity.get("endpoint_url") else None
+        except RuntimeError:
+            return None
 
     def prepare(self, model: str, *, deadline: float, should_stop: Callable[[], bool] | None,
                 admit: Callable[[], dict[str, Any]]) -> None:
@@ -222,56 +222,95 @@ class BasaltProvider:
             (ready, self._proof_identity(before)) if after is not None and before == after else None
         )
 
-    @resident_relevance_stage("provider_inventory")
     def inventory(self, *, deadline: float | None = None,
                   should_stop: Callable[[], bool] | None = None) -> dict[str, Any]:
-        ready = self.runtime.ready
+        # Keep the public inventory DTO unchanged; full verified identity is
+        # request-local and never serialized here.
+        return self._inventory_observation(deadline=deadline, should_stop=should_stop)[0]
+
+    @resident_relevance_stage("provider_inventory")
+    def _inventory_observation(self, *, deadline: float | None = None,
+                               should_stop: Callable[[], bool] | None = None
+                               ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        route, runtime, binding = self.route, self.runtime, self._loaded_proof_binding
+        ready = runtime.ready
+        process = getattr(runtime, "_process", None)
+
+        def unavailable(message: str = "Basalt live model inventory unavailable"):
+            return {"complete": False, "models": [], "error": message}, None
+
         if ready is None:
             # Native cleanup can fail after clearing readiness, retaining the
             # owned process handle. Never advertise that unknown state as empty.
-            process = getattr(self.runtime, "_process", None)
             if process is not None and process.poll() is None:
-                return {"complete": False, "models": [], "error": "Basalt owned process not confirmed stopped"}
-            return {"complete": True, "models": []}
+                return unavailable("Basalt owned process not confirmed stopped")
+            if (self.runtime is not runtime or runtime.ready is not ready or self.route is not route
+                    or self._loaded_proof_binding is not binding
+                    or getattr(runtime, "_process", None) is not process):
+                return unavailable("Basalt resident identity changed")
+            return {"complete": True, "models": []}, None
         try:
+            endpoint = runtime.base_url
+            capture = getattr(runtime, "_stream_owner", None)
+            same_owner = getattr(runtime, "_same_stream_owner", None)
+            owner = capture() if callable(capture) else None
+
+            def changed() -> bool:
+                return (self.route is not route or self.runtime is not runtime or runtime.ready is not ready
+                        or self._loaded_proof_binding is not binding or runtime.base_url != endpoint
+                        or getattr(runtime, "_process", None) is not process
+                        or (callable(same_owner) and (owner is None or not same_owner(owner))))
+
             relevance = current_resident_relevance_deadline()
             if relevance is not None:
                 deadline = min(deadline if deadline is not None else float("inf"), relevance.deadline)
+
+            def stopped() -> bool:
+                return (deadline is not None and time.monotonic() >= deadline
+                        or bool(should_stop and should_stop()))
+
             if deadline is not None:
-                def stopped() -> bool:
-                    return time.monotonic() >= deadline or bool(should_stop and should_stop())
                 if stopped():
                     raise TimeoutError("Basalt inventory deadline expired or cancelled")
-                health = self.runtime.request_json("/health", timeout=min(2, max(0.0, deadline - time.monotonic())),
+                health = runtime.request_json("/health", timeout=min(2, max(0.0, deadline - time.monotonic())),
                                                    should_stop=stopped)
                 if stopped():
                     raise TimeoutError("Basalt inventory deadline expired or cancelled")
             else:
-                health = self.runtime.request_json("/health", timeout=2)
+                health = runtime.request_json("/health", timeout=2)
+            if changed():
+                return unavailable("Basalt resident identity changed")
             if health.get("loaded") is not True:
-                return {"complete": False, "models": [], "error": "Basalt live model inventory unavailable"}
+                return unavailable()
             if health.get("model") != ready.alias:
-                return {"complete": False, "models": [], "error": "Basalt resident identity changed"}
-            if self.route.allow_images and not native_image_metadata(health, getattr(ready, "model", None)):
-                return {"complete": False, "models": [], "error": "Basalt native image capability changed"}
+                return unavailable("Basalt resident identity changed")
+            if route.allow_images and not native_image_metadata(health, getattr(ready, "model", None)):
+                return unavailable("Basalt native image capability changed")
+            # Verify the bound receipt once, *after* observing a current owned
+            # worker. Reading it before health and then again is redundant and
+            # cannot establish one generation's identity.
+            proof = self._read_identity_proof() if binding is not None and binding[0] is ready else None
+            identity = None
+            bound_digest = None
+            if proof is not None and binding is not None and binding[1] == self._proof_identity(proof):
+                observed = observe_basalt_identity(route, ready, proof)
+                digest = observed.get("model_digest") if observed else None
+                if isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+                    bound_digest = digest
+                    identity = {**observed, "endpoint_url": endpoint}
+            if changed():
+                return unavailable("Basalt resident identity changed")
+            if deadline is not None and stopped():
+                return unavailable()
         except Exception:
-            return {"complete": False, "models": [], "error": "Basalt live model inventory unavailable"}
+            return unavailable()
         # Native planner figures remain estimates, not measured allocations.
-        # Do not advertise physical residency values as facts.
-        binding = self._loaded_proof_binding
-        proof = self._read_identity_proof() if binding is not None and binding[0] is ready else None
-        bound_digest = None
-        if proof is not None and binding is not None and binding[1] == self._proof_identity(proof):
-            identity = observe_basalt_identity(self.route, ready, proof)
-            digest = identity.get("model_digest") if identity else None
-            if isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
-                bound_digest = digest
-        return {"complete": True, "models": [{"name": self.route.logical_model,
-                "model": self.route.logical_model, "served_model": ready.alias, "backend": PROVIDER,
+        return {"complete": True, "models": [{"name": route.logical_model,
+                "model": route.logical_model, "served_model": ready.alias, "backend": PROVIDER,
                 "digest": bound_digest, "identity_verified": bound_digest is not None,
-                "endpoint_url": self.runtime.base_url, "endpoint_id": self.runtime.base_url,
+                "endpoint_url": endpoint, "endpoint_id": endpoint,
                 "status": "loaded", "context_length": ready.context, "placement_observed": False,
-                "placement_source": "basalt_native_plan", "native_plan": ready.plan}]}
+                "placement_source": "basalt_native_plan", "native_plan": ready.plan}]}, identity
 
     def _native_images_ready(self) -> bool:
         ready = self.runtime.ready
@@ -625,7 +664,10 @@ class BasaltProviderRouter:
 
     def execution_identity(self, model: str, payload: Any = None) -> dict[str, Any] | None:
         provider = self.provider_for_model(model)
-        return provider.execution_identity(model, payload) if provider else None
+        if provider is None:
+            return None
+        identity = provider.execution_identity(model, payload)
+        return identity if self.provider_for_model(model) is provider else None
 
     def listing(self) -> list[dict[str, Any]]:
         """Provisioned file metadata only; not a residency or quality proof."""

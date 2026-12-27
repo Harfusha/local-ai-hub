@@ -141,7 +141,7 @@ def test_provider_identity_receipt_is_live_and_stat_bound(tmp_path):
     runtime.start = lambda **kwargs: setattr(runtime, 'ready', ready(cfg, 'gemma4'))
     provider.prepare('basalt:test', deadline=__import__('time').monotonic()+10,
                      should_stop=None, admit=lambda: {'state': 'admitted'})
-    provider.inventory = lambda: {'complete': True, 'models': [{'name': 'basalt:test'}]}
+    runtime.request_json = lambda *_args, **_kwargs: {'loaded': True, 'model': cfg.alias}
     assert router.execution_identity('basalt:test')['identity_verified'] is True
     original = runtime.ready
     runtime.ready = ready(cfg, 'gemma4')
