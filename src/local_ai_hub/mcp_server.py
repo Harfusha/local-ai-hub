@@ -80,7 +80,7 @@ from local_ai_hub.token_accounting import account_projection, attach_accounting,
 from local_ai_hub.trace_context import efficiency_metadata, reset_metadata, set_metadata  # noqa: F401
 from local_ai_hub.search_pagination import MAX_PAGE_SIZE, pagination_bounds_error as pagination_bounds_error  # noqa: F401
 from local_ai_hub.search_modes import default_agent_search_mode as default_agent_search_mode
-from local_ai_hub.adoption_metrics import AdoptionMetricsStore
+from local_ai_hub.adoption_metrics import AdoptionMetricsStore, AdoptionMetricsReporter
 from local_ai_hub.endpoint_stats import BUCKET_INTERVALS, EndpointStatsStore
 from local_ai_hub.state_lifecycle import ensure_state_version
 from local_ai_hub.task_memory_wire import (
@@ -356,6 +356,11 @@ def _close_endpoint_stats() -> None:
 
 
 atexit.register(_close_endpoint_stats)
+
+_ADOPTION_REPORTER = AdoptionMetricsReporter(
+    lambda store: ADOPTION_METRICS is store and detailed_diagnostics_enabled(CFG),
+)
+atexit.register(_ADOPTION_REPORTER.close)
 
 
 def _timeout(kind: str) -> float:
@@ -877,7 +882,7 @@ _STATUS_PROTECTED_KEYS = (
     "hardware_profile", "capabilities",
     "active_model", "queued", "inflight", "cache_hits", "coalesced_waiters",
     "net_cloud_token_delta_est", "vram_pressure", "context_budget_factor",
-    "gpu_admission_state", "vram_telemetry", "endpoint_stats",
+    "gpu_admission_state", "vram_telemetry", "endpoint_stats", "mcp_accounting",
     "summary", "window", "queue", "hotspots", "by_operation", "error_fingerprints",
     "job_id", "trace_id", "task_id", "state", "artifact_id", "cancel_requested",
     "expires_at", "wait_timeout_seconds", "outcome_unknown", "coalesced", "idempotent_replay",
@@ -1157,14 +1162,14 @@ def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration
         output_size = min(4096, len(payload) * 64)
         if ADOPTION_METRICS is not None:
             try:
-                ADOPTION_METRICS.record(tool, action, intent, outcome, fallback_reason=reason,
-                                        duration_ms=duration_ms, output_size=output_size,
-                                        attempts=attempts, retries=retries,
-                                        client=_adoption_client_identity(),
-                                        profile=getattr(FEATURES, "hardware_profile", "unknown"))
+                _ADOPTION_REPORTER.submit(ADOPTION_METRICS, tool, action, intent, outcome, fallback_reason=reason,
+                                          duration_ms=duration_ms, output_size=output_size,
+                                          attempts=attempts, retries=retries,
+                                          client=_adoption_client_identity(),
+                                          profile=getattr(FEATURES, "hardware_profile", "unknown"))
                 if recommended:
-                    ADOPTION_METRICS.record(tool, action, intent, "recommended",
-                                            duration_ms=duration_ms, output_size=output_size)
+                    _ADOPTION_REPORTER.submit(ADOPTION_METRICS, tool, action, intent, "recommended",
+                                              duration_ms=duration_ms, output_size=output_size)
             except Exception as metrics_exc:
                 logging.getLogger("local_ai_hub.mcp_server").debug(
                     "adoption metrics write failed: %s", metrics_exc,

@@ -18,41 +18,50 @@ def test_mcp_process_shutdown_closes_endpoint_stats_writer(monkeypatch):
     assert store.closed is True
 
 
-def test_bypass_signal_is_not_counted_as_target_tool_call(monkeypatch, mcp_diagnostics_enabled):
+def test_bypass_signal_is_not_counted_as_target_tool_call(monkeypatch, mcp_diagnostics_enabled, tmp_path):
+    from local_ai_hub.adoption_metrics import AdoptionMetricsStore
+
     class Collector:
         def __init__(self):
             self.events = []
 
-        def record(self, *args, **kwargs):
-            self.events.append((args, kwargs))
-
         def record_call(self, **kwargs):
             self.events.append(kwargs)
 
-    adoption, endpoints = Collector(), Collector()
+    adoption, endpoints = AdoptionMetricsStore(tmp_path), Collector()
     monkeypatch.setattr(mcp_server, "ADOPTION_METRICS", adoption)
     monkeypatch.setattr(mcp_server, "ENDPOINT_STATS", endpoints)
     mcp_server._record_adoption("local_ai_status", {
         "adoption_signal": "bypassed", "target_tool": "local_ai_task", "target_action": "review",
     }, {"success": True}, 1)
 
-    assert adoption.events[0][0][0:2] == ("local_ai_task", "review")
+    assert mcp_server._ADOPTION_REPORTER.wait_idle(3)
+    assert adoption.report(days=1)["action_adoption"] == [
+        {"tool": "local_ai_task", "action": "review", "outcome": "bypassed", "count": 1},
+    ]
     assert endpoints.events[0]["item_name"] == "local_ai_status"
     assert endpoints.events[0]["success"] is True
 
 
-def test_optional_metrics_failure_does_not_change_completed_mcp_result(monkeypatch, mcp_diagnostics_enabled):
-    class BrokenMetrics:
-        def record(self, *args, **kwargs):
-            raise OSError("metrics storage unavailable")
+def test_optional_metrics_failure_does_not_change_completed_mcp_result(monkeypatch, mcp_diagnostics_enabled, tmp_path):
+    from local_ai_hub.adoption_metrics import AdoptionMetricsStore
 
     class Endpoints:
         def record_call(self, **kwargs):
             pass
 
-    monkeypatch.setattr(mcp_server, "ADOPTION_METRICS", BrokenMetrics())
+    store = AdoptionMetricsStore(tmp_path)
+    def fail(*args, **kwargs):
+        raise OSError("metrics storage unavailable")
+    monkeypatch.setattr(store, "_write_row", fail)
+    monkeypatch.setattr(mcp_server, "ADOPTION_METRICS", store)
     monkeypatch.setattr(mcp_server, "ENDPOINT_STATS", Endpoints())
+    assert mcp_server._ADOPTION_REPORTER.wait_idle(3)
+    before = mcp_server._ADOPTION_REPORTER.diagnostic_snapshot(enabled=True)["dropped_events"]
     mcp_server._record_adoption("local_ai_task", {"action": "review"}, {"success": True}, 1)
+    assert mcp_server._ADOPTION_REPORTER.wait_idle(3)
+    after = mcp_server._ADOPTION_REPORTER.diagnostic_snapshot(enabled=True)["dropped_events"]
+    assert after == before + 1
 
 
 def test_optional_endpoint_stats_failure_does_not_escape_adoption_recording(monkeypatch, mcp_diagnostics_enabled):
@@ -158,6 +167,7 @@ def test_raised_tool_exception_records_only_safe_failure_category(monkeypatch, t
     with pytest.raises(ConnectionError):
         local_ai_task("review")
 
+    assert mcp_server._ADOPTION_REPORTER.wait_idle(3)
     report = store.report(days=1)
     assert report["terminal_failures"] == [{"reason": "unavailable", "count": 1}]
     assert "secret marker" not in str(report)
