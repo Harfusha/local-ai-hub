@@ -55,15 +55,20 @@ class ProcessModelVerificationCache:
         return result
 
     def verify_with_observation(self, key: tuple[Any, ...], *, observe, verify,
-                                wait_check: Callable[[], None] | None = None) -> tuple[Any, Any]:
+                                wait_check: Callable[[], None] | None = None,
+                                require_reliable_observation: bool = False) -> tuple[Any, Any]:
         """Return the exact observation bound to verification, or None when uncached."""
         try:
             current = observe()
         except ModelFileChangeTimeUnavailable:
             with self._lock:
                 self._verified.pop(key, None)
-            # If the filesystem lacks an actual change identity, preserve the
-            # old full verification contract for this physical load only.
+            # An optional durable identity must not pay for a full hash when
+            # the post-load observation cannot prove the same unchanged tree.
+            if require_reliable_observation:
+                raise
+            # Other explicit qualification callers retain their existing full
+            # physical-load verification contract.
             result = verify()
             if result is None or result is False:
                 raise ValueError("model snapshot verification did not succeed")
@@ -201,7 +206,8 @@ def snapshot_digest_info(snapshot: Path, *, max_bytes: int = SNAPSHOT_MAX_BYTES,
 
 
 def snapshot_digest_info_for_load(snapshot: Path, *, max_bytes: int = SNAPSHOT_MAX_BYTES,
-                                  check=None, full_postcheck_if_unavailable: bool = False
+                                  check=None, full_postcheck_if_unavailable: bool = False,
+                                  require_reliable_observation: bool = False
                                   ) -> tuple[tuple[str, int], Callable[[], bool]] | None:
     """Reuse one verified local tree and bind a physical load to that observation.
 
@@ -226,6 +232,7 @@ def snapshot_digest_info_for_load(snapshot: Path, *, max_bytes: int = SNAPSHOT_M
         key = ("local-model-snapshot-digest", os.path.normcase(str(snapshot.resolve(strict=True))), max_bytes)
         (info, weak), strong = MODEL_VERIFICATION_CACHE.verify_with_observation(
             key, observe=observe, verify=verify, wait_check=check,
+            require_reliable_observation=require_reliable_observation,
         )
         if check is not None:
             check()
@@ -252,8 +259,14 @@ def snapshot_digest_info_for_load(snapshot: Path, *, max_bytes: int = SNAPSHOT_M
 
 
 def snapshot_digest_for_load(snapshot: Path, *, check=None) -> tuple[str, Callable[[], bool]] | None:
-    """Preserve the local embedding identity and post-load metadata contract."""
-    result = snapshot_digest_info_for_load(snapshot, check=check)
+    """Optional durable embedding identity, only with reliable change observation.
+
+    Ordinary local models may still load without it. Their existing per-model
+    instance cache scope avoids reusing persistent vectors under a weak digest.
+    """
+    result = snapshot_digest_info_for_load(
+        snapshot, check=check, require_reliable_observation=True,
+    )
     return (result[0][0], result[1]) if result is not None else None
 
 

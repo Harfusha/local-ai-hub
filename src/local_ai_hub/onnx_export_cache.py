@@ -544,6 +544,30 @@ def _tree_fingerprint_once(
     )
 
 
+def _observed_file_chunks(stream, expected_size: int, deadline: float, *,
+                          timeout_message: str, changed_message: str):
+    """Read only the already bounded file size plus one EOF witness.
+
+    A concurrently growing source must not defeat the tree byte limit or fill
+    the export staging disk before the existing identity checks run.
+    """
+    remaining = expected_size
+    while remaining:
+        chunk = stream.read(min(_CHUNK_SIZE, remaining))
+        if time.monotonic() > deadline:
+            raise ExportCacheError(timeout_message)
+        if not chunk or len(chunk) > remaining:
+            raise ModelChangedError(changed_message)
+        remaining -= len(chunk)
+        yield chunk
+    if time.monotonic() > deadline:
+        raise ExportCacheError(timeout_message)
+    if stream.read(1):
+        raise ModelChangedError(changed_message)
+    if time.monotonic() > deadline:
+        raise ExportCacheError(timeout_message)
+
+
 def _tree_fingerprint(
     root: Path,
     *,
@@ -580,9 +604,11 @@ def _tree_fingerprint(
         digest.update(before.st_size.to_bytes(8, "big"))
         read_size = 0
         with _open_checked_file(data_path, before) as stream:
-            while chunk := stream.read(_CHUNK_SIZE):
-                if time.monotonic() > deadline:
-                    raise ExportCacheError("model tree scan exceeded the configured time limit")
+            for chunk in _observed_file_chunks(
+                stream, before.st_size, deadline,
+                timeout_message="model tree scan exceeded the configured time limit",
+                changed_message=f"file changed while fingerprinting: {relative.decode('utf-8')}",
+            ):
                 digest.update(chunk)
                 read_size += len(chunk)
             after = os.fstat(stream.fileno())
@@ -634,10 +660,13 @@ def _copy_file_bounded(source: Path, destination: Path, deadline: float, *, expe
     if not _same_file(expected, current):
         raise ModelChangedError(f"file changed before copying local model: {source}")
     with _open_checked_file(source, expected) as reader, destination.open("xb") as writer:
-        while chunk := reader.read(_CHUNK_SIZE):
-            if time.monotonic() > deadline:
-                raise ExportCacheError("model snapshot copy exceeded the configured time limit")
-            writer.write(chunk)
+        for chunk in _observed_file_chunks(
+            reader, expected.st_size, deadline,
+            timeout_message="model snapshot copy exceeded the configured time limit",
+            changed_message=f"file changed while copying local model: {source}",
+        ):
+            if writer.write(chunk) != len(chunk):
+                raise ExportCacheError("model snapshot copy incomplete")
     if not _same_file(expected, source.lstat()):
         raise ModelChangedError(f"file changed while copying local model: {source}")
 

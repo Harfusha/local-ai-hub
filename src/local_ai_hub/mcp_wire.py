@@ -987,6 +987,9 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
     if name == "local_ai_repo" and action == "git_diff":
         protected = (*protected, "diff_sha256", "stats_complete", "paths_complete", "comparison",
                      "rev1", "rev2", "resolved_rev1", "resolved_rev2")
+    if name == "local_ai_repo" and action == "git_status" and arguments.get("path"):
+        from .mcp_tools_repo import GIT_STATUS_SCOPE_PROTECTED_KEYS
+        protected = (*protected, *GIT_STATUS_SCOPE_PROTECTED_KEYS)
     if name == "local_ai_repo" and action == "topology":
         protected = (*protected, *services_module._TOPOLOGY_PROTECTED_KEYS)
     if name == "local_ai_task" and action == "hardware_benchmark":

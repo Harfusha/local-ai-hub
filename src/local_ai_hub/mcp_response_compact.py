@@ -120,6 +120,9 @@ def _compact(
         return services_module._normalize_task_memory_response(projected_memory)
     raw_value = value
     tool, action = options.get("tool"), options.get("action")
+    arguments = options.get("arguments")
+    scoped_git_status = (tool == "local_ai_repo" and action == "git_status"
+                         and isinstance(arguments, dict) and bool(arguments.get("path")))
     if tool == "local_ai_task" and action == "vision" and isinstance(raw_value, dict):
         # HTTP vision normalizes its own error envelope, but MCP can be hosted
         # against another compatible server. Keep optional detail from turning
@@ -346,7 +349,10 @@ def _compact(
             if key in raw_value:
                 compacted[key] = services_module.copy.deepcopy(raw_value[key])
     if task_kind == "status" and isinstance(projected, dict) and isinstance(compacted, dict):
-        for key in ("modified", "staged", "untracked", "deleted", "unmerged", "changed_paths", "files"):
+        path_fields = ("modified", "staged", "untracked", "deleted", "unmerged", "changed_paths", "files")
+        if scoped_git_status:
+            path_fields += ("conflicts", "renames")
+        for key in path_fields:
             original, shown = projected.get(key), compacted.get(key)
             if isinstance(original, list) and isinstance(shown, list) and len(original) > len(shown):
                 compacted["truncated"] = True
@@ -426,7 +432,12 @@ def _compact(
         if task_kind == "coord" and isinstance(raw_value, dict) and isinstance(compacted, dict):
             if "checkpoint_sync" in raw_value:
                 compacted["checkpoint_sync"] = raw_value["checkpoint_sync"]
+        scoped_git_keys = ()
+        if scoped_git_status:
+            from .mcp_tools_repo import GIT_STATUS_SCOPE_PROTECTED_KEYS
+            scoped_git_keys = GIT_STATUS_SCOPE_PROTECTED_KEYS
         protected_keys = tuple(dict.fromkeys((
+            *scoped_git_keys,
             *services_module._RELIABILITY_PROTECTED_KEYS,
             *business_payloads,
             *(("query_mode", "answer_status") if business_payloads else ()),

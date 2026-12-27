@@ -589,16 +589,18 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                     return result
         if not bool(self.config.get("ollama", {}).get("enabled", False)):
             basalt = getattr(self, "basalt", None)
-            basalt_rows = basalt.listing() if basalt is not None else []
             llama_off = str(self.config.get("llama_cpp", {}).get("mode", "auto")).lower() == "off"
             lazy = self.config.get("llama_cpp", {}).get("lazy_load_models") is True
-            lazy_rows = self.llama_cpp_managed.lazy_model_listing() if lazy and endpoint in {"/api/tags", "/api/version"} else []
             if endpoint == "/api/version":
                 router = getattr(self, "llama_cpp", None)
                 if not llama_off and router is not None and router.is_online():
                     return {"version": self._llama_version_label()}
+                lazy_rows = self.llama_cpp_managed.lazy_model_listing() if lazy else []
                 if lazy_rows:
                     return {"version": "llama.cpp managed CUDA provider", "provider": "llama.cpp-cuda", "model_loaded": None}
+                # Only this actual native fallback needs provisioned pack
+                # metadata. A different authoritative version does not.
+                basalt_rows = basalt.listing() if basalt is not None else []
                 if basalt_rows:
                     # Provisioned availability permits scheduler-driven first load;
                     # don't describe an unloaded candidate as a running model.
@@ -608,6 +610,8 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                             "model_loaded": bool(inventory.get("models")) if inventory.get("complete") is True else None}
                 return {"error": "No configured native runtime available"}
             if endpoint == "/api/tags":
+                basalt_rows = basalt.listing() if basalt is not None else []
+                lazy_rows = self.llama_cpp_managed.lazy_model_listing() if lazy else []
                 if lazy:
                     return {"models": lazy_rows + [row for row in basalt_rows if row["name"] not in {item["name"] for item in lazy_rows}],
                             "complete": len(lazy_rows) == len(managed_model_names(self.config.get("llama_cpp", {})))}

@@ -16,7 +16,7 @@ from .basalt_runtime import BasaltConfig, BasaltRuntime, native_image_metadata
 from .basalt_identity import observe_basalt_identity, valid_basalt_artifact_proof
 from .basalt_profiles import MINICPM_PROFILE, experimental_mini, mini_route_valid, valid_prefill_chunk
 from .basalt_routes import configured_basalt_routes
-from .basalt_transport import PROVIDER, build_chat_payload, native_chat_request_id, parse_chat_stream
+from .basalt_transport import PROVIDER, build_chat_payload, native_chat_request_id, native_tool_result_names, parse_chat_stream
 from .hardware import detect_hardware
 
 
@@ -425,6 +425,8 @@ class BasaltProvider:
                                       allow_tools=route.allow_tools, allow_images=bool(route.allow_images and native_image_metadata(
                                           getattr(ready, "health", None), getattr(ready, "model", None))),
                                       native_profile=route.native.native_profile)
+            allowed_tool_names = native_tool_result_names(
+                endpoint, body, allow_tools=route.allow_tools and route.native.native_profile == "stable")
         except ValueError as exc:
             return _native_request_failure({"error": str(exc), "_lah_provider": PROVIDER}, sent=False)
         if not authority_current():
@@ -452,10 +454,8 @@ class BasaltProvider:
                 result = parse_chat_stream(response, model=route.logical_model, endpoint=endpoint,
                                          alias=route.native.alias, on_chunk=on_chunk,
                                          on_thinking=on_thinking, should_stop=should_stop,
-                                         request_id=request_id, answer_now=answer_now)
-                if (route.native.native_profile == MINICPM_PROFILE and
-                        isinstance(result.get("message"), dict) and result["message"].get("tool_calls")):
-                    return failure({"error": "Experimental MiniCPM returned an unqualified tool call", "_lah_provider": PROVIDER})
+                                         request_id=request_id, answer_now=answer_now,
+                                         allowed_tool_names=allowed_tool_names)
                 return failure(result) if "error" in result or result.get("success") is False else result
         except HTTPError as exc:
             # Never include the native message/body/URL: it can contain prompt data.

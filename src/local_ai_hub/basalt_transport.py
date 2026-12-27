@@ -1,6 +1,7 @@
 """Basalt's OpenAI chat protocol, independent of provider lifecycle/admission."""
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 import logging
 import re
@@ -69,6 +70,8 @@ def build_chat_payload(endpoint: str, payload: dict[str, Any], alias: str, *,
     """Convert only capabilities explicitly admitted for the selected pack."""
     if endpoint not in {"/api/chat", "/api/generate"} or payload.get("raw"):
         raise ValueError("Basalt chat route does not admit raw completion")
+    if endpoint != "/api/chat" and (payload.get("tools") or "tool_choice" in payload):
+        raise ValueError("Basalt tool calls require /api/chat")
     mini = native_profile == MINICPM_PROFILE
     if mini:
         allow_tools = allow_images = False
@@ -87,6 +90,8 @@ def build_chat_payload(endpoint: str, payload: dict[str, Any], alias: str, *,
     if type(requested) is not int or not 0 < requested <= context:
         raise ValueError("Request exceeds the admitted Basalt context")
     out = LlamaCppRouter._openai_payload(endpoint, payload, {"served_model": alias})
+    if endpoint != "/api/chat":
+        out.pop("tools", None)  # an empty list is no tool request
     if not alias:
         raise ValueError("Missing native model alias")
     known_calls = set()
@@ -132,6 +137,12 @@ def build_chat_payload(endpoint: str, payload: dict[str, Any], alias: str, *,
             raise ValueError("Tool result does not identify a prior admitted call")
     if not allow_tools and (out.get("tools") or "tool_choice" in out):
         raise ValueError("Tool calls not qualified for Basalt")
+    # Freeze only the tool contract shared by the wire body and result scope.
+    # Otherwise a caller mutating the original list after payload construction
+    # could change which tool names appear authorized after dispatch.
+    for field in ("tools", "tool_choice"):
+        if field in out:
+            out[field] = deepcopy(out[field])
     if "repeat_penalty" in out:
         out["repetition_penalty"] = out.pop("repeat_penalty")
     if mini:
@@ -158,12 +169,46 @@ def build_chat_payload(endpoint: str, payload: dict[str, Any], alias: str, *,
     return out
 
 
+def native_tool_result_names(endpoint: str, body: dict[str, Any], *, allow_tools: bool) -> frozenset[str]:
+    """The actual admitted request's tool names, not merely route capability."""
+    if endpoint != "/api/chat" or not allow_tools or body.get("tool_choice") == "none":
+        return frozenset()
+    tools = body.get("tools")
+    if not isinstance(tools, list):
+        return frozenset()
+    names = set()
+    for tool in tools:
+        # The pinned native frontend also accepts flat function/MCP entries.
+        fn = tool.get("function", tool) if isinstance(tool, dict) and tool.get("type") == "function" else tool
+        name = fn.get("name") if isinstance(fn, dict) else None
+        if isinstance(name, str) and name:
+            names.add(name)
+    choice = body.get("tool_choice")
+    if isinstance(choice, dict):
+        kind = choice.get("type")
+        if kind in ("function", "tool", "custom"):
+            fn = choice.get("function")
+            name = (fn.get("name") if isinstance(fn, dict) else None) or choice.get("name")
+            namespace = choice.get("namespace")
+            if not isinstance(name, str) or not name:
+                return frozenset()
+            if isinstance(namespace, str) and namespace:
+                name = f"{namespace}.{name}"
+            names.intersection_update({name})
+        elif kind not in ("auto", "any", "required"):
+            return frozenset()
+    elif choice not in (None, "auto", "required"):
+        return frozenset()
+    return frozenset(names)
+
+
 def parse_chat_stream(lines: Iterable[bytes | str], *, model: str, endpoint: str,
                       alias: str, on_chunk: Callable[[str], None] | None = None,
                       on_thinking: Callable[[str], None] | None = None,
                       should_stop: Callable[[], bool] | None = None,
                       request_id: str | None = None,
-                      answer_now: Callable[[], str] | None = None) -> dict[str, Any]:
+                      answer_now: Callable[[], str] | None = None,
+                      allowed_tool_names: frozenset[str] = frozenset()) -> dict[str, Any]:
     """Read exact SSE completion/usage, keeping reasoning separate and refusing torn tool calls."""
     text: list[str] = []
     thinking_seen = False
@@ -195,25 +240,57 @@ def parse_chat_stream(lines: Iterable[bytes | str], *, model: str, endpoint: str
             row = json.loads(data)
             if not isinstance(row, dict) or row.get("error"):
                 return fail("Basalt stream reported an error")
-            if row.get("model") not in (None, alias):
+            # Known owned native responses use the same request ID and model
+            # in every data frame, including the terminal usage-only chunk.
+            # Do not let a foreign frame reach callbacks or a successful DTO.
+            if row.get("model") not in (None, alias) or (request_id is not None and row.get("model") != alias):
                 return fail("Basalt stream model identity changed")
-            if watch is not None and row.get("id") != request_id:
-                watch = None  # missing/mismatched identity cannot authorize a control POST
-            if isinstance(row.get("usage"), dict):
-                usage = row["usage"]
+            if request_id is not None and row.get("id") != request_id:
+                return fail("Basalt stream request identity changed")
+            choices = row.get("choices", [])
+            if not isinstance(choices, list) or len(choices) > 1:
+                return fail("Unexpected Basalt stream choice")
+            row_usage = row.get("usage")
+            if row_usage is not None and not isinstance(row_usage, dict):
+                return fail("Malformed Basalt token usage")
+            # Native can put usage on the unique finish frame or in one
+            # following empty-choices frame. Never overwrite terminal state.
+            if finish is not None and (choices or row_usage is None or usage is not None):
+                return fail("Basalt stream data after terminal finish")
+            incoming_finish = None
+            if choices:
+                choice = choices[0]
+                if (not isinstance(choice, dict) or type(choice.get("index", 0)) is not int
+                        or choice.get("index", 0) != 0):
+                    return fail("Unexpected Basalt stream choice")
+                incoming_finish = choice.get("finish_reason")
+                if incoming_finish is not None and incoming_finish not in {"stop", "length", "tool_calls"}:
+                    return fail("Unknown Basalt stream finish reason")
+            if row_usage is not None:
+                if usage is not None or (finish is None and incoming_finish is None):
+                    return fail("Basalt token usage outside terminal receipt")
+                usage = row_usage
             if isinstance(row.get("timings"), dict):
                 timing = row["timings"]
-            for choice in row.get("choices", []):
-                if not isinstance(choice, dict) or choice.get("index", 0) != 0:
-                    return fail("Unexpected Basalt stream choice")
-                delta = choice.get("delta") or {}
+            for choice in choices:
+                delta = choice.get("delta")
+                if delta is None:
+                    delta = {}
                 if not isinstance(delta, dict):
                     return fail("Malformed Basalt stream delta")
                 content, reasoning = delta.get("content"), delta.get("reasoning_content")
                 for value in (content, reasoning):
                     if value is not None and not isinstance(value, str):
                         return fail("Malformed Basalt text delta")
-                if (content and content.strip()) or delta.get("tool_calls") or choice.get("finish_reason"):
+                tool_delta = delta.get("tool_calls")
+                if tool_delta is None:
+                    tool_delta = []
+                if not isinstance(tool_delta, list):
+                    return fail("Malformed Basalt tool call delta")
+                if tool_delta and (endpoint != "/api/chat" or not allowed_tool_names):
+                    return fail("Basalt tool result is outside the admitted request",
+                                error_code="basalt_tool_result_unqualified")
+                if (content and content.strip()) or tool_delta or choice.get("finish_reason"):
                     visible_seen = True  # never steer an answer/tool call or a finished turn
                     watch = None
                 if content:
@@ -238,7 +315,7 @@ def parse_chat_stream(lines: Iterable[bytes | str], *, model: str, endpoint: str
                         logger.info("Basalt reasoning control: block_chars=%d repeats=%d outcome=%s", width, repeats, outcome)
                     if on_thinking:
                         on_thinking(reasoning)
-                for item in delta.get("tool_calls", []):
+                for item in tool_delta:
                     index = item.get("index")
                     if type(index) is not int or index < 0:
                         return fail("Malformed tool call index")
@@ -251,8 +328,8 @@ def parse_chat_stream(lines: Iterable[bytes | str], *, model: str, endpoint: str
                     for field in ("name", "arguments"):
                         if fn.get(field):
                             state["function"][field] += fn[field]
-                if choice.get("finish_reason"):
-                    finish = choice["finish_reason"]
+                if incoming_finish is not None:
+                    finish = incoming_finish
     except (ValueError, TypeError, AttributeError, OSError, UnicodeError) as exc:
         return fail(f"Basalt stream failed: {type(exc).__name__}")
     if not done or not finish or usage is None:
@@ -264,13 +341,23 @@ def parse_chat_stream(lines: Iterable[bytes | str], *, model: str, endpoint: str
         return fail("Basalt tool call was cut off", incomplete_stream=True)
     ready_calls = []
     try:
-        for index in sorted(calls):
+        indices = sorted(calls)
+        if indices != list(range(len(indices))):
+            raise ValueError("Incomplete tool call indices")
+        known_ids = set()
+        for index in indices:
             call = calls[index]
             fn = call["function"]
             args = json.loads(fn["arguments"])
-            if not call["id"] or not fn["name"] or not isinstance(args, dict):
+            call_id = call["id"]
+            if (not isinstance(call_id, str) or not call_id or call_id in known_ids
+                    or not fn["name"] or not isinstance(args, dict)):
                 raise ValueError("Invalid call")
-            ready_calls.append({"id": call["id"], "type": "function", "function": {"name": fn["name"], "arguments": args}})
+            if endpoint != "/api/chat" or fn["name"] not in allowed_tool_names:
+                return fail("Basalt tool result is outside the admitted request",
+                            error_code="basalt_tool_result_unqualified")
+            known_ids.add(call_id)
+            ready_calls.append({"id": call_id, "type": "function", "function": {"name": fn["name"], "arguments": args}})
     except (ValueError, TypeError):
         return fail("Basalt returned incomplete or invalid tool arguments")
     if finish == "tool_calls" and not ready_calls:
