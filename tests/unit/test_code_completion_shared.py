@@ -37,9 +37,22 @@ def test_completion_keeps_unknown_physical_outcome_on_cancel():
         cancel.set()
         return {"success": False, "outcome_unknown": True, "retryable": False}
 
-    services = SimpleNamespace(config={"models": {}}, _generate=generate)
+    services = SimpleNamespace(config={"models": {"fast_code": "fixture"}}, _generate=generate)
     result = complete_code(services, {"prefix": "x"}, cancel_event=cancel)
     assert result["outcome_unknown"] is True
+    assert result["retryable"] is False
+
+
+@pytest.mark.parametrize("flag", ["outcome_unknown", "cleanup_unconfirmed", "in_progress"])
+def test_completion_never_marks_unsettled_repetition_terminal(flag):
+    def generate(*args, **kwargs):
+        return {"success": False, "_lah_repetition_loop_detected": True,
+                flag: True, "terminal": True, "retryable": True}
+
+    services = SimpleNamespace(config={"models": {"fast_code": "fixture"}}, _generate=generate)
+    result = complete_code(services, {"prefix": "x"})
+    assert result[flag] is True
+    assert result["terminal"] is False
     assert result["retryable"] is False
 
 

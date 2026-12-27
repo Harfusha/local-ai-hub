@@ -477,6 +477,7 @@ def complete_code(
             )
         if any(failure.get(flag) is True for flag in ("outcome_unknown", "cleanup_unconfirmed", "in_progress")):
             failure["retryable"] = False
+            failure["terminal"] = False
         return failure
     if cancel_event is not None and cancel_event.is_set():
         return {**result, "success": False, "cancelled": True, "reason": "cancelled", "validated": False}
