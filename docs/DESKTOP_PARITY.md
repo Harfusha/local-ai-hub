@@ -9,6 +9,17 @@ records findings, repairs and verification evidence for PR #13. Historical
 implementation notes and earlier test counts remain in Git history; they are
 not evidence that the current candidate has passed a release gate.
 
+**Source checkpoint, 27 December 2026 (not a desktop release).** The runtime
+now exposes bounded in-memory preprocessing counters and scope-specific live
+status (`e12c6b00`, 93 portable checks); repeated native model-list reads are
+removed (`d4815a8f`, 443 combined portable checks). MCP catalog generation and
+its accounting are aligned (`322530de`, `e569b108`). The cumulative runtime
+package through `d4815a8f` was independently checked with 500 package tests
+and two source-derived HTTP lifecycle tests. Desktop installation, visible
+preprocessing progress, all-projects navigation, model admission/residency
+and actual accelerator placement still require the installed Windows client
+and hardware witnesses; no new native acceptance is claimed here.
+
 ## Plán zjednodušení nativního desktopu (13. 12. 2026)
 
 [Přehled a požadavky](#přehled-a-požadavky) ·
