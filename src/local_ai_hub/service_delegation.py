@@ -36,6 +36,7 @@ class ServiceDelegationMixin:
         *,
         project_settings: Any = None,
         cancel_event: Any = None,
+        decision_receipt: dict[str, bool] | None = None,
     ) -> str | None:
         """Apply a safe typed model-route advisory to a repository request."""
         from .laya_usage import record_laya_usage
@@ -179,6 +180,8 @@ class ServiceDelegationMixin:
             return None
         if not isinstance(selected_model, str) or not selected_model.strip():
             return None
+        if decision_receipt is not None:
+            decision_receipt["observed"] = True
         if selected_model == str(route.get("model", "")):
             record_laya_usage(self, "model_route", "accepted_unchanged", "same_as_baseline")
             return None
@@ -187,6 +190,110 @@ class ServiceDelegationMixin:
         route["advisory_execution_role"] = target_role
         record_laya_usage(self, "model_route", "applied", "changed_route")
         return suggestion
+
+    def _fast_plain_text_candidate(self, args: dict[str, Any], route: dict[str, Any], *,
+                                   project_context: Any, laya_decided: bool) -> str | None:
+        """Opt-in candidate for exactly a bounded plain-text Fast code advisory."""
+        from .basalt_profiles import MINICPM_PROFILE, experimental_mini
+        from .basalt_routes import configured_basalt_routes, is_basalt_model_id
+        routing = self.config.get("routing", {})
+        candidate = routing.get("fast_plain_text_model") if isinstance(routing, dict) else None
+        if not isinstance(candidate, str) or not experimental_mini(candidate):
+            return None
+        if (laya_decided or routing.get("prefer_resident_model") is True
+                or route.get("model_override") is True or route.get("resident_optimization")
+                or route.get("advisory_execution_role") or route.get("laya_model_route")
+                or args.get("model") or args.get("conversation") or args.get("profile")
+                or args.get("format") is not None or args.get("json_schema") is not None
+                or any(key in args for key in ("tools", "tool_choice", "images", "response_format", "raw", "thinking_budget_tokens", "reasoning_effort"))
+                or args.get("delivery", "sync") != "sync"
+                or type(args.get("max_tokens")) is not int or args["max_tokens"] <= 0
+                or route.get("task_type") != "code" or route.get("complexity") != "fast"
+                or route.get("semantic_required") is not False
+                or route.get("exceeds_fast_context_limit") is not False
+                or type(route.get("input_chars")) is not int
+                or args.get("operation", "code") not in ("code", "delegate")):
+            return None
+        # A supplied root with unresolved or project-local settings is not
+        # permission to change its chosen model. Use the existing resolution;
+        # never reopen a project's files just to test this optional route.
+        if args.get("root") or args.get("cwd"):
+            resolution = getattr(project_context, "resolution", None)
+            if (getattr(resolution, "active_sources", None) != ("defaults",)
+                    or getattr(resolution, "error_codes", None) != ()):
+                return None
+        original = route.get("model")
+        if (not isinstance(original, str) or not original or original == candidate
+                or original != self.router.model_for_role("fast_code") or is_basalt_model_id(original)):
+            return None
+        native_routes = configured_basalt_routes(self.config)
+        configured = native_routes.get(candidate)
+        if (original in native_routes or not configured
+                or configured.get("context_tokens") not in (32768, 65536)):
+            return None
+        resilience = self.config.get("resilience", {})
+        mappings = resilience.get("model_fallbacks", {}) if isinstance(resilience, dict) else {}
+        if (not isinstance(mappings, dict) or mappings.get(candidate) != [original]
+                or tuple(self._fallback_models(candidate)) != (original,)):
+            return None
+        provider = getattr(getattr(self.runtime, "fast", self.runtime), "basalt", None)
+        route_lookup = getattr(provider, "route_for_model", None)
+        if not callable(route_lookup):
+            return None
+        try:
+            native_route = route_lookup(candidate)
+            native = native_route.native
+            if (native_route.logical_model != candidate or native.native_profile != MINICPM_PROFILE
+                    or native.context != configured["context_tokens"] or native.kv != "fp16"
+                    or native.vision or native_route.allow_tools or native_route.allow_images):
+                return None
+        except (AttributeError, TypeError, ValueError, RuntimeError, OSError):
+            return None
+        return candidate
+
+    def _fast_plain_text_fits(self, candidate: str, package: Any, args: dict[str, Any]) -> bool:
+        """One conservative pure preselection check; physical admission remains downstream."""
+        from .budget import estimate_tokens
+        from .caveman_instructions import caveman_flags, compact_local_prompt
+        from .execution_admission import model_input_tokens
+        from .request_budget import current_execution_budget
+        try:
+            max_tokens = args["max_tokens"]
+            saving = self.config.get("token_saving", {})
+            if max_tokens > int(saving.get("max_local_output_tokens", 32768)):
+                return False
+            input_enabled, output_enabled = caveman_flags(self.config, candidate)
+            prompt, system = compact_local_prompt(
+                package.user, package.system, input_enabled=input_enabled,
+                output_enabled=output_enabled, structured=False,
+            )
+            payload, profile = self.model_policy.apply_payload(
+                candidate, {"model": candidate, "prompt": prompt, "system": system, "think": False,
+                            "stream": False, "options": {"num_predict": max_tokens,
+                                                          "temperature": float(args.get("temperature", 0.15))}},
+                role="code", task_strategy="fast",
+                input_tokens=estimate_tokens(prompt) + estimate_tokens(system), output_tokens=max_tokens,
+                preserve_explicit_think=True,
+                # Unknown physical headroom is conservatively handled by the
+                # normal policy; never add a GPU probe to candidate selection.
+            )
+            input_count = model_input_tokens(payload)
+            if input_count > min(profile.prompt_budget_tokens, int(saving.get("max_local_input_tokens", 56000))):
+                return False
+            budget = current_execution_budget()
+            if budget is None:
+                return False
+            view = budget.snapshot()
+            limits, usage = view["limits"], view["usage"]
+            return bool(not view["cancelled"] and view["remaining_seconds"] > 0
+                        and input_count <= limits["max_input_tokens_per_call"]
+                        and usage["input_tokens"] + input_count <= limits["max_input_tokens"]
+                        and usage["output_tokens"] + max_tokens <= limits["max_output_tokens"]
+                        and usage["model_calls"] + 1 <= limits["max_model_calls"]
+                        and usage["model_switches"] + int(bool(view["last_model"]) and view["last_model"] != candidate)
+                            <= limits["max_model_switches"])
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError, RuntimeError, OSError):
+            return False
 
     def _resolve_local_task_project(self, root: Any) -> tuple[Any | None, str, str, str]:
         root_value = str(root or "").strip()
@@ -289,8 +396,12 @@ class ServiceDelegationMixin:
         if route.get("model_override") is not True:
             route = self._resident_optimize(route, task_type_override, complexity_override)
         task_type = route["task_type"]
+        routing = self.config.get("routing", {})
+        fast_plain_opted_in = bool(isinstance(routing, dict) and routing.get("fast_plain_text_model"))
+        route_decision = {} if fast_plain_opted_in else None
         laya_model_route = None if laya_checked else self._request_laya_model_route(
             args, route, task, context, project_settings=project_settings, cancel_event=cancel_event,
+            **({"decision_receipt": route_decision} if route_decision is not None else {}),
         )
         if cancel_event is not None and cancel_event.is_set():
             return {"success": False, "cancelled": True, "operation_not_started": True, "reason": "cancelled"}
@@ -302,19 +413,33 @@ class ServiceDelegationMixin:
                 settings=project_settings, role=project_role,
             )
         operation = str(args.get("operation") or task_type).strip().lower()
-        package = build_prompt(
-            operation=operation,
-            model=route["model"],
-            role=task_type,
-            profile=str(getattr(self, "config", {}).get("_hardware", {}).get("profile", "auto")),
-            task=task,
-            context=context,
-            changed_paths=args.get("changed_paths") or (),
-            evidence_ids=args.get("evidence_ids") or (),
-            acceptance_criteria=args.get("acceptance_criteria") or (),
-            repository_revision=str(args.get("repository_revision", "")),
-            static_facts=str(args.get("static_facts", "")),
-        )
+
+        def delegate_package(model: str):
+            return build_prompt(
+                operation=operation,
+                model=model,
+                role=task_type,
+                profile=str(getattr(self, "config", {}).get("_hardware", {}).get("profile", "auto")),
+                task=task,
+                context=context,
+                changed_paths=args.get("changed_paths") or (),
+                evidence_ids=args.get("evidence_ids") or (),
+                acceptance_criteria=args.get("acceptance_criteria") or (),
+                repository_revision=str(args.get("repository_revision", "")),
+                static_facts=str(args.get("static_facts", "")),
+            )
+
+        candidate = (self._fast_plain_text_candidate(
+            args, route, project_context=project_context,
+            laya_decided=laya_checked or bool(route_decision and route_decision.get("observed")) or laya_model_route is not None,
+        ) if fast_plain_opted_in else None)
+        package = delegate_package(candidate or route["model"])
+        if candidate is not None:
+            if self._fast_plain_text_fits(candidate, package, args):
+                route = {**route, "original_model": route["model"], "model": candidate,
+                         "fast_plain_text_model": candidate}
+            else:
+                package = delegate_package(route["model"])
         system = package.system
         trace_system = system
         # Conversation turns keep the compact transcript protocol so follow-ups

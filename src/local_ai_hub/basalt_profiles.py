@@ -54,3 +54,38 @@ def mini_native_ready(health, model) -> bool:
     return (health.get("images") is False
             and model.get("architecture") == {"input_modalities": ["text"], "output_modalities": ["text"]}
             and model.get("reasoning") == {"supported_efforts": ["none"], "default_effort": None})
+
+
+def mini_plain_request_error(endpoint, payload, *, effort=None) -> str | None:
+    """Pure capability check before resource admission; repeats the transport fence."""
+    if endpoint not in {"/api/chat", "/api/generate"} or payload.get("raw"):
+        return "Basalt chat route does not admit raw completion"
+    if (payload.get("format") not in (None, "") or payload.get("response_format") is not None
+            or payload.get("tools") or "tool_choice" in payload or payload.get("images") not in (None, [])
+            or payload.get("thinking_budget_tokens") is not None):
+        return "Experimental MiniCPM admits only plain text and boolean thinking"
+    if payload.get("think") is not None and type(payload["think"]) is not bool:
+        return "Experimental MiniCPM reasoning is boolean, not numeric effort"
+    if any(value not in (None, "none") for value in (payload.get("reasoning_effort"), effort)):
+        return "Experimental MiniCPM reasoning is boolean, not numeric effort"
+    if endpoint == "/api/chat" and isinstance(payload.get("messages"), list):
+        for message in payload["messages"]:
+            if not isinstance(message, dict):
+                continue  # Preserve the shared chat conversion contract.
+            if (message.get("role") not in ("system", "user", "assistant") or message.get("tool_calls")
+                    or message.get("images") not in (None, [])):
+                return "Experimental MiniCPM admits only plain text and boolean thinking"
+            content = message.get("content")
+            if isinstance(content, list) and any(
+                not isinstance(part, dict) or part.get("type") != "text"
+                or not isinstance(part.get("text"), str) for part in content
+            ):
+                return "Experimental MiniCPM admits only plain text and boolean thinking"
+    return None
+
+
+def mini_plain_predispatch_rejection(error: str) -> dict:
+    return {"success": False, "error_code": "basalt_mini_request_unsupported",
+            "error": error, "status_code": 400, "operation_not_started": True,
+            "request_not_sent": True, "outcome_unknown": False, "terminal": True,
+            "retryable": False}

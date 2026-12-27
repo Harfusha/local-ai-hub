@@ -313,6 +313,51 @@ class ServiceGenerationMixin:
             if is_retired_model_on_host(model):
                 return {"success": False, "error_code": "model_retired", "operation_not_started": True,
                         "request_not_sent": True, "terminal": True, "retryable": False}
+        from .basalt_profiles import experimental_mini, mini_plain_request_error, mini_plain_predispatch_rejection
+        # Reject a selected native text-only dialect before preparing/cache-keying
+        # the request. Explicit model identity is never silently replaced.
+        def mini_generation_error(candidate: str) -> str | None:
+            if not experimental_mini(candidate):
+                return None
+            return mini_plain_request_error("/api/generate", {"raw": raw_mode, "format": format})
+
+        explicit_model = effective_route.get("model_override") is True
+        mini_initial_rejection = mini_generation_error(model)
+        authorized_initial_fallbacks: tuple[str, ...] | None = None
+
+        def mini_initial_fallback_candidates() -> tuple[str, ...]:
+            nonlocal authorized_initial_fallbacks
+            if (not experimental_mini(model) or explicit_model or not allow_model_fallback
+                    or resident_basalt_only or adaptive_output or admission_action != "delegate"
+                    or cancel_event.is_set()):
+                return ()
+            if authorized_initial_fallbacks is None:
+                # The ordinary role graph is not permission to substitute a
+                # native model. Require both the existing exact explicit
+                # fallback mapping and a configured ordinary foreground route.
+                resilience_cfg = self.config.get("resilience", {})
+                mappings = resilience_cfg.get("model_fallbacks", {}) if isinstance(resilience_cfg, Mapping) else {}
+                declared = mappings.get(model, []) if isinstance(mappings, Mapping) else []
+                models_cfg = self.config.get("models", {})
+                configured = {
+                    value for key in ("primary", "fast_code", "heavy_code", "general", "reasoning", "opencode", "draft_code")
+                    if isinstance(models_cfg, Mapping) and isinstance(value := models_cfg.get(key), str) and value
+                }
+                llama_cfg = self.config.get("llama_cpp", {})
+                llama_routes = llama_cfg.get("models", {}) if isinstance(llama_cfg, Mapping) else {}
+                if isinstance(llama_routes, Mapping):
+                    configured.update(key for key in llama_routes if isinstance(key, str))
+                from .basalt_routes import is_basalt_model_id
+                reserved_routes = configured_basalt_model_ids(self.config)
+                authorized_initial_fallbacks = tuple(
+                    candidate for candidate in self._fallback_models(model)
+                    if candidate in configured and candidate in declared
+                    and candidate not in reserved_routes and not is_basalt_model_id(candidate)
+                ) if isinstance(declared, list) and declared else ()
+            return authorized_initial_fallbacks
+
+        if mini_initial_rejection is not None and not mini_initial_fallback_candidates():
+            return mini_plain_predispatch_rejection(mini_initial_rejection)
         saving = self.config.get("token_saving", {})
         original_prompt, original_system = prompt, system
 
@@ -400,6 +445,36 @@ class ServiceGenerationMixin:
             background=background_generation,
         )
 
+        mini_route = None
+        mini_route_observed = False
+
+        def automatic_mini_error(candidate: str) -> str | None:
+            nonlocal mini_route, mini_route_observed
+            if not experimental_mini(candidate):
+                return None
+            if candidate == model and explicit_model:
+                return None  # Explicit plain-text identity keeps the existing contract.
+            if (task_strategy != "fast" or effective_route.get("complexity") not in ("fast", "simple", "low")
+                    or admission_action != "delegate"
+                    or effective_route.get("task_type") in ("reasoning", "review")
+                    or role in ("reasoning", "critic", "second-opinion")):
+                return "Experimental MiniCPM automatic selection requires a positively bounded Fast text advisory"
+            if not mini_route_observed:
+                from .basalt_routes import configured_basalt_routes
+                mini_route = configured_basalt_routes(self.config).get(candidate)
+                mini_route_observed = True
+            if not mini_route or mini_route.get("context_tokens") not in (32768, 65536):
+                return "Experimental MiniCPM automatic selection requires a configured 32K or 64K text route"
+            return None
+
+        def mini_fast_think_off(candidate: str) -> bool:
+            return experimental_mini(candidate) and not (candidate == model and explicit_model)
+
+        if mini_initial_rejection is None:
+            mini_initial_rejection = automatic_mini_error(model)
+        if mini_initial_rejection is not None and not mini_initial_fallback_candidates():
+            return mini_plain_predispatch_rejection(mini_initial_rejection)
+
         # Qualify the exact candidate once per foreground generation. This is
         # placement/receipt evidence, not residency or scheduler permission.
         # Never pass another route's evidence to a fallback model.
@@ -482,14 +557,14 @@ class ServiceGenerationMixin:
                 candidate, {"model": candidate, "prompt": candidate_prepared.text, "system": candidate_system,
                             "stream": False, "keep_alive": self.config.get("ollama", {}).get("keep_alive", "-1"),
                             **({"raw": True} if raw_mode else {}),
-                            **({"think": False} if raw_mode or background_generation else {}),
+                            **({"think": False} if raw_mode or background_generation or mini_fast_think_off(candidate) else {}),
                             "options": {"num_predict": max_tokens, "temperature": float(temperature),
                                         **dict(resource_options or {}),
                                         **({"stop": list(stop)} if stop is not None else {})}},
                 role=role, task_strategy=task_strategy,
                 input_tokens=candidate_prepared.estimated_tokens + candidate_fixed_tokens,
                 output_tokens=max_tokens, background=background_generation,
-                preserve_explicit_think=raw_mode or background_generation, vram_free_mb=vram_free,
+                preserve_explicit_think=raw_mode or background_generation or mini_fast_think_off(candidate), vram_free_mb=vram_free,
                 context_budget_factor=context_budget_factor,
                 resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate),
                 fixed_resident_context_tokens=resident_context,
@@ -501,17 +576,62 @@ class ServiceGenerationMixin:
                 candidate_payload["format"] = format
             return candidate_prepared, candidate_payload, candidate_profile
 
-        explicit_model = effective_route.get("model_override") is True
-        try:
-            with resident_relevance_stage("candidate_prepare"):
-                prepared, base_payload, execution_profile = prepare_candidate(model)
-        except ValueError as error:
-            return {"success": False, "error_code": "context_budget_exceeded", "error": str(error),
-                    "operation_not_started": True, "request_not_sent": True, "terminal": True, "retryable": False}
-        if prepared.truncated:
-            return {"success": False, "error_code": "context_budget_exceeded",
-                    "error": "The complete input does not fit the active context; narrow the evidence.",
-                    "operation_not_started": True, "request_not_sent": True, "terminal": True, "retryable": False}
+        preflight_fallback_candidate = None
+        initial_failure = (mini_plain_predispatch_rejection(mini_initial_rejection)
+                           if mini_initial_rejection is not None else None)
+        if initial_failure is None:
+            try:
+                with resident_relevance_stage("candidate_prepare"):
+                    prepared, base_payload, execution_profile = prepare_candidate(model)
+            except ValueError as error:
+                initial_failure = {"success": False, "error_code": "context_budget_exceeded", "error": str(error),
+                                   "operation_not_started": True, "request_not_sent": True, "terminal": True, "retryable": False}
+            else:
+                if prepared.truncated:
+                    initial_failure = {"success": False, "error_code": "context_budget_exceeded",
+                                       "error": "The complete input does not fit the active context; narrow the evidence.",
+                                       "operation_not_started": True, "request_not_sent": True, "terminal": True, "retryable": False}
+        if initial_failure is not None:
+            for candidate in mini_initial_fallback_candidates():
+                if cancel_event.is_set() or time.monotonic() >= request_deadline:
+                    break
+                try:
+                    candidate_prepared, candidate_payload, candidate_profile = prepare_candidate(candidate)
+                except ValueError:
+                    continue
+                if candidate_prepared.truncated:
+                    continue
+                preflight_fallback_candidate = candidate
+                prepared, base_payload, execution_profile = candidate_prepared, candidate_payload, candidate_profile
+                break
+            if preflight_fallback_candidate is None:
+                return initial_failure
+            # This is one known-not-started substitution, not an execution
+            # retry. Keep the requested Mini identity and never cache a
+            # fallback answer under either model for this logical request.
+            use_cache = False
+            if request_budget is not None:
+                # A known exhausted ordinary request budget cannot justify
+                # loading the selected alternative. This is a read-only
+                # rejection; the real reservation is still atomic at dispatch.
+                budget_view = request_budget.snapshot()
+                limits, usage = budget_view["limits"], budget_view["usage"]
+                input_count = model_input_tokens(base_payload)
+                budget_error = (
+                    "cancelled" if budget_view["cancelled"] else
+                    "deadline:predispatch fallback" if budget_view["remaining_seconds"] <= 0 else
+                    "input_tokens_per_call" if input_count > limits["max_input_tokens_per_call"] else None
+                )
+                if budget_error is None:
+                    increments = {
+                        "model_calls": 1, "input_tokens": input_count, "output_tokens": max_tokens,
+                        "model_switches": int(bool(budget_view["last_model"])
+                                              and budget_view["last_model"] != preflight_fallback_candidate),
+                    }
+                    budget_error = next((name for name, count in increments.items()
+                                         if usage[name] + count > limits[f"max_{name}"]), None)
+                if budget_error is not None:
+                    return BudgetExceededError(budget_error, request_budget).result()
         native_limit = ordinary_native_limit(model)
         if native_limit is not None and request_budget is not None:
             try:
@@ -541,7 +661,7 @@ class ServiceGenerationMixin:
             "independent_assessment": source.replace("-", "_").split(":", 1)[0] == "second_opinion" or source.endswith(":critic"),
         }
         norm_context_fp = stable_hash(normalize_context_for_hash(semantic_context_fingerprint)) if semantic_context_fingerprint else "no-context"
-        cache_key = generation_cache_key(
+        cache_key = "" if preflight_fallback_candidate is not None else generation_cache_key(
             model=model,
             prompt=prepared.text,
             system=system,
@@ -556,7 +676,8 @@ class ServiceGenerationMixin:
         # Bind every part of the prompt outside the query to the cache scope.
         # Ambiguous occurrences cannot safely be replaced by a semantic query.
         prompt_context = None
-        if isinstance(raw_semantic_query, str) and raw_semantic_query and prompt.count(raw_semantic_query) == 1:
+        if (preflight_fallback_candidate is None and isinstance(raw_semantic_query, str)
+                and raw_semantic_query and prompt.count(raw_semantic_query) == 1):
             before, after = prompt.split(raw_semantic_query, 1)
             prompt_context = stable_hash({"before": before, "after": after})
         semantic_scope_data = {
@@ -570,7 +691,7 @@ class ServiceGenerationMixin:
                 "project_config_digest": project_config_digest,
                 "project_namespace": project_namespace,
             })
-        semantic_scope = stable_hash(semantic_scope_data)
+        semantic_scope = "" if preflight_fallback_candidate is not None else stable_hash(semantic_scope_data)
         is_code_bound = (
             admission_action in {
                 "review", "review_diff", "solve", "complete_code", "generate_tests", "scaffold",
@@ -691,9 +812,17 @@ class ServiceGenerationMixin:
 
             # Only configured fallback roles are considered. Model-name
             # capability guesses do not qualify or disqualify an actual call.
-            candidates = [requested_model]
-            if allow_model_fallback and not sharing_active and not explicit_model:
-                candidates.extend(self._fallback_models(requested_model))
+            if preflight_fallback_candidate is not None:
+                if cancel_event.is_set():
+                    return {"success": False, "cancelled": True, "operation_not_started": True,
+                            "request_not_sent": True, "outcome_unknown": False, "terminal": True, "retryable": False}
+                # Exactly one ordinary model may be dispatched after the
+                # original experimental candidate was refused without a call.
+                candidates = [requested_model, preflight_fallback_candidate]
+            else:
+                candidates = [requested_model]
+                if allow_model_fallback and not sharing_active and not explicit_model:
+                    candidates.extend(self._fallback_models(requested_model))
             errors: list[str] = [initial_error] if initial_error else []
             attempt_failures: list[dict[str, Any]] = []
             circuit_open_error = False
@@ -716,12 +845,23 @@ class ServiceGenerationMixin:
                     )
             result: dict[str, Any] = {}
             for index, candidate in enumerate(candidates):
-                if skip_primary and index == 0:
+                if preflight_fallback_candidate is not None and cancel_event.is_set():
+                    return {"success": False, "cancelled": True, "operation_not_started": True,
+                            "request_not_sent": True, "outcome_unknown": False, "terminal": True, "retryable": False}
+                if (skip_primary or preflight_fallback_candidate is not None) and index == 0:
                     continue
                 if time.monotonic() >= request_deadline:
                     timeout_error = True
                     errors.append("model request deadline exceeded before next attempt")
                     break
+                if index > 0 and experimental_mini(candidate):
+                    mini_error = mini_generation_error(candidate)
+                    # An explicitly mapped fallback is not permission to use an
+                    # experimental text-only model for an unqualified complex,
+                    # raw or structured request. No attempt/slot/cache is spent.
+                    if mini_error is not None or automatic_mini_error(candidate) is not None:
+                        errors.append(f"{candidate}: experimental MiniCPM fallback not qualified for this request")
+                        continue
                 candidate_role = (
                     str(effective_route.get("resident_execution_role") or role)
                     if candidate == str(effective_route.get("model") or "") else role
@@ -807,7 +947,7 @@ class ServiceGenerationMixin:
                         {"model": candidate_model, "prompt": candidate_prepared.text, "system": attempt_system, "stream": False,
                          "keep_alive": self.config.get("ollama", {}).get("keep_alive", "-1"),
                          **({"raw": True} if raw_mode else {}),
-                         **({"think": False} if raw_mode or background_generation else {}),
+                         **({"think": False} if raw_mode or background_generation or mini_fast_think_off(candidate_model) else {}),
                          "options": {"num_predict": max_tokens, "temperature": float(temperature),
                                      **({key: value for key, value in base_payload.get("options", {}).items()
                                          if key in {"num_gpu", "num_thread", "native_backend_settings_hash"}}
@@ -816,7 +956,7 @@ class ServiceGenerationMixin:
                         role=candidate_role, task_strategy=task_strategy,
                         input_tokens=candidate_prepared.estimated_tokens + attempt_fixed_tokens,
                         output_tokens=max_tokens,
-                        background=background_generation, preserve_explicit_think=raw_mode or background_generation,
+                        background=background_generation, preserve_explicit_think=raw_mode or background_generation or mini_fast_think_off(candidate_model),
                         vram_free_mb=vram_free,
                         context_budget_factor=context_budget_factor,
                         resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate_model),
@@ -964,7 +1104,7 @@ class ServiceGenerationMixin:
                             try:
                                 ticket = active_budget.reserve(
                                     candidate_model, model_input_tokens(payload),
-                                    max_tokens, retry=index > 0,
+                                    max_tokens, retry=index > 0 and preflight_fallback_candidate is None,
                                     shared_work_id=shared_work.work_id if shared_work is not None else "",
                                     **({"_qualified_ordinary_native_context": limit}
                                        if cpu_resource is None and (limit := ordinary_native_limit(candidate_model)) is not None else {}),
@@ -1722,6 +1862,10 @@ class ServiceGenerationMixin:
                 )
 
         result = copy.deepcopy(raw)
+        if preflight_fallback_candidate is not None:
+            result["requested_model"] = requested_model
+            result["predispatch_selected_model"] = preflight_fallback_candidate
+            result["predispatch_fallback_reason"] = initial_failure["error_code"]
         physical_result = cache_layer in {"ollama", "disabled"} and not coalesced
         def scheduler_timing(key: str) -> float | None:
             value = result.get(key) if physical_result else None

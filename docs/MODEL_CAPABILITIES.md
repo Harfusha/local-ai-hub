@@ -255,6 +255,47 @@ resources and permissions. Evaluation receipts are not a general access gate.
 
 An explicitly selected `llama_cpp.lazy_load_models = true` native-only configuration requires managed CUDA, selected logical models with exact individual filenames/digests, `allow_cpu_fallback = false`, disabled Ollama and no Ollama fallback. Setup provisions/verifies files only when model downloads are authorized; with downloads disabled it verifies cached assets or reports them missing. The supervisor never eagerly starts this policy. The scheduler owns first-request router startup and verifies exclusive CUDA residency and fresh post-unload admission before model load. Requests do not fetch missing assets. A successful provisioning receipt lets the unloaded model appear in the installed listing without hashing the whole artifact during status; changed/missing file identity invalidates that listing. Model loaded state remains separately observed. Candidate recommendations are theoretical outside the measured reference. Only a fresh installer with explicit local-model provisioning opt-in and no existing config, provider/model or conflicting tuning selects the plan into its reviewed temporary configuration. Existing installations and generate-only runs are unchanged. The Windows review lists exact candidate artifact names and sizes, not a legacy pinned model, and successful lazy setup reports provisioned-on-demand separately from runtime admission. No configuration change or download is performed by inspection alone.
 
+### Experimental MiniCPM5 Basalt DSpark
+
+The separately provisioned `basalt:minicpm5-15b-nvfp4-dspark-pr3129` identity is
+not an installer default or a substitute for the ordinary MiniCPM GGUF route.
+It admits plain text with Boolean thinking, not tools, images, numeric
+reasoning efforts, raw/FIM completion or structured JSON output. Such
+incompatible requests are refused before model preparation. File cards and
+their preprocessing draft/refiner stages require structured output, so this
+experimental route does not replace the ordinary configured preprocessing
+model or a tool-capable complex role.
+
+Automatic selection of this explicitly configured model is restricted to
+positively classified Fast delegate text advisories on a configured 32K or 64K
+native context, with Boolean thinking off. To opt in without replacing
+`models.fast_code`, set the optional
+[`routing.fast_plain_text_model`](CONFIGURATION.md#optional-experimental-fast-plain-text-model)
+and exactly authorize the ordinary Fast fallback. Unknown context fit,
+explicit model/profile selection, project-local configuration and an actual
+Laya decision or resident-first policy keep the ordinary route. A complex, unknown, structured or
+raw request must not consume an experimental fallback attempt. Explicit
+plain-text proxy requests may request separately qualified 64K/128K profiles
+through the existing identity, context and physical admission gates. Historical
+controlled 64K/128K success is not current resource-fit evidence; the later
+128K run stopped on host-resource admission. Experimental 256K INT8 is not
+qualified. A configured limit is not a residency or generation guarantee.
+Explicit model selections are never silently substituted. For an implicit
+delegate with an explicit output budget, an initial MiniCPM refusal may
+select one ordinary configured model from the existing explicit
+model-to-model fallback mapping, only if the complete prompt and request
+budget fit. This is a known-not-started selection, not a model retry: retain
+the requested Mini identity, report the selected alternative separately, and
+do not reuse or store the fallback answer in a model cache. No fallback is
+authorized by a missing mapping, unavailable fit, cancellation or unresolved
+outcome.
+
+Keep the normal preparation policy, complete input and task/answer contract
+separate from model choice. A concise preparation prompt is an experimental
+quality/latency policy, not a basis for a universal promotion; retain measured
+case outcomes, resource limits and honest budget-limited results. The
+automatic Boolean-off setting is not a named native Low/High/XHigh effort.
+
 ## Capability profiles
 
 The operation registry in `src/local_ai_hub/operation_contracts.py` is

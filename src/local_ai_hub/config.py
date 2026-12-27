@@ -190,6 +190,13 @@ def validate_config(data: dict[str, Any]) -> None:
             if not valid_prefill_chunk(chunk, context) or (experimental_mini(name) and chunk is not None):
                 raise ConfigError("Basalt prefill_chunk_tokens must be a positive integer within the exact stable model context")
 
+    routing = data.get("routing", {})
+    if isinstance(routing, dict) and "fast_plain_text_model" in routing:
+        from .basalt_profiles import experimental_mini
+        candidate = routing["fast_plain_text_model"]
+        if type(candidate) is not str or (candidate and not experimental_mini(candidate)):
+            raise ConfigError("routing.fast_plain_text_model must be empty or the exact experimental MiniCPM native identity")
+
     preprocessing = data.get("preprocessing", {})
     if not isinstance(preprocessing, dict):
         raise ConfigError("[preprocessing] must be a TOML table")

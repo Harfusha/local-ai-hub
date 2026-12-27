@@ -512,6 +512,14 @@ class ServiceCommandMixin:
                 timeout=self._proxy_timeout_seconds(self.config, diagnostic_timeout_seconds),
             )
         clean = dict(payload)
+        from .basalt_profiles import experimental_mini, mini_plain_request_error, mini_plain_predispatch_rejection
+        mini_checked_model = None
+        # An explicit generation route is already known here. Reject its
+        # unsupported dialect before a digest probe, resource sample or load.
+        if not model_load and experimental_mini(model) and explicit_model and not model_route_requested:
+            if mini_error := mini_plain_request_error(endpoint, clean):
+                return mini_plain_predispatch_rejection(mini_error)
+            mini_checked_model = model
         clean.pop("_hub_timeout_seconds", None)
         clean.pop("execution_budget", None)
         resident_request = "resident_only" in clean
@@ -649,6 +657,10 @@ class ServiceCommandMixin:
             # Apply the same retirement policy before resource planning or dispatch.
             if rejection := retired_inference_response(endpoint, {**clean, "model": model}):
                 return rejection
+            # An omitted or advisory-selected route may only be known now.
+            if not model_load and experimental_mini(model) and mini_checked_model != model:
+                if mini_error := mini_plain_request_error(endpoint, clean):
+                    return mini_plain_predispatch_rejection(mini_error)
 
             input_tokens = (model_input_tokens(clean) if endpoint in {"/api/generate", "/api/chat"}
                             else estimate_tokens(json_dumps(promptish, ensure_ascii=False, default=str)

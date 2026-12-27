@@ -38,6 +38,39 @@ publishing its tool catalog. This probe can add time to the initial handshake
 and runs independently of the daemon. An explicit profile skips hardware
 detection in the MCP process.
 
+### Optional experimental Fast plain-text model
+
+Keep the ordinary `models.fast_code` model configured for structured output,
+code completion, pipeline work and other unsupported requests. An operator
+who has separately provisioned the exact MiniCPM5 Basalt DSpark route may
+opt in to a distinct preference without replacing that role:
+
+```toml
+[routing]
+fast_plain_text_model = "basalt:minicpm5-15b-nvfp4-dspark-pr3129"
+
+[resilience.model_fallbacks]
+"basalt:minicpm5-15b-nvfp4-dspark-pr3129" = ["<exact configured fast_code model ID>"]
+```
+
+Replace the placeholder with the actual ordinary configured model identity.
+Omitting the setting or setting it to an empty string disables the preference.
+The mapping must authorize exactly that ordinary Fast model, and the existing
+fallback policy must permit it. An explicitly registered native route with a
+32K or 64K text-only profile is necessary; a registered name or hardware
+profile alone is insufficient. No assets are downloaded or started by setting
+or inspecting this preference.
+
+Selection is limited to direct, positively classified Fast code advisories
+with an explicit output budget, plain text, no conversation/profile request,
+and complete input fitting the conservative current policy. An explicit
+model, a project-local override or unresolved project configuration, a
+verified Laya decision, resident-first policy or substitution, a complex request or an
+unknown fit preserves the ordinary route. The model is selected before
+generation and cache admission; actual native identity and physical resource
+checks remain downstream. Structured output, raw/FIM, preprocessing, tools,
+images, pipeline and complex models retain their existing routes.
+
 ### Shared-memory iGPU and Intel NPU
 
 The `integrated` profile targets shared-memory graphics and reduces model residency/context/concurrency pressure. It must not be sized from a nominal dedicated-VRAM aperture alone. Model roles and preprocessing are separate; use the current [profile matrix](MODEL_CAPABILITIES.md) rather than a second hard-coded model list here. Explicit overrides remain authoritative. For Intel iGPU generation, see [llama.cpp SYCL](LLAMA_CPP_SYCL.md).
