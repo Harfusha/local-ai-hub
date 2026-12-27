@@ -5703,3 +5703,23 @@ passed **4/4** in 1.81 seconds for malformed opt-out values. The full file run
 had **1 failure, 5 passes**: its existing profile-catalog expectation includes
 two arbitrary profile names and fails independently of the new boolean gate.
 Neither fixture cohort proves live desktop or runtime behavior.
+
+## Installed desktop process identity (LAH-563)
+
+Read-only Windows process inspection found PID 69900 with window title
+`Local AI Hub` and nonzero main window handle 2239044. Its executable was
+`C:/Users/Adam/.local-ai-hub/bin/desktop/8.2.1/local-ai-hub-desktop.exe`,
+20,329,984 bytes, SHA-256
+`C7D8B979E5EB453F68B89EE096E6A72C17EBDE2DF16296B2F6B66BA4C8298B98`.
+The file timestamp was 2026-12-26 23:29:31 UTC. This establishes process and
+window identity only. No UI interaction or visual rendering was inspected, and
+no build provenance links this installed executable to the current source.
+
+## Feature gate regression on committed source (LAH-564)
+
+At `HEAD 0fb9a5e6`, the entire
+`tests/unit/test_features_hardening_wave19.py` passed **6/6** in 1.58 seconds.
+Commit `4090c214` updated the profile-catalog expectation and explicit
+preprocessing switch handling. This resolves the earlier fixture failure in
+LAH-562 on the committed candidate. It does not establish live preprocessing
+or installed service behavior.
