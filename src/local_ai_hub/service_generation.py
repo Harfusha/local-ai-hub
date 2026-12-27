@@ -1494,6 +1494,10 @@ class ServiceGenerationMixin:
                     if key in last_failure:
                         failure[key] = last_failure[key]
                 last_admission = last_failure.get("admission", {})
+                for key in ("vram_budget_bytes", "vram_available_bytes", "vram_required_bytes"):
+                    value = last_admission.get(key)
+                    if type(value) is int and value >= 0:
+                        failure[f"last_admission_{key}"] = value
                 for key in ("state", "reason"):
                     value = last_admission.get(key)
                     if isinstance(value, str) and value and len(value) <= 80 and all(c.isalnum() or c == "_" for c in value):

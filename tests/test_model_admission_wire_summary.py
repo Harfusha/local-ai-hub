@@ -12,6 +12,7 @@ def test_explicit_missing_pack_preserves_desktop_summary_fields():
         attempts.append(model)
         raise ModelPreparationAdmissionRejected({
             "state": "rejected", "reason": "basalt_model_pack_missing", "operation_not_started": True,
+            "vram_budget_bytes": 16384, "vram_available_bytes": 8192, "vram_required_bytes": 12288,
         })
 
     service.runtime.prepare_model = prepare
@@ -29,6 +30,9 @@ def test_explicit_missing_pack_preserves_desktop_summary_fields():
         assert result["success"] is False
         assert result["error_code"] == result["last_admission_reason"] == "basalt_model_pack_missing"
         assert result["operation_not_started"] and result["terminal"] and not result["retryable"]
+        assert result["last_admission_vram_budget_bytes"] == 16384
+        assert result["last_admission_vram_available_bytes"] == 8192
+        assert result["last_admission_vram_required_bytes"] == 12288
         assert attempts == ["primary:local"] and dispatches == []
     finally:
         service.scheduler.close()
