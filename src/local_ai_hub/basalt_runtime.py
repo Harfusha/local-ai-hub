@@ -700,13 +700,19 @@ class BasaltRuntime:
                 yield response
 
     @contextmanager
-    def open_stream(self, path: str, body: dict[str, Any], *, deadline: float, should_stop: Any = None, on_dispatch: Any = None):
+    def open_stream(self, path: str, body: dict[str, Any], *, deadline: float, should_stop: Any = None,
+                    on_dispatch: Any = None, expected_owner: tuple | None = None,
+                    authority_guard: Callable[[], bool] | None = None):
         if self.ready is None:
             raise RuntimeError('Basalt is not ready')
         if path not in ('/v1/chat/completions', '/v1/completions') or body.get('model') != self.config.alias:
             raise ValueError('Basalt stream requires exact configured model alias')
-        owner = self._stream_owner()
-        with self._open(path, body, deadline, should_stop, on_dispatch, owner_guard=lambda: self._same_stream_owner(owner)) as response:
+        owner = expected_owner if expected_owner is not None else self._stream_owner()
+        def current() -> bool:
+            return self._same_stream_owner(owner) and (authority_guard is None or authority_guard())
+        if not current():
+            raise RuntimeError("Basalt route identity changed")
+        with self._open(path, body, deadline, should_stop, on_dispatch, owner_guard=current) as response:
             if path == '/v1/chat/completions':
                 response._lah_basalt_stream_owner = owner
             try:

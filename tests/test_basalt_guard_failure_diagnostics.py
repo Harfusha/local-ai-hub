@@ -107,3 +107,18 @@ def test_provider_incomplete_after_dispatch_unknown_terminal_result_unchanged():
     assert r.get('operation_not_started') is not True and r['retryable'] is False
     good=ask(FakeRuntime('good'))
     assert good['done'] and good['response']=='ok' and 'native_guard' not in good and 'outcome_unknown' not in good
+
+
+def test_transport_predispatch_owner_change_preserves_exact_guard_diagnostic():
+    class Changed(FakeRuntime):
+        @contextmanager
+        def open_stream(self,path,body,**kwargs):
+            self.ready=object()
+            raise InterruptedError("private path")
+            yield
+    result=ask(Changed("guard"))
+    assert result["error_code"]=="model_identity_changed"
+    assert result["request_not_sent"] and result["operation_not_started"]
+    assert result["outcome_unknown"] is False
+    assert result["native_guard"]["reason"]=="owned_ram_cap_exceeded"
+    assert "private path" not in json.dumps(result)
