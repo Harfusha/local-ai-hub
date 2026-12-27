@@ -919,6 +919,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
             "step_activity", "phase_index", "total_phases", "phase_progress_pct", "overall_progress_pct", "index_progress_pct",
             "phase_progress_measured", "phase_progress_counts", "speed_str", "eta_str", "last_complete_at",
             "progress_age_seconds", "files", "file_cards", "hashed_files", "rag_files", "rag_coverage_state",
+            "rag_indexed_files", "rag_chunked_files", "rag_chunks",
             "rag_vector_coverage_state", "module_cards", "project_cards", "pending_stub_cards",
             "pending_file_card_enrichment", "failed_file_card_enrichment", "unknown_file_card_enrichment",
             "terminal_file_card_enrichment", "file_card_enrichment_state", "code_index_files",
