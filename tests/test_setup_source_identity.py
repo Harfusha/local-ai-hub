@@ -42,6 +42,19 @@ def test_source_verification_accepts_clean_and_rejects_untracked(source):
         setup.verify_source_revision(revision, source_root=root)
 
 
+def test_ignored_payload_is_allowed_only_for_same_install_root(source):
+    root, revision = source
+    (root / ".gitignore").write_text("plugins/\n", encoding="utf-8")
+    git(root, "add", ".gitignore")
+    git(root, "commit", "-m", "ignore local provider files")
+    revision = git(root, "rev-parse", "HEAD")
+    (root / "plugins").mkdir()
+    (root / "plugins" / "local.toml").write_text("local = true", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="ignored files"):
+        setup.verify_source_revision(revision, source_root=root, install_root=root / "other")
+    assert setup.verify_source_revision(revision, source_root=root, install_root=root) == revision
+
+
 def test_service_failure_report_distinguishes_committed_core(tmp_path, monkeypatch):
     reports = []
     monkeypatch.setattr(setup, "write_setup_report", lambda _root, report: reports.append(report) or tmp_path)

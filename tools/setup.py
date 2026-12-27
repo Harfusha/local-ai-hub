@@ -119,6 +119,7 @@ SOURCE_ROOT = Path(__file__).resolve().parents[1]
 # a junction or symlink in one of the source checkout's ancestors.
 UPDATE_SOURCE_ROOT = Path(__file__).absolute().parents[1]
 VERIFIED_SOURCE_REVISION: str | None = None
+VERIFIED_INSTALL_ROOT: Path | None = None
 SRC = SOURCE_ROOT / "src"
 if str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
@@ -343,7 +344,8 @@ def verify_service_ready(install_dir: Path) -> None:
         raise RuntimeError(f"Hub did not report readiness for the selected installation at version {expected}")
 
 
-def verify_source_revision(expected_revision: str, *, source_root: Path = SOURCE_ROOT) -> str:
+def verify_source_revision(expected_revision: str, *, source_root: Path = SOURCE_ROOT,
+                           install_root: Path | None = None) -> str:
     """Require an exact, clean source checkout before copying files into the install."""
     if not re.fullmatch(r"[0-9a-fA-F]{40}", expected_revision or ""):
         raise ValueError("--expected-revision must be a 40-character commit SHA")
@@ -406,7 +408,13 @@ def verify_source_revision(expected_revision: str, *, source_root: Path = SOURCE
                          for part in path.split("/") for pattern in _update_transaction_module.PAYLOAD_IGNORED)
         for path in paths
     )
-    if ignored_payload.returncode != 0 or copied_ignored:
+    # In-place updates do not copy source trees. Existing generated provider
+    # files and runtime tools remain owned by the installation. A different
+    # destination must still reject ignored payload entries.
+    in_place = (install_root is not None
+                and not _update_transaction_module._has_link_component(install_root)
+                and install_root.resolve() == source_root.resolve())
+    if ignored_payload.returncode != 0 or (copied_ignored and not in_place):
         raise RuntimeError("source payload contains ignored files or could not be verified; refusing install")
     return actual_revision
 
@@ -415,7 +423,7 @@ def _verified_portable_source_root() -> Path | None:
     revision = VERIFIED_SOURCE_REVISION
     if revision is None:
         return None
-    verify_source_revision(revision, source_root=UPDATE_SOURCE_ROOT)
+    verify_source_revision(revision, source_root=UPDATE_SOURCE_ROOT, install_root=VERIFIED_INSTALL_ROOT)
     return UPDATE_SOURCE_ROOT
 
 
@@ -6663,7 +6671,7 @@ def prepared_setup_config(
 
 def main() -> int:
     global _ADOPT_UNOWNED_HUB_BLOCKS, _REPLACE_EDITED_HUB_BLOCKS, _REFRESH_HUB_SKILLS
-    global VERIFIED_SOURCE_REVISION
+    global VERIFIED_SOURCE_REVISION, VERIFIED_INSTALL_ROOT
     if sys.version_info < (3, 11):
         raise SystemExit("Python 3.11+ is required. Use install.ps1/install.sh to bootstrap a supported Python automatically.")
     parser = argparse.ArgumentParser(description="Install Local AI Hub")
@@ -6784,7 +6792,9 @@ def main() -> int:
 
     if not args.generate_only and args.expected_revision:
         try:
-            verified_revision = verify_source_revision(args.expected_revision)
+            _, _, install_root = select_config_source(args.config)
+            verified_revision = verify_source_revision(args.expected_revision, install_root=install_root)
+            VERIFIED_INSTALL_ROOT = install_root
             VERIFIED_SOURCE_REVISION = verified_revision
         except (ValueError, RuntimeError) as exc:
             parser.error(str(exc))
