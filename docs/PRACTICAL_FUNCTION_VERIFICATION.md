@@ -5540,3 +5540,12 @@ Ran `.venv/Scripts/python.exe -B tools/hubctl.py refresh-policy --all-agents
 records. This verifies live client discovery/planning without applying policy.
 It does not prove that written policy is adopted by any client or that client
 reload/restart behavior works.
+
+## Desktop MCP client adoption observability rendering (LAH-549)
+
+`cargo test --manifest-path desktop/Cargo.toml observability_details::tests::mcp_client -- --test-threads=1`
+passed **2/2** in 0.21 seconds (50.48-second incremental compile) at
+`HEAD 2301bc2a`. The checks cover seven-day and 30-day counts, attribution
+classes, unknown/partial values, action-detail truncation, and consent gating
+in the rendered UI. Input is synthetic. No live client attribution was
+verified, and the same seven unrelated Rust warnings remain.
