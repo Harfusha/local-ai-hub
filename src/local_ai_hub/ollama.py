@@ -2443,11 +2443,17 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                         models.append(name)
                     entry = routes.get(name, {}) if isinstance(routes, dict) else {}
                     context = entry.get("context_length") if isinstance(entry, dict) else None
+                    digest_reader = getattr(getattr(self, "llama_cpp", None), "model_digest", None)
+                    try:
+                        digest = digest_reader(name) if callable(digest_reader) else None
+                    except Exception:
+                        digest = None
                     # Exact managed identity takes precedence over an Ollama tag
                     # of the same name, including its unrelated digest.
                     listing_details[name.strip().casefold()] = {
                         "installed": True, "backend": "llama.cpp", "size_bytes": None,
                         "context_length": context if type(context) is int and context > 0 else None,
+                        "digest": digest if isinstance(digest, str) else None,
                     }
             self._append_basalt_listing(models, listing_details)
             self._meta_cache["installed"] = models

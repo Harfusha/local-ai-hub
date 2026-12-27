@@ -2,6 +2,7 @@ import hashlib
 from types import SimpleNamespace
 
 from local_ai_hub.features import FeatureSet
+from local_ai_hub.http_ollama_compat import tags_response
 from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime, MANAGED_MODEL_ASSETS
 from local_ai_hub.ollama import OllamaRuntime
 
@@ -37,3 +38,47 @@ def test_catalog_digest_is_shared_by_runtime_listing_and_vision(tmp_path, monkey
     assert not runtime._vision_preset_matches(runtime._vision_preset_proof)
     assert not FeatureSet(cfg).vision
     assert OllamaRuntime.managed_vision_candidate(client, "candidate")["success"] is False
+
+
+def test_managed_ollama_listing_uses_verified_runner_digest_not_same_name_ollama_digest(tmp_path, monkeypatch):
+    verified = hashlib.sha256(b"managed runner model").hexdigest()
+    stale_ollama = hashlib.sha256(b"different Ollama model").hexdigest()
+    model = "candidate"
+    cfg = {
+        "server": {"state_dir": str(tmp_path / "state"), "ollama_url": "http://127.0.0.1:11434"},
+        "ollama": {"enabled": True},
+        "models": {"primary": model},
+        "llama_cpp": {
+            "mode": "on", "backend": "cuda", "managed_with_ollama": True,
+            "fallback_to_ollama": False, "managed_model_logicals": [model],
+            "models": {model: {"url": "http://127.0.0.1:12438", "served_model": "candidate-worker",
+                               "context_length": 8192}},
+        },
+    }
+    runtime = OllamaRuntime(cfg)
+    monkeypatch.setattr(runtime, "request", lambda *_args, **_kwargs: {
+        "complete": True,
+        "models": [{"name": model, "digest": stale_ollama, "size": 100}],
+    })
+    monkeypatch.setattr(runtime, "_online_llama_cpp_models", lambda **_kwargs: [model])
+    monkeypatch.setattr(runtime.llama_cpp, "model_digest", lambda name: verified if name == model else None)
+
+    inventory = runtime.model_listing_inventory()
+
+    assert inventory["complete"] is True
+    assert inventory["models"] == [{
+        "name": model, "installed": True, "backend": "llama.cpp", "size_bytes": None,
+        "context_length": 8192, "digest": verified,
+    }]
+    tags = tags_response(runtime)
+    assert tags["complete"] is True and tags["identity_complete"] is True
+    assert tags["models"][0]["digest"] == verified
+
+    monkeypatch.setattr(runtime.llama_cpp, "model_digest", lambda _name: None)
+    runtime._meta_cache_at["installed"] = 0
+    unknown = runtime.model_listing_inventory()
+    assert unknown["complete"] is True
+    assert unknown["models"][0]["digest"] is None
+    tags_unknown = tags_response(runtime)
+    assert tags_unknown["complete"] is True and tags_unknown["identity_complete"] is False
+    assert tags_unknown["models"][0]["digest"] is None
