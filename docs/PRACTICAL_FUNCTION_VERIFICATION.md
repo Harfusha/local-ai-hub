@@ -5723,3 +5723,17 @@ Commit `4090c214` updated the profile-catalog expectation and explicit
 preprocessing switch handling. This resolves the earlier fixture failure in
 LAH-562 on the committed candidate. It does not establish live preprocessing
 or installed service behavior.
+
+## Live task routing response (LAH-565)
+
+A bounded `local_ai_task(action="route", task="Summarize a short text")`
+returned `success=true`, `routed=false` (`req_3017299877d7`). The request
+completed at the routing surface. No model execution or downstream task result
+was established. An earlier request with an unsupported `task_kind` returned
+terminal 400 before dispatch.
+
+With explicit two-line `context` and task `Find the port`, the live route
+returned `routed=true`, `deterministic_selector_sufficient=true`,
+`local_selector_used=false`, and an input line-range citation
+(`req_f2b2237a4ac9`). The 22-token input was retained without reduction.
+This verifies the small deterministic route, not model-based selection.
