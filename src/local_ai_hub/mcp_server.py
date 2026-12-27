@@ -1391,7 +1391,10 @@ def _project_repo_batch_schema(mcp_runtime: Any, tool: Any) -> None:
         # functools.wraps shares the source function's annotations.
         tool.__annotations__ = {**annotations, "action": action_type}
     parameters = []
-    for parameter in inspect.signature(tool).parameters.values():
+    # Rebuild from the original callable, never from the previously filtered
+    # public signature. Otherwise a disabled rollout permanently loses fields
+    # when the same catalog later enables batch replacement again.
+    for parameter in inspect.signature(inspect.unwrap(tool)).parameters.values():
         if not FEATURES.batch_replacement and parameter.name in {"edits", "dry_run"}:
             continue
         if parameter.name == "action":
