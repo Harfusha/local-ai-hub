@@ -1160,3 +1160,134 @@ fn next_trace_page_advances_offset_and_dispatches_trace_page_read() {
     assert!(key.contains("\"offset\":100"));
     assert_eq!(app.test_transport.as_ref().unwrap().len(), 1);
 }
+
+#[test]
+fn recovery_journal_action_normalization_matches_bridge_limits() {
+    assert_eq!(super::canonical_recovery_journal_action("  preprocess_workspace \t"), Some("preprocess_workspace"));
+    assert_eq!(super::canonical_recovery_journal_action("\u{001c} \n\u{001f}"), Some(""));
+    assert_eq!(super::canonical_recovery_journal_action("bad\0action"), None);
+    let at_cap = "ž".repeat(128);
+    assert_eq!(super::canonical_recovery_journal_action(&at_cap), Some(at_cap.as_str()));
+    assert_eq!(super::canonical_recovery_journal_action(&"ž".repeat(129)), None);
+}
+
+fn recovery_journal_frame(app: &mut Desktop, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
+    crate::run_ui_frame(ctx, egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+        events,
+        ..Default::default()
+    }, |ui| app.requests(ui, ctx))
+}
+
+fn click_recovery_journal_button(app: &mut Desktop, ctx: &egui::Context, label: &str) {
+    // AccessKit updates are incremental; find the control in the current frame.
+    let output = recovery_journal_frame(app, ctx, vec![]);
+    let update = output.platform_output.accesskit_update.expect("AccessKit fixture");
+    let bounds = update.nodes.iter().find_map(|(_, node)| {
+        (node.role() == egui::accesskit::Role::Button && node.label() == Some(label))
+            .then(|| node.bounds()).flatten()
+    }).expect("journal button present");
+    let pos = egui::pos2(((bounds.x0+bounds.x1)/2.0) as f32, ((bounds.y0+bounds.y1)/2.0) as f32);
+    for pressed in [true, false] {
+        let _ = recovery_journal_frame(app, ctx, vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed,
+                modifiers: egui::Modifiers::NONE }
+        ]);
+    }
+}
+
+fn complete_recovery_journal(app: &mut Desktop, id: u64, next: Option<i64>) {
+    let scope_id = app.scope_id;
+    let view_id = *app.operation_views.get(&id).unwrap();
+    let offset = app.recovery_journal_offset;
+    let rows = if next.is_some() {
+        (0..50).map(|row| json!({"request_id":format!("synthetic-{row}"),"action":"fixture"})).collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let total = if next.is_some() { offset + 51 } else { offset };
+    app.test_transport.as_mut().unwrap().remove(&id).unwrap()
+        .send(crate::Completed {
+            request_id: id, scope_id, view_id,
+            label: "Recovery journal".into(),
+            result: Ok(json!({"success":true,"requests":rows,"total":total,"offset":offset,
+                "limit":50,"has_more":next.is_some(),"next_offset":next})),
+            probe: false, live: false,
+        }).unwrap();
+    app.receive();
+}
+
+#[test]
+fn recovery_journal_typing_keeps_applied_results_and_enter_reads_once() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = Desktop::ready_for_test();
+    let (page, view) = view_destination("Recovery journal").unwrap();
+    assert!(app.navigate(page, view));
+    app.recovery_journal_offset = 50;
+    app.snapshot_view = "Recovery journal".into();
+    let original = json!({"success":true,"requests":[{"request_id":"prior-row"}],"offset":50,
+        "has_more":false,"next_offset":null});
+    app.snapshot = Some(original.clone());
+    let _ = recovery_journal_frame(&mut app, &ctx, vec![]);
+    let input_id = egui::Id::unique(("recovery_journal_action_input", app.scope_id));
+    ctx.memory_mut(|memory| memory.request_focus(input_id));
+    for ch in "preprocess_workspace".chars() {
+        let _ = recovery_journal_frame(&mut app, &ctx, vec![egui::Event::Text(ch.to_string())]);
+        assert!(app.operations.is_empty(), "typing is not an applied read");
+        assert_eq!(app.snapshot.as_ref(), Some(&original));
+        assert!(app.recovery_journal_action.is_empty());
+    }
+    let _ = recovery_journal_frame(&mut app, &ctx, vec![egui::Event::Key {
+        key: egui::Key::Enter, physical_key: None, pressed:true, repeat:false,
+        modifiers:egui::Modifiers::NONE,
+    }]);
+    assert_eq!(app.recovery_journal_action, "preprocess_workspace");
+    assert_eq!(app.recovery_journal_offset, 0);
+    assert_eq!(app.operations.len(), 1);
+    assert!(app.operations[0].key.contains("\"journal_action\":\"preprocess_workspace\""));
+    let first = app.next_request_id;
+    let _ = recovery_journal_frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.next_request_id, first);
+    complete_recovery_journal(&mut app, first, None);
+    assert!(app.operations.is_empty());
+}
+
+#[test]
+fn recovery_journal_applies_and_clears_exact_action_only_when_read_is_idle() {
+    for (locale, apply, clear) in [
+        (crate::settings::Locale::English, "Apply action filter", "Clear action filter"),
+        (crate::settings::Locale::Czech, "Použít filtr akce", "Zrušit filtr akce"),
+    ] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Desktop::ready_for_test();
+        app.locale = locale;
+        let (page, view) = view_destination("Recovery journal").unwrap();
+        assert!(app.navigate(page, view));
+        let draft_id = egui::Id::unique(("recovery_journal_action_draft", app.scope_id));
+        ctx.data_mut(|data| data.insert_temp(draft_id, super::RecoveryJournalActionDraft {
+            view_id: app.view_id, applied: String::new(), value: "  action_b  ".into(),
+        }));
+        click_recovery_journal_button(&mut app, &ctx, apply);
+        assert_eq!(app.recovery_journal_action, "action_b");
+        assert_eq!(app.operations.len(), 1);
+        let first = app.next_request_id;
+        click_recovery_journal_button(&mut app, &ctx, clear);
+        assert_eq!(app.recovery_journal_action, "action_b");
+        assert_eq!(app.next_request_id, first);
+        complete_recovery_journal(&mut app, first, None);
+        click_recovery_journal_button(&mut app, &ctx, clear);
+        assert!(app.recovery_journal_action.is_empty());
+        assert_eq!(app.operations.len(), 1);
+        assert!(app.operations[0].key.contains("\"journal_action\":\"\""));
+        let second = app.next_request_id;
+        complete_recovery_journal(&mut app, second, Some(50));
+        assert!(app.operations.is_empty());
+        click_recovery_journal_button(&mut app, &ctx, super::translations::text(locale, "Older requests"));
+        assert_eq!(app.recovery_journal_offset, 50);
+        assert!(app.operations[0].key.contains("\"offset\":50"));
+        assert!(app.operations[0].key.contains("\"journal_action\":\"\""));
+    }
+}

@@ -55,6 +55,21 @@ fn request_search_dispatch_due(
         && now.duration_since(search.changed_at) >= REQUEST_SEARCH_DEBOUNCE
 }
 
+#[derive(Clone)]
+struct RecoveryJournalActionDraft {
+    view_id: u64,
+    applied: String,
+    value: String,
+}
+
+fn canonical_recovery_journal_action(value: &str) -> Option<&str> {
+    // Match Python str.strip(), including the four additional C0 separators.
+    let action = value.trim_matches(|ch: char| {
+        ch.is_whitespace() || matches!(ch, '\u{001c}'..='\u{001f}')
+    });
+    (action.chars().count() <= 128 && !action.contains('\0')).then_some(action)
+}
+
 pub(crate) fn request_history_filter_count(
     fields: &records::RequestFields,
     search: &str,
@@ -831,78 +846,140 @@ impl Desktop {
             let previous_state = self.recovery_journal_state.clone();
             let previous_action = self.recovery_journal_action.clone();
             let previous_period = self.recovery_journal_since_seconds;
+            let draft_id = egui::Id::unique(("recovery_journal_action_draft", self.scope_id));
+            let mut draft = ctx.data(|data| data.get_temp::<RecoveryJournalActionDraft>(draft_id))
+                .filter(|draft| draft.view_id == self.view_id && draft.applied == self.recovery_journal_action)
+                .unwrap_or_else(|| RecoveryJournalActionDraft {
+                    view_id: self.view_id,
+                    applied: self.recovery_journal_action.clone(),
+                    value: self.recovery_journal_action.clone(),
+                });
+            let can_read = self.can_edit_context()
+                && !self.operations.iter().any(|operation| {
+                    operation.scope_id == self.scope_id
+                        && operation.key.starts_with("recovery_journal_inventory:")
+                });
+            let mut apply_action = false;
             ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_label(translations::text(
-                    self.locale,
-                    "Recovery journal state",
-                ))
-                .selected_text(if self.recovery_journal_state.is_empty() {
-                    translations::text(self.locale, "All states")
-                } else {
-                    &self.recovery_journal_state
-                })
-                .show_ui(ui, |ui| {
-                    for state in ["", "running", "done", "failed", "abandoned"] {
-                        ui.selectable_value(
-                            &mut self.recovery_journal_state,
-                            state.into(),
-                            if state.is_empty() {
-                                translations::text(self.locale, "All states")
-                            } else {
-                                state
-                            },
-                        );
-                    }
+                ui.add_enabled_ui(can_read, |ui| {
+                    egui::ComboBox::from_label(translations::text(
+                        self.locale,
+                        "Recovery journal state",
+                    ))
+                    .selected_text(if self.recovery_journal_state.is_empty() {
+                        translations::text(self.locale, "All states")
+                    } else {
+                        &self.recovery_journal_state
+                    })
+                    .show_ui(ui, |ui| {
+                        for state in ["", "running", "done", "failed", "abandoned"] {
+                            ui.selectable_value(
+                                &mut self.recovery_journal_state,
+                                state.into(),
+                                if state.is_empty() {
+                                    translations::text(self.locale, "All states")
+                                } else {
+                                    state
+                                },
+                            );
+                        }
+                    });
                 });
                 let label = ui.label(translations::text(self.locale, "Exact action"));
+                let input_id = egui::Id::unique(("recovery_journal_action_input", self.scope_id));
+                let enter_pressed = ctx.memory(|memory| memory.has_focus(input_id))
+                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.recovery_journal_action)
+                    egui::TextEdit::singleline(&mut draft.value)
+                        .id(input_id)
                         .char_limit(128)
                         .hint_text(translations::text(self.locale, "Exact action")),
                 )
                 .labelled_by(label.id);
-                egui::ComboBox::from_label(translations::text(
-                    self.locale,
-                    "Recovery journal period",
-                ))
-                .selected_text(match self.recovery_journal_since_seconds {
-                    3600 => translations::text(self.locale, "Last hour"),
-                    86400 => translations::text(self.locale, "Last 24 hours"),
-                    604800 => translations::text(self.locale, "Last 7 days"),
-                    2592000 => translations::text(self.locale, "Last 30 days"),
-                    _ => translations::text(self.locale, "All time"),
-                })
-                .show_ui(ui, |ui| {
-                    for (seconds, label) in [
-                        (0, translations::text(self.locale, "All time")),
-                        (3600, translations::text(self.locale, "Last hour")),
-                        (86400, translations::text(self.locale, "Last 24 hours")),
-                        (604800, translations::text(self.locale, "Last 7 days")),
-                        (2592000, translations::text(self.locale, "Last 30 days")),
-                    ] {
-                        ui.selectable_value(
-                            &mut self.recovery_journal_since_seconds,
-                            seconds,
-                            label,
-                        );
-                    }
+                let changed = draft.value != self.recovery_journal_action;
+                let can_apply = can_read && changed
+                    && canonical_recovery_journal_action(&draft.value).is_some();
+                apply_action = ui.add_enabled(
+                    can_apply,
+                    egui::Button::new(translations::text(self.locale, "Apply action filter")),
+                ).clicked()
+                    || (can_apply && enter_pressed);
+                if ui.add_enabled(
+                    can_read && (!draft.value.is_empty() || !self.recovery_journal_action.is_empty()),
+                    egui::Button::new(translations::text(self.locale, "Clear action filter")),
+                ).clicked() {
+                    draft.value.clear();
+                    apply_action = true;
+                }
+                ui.add_enabled_ui(can_read, |ui| {
+                    egui::ComboBox::from_label(translations::text(
+                        self.locale,
+                        "Recovery journal period",
+                    ))
+                    .selected_text(match self.recovery_journal_since_seconds {
+                        3600 => translations::text(self.locale, "Last hour"),
+                        86400 => translations::text(self.locale, "Last 24 hours"),
+                        604800 => translations::text(self.locale, "Last 7 days"),
+                        2592000 => translations::text(self.locale, "Last 30 days"),
+                        _ => translations::text(self.locale, "All time"),
+                    })
+                    .show_ui(ui, |ui| {
+                        for (seconds, label) in [
+                            (0, translations::text(self.locale, "All time")),
+                            (3600, translations::text(self.locale, "Last hour")),
+                            (86400, translations::text(self.locale, "Last 24 hours")),
+                            (604800, translations::text(self.locale, "Last 7 days")),
+                            (2592000, translations::text(self.locale, "Last 30 days")),
+                        ] {
+                            ui.selectable_value(
+                                &mut self.recovery_journal_since_seconds,
+                                seconds,
+                                label,
+                            );
+                        }
+                    });
                 });
             });
+            if apply_action {
+                if let Some(action) = canonical_recovery_journal_action(&draft.value) {
+                    self.recovery_journal_action = action.to_owned();
+                    draft.applied.clone_from(&self.recovery_journal_action);
+                    draft.value.clone_from(&self.recovery_journal_action);
+                }
+            }
+            if draft.value != self.recovery_journal_action {
+                ui.small(format!("{} {}",
+                    translations::text(self.locale, "Action filter not applied. Current query:"),
+                    if self.recovery_journal_action.is_empty() {
+                        translations::text(self.locale, "All actions")
+                    } else {
+                        &self.recovery_journal_action
+                    },
+                ));
+                if canonical_recovery_journal_action(&draft.value).is_none() {
+                    ui.small(translations::text(self.locale, "Enter a valid exact action (up to 128 characters)."));
+                }
+            }
+            ctx.data_mut(|data| data.insert_temp(draft_id, draft));
             ui.horizontal_wrapped(|ui| {
                 let next = self
                     .snapshot
                     .as_ref()
-                    .filter(|_| self.snapshot_view == "Recovery journal")
-                    .and_then(|snapshot| snapshot["next_offset"].as_i64());
+                    .filter(|snapshot| self.snapshot_view == "Recovery journal"
+                        && snapshot["success"] == true
+                        && snapshot["offset"].as_i64() == Some(self.recovery_journal_offset)
+                        && snapshot["has_more"] == true)
+                    .and_then(|snapshot| snapshot["next_offset"].as_i64())
+                    .filter(|offset| *offset > self.recovery_journal_offset && *offset <= i32::MAX as i64);
                 let newer = ui
                     .add_enabled(
-                        self.recovery_journal_offset > 0,
+                        can_read && self.recovery_journal_offset > 0,
                         egui::Button::new(translations::text(self.locale, "Newer requests")),
                     )
                     .clicked();
                 let older = ui
                     .add_enabled(
-                        next.is_some(),
+                        can_read && next.is_some(),
                         egui::Button::new(translations::text(self.locale, "Older requests")),
                     )
                     .clicked();
