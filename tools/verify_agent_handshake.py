@@ -173,18 +173,24 @@ def check_codex_plugin_cache(codex_home: Path, expected_version: str, *,
                     candidates.append(manifest_path.parent)
     if not versions:
         return "PLUGIN_CACHE_NOT_OBSERVED", "No installed Local AI Hub Codex plugin cache found"
-    if expected_version in versions:
-        source_plugin = source_plugin or Path(__file__).resolve().parents[1] / "plugins" / "codex" / "local-ai-hub"
-        if len(candidates) != 1:
-            return "PLUGIN_GENERATION_UNVERIFIED", "Codex source-version cache is ambiguous"
-        return check_plugin_generation(candidates[0], source_plugin)
-    relations = {version: release_version_relation(version, expected_version) for version in versions}
+    # A cached source-version copy does not establish that the running host
+    # selected it. Preserve newer or uncomparable candidates before claiming
+    # that the exact source-version payload is current.
+    relations = {
+        version: 0 if version == expected_version else release_version_relation(version, expected_version)
+        for version in versions
+    }
     if any(relation is None for relation in relations.values()):
         rendered = ", ".join(sorted(versions))
         return "STALE_PLUGIN_CACHE", f"Codex plugin cache version(s) {rendered} cannot be compared safely with source {expected_version}"
     newer = sorted(version for version, relation in relations.items() if relation is not None and relation > 0)
     if newer:
         return "PLUGIN_CACHE_NEWER_PRESERVED", f"Codex plugin cache has newer release(s) {', '.join(newer)} than source {expected_version}; preserved, capability generation unverified"
+    if expected_version in versions:
+        source_plugin = source_plugin or Path(__file__).resolve().parents[1] / "plugins" / "codex" / "local-ai-hub"
+        if len(candidates) != 1:
+            return "PLUGIN_GENERATION_UNVERIFIED", "Codex source-version cache is ambiguous"
+        return check_plugin_generation(candidates[0], source_plugin)
     rendered = ", ".join(sorted(versions))
     return (
         "STALE_PLUGIN_CACHE",

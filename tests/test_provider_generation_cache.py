@@ -134,6 +134,90 @@ def test_codex_cli_success_and_equal_version_without_payload_refresh_stay_pendin
     assert source.is_dir()
 
 
+def _seal_generated_skill_only(root, generation):
+    # The canonical generator seals generated assets, not the plugin release
+    # manifest. Matching guidance can legitimately span release versions.
+    import hashlib
+    marker = seal_plugin(root, generation)
+    marker.pop("content_id")
+    marker["files"].pop("plugin.json")
+    marker["content_id"] = hashlib.sha256(json.dumps(
+        marker, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode()).hexdigest()
+    (root / "capability-generation.json").write_text(json.dumps(marker))
+
+
+@pytest.mark.parametrize("newer_versions, expected_ok, expected_status", [
+    ([("8.2.1", "new"), ("8.2.2", "old")], False, "PLUGIN_CACHE_NEWER_PRESERVED"),
+    ([("8.2.1", "old"), ("8.2.2", "new")], False, "PLUGIN_CACHE_NEWER_PRESERVED"),
+    ([("8.2.1", "new"), ("8.2.2", None)], False, "PLUGIN_CACHE_NEWER_PRESERVED"),
+    ([("8.2.1", "new"), ("8.2.2", "new")], True, "PLUGIN_CACHE_NEWER_PRESERVED"),
+    ([("8.2.1", "new")], True, "PLUGIN_CACHE_NEWER_PRESERVED"),
+    ([("8.1.9", "old")], True, "PLUGIN_CACHE_CURRENT"),
+    ([("uncomparable", "new")], False, "STALE_PLUGIN_CACHE"),
+], ids=["mixed-newer","reverse-mixed-newer","unverified-newer","all-newer-match",
+        "single-newer-match","old-and-current","unknown-version"])
+def test_codex_newer_cache_truth_never_claims_old_snapshot_is_current(
+    tmp_path, monkeypatch, newer_versions, expected_ok, expected_status
+):
+    source, home, config_path, cache = codex_fixture(tmp_path, monkeypatch)
+    _seal_generated_skill_only(source, "new")
+    shutil.copytree(source, cache, dirs_exist_ok=True)
+    for version, generation in newer_versions:
+        newer = plugin(cache.parent / version, version=version, generation=generation or "old")
+        if generation is None:
+            (newer / "capability-generation.json").unlink()
+        else:
+            _seal_generated_skill_only(newer, generation)
+            if generation == "new":
+                assert setup._provider_capability_identity(newer) == setup._provider_capability_identity(source)
+    before = {path.relative_to(home): path.read_bytes()
+              for path in home.rglob("*") if path.is_file()}
+    commands = []
+
+    def run(command, **_kwargs):
+        commands.append(command)
+        assert command[1:4] == ["plugin","marketplace","list"]
+        return subprocess.CompletedProcess(command, 0, json.dumps({"marketplaces": [
+            {"name":"local-ai-hub","root":str(tmp_path / "hub")}
+        ]}), "")
+
+    monkeypatch.setattr(setup, "run", run)
+    ok, detail = setup.refresh_codex_hub_plugin_cache(config_path, tmp_path / "hub")
+    status, readback = verify.check_codex_plugin_cache(home, "8.2.0", source_plugin=source)
+    assert len(commands) == 1
+    assert {path.relative_to(home): path.read_bytes()
+            for path in home.rglob("*") if path.is_file()} == before
+    assert (ok, status) == (expected_ok, expected_status), (detail, readback)
+    if expected_status == "PLUGIN_CACHE_NEWER_PRESERVED":
+        assert "newer" in detail.lower() and "preserv" in detail.lower()
+        assert "unverified" in readback.lower()
+
+
+def test_codex_refresh_readback_rejects_concurrent_newer_cache(tmp_path, monkeypatch):
+    source, home, config_path, cache = codex_fixture(tmp_path, monkeypatch)
+    _seal_generated_skill_only(source, "new")
+    calls = []
+
+    def run(command, **_kwargs):
+        calls.append(command)
+        if command[1:4] == ["plugin","marketplace","list"]:
+            return subprocess.CompletedProcess(command, 0, json.dumps({"marketplaces": [
+                {"name":"local-ai-hub","root":str(tmp_path / "hub")}
+            ]}), "")
+        assert command[1:] == ["plugin","add","local-ai-hub@local-ai-hub","--json"]
+        shutil.copytree(source, cache, dirs_exist_ok=True)
+        other = plugin(cache.parent / "8.2.1", version="8.2.1", generation="old")
+        _seal_generated_skill_only(other, "old")
+        return subprocess.CompletedProcess(command, 0, '{"version":"8.2.0"}', "")
+
+    monkeypatch.setattr(setup, "run", run)
+    ok, detail = setup.refresh_codex_hub_plugin_cache(config_path, tmp_path / "hub")
+    assert len(calls) == 2
+    assert (cache.parent / "8.2.1/skills/local-ai-orchestrator/SKILL.md").read_text() == "Only qualified tasks: old"
+    assert not ok and "pending" in detail and "newer" in detail.lower()
+
+
 def test_claude_same_version_update_requires_real_cached_generation(tmp_path, monkeypatch):
     source = plugin(tmp_path / "hub/plugins/claude/local-ai-hub", provider="claude")
     home = tmp_path / "claude-home"

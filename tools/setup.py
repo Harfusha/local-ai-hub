@@ -4684,13 +4684,18 @@ def refresh_codex_hub_plugin_cache(
         version for version, relation in cache_relations.items() if relation is not None and relation > 0
     )
     if newer_versions:
-        if not any(
+        # The cache inventory does not identify which version the running host
+        # selected. One matching newer snapshot cannot attest another candidate.
+        if not all(
             identity == source_capability
             for version in newer_versions
             for _path, identity in cached_versions[version]
         ):
-            return False, f"Codex plugin cache has newer version(s) {', '.join(newer_versions)} with a different capability generation; preserving cache"
-        return True, f"Codex plugin cache already has newer version(s) {', '.join(newer_versions)}; preserving cache"
+            return False, f"Codex plugin cache has newer version(s) {', '.join(newer_versions)} with different or unverified capability payloads; preserving cache"
+        return True, (
+            f"Codex plugin cache already has newer version(s) {', '.join(newer_versions)}; "
+            "all observed newer payloads match the source, preserving cache; running activation remains unverified"
+        )
 
     source_plugin = manifest_path.parent
     if expected_version in cached_versions:
