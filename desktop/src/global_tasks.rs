@@ -35,7 +35,7 @@ fn catalog_kind(view: &str) -> Option<CatalogKind> {
 
 pub(super) fn catalog_view(view: &str) -> bool { catalog_kind(view).is_some() }
 
-fn catalog_root(root: &str) -> bool {
+pub(super) fn catalog_root(root: &str) -> bool {
     !root.is_empty() && root.trim() == root && !root.chars().any(|ch| ch.is_control())
         && std::path::Path::new(root).is_absolute()
 }
@@ -922,6 +922,10 @@ fn registry_coverage(value: &Value) -> Option<RegistryCoverage> {
     (total == value["projects"].as_array()?.len() as u64
         && total.checked_add(invalid) == Some(registered))
         .then_some(RegistryCoverage { registered, invalid })
+}
+
+pub(super) fn registered_inventory_invalid_count(value: &Value) -> Option<u64> {
+    registry_coverage(value).map(|coverage| coverage.invalid)
 }
 
 fn empty_registry_label(coverage: Option<RegistryCoverage>) -> &'static str {
