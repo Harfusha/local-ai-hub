@@ -79,6 +79,25 @@ def review_diff_complexity(
     return "fast" if complexity == "fast" else "auto"
 
 
+def foreground_route_role(route: dict[str, Any]) -> str:
+    """Resolve the selected role independently of reasoning depth."""
+    task_type = route.get("task_type", "general")
+    advisory_role = route.get("advisory_execution_role")
+    if advisory_role in {"fast_code", "heavy_code", "reasoning", "general"}:
+        return advisory_role
+    resident_role = route.get("resident_execution_role")
+    if resident_role in {"fast_code", "heavy_code", "reasoning", "general"}:
+        return resident_role
+    advice = route.get("laya_model_route")
+    if advice == "fast":
+        return "fast_code"
+    if advice == "generic":
+        return "general"
+    if advice == "smart":
+        return "reasoning" if task_type == "reasoning" else "heavy_code"
+    return {"code": "fast_code", "review": "heavy_code", "reasoning": "reasoning"}.get(task_type, "general")
+
+
 class ModelRouter:
     def __init__(self, config: dict[str, Any] | None = None):
         cfg = config if isinstance(config, dict) else {}
@@ -196,9 +215,10 @@ class ModelRouter:
         if not requested:
             return route_dict
         configured = {
-            role: str(self.models.get(role))
+            role: model
             for role in ("primary", "background_code", "draft_code", "fast_code", "heavy_code", "reasoning", "general", "opencode")
-            if self.models.get(role)
+            if isinstance(model := self.models.get(role), str) and model and model == model.strip()
+            and "\x00" not in model and not is_retired_model_on_host(model)
         }
         if requested not in configured.values():
             raise ValueError("model override must match a configured text model")

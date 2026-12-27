@@ -114,7 +114,8 @@ def test_project_tool_agent_cancels_running_generation_without_sharing_cache(tmp
     class Cache:
         def get_or_compute(self, *args):
             raise AssertionError("cancellable generation must not share work")
-    policy = SimpleNamespace(profile=lambda *a, **k: SimpleNamespace(cache_scope=lambda: {}),
+    policy = SimpleNamespace(resolve_task_strategy=lambda *a, **k: "generic",
+                             profile=lambda *a, **k: SimpleNamespace(cache_scope=lambda: {}),
                              apply_payload=lambda model, payload, **kwargs: (payload, None))
     services = SimpleNamespace(config={}, model_policy=policy, runtime=Runtime(), scheduler=Scheduler(),
         _battery_context_budget_factor=lambda: 1.0,
@@ -283,8 +284,7 @@ def test_review_diff_propagates_cancellation_to_its_generation():
     service.model_policy = SimpleNamespace(tier_for=lambda model: "fast",
         profile=lambda *args, **kwargs: SimpleNamespace(prompt_budget_tokens=4096))
     def delegate(payload, *, cancel_event):
-        assert cancel_event is event
-        event.set()
+        assert_linked_cancellation(cancel_event, event)
         return {"success": False, "cancelled": True}
     service.delegate = delegate
     result = service.review_diff({"diff": "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new"}, cancel_event=event)
@@ -356,7 +356,7 @@ def test_code_generation_routes_forward_cancel_event(operation):
     from local_ai_hub.services import LocalAIServices
     from local_ai_hub.router import ModelRouter
     service = LocalAIServices.__new__(LocalAIServices)
-    service.config = {}
+    service.config = {"models": {"primary": "test-model"}}
     service.router = ModelRouter(service.config)
     service.code_index = None
     event = threading.Event()
@@ -379,7 +379,7 @@ def test_completion_interrupts_backend_without_sharing_work():
     from local_ai_hub.services import LocalAIServices
     event = threading.Event()
     service = LocalAIServices.__new__(LocalAIServices)
-    service.config = {}
+    service.config = {"models": {"primary": "test-model"}}
     from local_ai_hub.model_policy import ModelExecutionPolicy
     from local_ai_hub.router import ModelRouter
     from local_ai_hub.resilience import CircuitBreakerRegistry
@@ -479,7 +479,8 @@ def test_cancelled_local_selector_does_not_cache_fallback(tmp_path):
     def generate(*args, **kwargs):
         event.set()
         return {"success": False, "cancelled": True}
-    router = LosslessTokenRouter({"server": {"state_dir": str(tmp_path)}}, SimpleNamespace(_generate=generate))
+    router = LosslessTokenRouter({"server": {"state_dir": str(tmp_path)}, "models": {"primary": "test-model"}},
+                                SimpleNamespace(_generate=generate))
     writes = []
     router.cache = SimpleNamespace(get=lambda key: None, set=lambda *args: writes.append(args))
     token = CURRENT_REQUEST_CANCEL_EVENT.set(event)
@@ -498,6 +499,7 @@ def test_shared_http_local_access_exposes_existing_tools():
             "clientInfo": {"name": "test", "version": "1"},
         }}
         headers = {"Accept": "application/json, text/event-stream"}
+        assert client.post("/mcp", json=request, headers={**headers, "Host": "attacker.example"}).status_code == 403
         assert client.post("/mcp", json=request, headers={**headers, "Origin": "http://evil.example"}).status_code == 403
         response = client.post("/mcp", json=request, headers=headers)
         assert response.status_code == 200
@@ -649,7 +651,7 @@ def test_compression_stops_before_next_chunk_after_cancellation():
     from local_ai_hub.services import LocalAIServices
 
     service = LocalAIServices.__new__(LocalAIServices)
-    service.config = {"token_saving": {"compression_chunk_tokens": 10}}
+    service.config = {"models": {"primary": "test-model"}, "token_saving": {"compression_chunk_tokens": 10}}
     service.deterministic = None
     cancel = threading.Event()
     calls = []
@@ -764,7 +766,7 @@ def test_real_delegate_operation_stops_on_hub_disconnect(monkeypatch, tmp_path, 
     started, cancelled, discarded = threading.Event(), threading.Event(), threading.Event()
     service = LocalAIServices.__new__(LocalAIServices)
     route = {"task_type": "general", "complexity": "light", "model": "test-model"}
-    service.config = {}
+    service.config = {"models": {"primary": "test-model"}}
     service.artifacts = SimpleNamespace(compact=lambda result, **_kwargs: result)
     service.deterministic = (
         SimpleNamespace(diff_facts=lambda _diff: {"files": ["a.py"]})
@@ -846,7 +848,7 @@ def test_real_delegate_operation_stops_on_hub_disconnect(monkeypatch, tmp_path, 
             errors.append(repr(exc))
             raise
     app = SimpleNamespace(config={
-                              "server": {}, "security": {}, "telemetry": {"mode": "minimal"},
+                              "server": {}, "security": {}, "models": {"primary": "test-model"}, "telemetry": {"mode": "minimal"},
                               "hardware": {"profile": "high"},
                               "features": {
                                   "local_semantic_analysis": True,

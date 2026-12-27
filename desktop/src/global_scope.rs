@@ -54,8 +54,13 @@ fn actual_root(value: &Value) -> Option<&str> {
 }
 
 fn plan_identity(plan: &Value) -> Option<&str> {
-    let id = identity(&plan["id"]).filter(|id| id.len() <= 85)?;
-    identity(&plan["file_revision"])?;
+    let id = identity(&plan["id"]).filter(|id| {
+        let Some(suffix) = id.strip_prefix("plan_") else { return false; };
+        let mut bytes = suffix.bytes();
+        suffix.len() <= 80 && bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
+            && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    })?;
+    registry_revision(&plan["file_revision"])?;
     plan["task_count"].as_u64()?;
     (plan["invalid"] != true).then_some(id)
 }
@@ -101,6 +106,7 @@ fn plan_catalog_projects(value: &Value, offset: i64) -> Option<&Vec<Value>> {
     }
     let next_plan = value["next_plan_offset"].as_i64();
     let next_root = value["next_root_offset"].as_i64();
+    let page_end = (offset as u64).checked_add(page_size)?;
     if next_plan.is_some_and(|n| n <= 0 || n > MAX_CATALOG_OFFSET)
         || next_plan.is_some() != registry_revision(&value["next_plan_revision"]).is_some()
         || (!value["next_plan_offset"].is_null() && next_plan.is_none())
@@ -108,7 +114,8 @@ fn plan_catalog_projects(value: &Value, offset: i64) -> Option<&Vec<Value>> {
         || (!value["next_root_offset"].is_null() && next_root.is_none())
         || next_plan.is_some() && next_root.is_none()
         || next_root.is_some_and(|next| next < offset || (next == offset && next_plan.is_none())
-            || next > MAX_CATALOG_OFFSET || next as u64 >= registered) {
+            || next > MAX_CATALOG_OFFSET || next as u64 >= registered || next as u64 > page_end)
+        || next_plan.is_some() && (page_size == 0 || next_root.map(|n| n as u64) != page_end.checked_sub(1)) {
         return None;
     }
     let mut roots = BTreeSet::new();
@@ -185,7 +192,11 @@ impl Desktop {
         match result {
             Ok(value) if plan_catalog_projects(&value, self.plan_offset).is_some()
                 && ((self.plan_offset == 0 && self.global_plan_item_offset == 0)
-                    || registry_revision(&value["registry_revision"]) == self.global_plan_registry_revision.as_deref()) => {
+                    || registry_revision(&value["registry_revision"]) == self.global_plan_registry_revision.as_deref())
+                && (self.global_plan_item_offset == 0
+                    || value["next_root_offset"].as_i64() != Some(self.plan_offset)
+                    || (value["next_plan_offset"].as_i64().is_some_and(|next| next > self.global_plan_item_offset)
+                        && registry_revision(&value["next_plan_revision"]) == self.global_plan_item_revision.as_deref())) => {
                 self.global_plan_registry_revision = registry_revision(&value["registry_revision"]).map(str::to_owned);
                 self.snapshot = Some(value);
                 self.snapshot_view = label.to_owned();
@@ -338,9 +349,17 @@ mod tests {
     fn root(name: &str) -> String { std::env::temp_dir().join(name).to_string_lossy().into_owned() }
     fn catalog() -> Value {
         json!({"success":true,"scope":"all_projects","root_offset":0,"registered_count":3,"registry_revision":"a".repeat(64),"page_root_count":3,"checked_count":2,"unavailable_count":0,"excluded_count":0,"unknown_count":1,"partial":true,"next_root_offset":null,"projects":[
-            {"root":root("a"),"label":"A","state":"loaded","partial":false,"has_more_plans":false,"invalid_plan_count":0,"plans":[{"id":"same","title":"A plan","lifecycle":"active","task_count":1,"file_revision":"a1"}]},
-            {"root":root("b"),"label":"B","state":"loaded","partial":false,"has_more_plans":false,"invalid_plan_count":0,"plans":[{"id":"same","title":"B plan","lifecycle":"draft","task_count":2,"file_revision":"b1"}]},
+            {"root":root("a"),"label":"A","state":"loaded","partial":false,"has_more_plans":false,"invalid_plan_count":0,"plans":[{"id":"plan_same","title":"A plan","lifecycle":"active","task_count":1,"file_revision":"a".repeat(64)}]},
+            {"root":root("b"),"label":"B","state":"loaded","partial":false,"has_more_plans":false,"invalid_plan_count":0,"plans":[{"id":"plan_same","title":"B plan","lifecycle":"draft","task_count":2,"file_revision":"b".repeat(64)}]},
             {"root":root("c"),"label":"C","state":"unknown","partial":true,"has_more_plans":false,"invalid_plan_count":0,"plans":[]}]})
+    }
+    fn continuation_catalog() -> Value {
+        let mut value = catalog();
+        value["page_root_count"] = json!(1);
+        value["checked_count"] = json!(1);
+        value["unknown_count"] = json!(0);
+        value["projects"].as_array_mut().unwrap().truncate(1);
+        value
     }
     #[test]
     fn catalog_checks_exact_scope_page_counts_and_owner_not_global_plan_id() {
@@ -359,8 +378,22 @@ mod tests {
         assert!(plan_catalog_projects(&wrong,0).is_none());
     }
     #[test]
+    fn catalog_rejects_malformed_plan_identity_and_revision() {
+        let value = catalog();
+        for id in ["same", "plan_", "plan_-bad", "plan_a/../../x", "plan_é"] {
+            let mut wrong = value.clone();
+            wrong["projects"][0]["plans"][0]["id"] = json!(id);
+            assert!(plan_catalog_projects(&wrong, 0).is_none());
+        }
+        for revision in ["a1".to_owned(), "A".repeat(64), "g".repeat(64)] {
+            let mut wrong = value.clone();
+            wrong["projects"][0]["plans"][0]["file_revision"] = json!(revision);
+            assert!(plan_catalog_projects(&wrong, 0).is_none());
+        }
+    }
+    #[test]
     fn global_catalog_accepts_fenced_same_root_plan_continuation() {
-        let mut value = catalog();
+        let mut value = continuation_catalog();
         value["next_root_offset"] = json!(0);
         value["next_plan_offset"] = json!(25);
         value["next_plan_revision"] = json!("b".repeat(64));
@@ -370,10 +403,35 @@ mod tests {
         let revision = "b".repeat(64);
         assert!(valid_catalog_cursor(10001, 4097, Some(&revision), Some(&revision)));
         assert!(!valid_catalog_cursor(MAX_CATALOG_OFFSET + 1, 0, Some(&revision), None));
+        let mut skipped = value.clone();
+        skipped["next_root_offset"] = json!(2);
+        assert!(plan_catalog_projects(&skipped, 0).is_none());
+        let mut wrong_owner = value.clone();
+        wrong_owner["page_root_count"] = json!(2);
+        assert!(plan_catalog_projects(&wrong_owner, 0).is_none());
         value["next_plan_revision"] = Value::Null;
         assert!(plan_catalog_projects(&value, 0).is_none());
     }
 
+    #[test]
+    fn plan_continuation_must_advance_with_the_same_revision() {
+        for (next, revision, accepted) in [(26, "b", true), (25, "b", false),
+                                          (24, "b", false), (26, "c", false)] {
+            let mut app = Desktop::ready_for_test();
+            app.repo.clear();
+            (app.page, app.view) = view_destination("Plans").unwrap();
+            app.plan_offset = 0;
+            app.global_plan_item_offset = 25;
+            app.global_plan_registry_revision = Some("a".repeat(64));
+            app.global_plan_item_revision = Some("b".repeat(64));
+            let mut value = continuation_catalog();
+            value["next_root_offset"] = json!(0);
+            value["next_plan_offset"] = json!(next);
+            value["next_plan_revision"] = json!(revision.repeat(64));
+            app.accept_plan_catalog("Plans", Ok(value));
+            assert_eq!(app.response_error.is_none(), accepted);
+        }
+    }
     #[test]
     fn catalog_accepts_unknown_continuation_only_for_partial_unloaded_rows() {
         let mut value = catalog();
@@ -410,7 +468,7 @@ mod tests {
         app.service = Some(true);
         app.repo.clear();
         (app.page, app.view) = view_destination("Plans").unwrap();
-        let mut value = catalog();
+        let mut value = continuation_catalog();
         value["next_root_offset"] = json!(0);
         value["next_plan_offset"] = json!(25);
         value["next_plan_revision"] = json!("b".repeat(64));

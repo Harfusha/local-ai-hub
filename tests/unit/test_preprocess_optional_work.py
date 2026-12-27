@@ -1,8 +1,10 @@
 from pathlib import Path
 import tomllib
+import pytest
 
 from local_ai_hub.hardware import PROFILE_OVERRIDES
 from local_ai_hub.preprocess_controls import PreprocessControlsMixin
+from local_ai_hub.preprocess_card_store import PreprocessCardStoreMixin
 
 
 def test_preprocessing_defaults_do_not_run_a_draft_or_predictive_warmup():
@@ -27,3 +29,16 @@ def test_draft_requires_explicit_model_and_keeps_refiner_fallback():
     graph = controls._role_graph()
     assert graph.draft_model == "draft"
     assert graph.fallback_models == ("refiner", "draft")
+
+
+@pytest.mark.parametrize("limit,expected", [(0, ()), (1, ("refiner",)), (2, ("refiner", "draft")),
+                                           (True, ()), ("2", ()), (16, ())])
+def test_file_card_fallbacks_obey_shared_limit(limit, expected):
+    class Controls(PreprocessControlsMixin, PreprocessCardStoreMixin):
+        pass
+
+    controls = Controls()
+    controls.config = {"preprocessing": {"model": "primary", "draft_model": "draft", "refiner_model": "refiner"},
+                       "resilience": {"max_model_fallbacks": limit}}
+    assert controls._file_card_dispatch_fallbacks("primary") == expected
+    assert controls._file_card_fallbacks("primary") == ("refiner", "draft")

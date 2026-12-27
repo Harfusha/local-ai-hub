@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from .cache import stable_hash
+from .model_fallback_policy import configured_model_fallback_limit
 from .job_progress import job_progress
 from .sqlite_support import connect_sqlite, initialize_wal, retry_busy, write_transaction
 from .process_utils import terminate_tree
@@ -260,11 +261,17 @@ class AsyncJobManager:
         if present:
             raise ValueError(f"retired async job field: {sorted(present)[0]}")
         AsyncJobManager._validate_task_lists(payload)
+        if "include_task_context" in payload and type(payload["include_task_context"]) is not bool:
+            raise ValueError("include_task_context must be a boolean")
+        if payload.get("include_task_context") is True and (
+            not isinstance(payload.get("task_id"), str) or not payload["task_id"].strip()
+        ):
+            raise ValueError("include_task_context requires a task_id")
         allowed = {
             "task", "context", "candidate", "complexity", "max_tokens", "tasks", "task_id", "root", "cwd", "path", "paths", "command", "model", "model_role", "profile",
             "repository_id", "session_id", "clone_id", "worktree_id", "branch",
             "instructions", "base", "staged", "mode", "diff", "diff_tokens", "consensus", "_async_job", "request_id",
-            "workspace", "execution_budget", "phase", "focus", "preload_profile", "changed_paths", "repository_revision", "document_languages",
+            "workspace", "execution_budget", "phase", "focus", "preload_profile", "changed_paths", "repository_revision", "document_languages", "include_task_context",
         }
         return {key: payload[key] for key in allowed if key in payload}
 
@@ -439,80 +446,8 @@ class AsyncJobManager:
         return age_ms if state == "queued" and attempts == 0 else None
 
     def _resource_admission(self) -> dict[str, Any]:
-        provider = getattr(self.scheduler, "resource_status", None) or getattr(self.scheduler, "_resource_status", None)
-        resource: dict[str, Any] = {}
-        telemetry_error = "sample_unavailable" if not callable(provider) else None
-        if callable(provider):
-            try:
-                value = provider()
-                if isinstance(value, dict):
-                    resource = value
-                else:
-                    telemetry_error = "sample_invalid"
-            except Exception:
-                telemetry_error = "sample_failed"
-        pressure_value = resource.get("pressure_level")
-        pressure = pressure_value.strip().lower() if isinstance(pressure_value, str) else "unknown"
-        factor_value = resource.get("context_budget_factor", 1.0)
-        factor: float | None = None
-        factor_valid = False
-        if isinstance(factor_value, (int, float)) and not isinstance(factor_value, bool):
-            try:
-                candidate_factor = float(factor_value)
-                factor_valid = math.isfinite(candidate_factor) and 0.0 <= candidate_factor <= 1.0
-                if factor_valid:
-                    factor = candidate_factor
-            except (OverflowError, ValueError):
-                pass
-        def measured_number(key: str) -> float | None:
-            if key not in {"sample_timestamp", "sample_age_seconds"} and resource.get("available") is not True:
-                return None
-            value = resource.get(key)
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                try:
-                    return float(value) if math.isfinite(value) else None
-                except OverflowError:
-                    return None
-            return None
-
-        throttle_background = resource.get("throttle_background", False)
-        # Capture the exact provider response used above, never a second sample.
-        sample = {
-            "provider": (getattr(provider, "__qualname__", type(provider).__name__)[:256]
-                         if callable(provider) else None),
-            "observed_at": time.time(),
-            "available": resource.get("available") if type(resource.get("available")) is bool else None,
-            "telemetry_error": resource.get("telemetry_error") if isinstance(resource.get("telemetry_error"), str) and resource.get("telemetry_error") in {
-                "sample_failed", "sample_wait_timeout", "sample_pending", "sample_start_failed",
-                "sample_invalid", "sample_unavailable",
-            } else telemetry_error,
-            "measurement_basis": resource.get("policy_measurement_basis") if isinstance(resource.get("policy_measurement_basis"), str) and resource.get("policy_measurement_basis") in {
-                "dedicated_observed", "shared_unified_observed", "unmeasured",
-            } else None,
-            "sample_timestamp": measured_number("sample_timestamp"),
-            "sample_age_seconds": measured_number("sample_age_seconds"),
-            "pressure_level": pressure if pressure in {"nominal", "moderate", "high", "critical", "unknown"} else "other",
-            "throttle_background": throttle_background if type(throttle_background) is bool else None,
-            "context_budget_factor": factor,
-            "measured_basis": {key: measured_number(key) for key in (
-                "vram_total_mb", "vram_used_mb", "vram_available_mb", "vram_used_pct",
-                "unified_memory_mb", "unified_memory_used_mb", "unified_memory_available_mb",
-                "policy_pressure_pct", "policy_headroom_mb",
-            )},
-        }
-        if resource.get("available") is not True or telemetry_error is not None or bool(resource.get("telemetry_error")):
-            return {**self._admission("degraded", "resource_telemetry_unavailable", retryable=False), "pressure_level": pressure, "context_budget_factor": factor, "resource_sample": sample}
-        if (
-            pressure not in {"nominal", "moderate", "high", "critical"}
-            or not factor_valid
-            or ("throttle_background" in resource and type(resource.get("throttle_background")) is not bool)
-        ):
-            return {**self._admission("rejected", "resource_telemetry_invalid", retryable=True), "pressure_level": pressure, "context_budget_factor": factor, "resource_sample": sample}
-        if pressure == "critical" or (pressure == "high" and resource.get("throttle_background") is True):
-            return {**self._admission("rejected", "resource_pressure", retryable=True), "pressure_level": pressure, "context_budget_factor": factor, "resource_sample": sample}
-        if pressure in {"moderate", "high"} or (factor is not None and factor < 1.0):
-            return {**self._admission("degraded", "resource_pressure", retryable=False), "pressure_level": pressure, "context_budget_factor": factor, "resource_sample": sample}
-        return {**self._admission("accepted", "capacity_available", retryable=False), "resource_sample": sample}
+        """Queueing does not allocate a model. The scheduler checks the selected route at dispatch."""
+        return self._admission("accepted", "model_capacity_checked_at_dispatch", retryable=False)
 
     @staticmethod
     def _operational_mode_api() -> tuple[Callable[..., Any] | None, Callable[..., Any] | None]:
@@ -1273,17 +1208,15 @@ class AsyncJobManager:
         )
 
     def _new_request_budget(self, action: str, payload: dict[str, Any]) -> RequestBudget:
-        resilience = self.config.get("resilience", {})
-        resilience = resilience if isinstance(resilience, dict) else {}
         review = self.config.get("review", {})
         review = review if isinstance(review, dict) else {}
-        fallbacks = resilience.get("max_model_fallbacks", 2)
+        fallbacks = configured_model_fallback_limit(self.config)
         segments = review.get("max_async_chunks", 32)
         return RequestBudget.create(
             action, payload, max_attempts=self.max_attempts,
             deadline_seconds=self.wait_max_seconds,
             completion_reserve_seconds=min(5.0, self.wait_max_seconds * 0.1),
-            fallback_calls=1 + (min(15, max(0, fallbacks)) if type(fallbacks) is int else 2),
+            fallback_calls=1 + fallbacks,
             review_segments=min(64, max(1, segments)) if type(segments) is int else 32,
         )
 
@@ -1322,6 +1255,11 @@ class AsyncJobManager:
         if rejection is not None:
             return rejection
         clean = self._safe_payload(payload)
+        if clean.get("include_task_context") is True and action not in {
+            "delegate", "reason", "review", "review_diff", "second_opinion",
+        }:
+            return {"success": False, "terminal": True, "retryable": False,
+                    "error": "This action does not accept compiled task context"}
         clean.pop(self.REQUEST_ID_SUPPLIED_MARKER, None)
         clean.pop(self.PARENT_BUDGET_ID, None)
         parent = current_execution_budget() if preserved_budget is None else None

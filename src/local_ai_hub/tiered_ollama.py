@@ -210,8 +210,13 @@ class TieredOllamaRuntime:
             self._lock.release()
 
     def native_ollama_metadata(self, model: str, endpoint: str, *, timeout: float,
-                               deadline: float | None = None) -> dict[str, Any]:
-        _, runtime, _ = self._runtime_for_model(model)
+                               deadline: float | None = None, tier: str | None = None) -> dict[str, Any]:
+        if tier is None:
+            _, runtime, _ = self._runtime_for_model(model)
+        elif tier in {"fast", "smart"}:
+            runtime = self.fast if tier == "fast" else self.smart
+        else:
+            return {"error": "unknown Ollama tier"}
         reader = getattr(runtime, "native_ollama_metadata", None)
         if not callable(reader):
             return {"error": "native Ollama metadata unavailable"}

@@ -37,6 +37,31 @@ def _store(tmp_path, *, files=(), chunks=(), rag_documents=(), project_file_owne
     return store, db_path
 
 
+def test_passive_metadata_requires_existing_exact_binding_without_mutation(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    workspace = canonical_workspace_id(str(root))
+    store, db_path = _store(tmp_path)
+    store.db_path = db_path
+    store.project_context = lambda _root: pytest.fail("passive read must not load project context")
+    original = db_path.read_bytes()
+    with pytest.raises(ValueError, match="no repository binding"):
+        store.require_workspace_root_metadata(workspace=workspace, root=str(root))
+    assert db_path.read_bytes() == original
+
+    with closing(sqlite3.connect(db_path)) as con, con:
+        con.execute("INSERT INTO rag_meta VALUES(?, ?)", (
+            store._workspace_root_identity_key(workspace), store._project_root_identity(root),
+        ))
+    original = db_path.read_bytes()
+    store.require_workspace_root_metadata(workspace=workspace, root=str(root))
+    other = tmp_path / "other"
+    other.mkdir()
+    with pytest.raises(ValueError, match="already bound"):
+        store.require_workspace_root_metadata(workspace=workspace, root=str(other))
+    assert db_path.read_bytes() == original
+
+
 def test_empty_unbound_workspace_allows_read_without_persisting_binding(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()

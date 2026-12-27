@@ -45,6 +45,51 @@ def test_disabled_policy_allows_inspection_without_authorizing_mutations(tmp_pat
     assert broker.authorize_auxiliary_action("format")["allowed"] is False
 
 
+@pytest.mark.parametrize("enabled,grant", [
+    ("false", True), ("true", True), (1, True), (True, "false"), (True, "true"), (True, 1),
+])
+def test_non_boolean_policy_settings_cannot_grant_mutation(tmp_path, enabled, grant):
+    broker = CommandBroker({
+        "server": {"state_dir": str(tmp_path)},
+        "commands": {"enabled": True},
+        "agent_policy": {"enabled": enabled, "allow_developer_authorized_mutations": grant},
+    }, artifacts=None, repo_state=None)
+    broker.set_policy_engine(PolicyEngine())
+    assert broker.authorize_auxiliary_action("stats")["allowed"] is True
+    assert broker.authorize_auxiliary_action("format")["allowed"] is False
+
+
+@pytest.mark.parametrize("value", ["false", "true", 1, None])
+def test_non_boolean_command_and_auxiliary_switches_do_not_enable_execution(tmp_path, value):
+    broker = CommandBroker({
+        "server": {"state_dir": str(tmp_path)}, "commands": {"enabled": value},
+    }, artifacts=None, repo_state=None)
+    assert broker.enabled is False
+    policy = PolicyEngine(auxiliary_actions_enabled=value)
+    request = ActionRequest(action="stats", risk_class=RiskClass.READ, details={"auxiliary_action": True})
+    assert not policy.authorize(request, task=None).allowed
+
+
+@pytest.mark.parametrize("value", [False, "false", "true", 1])
+def test_command_service_respects_primary_feature_opt_out(tmp_path, value):
+    services = LocalAIServices.__new__(LocalAIServices)
+    services.config = {
+        "server": {"state_dir": str(tmp_path)}, "features": {"commands": value},
+        "commands": {"enabled": True},
+    }
+    services.commands = object()
+    assert services.command({"action": "run"})["error"] == "command tool disabled"
+
+
+def test_disabled_broker_cannot_start_patch_or_daemon(tmp_path):
+    broker = CommandBroker({
+        "server": {"state_dir": str(tmp_path)}, "commands": {"enabled": False},
+    }, artifacts=None, repo_state=None)
+    assert broker.patch_and_verify("patch", tmp_path)["error"] == "command broker disabled"
+    assert broker.patch_and_verify("patch", tmp_path, dry_run=True)["error"] == "command broker disabled"
+    assert broker.spawn_daemon("unused", str(tmp_path))["error"] == "command broker disabled"
+
+
 @pytest.fixture
 def policy() -> PolicyEngine:
     return PolicyEngine()
@@ -192,6 +237,7 @@ def test_command_spawn_daemon_forwards_task_id_separately_from_name(tmp_path: Pa
             return {"success": True}
 
     services = LocalAIServices.__new__(LocalAIServices)
+    services.config = {}
     services.commands = Broker()
     services.agent_state = None
 
@@ -289,6 +335,7 @@ def test_services_command_authorizes_run_before_broker_dispatch(
         lambda command, *_args, **_kwargs: dispatched.append(command) or {"success": True},
     )
     services = LocalAIServices.__new__(LocalAIServices)
+    services.config = broker.config
     services.commands = broker
     services.agent_state = None
 
@@ -332,6 +379,7 @@ def test_default_local_command_runs_without_task_or_manual_grant(
         lambda command, *_args, **_kwargs: dispatched.append(command) or {"success": True},
     )
     services = LocalAIServices.__new__(LocalAIServices)
+    services.config = broker.config
     services.commands = broker
     services.agent_state = None
 
@@ -375,6 +423,7 @@ def test_services_command_rejects_noncanonical_action_before_run_fallback(
         lambda command, *_args, **_kwargs: dispatched.append(command) or {"success": True},
     )
     services = LocalAIServices.__new__(LocalAIServices)
+    services.config = broker.config
     services.commands = broker
     services.agent_state = None
 

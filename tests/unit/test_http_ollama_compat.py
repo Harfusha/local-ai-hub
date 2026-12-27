@@ -560,6 +560,50 @@ def test_get_ollama_inventory_routes_reach_selected_runtime(path, monkeypatch) -
         assert body["models"][0]["identity_state"] == "verified"
 
 
+def test_native_metadata_can_read_the_observed_tier_without_rerouting() -> None:
+    from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+
+    class Origin:
+        def __init__(self, label):
+            self.label = label
+
+        def native_ollama_metadata(self, model, endpoint, **_kwargs):
+            return {"origin": self.label, "model": model, "endpoint": endpoint}
+
+    runtime = TieredOllamaRuntime.__new__(TieredOllamaRuntime)
+    runtime.fast, runtime.smart = Origin("fast"), Origin("smart")
+    assert runtime.native_ollama_metadata("same", "/api/tags", timeout=1, tier="smart")["origin"] == "smart"
+    assert runtime.native_ollama_metadata("same", "/api/tags", timeout=1, tier="fast")["origin"] == "fast"
+    assert "error" in runtime.native_ollama_metadata("same", "/api/tags", timeout=1, tier="other")
+
+
+def test_ps_uses_native_tags_from_each_resident_tier_when_names_collide() -> None:
+    class Runtime:
+        def __init__(self):
+            self.calls = []
+
+        def loaded_model_inventory(self, **_kwargs):
+            return {"complete": True, "models": [
+                {"name": "same:latest", "backend": "ollama", "tier": tier, "digest": "a" * 64,
+                 "size": 100, "size_vram": 100, "context_length": 4096}
+                for tier in ("fast", "smart")
+            ]}
+
+        def model_listing_inventory(self):
+            return {"complete": True, "models": [{"name": "same:latest", "digest": "b" * 64,
+                                                  "backend": "basalt-cuda"}]}
+
+        def native_ollama_metadata(self, model, endpoint, *, timeout, deadline, tier):
+            self.calls.append((model, endpoint, tier))
+            return {"models": [{"name": model, "digest": ("a" if tier == "fast" else "c") * 64}]}
+
+    runtime = Runtime()
+    status, result = ps_response(runtime)
+    assert status == 503
+    assert [row["identity_state"] for row in result["models"]] == ["verified", "stale"]
+    assert runtime.calls == [("same:latest", "/api/tags", "fast"), ("same:latest", "/api/tags", "smart")]
+
+
 def test_alias_tags_show_ps_rebind_execution_identity_by_digest() -> None:
     digest = "a" * 64
     requested = "requested-alias:latest"

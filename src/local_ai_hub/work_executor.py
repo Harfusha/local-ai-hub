@@ -486,7 +486,9 @@ class WorkExecutorMixin:
                 command_revision = str(r.get("repository_revision") or "").strip()
                 if command_revision:
                     handoff_revision = command_revision
-                validation_passed = (r.get("success") is True and type(r.get("exit_code")) is int and r.get("exit_code") == 0
+                policy_blocked = r.get("policy_blocked") is True or r.get("execution_authorized") is False
+                validation_passed = (not policy_blocked and r.get("success") is True
+                                     and type(r.get("exit_code")) is int and r.get("exit_code") == 0
                                      and all(r.get(flag, False) is False for flag in _UNCERTAIN_COMMAND_FLAGS))
                 validation_entry = {
                     "command": command, "success": validation_passed,
@@ -495,6 +497,8 @@ class WorkExecutorMixin:
                     "generation": mutation_generation, "command_id": command_id,
                     "repository_revision": command_revision, "evidence_type": evidence_type,
                 }
+                if policy_blocked:
+                    validation_entry.update(policy_blocked=True, native_fallback_allowed=False)
                 if task_generation is not None:
                     validation_entry["task_mutation_generation"] = task_generation
                 if mode == "bounded":
@@ -526,6 +530,8 @@ class WorkExecutorMixin:
                     validation_entry.update({"success": False, "work_timed_out": True})
                     raise
                 if not validation_passed:
+                    if policy_blocked:
+                        raise PermissionError("validation blocked by command policy")
                     if (type(r.get("success")) is not bool or type(r.get("exit_code")) is not int
                             or (r.get("success") is True and r.get("exit_code") != 0)
                             or (r.get("success") is False and r.get("exit_code") == 0)

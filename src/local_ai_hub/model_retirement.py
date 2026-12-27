@@ -36,8 +36,9 @@ def is_retired_model_on_host(model: str) -> bool:
 
 def retired_benchmark_response(model: str) -> dict[str, Any] | None:
     if is_retired_model_on_host(model):
-        return {"success": False, "error": "Benchmark model is retired on this host",
-                "status_code": 409, "operation_not_started": True, "terminal": True, "retryable": False}
+        return {"success": False, "model": model, "error": "Benchmark model is retired on this host",
+                "error_code": "model_retired_on_host", "status_code": 409,
+                "request_not_sent": True, "operation_not_started": True, "terminal": True, "retryable": False}
     return None
 
 
@@ -54,7 +55,7 @@ def is_model_unload(endpoint: str, payload: Any) -> bool:
 
 def retired_inference_response(endpoint: str, payload: Any) -> dict[str, Any] | None:
     """Reject retired inference at the runtime boundary while permitting unload."""
-    if endpoint not in {"/api/chat", "/api/generate"} or not isinstance(payload, dict):
+    if endpoint not in {"/api/chat", "/api/generate", "/api/embed", "/api/embeddings"} or not isinstance(payload, dict):
         return None
     model = payload.get("model")
     if not isinstance(model, str) or not is_retired_model_on_host(model):

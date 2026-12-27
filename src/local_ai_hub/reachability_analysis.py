@@ -1,5 +1,6 @@
 """Pure call-name reachability analysis for deterministic dead-code reporting."""
 
+from collections import deque
 from typing import Any
 
 
@@ -14,30 +15,31 @@ def analyze_reachability(
         name for name, symbol_ids in definitions_by_name.items() if len(symbol_ids) > 1
     }
     reachable: set[str] = set()
-    queue: list[str] = [
-        symbol_id for symbol_id in (entrypoint_symbols or []) if symbol_id in definitions
-    ]
+    queue = deque(symbol_id for symbol_id in (entrypoint_symbols or []) if symbol_id in definitions)
+    scheduled = set(queue)
+    expanded_files: set[str] = set()
+
+    def schedule_file(filename: str) -> None:
+        # File-scoped edges need expansion only once, regardless of symbol count.
+        if filename in expanded_files:
+            return
+        expanded_files.add(filename)
+        for name in module_calls.get(filename, set()):
+            if name in ambiguous_names:
+                continue
+            for symbol_id in definitions_by_name.get(name, []):
+                if symbol_id not in scheduled:
+                    scheduled.add(symbol_id)
+                    queue.append(symbol_id)
 
     for entrypoint in entrypoints:
-        queue.extend(
-            symbol_id
-            for name in module_calls.get(entrypoint, set())
-            if name not in ambiguous_names
-            for symbol_id in definitions_by_name.get(name, [])
-        )
+        schedule_file(entrypoint)
 
-    visited_nodes: set[str] = set()
     while queue:
-        symbol_id = queue.pop(0)
-        if symbol_id in visited_nodes:
-            continue
-        visited_nodes.add(symbol_id)
+        symbol_id = queue.popleft()
         if symbol_id in definitions:
             reachable.add(symbol_id)
-            symbol_file = definitions[symbol_id]["file"]
-            for neighbor in module_calls.get(symbol_file, set()):
-                if neighbor not in visited_nodes and neighbor not in ambiguous_names:
-                    queue.extend(definitions_by_name.get(neighbor, []))
+            schedule_file(definitions[symbol_id]["file"])
 
     ambiguous_symbols = [
         definitions[symbol_id]

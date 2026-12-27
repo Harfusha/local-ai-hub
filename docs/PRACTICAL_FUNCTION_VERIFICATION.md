@@ -5819,3 +5819,795 @@ VRAM byte counts in `last_admission_vram_*` fields of generation failures.
 `test_model_admission_wire_summary.py` passed **1/1** in 0.94 seconds with a
 simulated rejection. The installed service has not been updated, so the actual
 rejected byte counts remain unknown.
+
+## Admission fields in compact MCP responses (LAH-573)
+
+The assist response projector now retains the three `last_admission_vram_*`
+fields and the response budget protects them. A focused test through the MCP
+task handler with a mocked HTTP response and real compact projection passed
+**1/1** in 3.31 seconds. The test does not exercise the installed service or
+the complete transport boundary.
+
+## HTTP admission error mapping (LAH-574)
+
+The admission summary test also passed the generated failure through
+`_api_result_http_response` and verified all three byte counts remain in the
+error body. **1/1** passed in 1.16 seconds. This checks HTTP response mapping,
+with a simulated admission rejection. A socket-level request was not made.
+
+## Live deterministic assist success (LAH-575)
+
+`local_ai_task(action="assist", task_kind="classify")` classified
+`17 × 19 = 323` with labels `correct` and `incorrect`. The live response
+returned `success=true`, `complete=true`, label `correct`, the original source
+span, and `verification.method=integer_arithmetic` with `model_calls=0`
+(`req_524cb77d4eb4`). This proves the installed deterministic classification
+path. It does not prove model-backed classification or summarization.
+
+The negative case `17 × 19 = 324` returned `incorrect` with the original
+span and zero model calls (`req_8ea5e59d8560`).
+
+## Bounded affected-tests response (LAH-576)
+
+The live `affected_tests` call for `service_generation.py` returned only
+`success=true, truncated=true` at a 1,100-token budget (`req_33824abb7162`).
+The source now caps the test and incompatible-test lists at eight entries,
+reports omitted counts, marks the selection incomplete, and removes the
+suggested command when either list is cut. Two isolated projection tests passed
+in 0.63 seconds. The installed Hub and full wire budget behavior remain
+unverified for this change.
+
+## Full affected-tests projection option (LAH-578)
+
+The eight-path projection applies to compact responses. Explicit `standard`,
+`dense`, and `debug` profiles retain the full selection before the normal
+wire budget is applied. The MCP handler fixture verifies both compact and
+standard responses. The focused suite passed **3/3** in 7.80 seconds.
+Large full responses can still reach the configured wire budget.
+
+## Affected-tests MCP HTTP wire (LAH-580)
+
+A separate loopback MCP HTTP server returned the compact selection under a
+1,100-token budget. Its upstream Hub response was simulated. The socket-level
+check preserved eight paths, the omitted count of four, the incomplete flag,
+and removal of the suggested command. `tests/test_affected_tests_mcp_wire.py`
+passed 1/1 in 13.73 seconds. This does not verify the installed Hub or the real
+upstream selection algorithm.
+
+## Live inventory scope (LAH-581)
+
+Read-only `operations_inventory` calls for async jobs, work orders and swarms
+returned successfully (`req_b45d8649b110`, `req_1c023461378b`,
+`req_af1dd59fb67b`). The registry contained 64 roots, with six unavailable.
+All three responses had `complete=false` and `total=null`. Zero known work
+orders or swarms therefore does not establish a global zero. The first
+`plan_catalog` page returned 20 roots and `partial=true`; the full catalog and
+native desktop interaction remain unverified.
+
+Catalog continuation follow-up. With the same registry revision, continuation
+pages reached `next_root_offset=null` (`req_a0580d4e241b`,
+`req_1b790b36912c`, `req_0b07eb86fd5b`, `req_f60070e69e7f`). Six roots
+were unavailable across those pages. This verifies pagination to the end of
+the registered snapshot, with unavailable projects still uninspected.
+
+## Real Hub affected-tests fallback (LAH-582)
+
+`tests/test_affected_tests_hub_integration.py` passed 1/1 in 15.76 seconds.
+A temporary Hub and MCP HTTP server processed a real request against a small
+fixture. With code indexing disabled, the response included both test files,
+`selection_fallback=complete_test_matrix`, `selection_complete=false` and
+`selection_uncertain=true`. The first run exposed an overly strict test
+expectation about excluding unrelated tests. The corrected test verifies the
+conservative fallback. Indexed selection and installed deployment remain
+unverified by this test.
+
+## Indexed test candidates and freshness (LAH-583)
+
+The affected-tests service requested an impact result without freshness
+verification, although its completeness gate required verified freshness.
+The index deliberately does not assert global dependency-graph completeness.
+The service now verifies bounded candidate content and exposes current
+`indexed_test_candidates` as advisory paths while retaining the conservative
+full matrix and incomplete selection status. A real temporary Hub and MCP HTTP
+integration test covers an indexed caller and a subsequently modified stale
+caller. It passed 1/1 in 13.27 seconds. The focused affected-tests regression
+selection passed 41/41 in 11.73 seconds. This does not establish a complete
+global graph or deployed behavior.
+
+## Effective model routing audit (LAH-584)
+
+`python -B tools/audit_model_routes.py --verify-receipts` succeeded against
+the checkout's default effective configuration. No configured role or four
+foreground examples selected a host-retired model. The STQ3 pack, executable,
+Python and identity receipt were present at the configured paths. The receipt's
+stat and pinned digest fields matched. The audit explicitly reported
+`identity_verified=false` and `runtime_verified=false`; it did not hash the
+weights or run inference. The earlier missing-pack observation is therefore
+no longer true for this checkout's effective paths. Preprocessing files matched
+size only. The standalone runtime overlay failed config validation when passed
+as a complete `--config`; the default merged configuration succeeded.
+
+The focused model routing, retirement, pull guard and hash lifecycle tests
+passed 68/68 in 3.24 seconds. These include synthetic weights and mocked provider
+calls. No models were downloaded or loaded for this audit. The additional route-audit,
+project-profile and empty-route regression selection passed 21/21 in 2.05 seconds.
+
+## Running process identity boundary (LAH-585)
+
+The live brief status returned version 8.2.1, high profile, nominal VRAM and
+`active_model=null` (`req_a0504b3b2b6f`). It does not expose the effective
+role mapping. The running MCP Python processes started 2026-12-25 10:01 UTC
+and HTTP Python processes 2026-12-26 22:36 UTC. The working-tree repository
+projection and affected-tests service files were modified on 2026-12-27.
+Process start times precede those edits, so the live status cannot establish
+that the new code is loaded. Lazy imports or other reload mechanisms were not
+verified. No service restart or deployment was performed.
+
+A live affected-tests request for `service_affected_tests.py` returned only
+`success=true, truncated=true` at 1,100 tokens (`req_8d0c2d7207d1`). The new
+isolated Hub/MCP integration fixture was expanded to 15 test files. At the same
+budget it returned eight paths and an omitted count of seven, with incomplete
+selection. The indexed and stale-candidate checks also passed. The focused
+integration test passed 1/1 in 9.30 seconds. This does not verify the installed
+service after a rollout.
+
+## Accelerator availability in the Hub environment (LAH-586)
+
+The checkout's `.venv` reported no NPU, no OpenVINO or ONNX Runtime, and an
+RTX 5070 Ti. Effective embedding and reranker candidates were CUDA then CPU.
+A separate PyTorch probe in that environment reported `2.11.0+cu128`, CUDA
+available, one device, RTX 5070 Ti. This checks driver availability without
+loading any model. The global Python environment differed, with OpenVINO
+installed and reporting a GPU, so its result cannot establish Hub availability.
+Actual placement and quality of the fine-tuned embedding/reranker remain
+unverified. No packages or model weights were changed.
+
+Historical CPU preprocessing evidence in
+`C:/AI/benchmarks/preprocessing-cascade-20261224/manual-criteria-adjudication.json`
+records 12/12 completed for the Gemma E2B, LFM26 and Granite Tiny variants.
+Their safe-full scores were 9/12, 3/12 and 3/12, with explicit criteria
+34/35, 24/35 and 26/35 respectively. The 12-fixture precise-Qwen4 row
+recorded 9/12 and 31/35. These are historical adjudications; equal fixture
+counts alone do not prove matched inputs or current runtime placement. No
+small profile was promoted on this evidence.
+
+## Basalt identity and native fallback regressions (LAH-587)
+
+The focused Basalt identity, change identity, switching and native loopback
+selection passed 21/21 in 5.90 seconds. The switching fixture forbids file
+opens and hashing during repeated role switches, then verifies that replacement
+invalidates only the changed pack. The native fallback, client startup and
+policy selection also passed 27/27 in 6.59 seconds. Loopback tests distinguish
+connection refusal from a response lost after dispatch. No real Basalt
+inference or installed-client restart was performed.
+
+## Batch service and MCP projection (LAH-588)
+
+The batch service selection passed 15/15 in 3.98 seconds. A new focused
+MCP projection test passed 1/1 in 6.25 seconds. It runs the real batch
+service with a synthetic delegate and checks that duplicate IDs are rejected
+before dispatch and that results retain input order after model grouping.
+The HTTP client boundary and inference were simulated in this test.
+
+## RAG reindex target lifecycle (LAH-589)
+
+A focused test used real temporary SQLite storage and synthetic embeddings.
+Search persisted the new space target without claiming a worker was scheduled.
+`paths_needing_reindex` selected both stale files. Explicitly indexing one file
+retained the target, and indexing the second promoted the new space and cleared
+the target. The test passed 1/1 in 1.54 seconds. This proves consumption by
+indexing, not automatic scheduling of an idle project or real model inference.
+
+The lifecycle fixture also checks that a failed embedding leaves both stale
+paths and the target intact. All five new focused test files passed together
+in the Hub `.venv` with 7/7 tests in 15.22 seconds. Ruff passed for those files
+and the affected-tests service. The global Python did not have Ruff installed.
+
+## MCP search path semantics (LAH-590)
+
+A focused projection test passed 1/1 in the Hub environment. The MCP
+`search` path is forwarded as a `repository_search` hint, not a strict file
+filter. A live search may therefore return other paths. The test verifies
+forwarding only and does not establish ranking or strict scoping. Use an exact
+source slice when a single file is required. The source MCP description builder
+now explicitly states this distinction. A fresh source-process inspection
+confirmed the hint appears in the registered tool description. The running
+installed MCP process was not updated.
+
+## Literal CamelCase search (LAH-591)
+
+A live lexical request for `ProcessModelVerificationCache` returned an
+unrelated README excerpt with `source_verified=false` (`req_2af54138b868`).
+The source search tokenizer split CamelCase identifiers into broad terms.
+It now preserves a standalone code identifier as a literal anchor. A temporary
+repository fixture verifies the exact symbol is returned and unrelated prose
+is excluded, while ordinary multiword search still works. The focused literal
+and endpoint regression selection passed 19/19 in 2.58 seconds in `.venv`.
+The installed service has not loaded this change. A second fixture exercised
+MCP projection with the real lexical service and a simulated HTTP boundary.
+Both new symbol-search tests passed in 4.16 seconds. A source-process search
+of the actual checkout returned three snippets containing the literal symbol;
+the result was truncated and included documentation mentions. This verifies
+literal matching, not declaration-first ranking or complete coverage. The
+isolated Hub and MCP HTTP integration fixture also passed a lexical search
+with a CamelCase symbol, checking that the source file was returned and an
+unrelated README was excluded. The integration test passed 1/1 in 6.84 seconds.
+
+## Installed preprocessing queue scope (LAH-592)
+
+The live single-project status (`req_89fcf8b8ded7`) reported this checkout
+waiting in the RAG phase, with zero project-scoped running slots and a
+waiting-for-slot diagnostic. A read-only SQLite snapshot of the installed
+preprocessing database showed 9 `running/serena_optional`, 3
+`waiting/inventory`, 43 `waiting/rag`, 8 paused `error/rag` and 1 complete
+project. The nine running rows had been updated within approximately 5 seconds
+of the observation. The checkout row was unpaused, with no retry delay or
+last error. These are stored scheduler states, not proof of nine live worker
+handles or successful completion. No rows were changed. The
+broader focused search regression selection passed 77 tests with 2 skipped
+because directory symlinks were unavailable, in 35.65 seconds.
+
+## RAG reindex request observability (LAH-579)
+
+Source inspection found that search persisted a reindex target in SQLite
+metadata and reported `reindex_scheduled=true` without creating or confirming a
+worker. The response now reports `reindex_requested=true` after successful
+persistence and leaves `reindex_scheduled=false`. Maintenance can consume the
+stored target later. MCP search explicitly retains the fields. Two focused
+stale-space and partial-space tests passed in 1.24 seconds. No live reindex was
+started by this change, and the installed Hub has not adopted it.
+
+## Affected-tests MCP projection integration (LAH-577)
+
+The focused projection suite passed **3/3** in 3.34 seconds. The added case
+calls the MCP repository handler with a mocked HTTP response and checks that
+eight paths, the omitted count, and the incomplete selection survive compact
+projection. This does not establish behavior at the installed Hub's wire budget.
+
+## Live operations inventory boundary (LAH-593)
+
+The read-only `operations_inventory` calls for `async_jobs`, `work_orders`
+and `swarms` succeeded. The registry scope contained 64 checked entries,
+with six unavailable. All three responses marked the scope partial and
+`total_complete=false`. The first five async jobs were returned out of 97
+known, with further pages available. Empty work-order and swarm pages do
+not prove global absence. Request IDs were `req_7cef8d4f74fb`,
+`req_c0350334697f` and `req_7ec2a4bcf011`. No jobs were changed or
+retried. This checks the live inventory API only. Native desktop UI and
+catalog interaction remain unverified in this pass.
+
+## Numeric extraction equivalence (LAH-594)
+
+A focused regression reproduced rejection of a JSON number `12.0` citing
+source literal `12` for a `number` field. Validation now permits equivalent
+finite integer and floating representations for number fields while retaining
+literal evidence and strict integer and boolean type checks. The new test
+failed before the fix. The complete bounded-assist test file passed 38/38 in
+0.61 seconds after the fix. Generation was mocked. Installed runtime and model
+quality were not tested or changed.
+
+## Selected preprocessing worker route (LAH-595)
+
+The actual preprocessing dispatch was exercised with a temporary operational
+state and a simulated dedicated worker for both the primary and an alternate
+supported model. The selected model reached the worker in both cases.
+`tests/test_preprocess_dispatch_mode.py` passed 8/8 in 1.90 seconds.
+This verifies source dispatch only. No physical model, GPU or installed
+preprocessing worker was exercised.
+
+## Native fallback policy and command admission (LAH-596)
+
+The focused selection of `test_fallback_policy_instructions.py` and
+`test_command_unblocked.py` passed 14/14 in 5.49 seconds. It checks generated
+fallback instructions and command admission behavior, including the distinction
+between unavailable commands and denied execution. This does not prove that a
+particular installed agent actually follows the instructions during Hub outage.
+No services were stopped and no live outage was induced.
+
+## Plan and Operations artifact search (LAH-597)
+
+A read-only search examined 3,920 JSON files below `C:/AI/benchmarks/hub-*`,
+limited to 2 MiB per file. No file SHA-256 began with `e7c1c5e0`, and no
+Plan/Operations-named JSON list had 19 or 35 entries. The older
+`hub-all-projects-scope-20261225/plan-wire-candidate.json` explicitly describes
+an eight-path provisional candidate awaiting a final backend manifest.
+This search does not exclude other formats, other locations or a canonical
+manifest hash computed from normalized content. No candidate was applied.
+
+## Retired benchmark identity (LAH-598)
+
+The hardware benchmark rejected a retired model before dispatch but omitted
+its machine-readable reason and resolved identity. The rejection now includes
+`model_retired_on_host`, the model and `request_not_sent=true`. Two regression
+cases for an explicit model and a configured alias failed before the fix.
+The focused retirement suite passed 12/12 in 0.97 seconds afterwards. Host
+identity was simulated as AdamPC. No inference or model pull occurred.
+
+## Managed model hash reuse (LAH-599)
+
+A focused test used two real temporary files and counted SHA-256 reads through
+`_verify_model_asset_once`. Alternating the two identities read each file once.
+Replacing the first file invalidated its prior digest and required a new hash.
+The test passed 1/1 in 0.86 seconds on Windows. This checks the verification
+entry point with small files, not a physical model load or static runtime binary.
+
+## Managed preset hash reuse (LAH-600)
+
+The native inventory proof was exercised with a temporary preset and executable
+fixture. Two observations hashed the unchanged preset once. Replacing the preset
+caused a second hash. The focused test passed 1/1 in 0.89 seconds. The executable
+is checked by file metadata in this path, not by SHA-256. Provisioning trusts the
+runtime archive marker for an existing installation. Executable integrity against
+the pinned archive remains unproven by this test.
+
+## Installed CUDA executable integrity (LAH-601)
+
+A read-only Windows audit hashed the installed foreground and preprocessing
+`llama-b13584-bin-win-cuda-13.5-x64.zip` archives against the source-pinned SHA-256.
+Both matched. The `llama-server.exe` bytes in each installation matched the
+executable member of its verified archive. Both executable hashes were
+`1a67aa96bbe7d7bf1f3803f8bf754089b3a5bce6d4fa32f297febc4795e31eeb`.
+This verifies those files on disk at observation time. CUDA runtime DLLs and
+running process image identity were not verified. No process was restarted.
+
+## Installed CUDA library integrity (LAH-602)
+
+A read-only audit verified both pinned CUDA archive hashes in each of the
+foreground and preprocessing installations. All 56 archive members in each
+installation matched the corresponding extracted files byte for byte.
+The audit streamed SHA-256 over archives, members and installed files. It did
+not execute inference.
+
+A subsequent read-only Windows process-module snapshot found PID 72584 using
+`llama-server.exe` and CUDA/llama DLL paths in the verified foreground `bin`
+directory. Its start time was later than the executable's recorded last-write
+time. This establishes module paths, not a hash of mapped process memory.
+
+## Live llama router inventory (LAH-603)
+
+Read-only GET `/models` on the listening foreground router at `127.0.0.1:12438`
+returned five entries, all `unloaded`. The named entries were MiniCPM5 15B,
+Qwen3.5 9B NVFP4 vision and Qwen3.8 27B IQ3_S, plus two `lah-oom-*` entries
+for MiniCPM and Qwen3.8. All advertised `CUDA0` as their configured device.
+No Qwen4 Basalt entry appeared in this router inventory. This does not exclude
+a separate Basalt backend. Configured device is not actual inference placement.
+No load or inference was requested.
+
+## Live plan catalog continuation (LAH-604)
+
+The read-only catalog returned a complete registry snapshot of 64 roots and a
+partial first page (`req_163f65ab8ad8`). With the registry revision retained,
+root offset 5 returned the Klinika plan page. Its directory revision allowed
+plan offset 5 to return the next five plans (`req_93ec7da9a61a`). An empty
+plan revision was rejected before continuation. This verifies live catalog
+pagination, not desktop rendering or a complete scan of all plans.
+
+## Live catalog traversal (LAH-605)
+
+A bounded read-only traversal followed root and plan cursors with their
+revisions to the end of the registered catalog. Five pages returned 121 plan
+rows and 66 project rows, including repeated projects split across pages.
+Six roots were unavailable. The registry revision stayed stable throughout.
+The first and last request IDs were `req_4f845b945fc7` and `req_82a31941a2c9`.
+Unavailable roots prevent a claim that every registered plan was read.
+
+## Live async inventory traversal (LAH-606)
+
+Four read-only pages returned 95 observed async-job rows under a stable
+registry scope revision. Two were `outcome_unknown`, one `failed` and 92
+`expired`. Six of 64 registered roots were unavailable, so the inventory
+remains partial. Request IDs ranged from `req_1ab19e3167d5` to
+`req_144cc5b8a673`. Registry revision stability does not establish an atomic
+snapshot of job state. No job was retried, cancelled or individually polled.
+
+## Release check on the shared checkout (LAH-607)
+
+`python -B tools/release_check.py --allow-installed --json` exited 1.
+Eight checks passed, including version, defaults, docs and tracked-file hygiene.
+Workspace hygiene reported 939 runtime/build payloads. Its Git visibility
+classification reported 939 ignored and zero other paths. Examples were local
+`.local-ai-hub/unused-readonly-matrix` and `artifacts/build` state databases.
+These paths are ignored and untracked; the physical workspace is not a clean
+release tree. No artifacts were deleted and no release was produced.
+
+## Static self-test and compilation (LAH-608)
+
+The self-test's `_undefined_globals()` completed with zero findings. An
+in-memory compilation of 3,410 Python files under `src`, `tools` and `tests`
+reported zero errors. No bytecode was written. The full self-test was not run
+because it starts and terminates an isolated supervisor; the coordination
+instruction prohibits stopping services. Live self-test acceptance remains open.
+
+## Remaining Basalt configuration compatibility (LAH-609)
+
+Source inspection found that `configured_basalt_routes` still accepts the
+single-model `basalt.model` form when `basalt.models` is absent or empty.
+`tests/unit/test_basalt_routes.py::test_legacy_route_is_configured_without_hardware_probe`
+explicitly asserts that behavior. The active configuration contains a
+`basalt.models` entry. The updater currently supports config schema version 1;
+removing the legacy path requires an explicit migration for existing version-1
+configurations and coordinated changes to runtime schema validation and fixtures.
+No installed config was modified. This cleanup remains open.
+
+## Installed CPU runtime integrity (LAH-610)
+
+The preprocessing CPU archive matched the source-pinned SHA-256. All 51 archive
+members matched the extracted files on disk. This does not establish CPU model
+quality or that a preprocessing worker executed on that runtime.
+
+## Basalt single-route migration (LAH-611)
+
+Removed the runtime single-route fallback. Enabled Basalt now requires explicit
+`basalt.models` entries. The updater converts the retired version-1 single-route
+shape to a model entry, preserving common settings and the recovery copy.
+Migration tests cover versions 0 and 1 and absent or empty mappings. The focused
+Basalt and config selection passed 89/89 in 9.56 seconds. A dispatch test was
+corrected to use the real router with an unloaded fake provider, verifying no
+provider request is sent. No installed configuration was migrated or deployed.
+
+## Basalt context policy alignment (LAH-612)
+
+Removed the remaining `basalt.model` fallback from the runtime context-limit
+policy. It now requires an explicit model mapping, matching the provider.
+Three policy tests exposed legacy fixtures; these now use canonical mappings.
+The focused policy and dispatch selection passed 69/69. Setup's Basalt selection
+and route-probe tests passed 2/2. The migration's six cases also verified the
+original recovery copies. No model was loaded.
+
+The context-limit policy also rejects disabled model entries and mismatched
+logical identities. The dispatch and prompt-budget regression selection passed
+42/42 after this additional check.
+
+## Current configuration migration preflight (LAH-613)
+
+The source route audit exited 0 with the configured STQ3 benchmark default and
+Qwen3.5 4B preprocessing route. No configured role was retired. A read-only
+`_prepare_config_file` check of the actual base and runtime TOML files found
+both at schema 1 with no pending rewrite. STQ3 receipt stat and pinned identity
+matched; full weight identity and inference remain unverified. No config was written.
+
+## Desktop bridge catalog and operations (LAH-614)
+
+Source bridge subprocess `tools/desktop.py --bridge` returned the 48-operation
+catalog. Read-only `plan_catalog` with root_offset=0 returned success, 64
+registered projects, 21 checked, partial=true, next root offset 20 and plan
+offset 25. `registered_operations` for async_jobs offset 0 limit 2 returned
+success, 2 rows, known_total=92, total_complete=false and next_offset=2.
+These are source adapter calls against the configured backend. Native window
+rendering and source-to-installed-binary provenance remain unverified. No service
+or plan was changed. The initial malformed requests were rejected locally.
+
+## Current desktop process identity (LAH-615)
+
+Read-only Windows inspection again found PID 69900, window handle 2239044,
+started 2026-12-26 23:30:12 UTC. Its executable on disk is
+`bin/desktop/8.2.1/local-ai-hub-desktop.exe`, 20,329,984 bytes, SHA-256
+`C7D8B979E5EB453F68B89EE096E6A72C17EBDE2DF16296B2F6B66BA4C8298B98`.
+It matches LAH-563. No build provenance in the installed directory establishes
+that this process contains the current source changes. No window interaction
+or service restart was performed.
+
+## Basalt legacy prefill migration (LAH-616)
+
+The updater now moves the retired global prefill chunk into the explicit
+model route and removes the retired global model key. Previously the migrated
+route was rejected because global prefill chunks are invalid with explicit
+models. Conflicting mixed configurations fail before writing. The focused
+`tests/test_config_migrations.py` run passed 39/39 after correcting the test
+fixture to include the required executable and Python paths. Only temporary
+config files were used; no installed configuration was changed.
+
+The shipped defaults also contained a retired global `basalt.model`, which
+would be merged into every configuration. Both default files now omit it.
+Validation rejects the retired global model and global prefill setting with
+an actionable migration error. The migration and Basalt provider suites
+passed 61/61. Loading the current effective configuration without hardware
+probing succeeded with one explicit route and no retired global settings.
+
+## Basalt capability parity (LAH-617)
+
+The capability surface previously accepted a legacy single model or an
+incomplete route that the native router would reject. It now uses the same
+explicit route resolver as dispatch, including executable, Python and alias
+requirements. Vision uses the resolved per-model settings. The feature and
+surface parity suites passed 149/149 after updating incomplete fixtures and
+one stale generated-instruction assertion. A focused negative regression
+for missing Python and legacy-only routes passed 1/1. Source tests only.
+
+## llama.cpp route capability parity (LAH-618)
+
+The capability surface previously accepted any model table, even when the
+router rejected its URL. Both now share loopback URL validation. Malformed
+IPv6, invalid ports, credentials and non-local URLs are rejected safely.
+The routing and surface parity suites passed 101 tests and 37 subtests,
+including nine URL admission cases. No endpoint was contacted by these
+new cases. Runtime health and model placement remain separate checks.
+
+## Desktop offline authorization boundary (LAH-619)
+
+The catalog and operations bridge used a local registry fallback for every
+failed readiness check. It now requires confirmed connection refusal. HTTP
+403 and timeout do not permit local fallback. Two new regression cases failed
+before the fix. The readiness and offline catalog suites then passed 21/21.
+A real temporary HTTP 403 fixture also rejected the request without calling
+the fallback. This host returned timeouts for unused loopback ports, so the
+positive refusal path remains covered by isolated transport fixtures only.
+The checkout client was explicitly imported for the HTTP fixture. The installed
+package and running Hub were not changed.
+
+## Windows offline listener confirmation (LAH-620)
+
+Unused loopback ports timed out on this host. The catalog fallback now also
+accepts a readiness timeout when the existing Windows TCP listener check
+independently confirms absence. The configured Hub port was correctly reported
+present and the unused port absent. A source-client subprocess against that
+unused port returned the local registry projection successfully (64 registered,
+0 checked in the selected page). No live service was stopped. The two desktop
+readiness and offline catalog suites passed 23/23, including rejection when
+listener absence cannot be confirmed. This is checkout-source evidence; the
+installed client may lack the newer readiness fields.
+
+## Offline catalog with effective authorization (LAH-621)
+
+The first isolated config accidentally supplied an empty allowlist where the
+actual config omits that setting. An empty list denies all roots, explaining
+its zero checked projects. With the original absence preserved, the source
+bridge returned 64 registered, 21 checked, 0 excluded and 0 unavailable on the
+first partial page, next root offset 20. This used an unused port and the
+existing registry in read-only mode. No service or installed config changed.
+
+The same offline source bridge returned two async-job rows, known_total 84.
+Work orders and swarms returned zero rows with total_complete=false; all three
+reported complete=false. These partial results do not prove empty inventories.
+
+## Live desktop observability bridge (LAH-622)
+
+The source-client bridge returned success for Active requests, Scheduler queue,
+Scheduler running, Runtime health and Execution routes. The shared status
+snapshot reported hub_online=true, snapshot_cached=false and degraded=false.
+A separate activity page returned 50 events with cursor 29900 and oldest 27401.
+A one-day telemetry report returned its summary, routes, cache, errors, queue
+and decision-grade fields. These calls verify bridge responses, not native
+window rendering or the correctness of every displayed metric. No model was
+loaded or service restarted.
+
+The four explicit metrics views also returned data_available=true, stale=false,
+with process scope. The report contained 2 model rows, 4 agent rows, 1 cache
+layer and 0 execution-route rows. Empty route rows do not prove route execution.
+
+## Unobserved execution routes (LAH-623)
+
+The live process report contained 3,965 HTTP events and 5 inference events
+but no recorded execution-route rows. The desktop bridge now marks this
+projection unavailable with reason `execution_route_not_observed`, instead of
+presenting an empty aggregate as observed route activity. A real HTTP fixture
+with unlabelled events and the existing labelled-route fixture passed 2/2.
+The source bridge against the live Hub returned the new reason and
+data_available=false. Native rendering and deployed behavior remain unverified.
+
+## Explicit Basalt routes in generation tests (LAH-624)
+
+Focused generation and proxy tests exposed legacy test configurations after
+removal of the global Basalt model. The fixtures now declare complete explicit
+routes. The resident preprocessing/relevance selection passed 12/12; proxy
+admission and ordinary qualified generation passed 66/66 on the final fixture
+candidate. No preprocessing model or installed service was changed.
+
+## Preprocessing test fixtures and explicit Basalt routes (LAH-625)
+
+The warm-card test fixtures still used the retired global Basalt model key.
+Only the test declarations were migrated to explicit model routes. The selected
+worker, scheduling and context-rejection cases passed 19/19 after the change.
+No preprocessing implementation, model weights or installed configuration
+was changed.
+
+## Basalt configuration shape validation (LAH-626)
+
+Configuration validation now rejects a non-table Basalt section, invalid
+model tables, non-boolean enable flags and mismatched model identities.
+Seven malformed cases were added. Migration and Basalt provider suites passed
+68/68. The current effective configuration still validates with one explicit
+route. No installed configuration was written.
+
+The affected profile-selection, auxiliary-only, native CUDA and small
+hardware configuration tests passed 22/22. These use synthetic hardware
+profiles and do not establish physical model placement.
+
+
+The next `plan_catalog` page also succeeded using the returned registry and
+plan revisions: root offset 20, 14 checked, 1 unavailable, next root 35.
+The registry revision matched. This preserves the partial result explicitly.
+
+A read-only `log_sources` bridge call returned 8 sources without truncation.
+`daemon_status` rejected missing root and then missing registered task;
+`supervisor_status` is not a supported bridge operation. No daemon was started.
+
+## Installed MiniCPM admission probe
+
+A single Hub hardware benchmark for the installed `minicpm5:15b-a2.5b-q4-k-m`
+returned terminal rejection `vram_budget_after_unload` (request
+`req_092c2fb76e82`, job 6). It reported zero inference attempts and
+`operation_not_started=true`. The host showed 13.02 GiB free RAM and an RTX
+5070 Ti with 1460 of 16303 MiB used immediately before the request. The Hub
+reported one blocking embedding capacity lease of 937257296 bytes and no
+reservation. These observations do not establish the scheduler's exact
+post-unload budget or the cause of the mismatch. No retry or override was
+issued. Actual inference and placement remain unverified.
+
+## Benchmark admission evidence projection
+
+The checkout benchmark now preserves bounded numeric VRAM requirements and
+admission budgets from scheduler rejections, plus allowlisted phase and estimate
+source. Invalid numbers and unrelated payload fields are omitted. An isolated
+rejection test verifies the projection without generation. A stale test fixture
+was corrected to represent disappearance after generation rather than by call
+count. The focused benchmark cohort passed 52/52 with checkout source imported.
+The installed Hub was not changed; the rejected live attempt cannot be used to
+recover its missing numeric budget retrospectively.
+
+The MCP compact and wire projections now protect the same VRAM admission
+fields. An in-process MCP tool call with a mocked HTTP response verified their
+survival. The desktop MCP benchmark dispatch cohort passed 9/9. This does
+not change the running installation or recover the prior live budget.
+
+The desktop benchmark error detail now includes the returned VRAM admission
+fields when present, with Czech labels. Rust parsing and all seven label
+translations were checked, and the scoped diff check passed. The full Rust
+build and native rendering remain unverified. A separate Cargo build was
+running, so no additional build was started.
+
+## Physical device inventory
+
+A checkout `detect_hardware()` probe completed on this host. It reported the
+RTX 5070 Ti with 16,303 MiB total and 5,981 MiB free, no NPU or OpenVINO devices,
+and two Windows virtual monitors with zero VRAM and no integrated flag.
+Windows PnP separately listed the RTX and the virtual monitors. This later
+sample shows materially reduced GPU headroom, but does not establish the
+previous benchmark's exact admission budget. No inference was retried.
+No physical iGPU or NPU route was verified. The unrelated Cargo build was
+still running during this probe.
+
+## Live Laya desktop projection
+
+The checkout desktop bridge read the live Laya view successfully. The Hub
+reported `device_policy=cpu_only`, `runtime_verification=NOT_VERIFIED`, no
+loaded device class, and no configured NPU cache. These are configuration and
+runtime observations, with no inference dispatched. The checkpoint path uses
+an existing Hugging Face hub junction targeting `C:\AI\models\huggingface\hub`;
+NTFS reported the weight under the central model directory. No files moved or
+configuration changed. The separate Laya owner retains its evaluation work.
+
+The live Hardware desktop bridge also returned successfully. Its snapshot
+reported 14,872 MiB free on the RTX, no NPU or OpenVINO devices, and two virtual
+monitors with zero VRAM. This verifies the bridge response, not the native
+window. GPU availability changed between samples. No inference was dispatched.
+
+The actual Rust translation modules and their unit tests were compiled in a
+small standalone harness with a minimal Locale definition. All 4/4 tests
+passed, including a new test for the seven VRAM labels. This does not type-check
+the full desktop view or replace the Cargo build.
+
+## Registered plan catalog pagination
+
+The live read-only `plan_catalog` traversal reached the final root cursor
+(`next_root_offset=null`) for a complete 64-registration snapshot. All
+successful pages retained registry revision
+`4e7fd3d18e1c2b87a0b78441a72d44f71e63744b06cb25cd0acb8970968ef8bc`.
+Three page groups reported 1, 2 and 3 unavailable roots. Some roots required
+multiple plan pages, so page counts are not unique root counts. The final
+response remained partial. An attempted call after the null cursor was
+rejected as an invalid offset; no mutation occurred.
+
+A diagnostic continuation under the same registry revision identified five
+visible rows as `root_unavailable`. The source maps this to an invalid root
+whose missing registration can independently be shown under authorization.
+The page starting at offset 35 returned nine loaded roots on the later sample;
+page boundaries varied with the observation budget. The tail reached the null
+cursor. This does not establish access to missing projects or their plans.
+
+## Python compilation
+
+`python -X pycache_prefix=<temporary directory> -m compileall -q -j 1 src tools tests`
+completed with exit code 0 on the current checkout. Bytecode was written to a
+unique OS temporary directory, not the repository. This verifies syntax and
+bytecode compilation only, without executing imports or tests.
+
+## Current release check
+
+`tools/release_check.py --allow-installed --json` exited 1. Nine of ten check
+sections passed; workspace hygiene failed with 939 `runtime/build payload`
+violations. Sample paths are Git-ignored artifacts under `artifacts/build` and
+`.local-ai-hub/unused-readonly-matrix`. The checker explicitly rejects runtime
+payloads even in installed mode. Existing artifacts were preserved because
+ownership and safe deletion were not established. The checkout is not ready for
+release under this gate.
+
+## Isolated release-source check
+
+The existing `tools/release_source_check.py --expected-version 8.2.1` copied
+4,348 Git-visible files to a temporary source snapshot. The second attempt
+completed with unchanged candidate identity
+`1e2d5f7fb0096573085842b6de82330a214836e7b4797de15eedd1a9bacf7dc3`.
+Strict validation failed only `release-status` because RELEASE.json is
+`release-candidate`, while strict release requires `production-ready`.
+The first attempt stopped on a source-copy hash mismatch. No release status
+was changed, and the temporary snapshot does not constitute a deployment.
+
+## Installed model identity code comparison
+
+The running supervisor was launched through `service_entry.py` in the local
+venv. Its current source-selection function points to site-packages. On disk,
+`model_file_identity.py` and `basalt_identity.py` match the checkout byte for
+byte. The full llama and Basalt provider modules differ, but AST comparison of
+their hash/identity methods and selected verification call sites found no
+differences. This is installed-file evidence, not proof of already loaded
+process code or a real model switch. The prior 3/3 synthetic hash-lifecycle
+checks remain the behavioral source evidence; no weights were read or hashed.
+
+A separate isolated run imported the installed site-packages llama runtime.
+Two temporary GGUF fixtures alternated five times with exactly two hashes.
+A same-size, restored-mtime replacement invalidated the old digest and was
+verified once under the new digest. Four hashes total were observed. This
+checks installed code on synthetic files, without starting a model or proving
+that the existing supervisor has loaded those exact Python modules.
+
+## Live operations inventory pagination
+
+The live async-job inventory returned 41, 41 and 2 rows across three pages.
+All 84 root/job pairs were distinct and the scope revision matched. States
+were 81 expired, 1 failed and 2 outcome_unknown. No job was retried or polled.
+Work orders and swarms returned zero rows each, with total_complete=false.
+All three scopes reported 64 registrations and 6 unavailable roots, so these
+results do not prove global completeness or empty work-order/swarms inventories.
+
+The checkout desktop `registered_operations` bridge also returned live data
+for all three kinds. Its async pages contained 50 and 34 rows with matching
+scope revision. Work orders and swarms remained partial with six unavailable
+roots. Native window rendering was not exercised.
+
+An isolated Rust harness compiled the actual `global_operations.rs` page
+validator with serde_json and checked four live checkout-bridge pages across
+all three kinds. The test passed 1/1. This validates the source parser against
+those live responses, with a single Cargo job and no full desktop build.
+
+The actual Rust `global_scope.rs` catalog validator also passed an isolated
+serde_json harness against four live bridge pages. Unavailable counts were
+0, 1, 5 and 0. The test validates returned page shapes, including partial
+results, without exercising native window rendering.
+
+## Installed client transport receipts
+
+The installed site-packages `HubClient` was exercised against a temporary
+loopback HTTP fixture with automatic startup disabled. A valid 403 policy
+receipt retained `policy_blocked=true`, `operation_not_started=true`,
+`terminal=true` and `retryable=false`. A dropped response produced
+`outcome_unknown=true` and `retryable=false` with exactly one request. A malformed
+403 receipt without explicit failure remained unknown. No denied command was
+executed or replayed. This tests the installed client, not host-agent decisions.
+
+## Native desktop test compilation
+
+The current desktop test binary compiled with `cargo test --offline --locked --manifest-path desktop/Cargo.toml -j 1`. The project-progress pagination test `summary::tests::project_progress_next_button_renders_later_projects` passed 1/1 using the egui test frame. The first invocation used `--exact` with an incomplete name and ran zero tests; the second invocation ran the named test. Compilation emitted eight warnings. This does not verify a native window, installation, or production rendering.
+
+The compiled desktop tests passed 8/8 for `global_operations::tests` and
+9/9 for `global_scope::tests`. A navigation fixture failed because plan IDs
+and revisions no longer met the catalog identity contract. Updated the fixture
+with valid IDs and 64-character revisions in `desktop/src/global_visual_review.rs`.
+The subsequent `global_visual_review::` run passed 3/3, with the native-window
+screenshot test ignored. This is headless egui interaction evidence. The
+build still reports eight warnings.
+
+## Full desktop test suite
+
+The full offline locked desktop test run completed with 1,484 passed, 9 failed,
+and 19 ignored. The project-progress pagination test and the global operations,
+global scope, and global visual review groups passed. The rootless run-history
+case had an obsolete negative assertion for `Knowledge`, which is a registered
+catalog view. I corrected that assertion and its isolated rerun passed 1/1.
+Eight other failures reproduce individually. They concern related-view links,
+compact section finder coverage, sidebar heading controls, project-picker
+empty-state accessibility, async-job refresh guidance, knowledge recovery
+controls, telemetry history scope notes, and Escape handling for an open menu.
+They remain unresolved. The suite's headless render test for all routes passed,
+while the native screenshot window test remains ignored. Compilation emitted
+eight warnings.

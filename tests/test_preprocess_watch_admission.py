@@ -1,4 +1,4 @@
-from threading import RLock
+from threading import Event, RLock
 import sqlite3
 
 from local_ai_hub.preprocess_registry import PreprocessRegistryMixin
@@ -8,6 +8,7 @@ from local_ai_hub.preprocess_scheduler import PreprocessSchedulerMixin
 class WatchAdmission(PreprocessRegistryMixin, PreprocessSchedulerMixin):
     def __init__(self):
         self._dirty_lock = RLock()
+        self._cpu_wakeup = Event()
         self._missed_watch_events = {}
         self._watcher_active = True
         self._watched_roots = frozenset({"repo"})

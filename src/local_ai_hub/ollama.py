@@ -548,6 +548,9 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         task_strategy: str | None = None,
         single_attempt: bool = False,
     ) -> dict[str, Any]:
+        from .model_retirement import retired_inference_response
+        if rejection := retired_inference_response(endpoint, payload):
+            return rejection
         parent_deadline = current_deadline()
         if parent_deadline is not None:
             deadline = min(deadline, parent_deadline.deadline) if deadline is not None else parent_deadline.deadline
@@ -2604,10 +2607,10 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             return None
         # Ollama resolves an omitted tag to :latest. A registry port is
         # part of the prefix and must not be mistaken for a model tag.
-        names = (target, target + ":latest") if ":" not in target.rsplit("/", 1)[-1] else (target,)
+        target_identity = ollama_model_identity(target)
 
         def lookup(digests: dict[str, str]) -> str | None:
-            return next((digests[name] for name in names if name in digests), None)
+            return digests.get(target_identity)
 
         now = time.monotonic()
         meta_cache = getattr(self, "_meta_cache", None)
@@ -2630,20 +2633,27 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                               **({"deadline": deadline.deadline} if deadline else {}),
                               single_attempt=single_attempt)
         digests: dict[str, str] = {}
+        ambiguous: set[str] = set()
         rows = result.get("models") if isinstance(result, dict) else None
         if isinstance(rows, list):
             for row in rows:
                 if not isinstance(row, dict):
                     continue
-                name = row.get("name")
-                digest = row.get("digest")
-                if not isinstance(name, str) or not isinstance(digest, str):
+                name, digest = row.get("name"), row.get("digest")
+                if not isinstance(name, str) or not name.strip():
                     continue
-                normalized_digest = digest[7:] if digest.startswith("sha256:") else digest
-                if len(normalized_digest) == 64 and all(
-                    char in "0123456789abcdefABCDEF" for char in normalized_digest
-                ):
-                    digests[name.strip().casefold()] = normalized_digest.lower()
+                identity = ollama_model_identity(name)
+                normalized = digest.removeprefix("sha256:").lower() if isinstance(digest, str) else ""
+                if not re.fullmatch(r"[0-9a-f]{64}", normalized):
+                    ambiguous.add(identity)
+                elif identity in digests and digests[identity] != normalized:
+                    ambiguous.add(identity)
+                else:
+                    digests[identity] = normalized
+        # Duplicate aliases with conflicting or missing digests cannot attest
+        # an artifact. Never let response order decide which identity wins.
+        for identity in ambiguous:
+            digests.pop(identity, None)
         self._meta_cache = meta_cache
         self._meta_cache_at = cache_at
         meta_cache["model_digests"] = digests
@@ -2651,6 +2661,19 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         return lookup(digests)
 
     def execution_identity(self, model: str, *, provider: str, payload: Any = None) -> dict[str, Any] | None:
+        if provider != "ollama":
+            return self._execution_identity(model, provider=provider, payload=payload)
+        # One budget covers tags, show, version, ps and the final tag fence.
+        with deadline_scope(MonotonicDeadline.from_timeout(2.0)) as budget:
+            if budget.is_expired:
+                return None
+            try:
+                result = self._execution_identity(model, provider=provider, payload=payload)
+            except TimeoutError:
+                return None
+            return None if budget.is_expired else result
+
+    def _execution_identity(self, model: str, *, provider: str, payload: Any = None) -> dict[str, Any] | None:
         """Observe serving artifact, tokenizer, template and runtime identity.
 
         A configured backend name is insufficient provenance. Unsupported

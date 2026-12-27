@@ -170,10 +170,11 @@ def _projection_generation_watch(root: Path) -> _ProjectionGenerationWatch | Non
         return None
     key = str(root.resolve(strict=False)).casefold()
     metadata_root = root / ".local-ai-hub"
-    if (metadata_root.is_symlink()
-            or getattr(metadata_root, "is_junction", lambda: False)()
-            or not metadata_root.is_dir()):
-        return None
+    safe_metadata = not (metadata_root.is_symlink()
+                         or getattr(metadata_root, "is_junction", lambda: False)()
+                         or not metadata_root.is_dir())
+    retired = []
+    state = None
     with _PROJECTION_WATCHERS_LOCK:
         existing = _PROJECTION_WATCHERS.get(key)
         if existing is not None:
@@ -182,21 +183,35 @@ def _projection_generation_watch(root: Path) -> _ProjectionGenerationWatch | Non
                 current_identity = (metadata_stat.st_dev, metadata_stat.st_ino)
             except OSError:
                 current_identity = None
-            if current_identity != existing.metadata_identity:
-                with existing.lock:
-                    existing.failed = True
-                    existing.generation = None
-            return existing if existing.watcher is not None else None
-        if len(_PROJECTION_WATCHERS) >= _MAX_PROJECTION_WATCHERS:
-            return None
+            if safe_metadata and current_identity == existing.metadata_identity:
+                return existing if existing.watcher is not None else None
+            # Detach the old handle before creating a watcher for the new identity.
+            with existing.lock:
+                existing.version += 1
+                existing.failed = True
+                existing.generation = None
+            _PROJECTION_WATCHERS.pop(key, None)
+            if existing.watcher is not None:
+                retired.append(existing.watcher)
+        if safe_metadata and len(_PROJECTION_WATCHERS) < _MAX_PROJECTION_WATCHERS:
+            try:
+                candidate = _ProjectionGenerationWatch(root.resolve(strict=False))
+            except OSError:
+                candidate = None
+            if candidate is not None and candidate.watcher is not None:
+                if all(candidate.metadata_identity):
+                    _PROJECTION_WATCHERS[key] = candidate
+                    state = candidate
+                else:
+                    # An unidentifiable directory cannot safely cache generations.
+                    retired.append(candidate.watcher)
+    # Stopping can join the native worker. Do not block unrelated roots on it.
+    for watcher in retired:
         try:
-            state = _ProjectionGenerationWatch(root.resolve(strict=False))
-        except OSError:
-            return None
-        if state.watcher is None or not all(state.metadata_identity):
-            return None
-        _PROJECTION_WATCHERS[key] = state
-        return state
+            watcher.stop()
+        except (OSError, RuntimeError):
+            pass
+    return state
 
 
 def _stop_projection_generation_watchers() -> None:

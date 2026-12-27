@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib
 import importlib.metadata
 import importlib.util
@@ -19,6 +20,8 @@ import tempfile
 import threading
 from typing import Any
 from urllib.parse import urlsplit
+from urllib.request import url2pathname
+import zipfile
 
 
 class SmokeError(RuntimeError):
@@ -68,7 +71,7 @@ def _wheel_provenance() -> tuple[str, str]:
         raise SmokeError("installed distribution has no archive identity for a wheel")
     hashes = archive_info.get("hashes")
     digest = hashes.get("sha256", "") if isinstance(hashes, dict) else ""
-    if re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+    if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
         raise SmokeError("installed wheel provenance has no canonical SHA-256 archive identity")
     source_url = record.get("url")
     try:
@@ -87,6 +90,37 @@ def _wheel_provenance() -> tuple[str, str]:
     return digest, source_url
 
 
+def _verify_wheel_contents(wheel_url: str, expected_digest: str, site_root: Path) -> int:
+    """Bind installed package bytes to the local wheel before importing them."""
+    wheel = Path(url2pathname(urlsplit(wheel_url).path))
+    try:
+        with wheel.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != expected_digest:
+                raise SmokeError("wheel bytes differ from installed provenance")
+            stream.seek(0)
+            with zipfile.ZipFile(stream) as archive:
+                seen: set[str] = set()
+                for member in archive.infolist():
+                    name = member.filename
+                    if not name.startswith("local_ai_hub/") or member.is_dir():
+                        continue
+                    parts = name.split("/")
+                    if name in seen or "\\" in name or any(part in {"", ".", ".."} for part in parts):
+                        raise SmokeError("wheel contains an invalid package path")
+                    seen.add(name)
+                    installed = site_root.joinpath(*parts)
+                    if not _within(installed, site_root) or not installed.is_file():
+                        raise SmokeError(f"installed package file missing or outside site-packages: {name}")
+                    with archive.open(member) as original, installed.open("rb") as current:
+                        if hashlib.file_digest(original, "sha256").digest() != hashlib.file_digest(current, "sha256").digest():
+                            raise SmokeError(f"installed package file differs from wheel: {name}")
+                if "local_ai_hub/__init__.py" not in seen:
+                    raise SmokeError("wheel does not contain the Hub package")
+                return len(seen)
+    except (OSError, zipfile.BadZipFile) as exc:
+        raise SmokeError("cannot verify installed package against local wheel") from exc
+
+
 def _verify_installed_package() -> dict[str, str]:
     """Reject source-tree/editable imports before importing or starting the app."""
     if Path(sys.prefix).resolve() == Path(sys.base_prefix).resolve():
@@ -100,6 +134,8 @@ def _verify_installed_package() -> dict[str, str]:
         raise SmokeError("local_ai_hub did not resolve to the active virtual environment site-packages")
 
     wheel_sha256, wheel_url = _wheel_provenance()
+    site_root = next(root for root in roots if _within(origin, root))
+    _verify_wheel_contents(wheel_url, wheel_sha256, site_root)
     distribution_version = importlib.metadata.version("local-ai-hub")
     package = importlib.import_module("local_ai_hub")
     imported_path = Path(getattr(package, "__file__", "")).resolve()

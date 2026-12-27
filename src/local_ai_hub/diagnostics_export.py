@@ -8,6 +8,8 @@ import platform
 import re
 import shutil
 import sqlite3
+import stat
+import sys
 import tempfile
 import time
 from datetime import datetime
@@ -37,10 +39,11 @@ _SKIP_DIRS = {
 _SECRET_KEY_PARTS = (
     "api_key", "apikey", "access_key", "accesstoken", "secret", "password", "passphrase",
     "credential", "token", "authorization", "bearer", "private_key", "session_key",
+    "signature", "sig", "access_key_id",
 )
 _URL_CREDENTIALS = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*://)[^/?#\s]*@")
-_QUERY_PARAMETER_HEAD = re.compile(r"[?&]([^=?&#\s]+)=")
-_QUERY_PARAMETER_BOUNDARY = re.compile(r"[&\s]")
+_QUERY_PARAMETER_HEAD = re.compile(r"[?&#]([^=?&#\s]+)=")
+_QUERY_PARAMETER_BOUNDARY = re.compile(r"[&#\s]")
 _PRIVATE_KEY_HEADER = re.compile(rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----(?:\r?\n|\\n)")
 _PRIVATE_SOURCE_NAMES = re.compile(
     r"^(?:\.env|\.netrc|\.local-ai|config(?:\.[^.]+)*\.toml|credentials?|secrets?|private[_-]?key|"
@@ -61,11 +64,56 @@ def _private_source_name(archive_name: str) -> bool:
             or bool(_PRIVATE_SOURCE_NAMES.match(parts[-1])))
 
 
-def _source_contains_private_key(path: Path, *, max_bytes: int, cancelled: Callable[[], bool] | None) -> bool:
+def _opened_file_path(source: Any) -> Path:
+    """Return the filesystem path of the open handle, not the current path entry."""
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        get_path = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
+        get_path.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+        get_path.restype = wintypes.DWORD
+        handle = msvcrt.get_osfhandle(source.fileno())
+        size = get_path(handle, None, 0, 0)
+        if not size:
+            raise OSError(ctypes.get_last_error(), "cannot resolve diagnostics source handle")
+        buffer = ctypes.create_unicode_buffer(size + 1)
+        length = get_path(handle, buffer, len(buffer), 0)
+        if not length or length >= len(buffer):
+            raise OSError("cannot resolve diagnostics source handle")
+        name = buffer.value
+        if name.startswith("\\\\?\\UNC\\"):
+            name = "\\\\" + name[8:]
+        elif name.startswith("\\\\?\\"):
+            name = name[4:]
+        return Path(name)
+    if os.path.isdir("/proc/self/fd"):
+        return Path(os.readlink(f"/proc/self/fd/{source.fileno()}"))
+    if sys.platform == "darwin":
+        import fcntl
+
+        return Path(os.fsdecode(fcntl.fcntl(source.fileno(), fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0]))
+    raise OSError("diagnostics source handle resolution unavailable")
+
+
+def _open_approved_source(path: Path, root: Path) -> Any:
+    source = path.open("rb")
+    try:
+        actual = _opened_file_path(source)
+        if not actual.is_absolute() or actual != path or not _inside(root, actual):
+            raise ValueError("opened diagnostics source escapes approved root")
+        return source
+    except BaseException:
+        source.close()
+        raise
+
+
+def _source_contains_private_key(path: Path, *, root: Path, max_bytes: int, cancelled: Callable[[], bool] | None) -> bool:
     """Inspect bounded chunks, including headers split across chunk boundaries."""
     total = 0
     tail = b""
-    with path.open("rb") as source:
+    with _open_approved_source(path, root) as source:
         while chunk := source.read(_COPY_CHUNK_SIZE):
             _cancelled(cancelled)
             total += len(chunk)
@@ -77,15 +125,38 @@ def _source_contains_private_key(path: Path, *, max_bytes: int, cancelled: Calla
     return False
 
 
+def _archive_identity(info: os.stat_result) -> tuple[int, int, int, int]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def open_diagnostic_download(export: Any) -> Any:
+    """Open the exact completed archive before sending its password."""
+    path = export.path.absolute()
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(path, flags)
+    source = os.fdopen(descriptor, "rb")
+    try:
+        info = os.fstat(source.fileno())
+        if (not stat.S_ISREG(info.st_mode) or _opened_file_path(source) != path
+                or _archive_identity(info) != export.file_identity or info.st_size != export.size):
+            raise OSError("diagnostic archive changed before download")
+        return source
+    except BaseException:
+        source.close()
+        raise
+
+
 class DiagnosticArchive:
     """Temporary encrypted archive. Caller must close after sending it."""
 
     def __init__(self, temp: tempfile.TemporaryDirectory[str], path: Path, password: str, manifest: dict[str, Any]):
         self._temp = temp
-        self.path = path
+        self.path = path.resolve(strict=True)
         self.password = password
         self.manifest = manifest
-        self.size = path.stat().st_size
+        info = self.path.stat()
+        self.file_identity = _archive_identity(info)
+        self.size = info.st_size
         self._closed = False
 
     def close(self) -> None:
@@ -161,6 +232,27 @@ def _repository_root(module_path: Path) -> Path | None:
     return None
 
 
+def _is_reparse_point(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except OSError:
+        return True
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
+
+
+def _has_reparse_component(root: Path, path: Path) -> bool:
+    try:
+        parts = path.relative_to(root).parts
+    except ValueError:
+        return True
+    current = root
+    for part in parts:
+        current = current / part
+        if _is_reparse_point(current):
+            return True
+    return False
+
+
 def _source_files(source_root: Path | str | None) -> tuple[Path, list[tuple[Path, str]]]:
     module_path = Path(__file__).resolve()
     root = Path(source_root).expanduser().resolve() if source_root is not None else _repository_root(module_path)
@@ -177,7 +269,7 @@ def _source_files(source_root: Path | str | None) -> tuple[Path, list[tuple[Path
         root_files = [
             path for path in root.iterdir()
             if path.is_file()
-            and not path.is_symlink()
+            and not _is_reparse_point(path)
             and path.name not in {".local-ai.toml", "config.toml"}
             and not _private_training_path(path)
             and (path.suffix.lower() in _SOURCE_SUFFIXES or path.name == "config.toml.example")
@@ -185,19 +277,19 @@ def _source_files(source_root: Path | str | None) -> tuple[Path, list[tuple[Path
         root_files.extend(root.glob("requirements*.txt"))
         root_files.extend(root.glob("*.lock"))
         for path in root_files:
-            if path.is_file() and not path.is_symlink():
+            if path.is_file() and not _is_reparse_point(path):
                 candidates.append((path, "hub/" + path.relative_to(root).as_posix()))
         for allowed in allowed_roots:
-            if not allowed.is_dir() or allowed.is_symlink():
+            if _has_reparse_component(root, allowed) or not allowed.is_dir():
                 continue
             for directory, dirs, names in os.walk(allowed, followlinks=False):
                 base = Path(directory)
-                dirs[:] = [name for name in dirs if name not in _SKIP_DIRS and not (base / name).is_symlink() and not _private_training_path(base / name)]
+                dirs[:] = [name for name in dirs if name not in _SKIP_DIRS and not _is_reparse_point(base / name) and not _private_training_path(base / name)]
                 if base == root / "docs" / "agent-evaluation":
                     dirs[:] = [name for name in dirs if name != "fixtures"]
                 for name in names:
                     path = base / name
-                    if path.is_symlink() or path.suffix.lower() not in _SOURCE_SUFFIXES or _private_training_path(path):
+                    if _is_reparse_point(path) or path.suffix.lower() not in _SOURCE_SUFFIXES or _private_training_path(path):
                         continue
                     relative = path.relative_to(root).as_posix()
                     if any(part in _SKIP_DIRS for part in Path(relative).parts):
@@ -208,12 +300,14 @@ def _source_files(source_root: Path | str | None) -> tuple[Path, list[tuple[Path
 
     package_root = module_path.parent
     candidates = []
-    for path in package_root.rglob("*"):
-        if path.is_symlink() or not path.is_file() or path.suffix.lower() not in _SOURCE_SUFFIXES:
-            continue
-        if any(part in _SKIP_DIRS for part in path.relative_to(package_root).parts):
-            continue
-        candidates.append((path, "hub/package/" + path.relative_to(package_root).as_posix()))
+    for directory, dirs, names in os.walk(package_root, followlinks=False):
+        base = Path(directory)
+        dirs[:] = [name for name in dirs if name not in _SKIP_DIRS and not _is_reparse_point(base / name)]
+        for name in names:
+            path = base / name
+            if _is_reparse_point(path) or not path.is_file() or path.suffix.lower() not in _SOURCE_SUFFIXES:
+                continue
+            candidates.append((path, "hub/package/" + path.relative_to(package_root).as_posix()))
     return root if root is not None else package_root, sorted(candidates, key=lambda entry: entry[1])
 
 
@@ -222,10 +316,10 @@ def _state_inventory(state_dir: Path) -> tuple[list[Path], list[Path]]:
     text_files: list[Path] = []
     for directory, dirs, names in os.walk(state_dir, followlinks=False):
         base = Path(directory)
-        dirs[:] = [name for name in dirs if name not in _SKIP_DIRS and not (base / name).is_symlink() and not _private_training_path(base / name)]
+        dirs[:] = [name for name in dirs if name not in _SKIP_DIRS and not _is_reparse_point(base / name) and not _private_training_path(base / name)]
         for name in names:
             path = base / name
-            if path.is_symlink() or not path.is_file() or _private_training_path(path):
+            if _is_reparse_point(path) or not path.is_file() or _private_training_path(path):
                 continue
             suffix = path.suffix.lower()
             if suffix in _DATABASE_SUFFIXES:
@@ -539,6 +633,7 @@ def _write_member(
     source_bytes_written: int = 0,
     max_source_bytes: int = DEFAULT_MAX_SOURCE_BYTES,
     reject_private_keys: bool = False,
+    approved_root: Path | None = None,
 ) -> int:
     written = 0
     tail = b""
@@ -547,7 +642,8 @@ def _write_member(
             output.write(data)
             written = len(data)
         elif source_path is not None:
-            with source_path.open("rb") as source:
+            with (_open_approved_source(source_path, approved_root) if approved_root is not None
+                  else source_path.open("rb")) as source:
                 while True:
                     _cancelled(cancelled)
                     chunk = source.read(_COPY_CHUNK_SIZE)
@@ -770,14 +866,14 @@ def create_diagnostics_archive(
                     continue
                 remaining = max_source_bytes - source_total
                 _check_limits(resolved.stat().st_size, max_source_bytes=remaining, category="source data")
-                if _source_contains_private_key(resolved, max_bytes=remaining, cancelled=cancelled):
+                if _source_contains_private_key(resolved, root=source_base, max_bytes=remaining, cancelled=cancelled):
                     private_source_excluded += 1
                     continue
                 member_bytes = _write_member(
                     archive, archive_path, archive_name, resolved, None,
                     max_archive_bytes=max_archive_bytes, cancelled=cancelled,
                     source_bytes_written=source_total, max_source_bytes=max_source_bytes,
-                    reject_private_keys=True,
+                    reject_private_keys=True, approved_root=source_base,
                 )
                 source_total += member_bytes
                 entries.append({"name": archive_name, "category": "hub_source", "status": "included", "bytes": member_bytes})

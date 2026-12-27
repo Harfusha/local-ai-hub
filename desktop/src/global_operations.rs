@@ -78,12 +78,18 @@ fn valid_page<'a>(value: &'a Value, kind: &str, offset: i64) -> Option<&'a [Valu
     {
         return None;
     }
-    let more = (offset as u64).checked_add(count)? < total;
+    let expected = (offset as u64).checked_add(count)?;
+    if expected > total {
+        return None;
+    }
+    let more = expected < total;
     if value["has_more"].as_bool()? != more || (more && count == 0) {
         return None;
     }
-    let expected = (offset as u64).checked_add(count)?;
     let next = value["next_offset"].as_u64();
+    if !value["next_offset"].is_null() && next.is_none() {
+        return None;
+    }
     if (more && expected <= MAX_OFFSET && next != Some(expected))
         || ((!more || expected > MAX_OFFSET) && next.is_some())
     {
@@ -91,20 +97,21 @@ fn valid_page<'a>(value: &'a Value, kind: &str, offset: i64) -> Option<&'a [Valu
     }
     revision(&value["scope"]["revision"])?;
     value["scope"]["partial"].as_bool()?;
+    let valid_identity = |s: &str, max: usize| {
+        !s.is_empty() && s.trim() == s && s.chars().count() <= max
+            && !s.chars().any(|c| c < ' ')
+    };
     let mut ids = BTreeSet::new();
     for row in rows {
-        let root = row["root"]
-            .as_str()
-            .filter(|s| !s.is_empty() && s.trim() == *s && !s.contains('\0'))?;
+        let root = row["root"].as_str().filter(|s| valid_identity(s, 4096))?;
         if !std::path::Path::new(root).is_absolute() {
             return None;
         }
-        let id = row[field]
-            .as_str()
-            .filter(|s| !s.is_empty() && s.len() <= 256 && s.trim() == *s)?;
-        row["state"]
-            .as_str()
-            .filter(|s| !s.is_empty() && s.len() <= 32)?;
+        let id = row[field].as_str().filter(|s| valid_identity(s, 256))?;
+        row["state"].as_str().filter(|s| valid_identity(s, 32))?;
+        if !row["root_available"].is_null() && !row["root_available"].is_boolean() {
+            return None;
+        }
         if !ids.insert((root, id)) {
             return None;
         }
@@ -479,6 +486,27 @@ mod tests {
         let mut wrong = value.clone();
         wrong["next_offset"] = json!(1);
         assert!(valid_page(&wrong, "async_jobs", 0).is_none());
+    }
+
+    #[test]
+    fn operation_pages_reject_invalid_identities_and_inconsistent_totals() {
+        let root = std::env::temp_dir().join("project").to_string_lossy().into_owned();
+        let value = json!({"success":true,"kind":"async_jobs","offset":0,"limit":LIMIT,
+            "count":1,"returned_count":1,"total":1,"has_more":false,"next_offset":null,
+            "scope":{"revision":"a".repeat(64),"partial":false},
+            "items":[{"root":root,"job_id":"job","state":"done"}]});
+        assert!(valid_page(&value, "async_jobs", 0).is_some());
+        for (field, invalid) in [("job_id", json!("job\nother")), ("state", json!(" done")),
+                                  ("root_available", json!("false"))] {
+            let mut wrong = value.clone();
+            wrong["items"][0][field] = invalid;
+            assert!(valid_page(&wrong, "async_jobs", 0).is_none());
+        }
+        for (field, invalid) in [("total", json!(0)), ("next_offset", json!("bad"))] {
+            let mut wrong = value.clone();
+            wrong[field] = invalid;
+            assert!(valid_page(&wrong, "async_jobs", 0).is_none());
+        }
     }
 
     #[test]

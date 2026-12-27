@@ -33,6 +33,12 @@ def test_explicit_missing_pack_preserves_desktop_summary_fields():
         assert result["last_admission_vram_budget_bytes"] == 16384
         assert result["last_admission_vram_available_bytes"] == 8192
         assert result["last_admission_vram_required_bytes"] == 12288
+        from local_ai_hub.http_server import _api_result_http_response
+        status, body = _api_result_http_response(result)
+        assert status >= 400
+        assert body["last_admission_vram_budget_bytes"] == 16384
+        assert body["last_admission_vram_available_bytes"] == 8192
+        assert body["last_admission_vram_required_bytes"] == 12288
         assert attempts == ["primary:local"] and dispatches == []
     finally:
         service.scheduler.close()

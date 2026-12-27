@@ -2,6 +2,8 @@ import json
 import tomllib
 from pathlib import Path
 
+import pytest
+
 from local_ai_hub.reachability_analysis import analyze_reachability
 from local_ai_hub.deterministic import DeterministicEngine
 
@@ -362,6 +364,27 @@ def test_reachability_seeds_all_declared_project_console_scripts(tmp_path):
     assert expected_modules.issubset(set(result["entrypoints"]))
     assert result["total_symbols"] == len(scripts)
     assert result["reachable_symbols_count"] == len(scripts)
+
+
+@pytest.mark.parametrize("mutation", [
+    "importlib.import_module = replacement",
+    "setattr(importlib, 'import_module', replacement)",
+    "delattr(importlib, 'import_module')",
+])
+def test_reachability_rejects_mutated_importlib(tmp_path, mutation):
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "plugin.py").write_text("def entry():\n    pass\n", encoding="utf-8")
+    (tmp_path / "main.py").write_text(
+        "import importlib\n" + mutation + "\n"
+        "plugin = importlib.import_module('pkg.plugin')\n"
+        "def main():\n    return getattr(plugin, 'entry')()\n", encoding="utf-8",
+    )
+    engine = object.__new__(DeterministicEngine)
+    result = engine.reachability_dead_code(str(tmp_path))
+    assert result["complete"] is False
+    assert result["unresolved_dynamic_imports_count"] == 1
+    assert result["unresolved_module_dispatches_count"] == 1
 
 
 def test_reachability_follows_unescaped_literal_module_dispatch(tmp_path):

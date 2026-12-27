@@ -389,10 +389,7 @@ class BasaltProviderRouter:
             return None
         models = settings.get("models")
         if models is None or models == {}:
-            if experimental_mini(settings.get("model")):
-                raise ValueError("Experimental MiniCPM must be an explicit per-model route")
-            route = BasaltRoute.from_config(config)
-            return cls([BasaltProvider(route)]) if route else None
+            raise ValueError("Enabled Basalt requires basalt.models; run the Local AI Hub updater")
         if not isinstance(models, dict):
             raise ValueError("Basalt models must be a mapping")
         if "prefill_chunk_tokens" in settings:

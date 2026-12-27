@@ -71,7 +71,7 @@ def test_mixed_inventory_lists_both_managed_models_and_preserves_ollama_vision()
     assert runtime.installed_models() == ['vision', 'mini', 'qwen']
     rows = {r['name']: r for r in runtime.model_listing_inventory()['models']}
     assert rows['vision']['backend'] == 'ollama' and rows['vision']['digest'] == 'a'*64
-    assert rows['mini']['backend'] == 'llama.cpp' and 'digest' not in rows['mini']
+    assert rows['mini']['backend'] == 'llama.cpp' and rows['mini']['digest'] is None
     assert rows['qwen']['context_length'] == 65536
     runtime._meta_cache = {}; runtime._meta_cache_at = {}; runtime._online_llama_cpp_models = Mock(return_value=None)
     assert runtime.installed_models() == ['vision']

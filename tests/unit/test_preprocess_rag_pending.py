@@ -173,16 +173,21 @@ def test_recreated_file_is_not_removed_by_old_rag_batch(tmp_path, recreate):
 
     class Rag:
         def index_paths_step(self, *args, **kwargs):
+            if kwargs.get("deleted_paths"):
+                assert kwargs["deleted_paths"] == ["file.py"]
+                if recreate == "directory":
+                    (root / "file.py").mkdir()
+                elif recreate:
+                    (root / "file.py").write_text("new", encoding="utf-8")
+                    with closing(connect()) as con:
+                        con.execute("UPDATE file_refs SET content_hash='new', needs_hash=0 WHERE root=?", (str(root),))
+                        con.commit()
+                if recreate:
+                    return {"success": False, "retryable": True, "error_code": "deleted_path_changed_before_publish"}
             return {"success": True, "processed_paths": []}
 
         def remove_paths(self, **kwargs):
-            if recreate == "directory":
-                (root / "file.py").mkdir()
-            elif recreate:
-                (root / "file.py").write_text("new", encoding="utf-8")
-                with closing(connect()) as con:
-                    con.execute("UPDATE file_refs SET content_hash='new', needs_hash=0 WHERE root=?", (str(root),))
-                    con.commit()
+            raise AssertionError("unguarded deletion must not be used for missing files")
 
     pre = ProjectPreprocessor.__new__(ProjectPreprocessor)
     pre._db_lock, pre._stats_lock = threading.RLock(), threading.RLock()
@@ -190,15 +195,43 @@ def test_recreated_file_is_not_removed_by_old_rag_batch(tmp_path, recreate):
     pre._connect, pre._yield = connect, lambda: False
     pre._record_progress = lambda *args: None
     pre.cfg, pre.deterministic, pre.rag = {"rag_files_per_step": 1}, None, Rag()
-    assert pre._step_rag({"root": str(root), "workspace": "fixture"})
+    finished = pre._step_rag({"root": str(root), "workspace": "fixture"})
+    assert finished is (not bool(recreate))
     with closing(connect()) as con:
         row = con.execute("SELECT content_hash,needs_hash,rag_hash FROM file_refs").fetchone()
-        if recreate is True:
-            assert tuple(row) == ("new", 1, None)
+        if recreate:
+            assert tuple(row) == (("new", 0, None) if recreate is True else ("old", 1, None))
             assert con.execute("SELECT COUNT(*) FROM source_index").fetchone()[0] == 1
         else:
             assert row is None
             assert con.execute("SELECT COUNT(*) FROM source_index").fetchone()[0] == 0
+
+
+def test_reference_cleanup_rechecks_reappeared_source(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "file.py").write_text("new content", encoding="utf-8")
+    db = tmp_path / "refs.sqlite"
+    def connect():
+        con = sqlite3.connect(db)
+        con.row_factory = sqlite3.Row
+        return con
+
+    with closing(connect()) as con:
+        con.execute("CREATE TABLE file_refs(root TEXT,path TEXT,content_hash TEXT,needs_hash INTEGER,rag_hash TEXT)")
+        con.execute("CREATE TABLE source_index(root TEXT,path TEXT,content_hash TEXT,text TEXT)")
+        con.execute("INSERT INTO file_refs VALUES(?, 'file.py', 'old', 0, 'old')", (str(root),))
+        con.execute("INSERT INTO source_index VALUES(?, 'file.py', 'old', 'old')", (str(root),))
+        con.commit()
+    prep = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    prep._db_lock = threading.RLock()
+    prep._connect = connect
+    prep._reconcile_missing_reference_rows(
+        root=str(root), missing=["file.py"], existence={"file.py": "missing"}, pending_hashes={"file.py": "old"},
+    )
+    with closing(connect()) as con:
+        assert tuple(con.execute("SELECT content_hash,needs_hash,rag_hash FROM file_refs").fetchone()) == ("old", 1, None)
+        assert con.execute("SELECT 1 FROM source_index WHERE path='file.py'").fetchone()
 
 
 def test_stale_rag_refs_are_invalidated_in_bounded_write_batches(tmp_path, monkeypatch):

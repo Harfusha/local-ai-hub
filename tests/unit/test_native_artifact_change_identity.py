@@ -25,6 +25,25 @@ def test_native_artifact_rehashes_same_size_with_restored_mtime(tmp_path):
     assert second["change_identity"] != first["change_identity"]
 
 
+def test_switching_between_unchanged_native_artifacts_reuses_each_digest(tmp_path, monkeypatch):
+    first_path = tmp_path / "first.bin"
+    second_path = tmp_path / "second.bin"
+    first_path.write_bytes(b"first synthetic model")
+    second_path.write_bytes(b"second synthetic model")
+    original_open = identity.os.open
+    opened = []
+
+    def count_opens(path, flags, *args, **kwargs):
+        opened.append(path)
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(identity.os, "open", count_opens)
+    first_digest = _file_identity(first_path, MonotonicDeadline(5), gguf=False)["digest"]
+    second_digest = _file_identity(second_path, MonotonicDeadline(5), gguf=False)["digest"]
+    assert _file_identity(first_path, MonotonicDeadline(5), gguf=False)["digest"] == first_digest
+    assert _file_identity(second_path, MonotonicDeadline(5), gguf=False)["digest"] == second_digest
+    assert len(opened) == 2
+
 def test_concurrent_native_artifact_observations_share_hash(tmp_path, monkeypatch):
     path = tmp_path / "runtime.bin"
     path.write_bytes(b"synthetic executable")

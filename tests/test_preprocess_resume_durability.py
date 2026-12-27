@@ -58,6 +58,47 @@ def test_resume_keeps_admission_closed_if_marker_cannot_be_removed(tmp_path, mon
     assert writes == [True] and paused.is_set() and marker.exists()
 
 
+def test_resume_retries_only_confirmed_failures_for_eligible_roots():
+    with closing(sqlite3.connect(":memory:")) as con:
+        con.execute("CREATE TABLE file_refs(root TEXT,content_hash TEXT)")
+        con.execute("CREATE TABLE file_card_enrichment(content_hash TEXT,status TEXT,attempts INTEGER,"
+                    "retry_after REAL,updated_at REAL,lease_until REAL)")
+        con.executemany("INSERT INTO file_refs VALUES(?,?)", [("valid", "a"), ("blocked", "b"), ("valid", "c")])
+        con.executemany("INSERT INTO file_card_enrichment VALUES(?,?,3,10,0,0)",
+                        [("a", "terminal_failure"), ("b", "terminal_failure"), ("c", "outcome_unknown")])
+        PreprocessRegistryMixin._retry_exhausted_card_failures(con, 20, roots=("valid",))
+        rows = dict(con.execute("SELECT content_hash,status FROM file_card_enrichment"))
+        assert rows == {"a": "failed", "b": "terminal_failure", "c": "outcome_unknown"}
+
+
+def test_global_resume_keeps_unreadable_and_cleanup_fences(tmp_path):
+    roots = [tmp_path / name for name in ("valid", "corrupt", "cleanup")]
+    config = {"server": {"state_dir": str(tmp_path / "state"), "auto_start_ollama": False},
+              "preprocessing": {"enabled": False, "reject_temp_projects": False, "fs_watcher_enabled": False}}
+    prep = ProjectPreprocessor(config, None, SimpleNamespace(workspace_id=lambda _: "fixture"),
+                               SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False), None, None)
+    try:
+        prep.enabled = True
+        for root in roots:
+            root.mkdir()
+            assert prep.register(str(root))["success"]
+        with closing(prep._connect()) as con:
+            con.execute("UPDATE projects SET paused=1,status='error' WHERE root IN (?,?,?)", tuple(map(str, roots)))
+            con.execute("UPDATE projects SET stats_json='broken' WHERE root=?", (str(roots[1]),))
+            con.execute("UPDATE projects SET last_error='project_cleanup_pending' WHERE root=?", (str(roots[2]),))
+            con.commit()
+        prep._unconfirmed_writes.update(map(str, roots))
+        prep.resume()
+        assert prep._unconfirmed_writes == set(map(str, roots[1:]))
+        with closing(prep._connect()) as con:
+            rows = {r["root"]: (r["paused"], r["status"]) for r in con.execute("SELECT root,paused,status FROM projects")}
+        assert rows[str(roots[0])][0] == 0
+        assert rows[str(roots[1])] == (1, "error")
+        assert rows[str(roots[2])] == (1, "error")
+    finally:
+        prep.close()
+
+
 def test_manual_resume_commits_project_state_and_clears_pause(tmp_path):
     root = tmp_path / "project"
     root.mkdir()

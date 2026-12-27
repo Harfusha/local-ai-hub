@@ -5354,6 +5354,15 @@ class AffinityScheduler:
                 **lease_status,
             }
             if internal_fence_needs_resolution:
+                # PID liveness is diagnostic only. Even an absent PID cannot
+                # establish provider cleanup or authorize releasing this fence.
+                from .process_utils import process_is_alive
+
+                try:
+                    alive = process_is_alive(int(record["owner"].split(":")[1]))
+                except Exception:
+                    alive = None
+                result["owner_process_state"] = "alive" if alive is True else "absent" if alive is False else "unknown"
                 # The live owning scheduler can recover its exact fence once
                 # linked runtime capacity is released. Do not frame a known
                 # retained capacity lease as an operator-release instruction.

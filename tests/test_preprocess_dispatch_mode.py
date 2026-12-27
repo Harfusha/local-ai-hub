@@ -8,6 +8,27 @@ from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.async_jobs import AsyncJobManager
 
 
+@pytest.mark.parametrize("selected", ["primary-prep", "small-prep"])
+def test_preprocessing_dispatch_preserves_selected_worker_model(tmp_path, selected):
+    calls = []
+    prep = object.__new__(ProjectPreprocessor)
+    prep.config = {"server": {"state_dir": str(tmp_path)}}
+    prep.cfg = {}
+    prep.state_dir = tmp_path
+    prep._gpu_yield = lambda: False
+    prep.background_gpu = SimpleNamespace(
+        model="primary-prep", enabled=True, ready=lambda: True,
+        supports_preprocessing_model=lambda model: model in {"primary-prep", "small-prep"},
+        generate=lambda **kwargs: calls.append(kwargs) or {"success": True},
+    )
+    set_operational_mode(tmp_path, "active")
+    result = prep._run_background_generate(selected, "prompt", "system", {}, 32, "preprocess:file-card")
+    assert result["success"] is True
+    assert len(calls) == 1
+    assert calls[0].get("model", prep.background_gpu.model) == selected
+    assert calls[0]["preprocessing"] is True
+
+
 @pytest.mark.parametrize("change_mode", [False, True])
 def test_ready_preprocessing_rechecked_at_queued_dispatch(tmp_path, change_mode):
     calls = []

@@ -630,6 +630,13 @@ def test_opencode_mcp_resume_round_trips_through_hub_with_session_fence(
             "expected_criteria": list(current.contract.acceptance_criteria),
             "idempotency_key": "resume-mcp-session-1",
         }))
+        replay_raw = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+            "action": "task_resume", "root": root, "task_id": task_id,
+            "expected_binding": {"goal": current.contract.goal, "session_id": session_id},
+            "expected_root": root,
+            "expected_criteria": list(current.contract.acceptance_criteria),
+            "idempotency_key": "resume-mcp-session-1",
+        }))
     finally:
         request_ctx.reset(request_token)
 
@@ -641,7 +648,10 @@ def test_opencode_mcp_resume_round_trips_through_hub_with_session_fence(
     missing_binding = decode_tool_result(missing_binding_raw)
     stale_root = decode_tool_result(stale_root_raw)
     resumed = decode_tool_result(resumed_raw)
+    replayed = decode_tool_result(replay_raw)
 
+    assert replayed.get("success") is True, replayed
+    assert replayed["task"]["status"] == "active"
     assert claimed.get("success") is True, claimed
     assert missing_binding.get("success") is False, missing_binding
     assert missing_binding.get("status_code") == 409, missing_binding

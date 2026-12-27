@@ -20,6 +20,26 @@ def budget(**limits):
     )
 
 
+@pytest.mark.parametrize("action", ["generate_tests", "continue_conversation"])
+@pytest.mark.parametrize("enabled,limit,expected", [(True, 2, 3), (False, 2, 1),
+                                                    ("false", 2, 1), (True, True, 1),
+                                                    (True, "2", 1), (True, 16, 1)])
+def test_automatic_budget_respects_shared_fallback_policy(action, enabled, limit, expected):
+    config = {"hardware": {"profile": "high"},
+              "resilience": {"model_fallback_enabled": enabled, "max_model_fallbacks": limit}}
+    assert ExecutionBudget.from_request(config, action=action).limits["max_model_calls"] == expected
+
+
+def test_async_budget_uses_shared_fallback_policy(monkeypatch):
+    from types import SimpleNamespace
+    from local_ai_hub.async_jobs import AsyncJobManager, RequestBudget
+
+    monkeypatch.setattr(RequestBudget, "create", lambda *args, **kwargs: kwargs)
+    manager = SimpleNamespace(config={"resilience": {"model_fallback_enabled": False, "max_model_fallbacks": 4}},
+                              max_attempts=1, wait_max_seconds=60)
+    assert AsyncJobManager._new_request_budget(manager, "delegate", {})["fallback_calls"] == 1
+
+
 @pytest.mark.parametrize("value", [True, False, -1, 1.5, "2", None, math.inf, math.nan, 10**1000])
 def test_call_limit_rejects_noncanonical_values(value):
     with pytest.raises(ValueError):

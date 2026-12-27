@@ -407,7 +407,7 @@ class PolicyEngine:
         auxiliary_actions_enabled: bool = True,
     ) -> None:
         self.state_store = state_store
-        self.auxiliary_actions_enabled = bool(auxiliary_actions_enabled)
+        self.auxiliary_actions_enabled = auxiliary_actions_enabled is True
         self._lock = threading.RLock()
         self._budgets: dict[str, Budget] = {}
         self._initialized = False

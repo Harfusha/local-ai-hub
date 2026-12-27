@@ -124,6 +124,26 @@ def test_scheduler_keeps_expired_fence_when_digest_is_not_its_own(tmp_path):
     assert scheduler._internal_gpu_uncertain is True
 
 
+def test_expired_internal_status_reports_pid_without_releasing_fence(tmp_path, monkeypatch):
+    from local_ai_hub import process_utils
+
+    now = [1000.0]
+    store = ExternalGpuReservationStore(tmp_path / "gpu", ttl_seconds=1, clock=lambda: now[0])
+    assert store.claim_internal("a" * 64)
+    now[0] += 2
+    scheduler = _scheduler(store)
+    for alive, expected in ((True, "alive"), (False, "absent"), (None, "unknown")):
+        monkeypatch.setattr(process_utils, "process_is_alive", lambda _pid, value=alive: value)
+        # Scheduler uses wall time for its status expiry check.
+        monkeypatch.setattr("local_ai_hub.scheduler.time.time", lambda: now[0])
+        result = scheduler.gpu_reservation_operation(action="status")
+        assert result["owner_process_state"] == expected
+        assert result["manual_intervention_required"] is True
+        assert result["reason_code"] == "expired_internal_fence_requires_operator_resolution"
+        assert store.path.exists()
+        assert result["reaped"] is False
+
+
 def test_status_observes_expired_reservation_without_reaping(tmp_path):
     now = [1000.0]
     store = ExternalGpuReservationStore(

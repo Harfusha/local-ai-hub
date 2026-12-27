@@ -7,6 +7,22 @@ from local_ai_hub import mcp_server
 from local_ai_hub.operation_contracts import validate_operation_output
 
 
+def test_gpu_status_preserves_expired_owner_observation(monkeypatch):
+    def post(path, payload, **_kwargs):
+        assert path == "/api/gpu-reservation" and payload["action"] == "status"
+        return {"success": True, "reservation_present": True, "state": "active",
+                "owner": "hub-scheduler:12345", "generation": "generation-1", "expired": True,
+                "owner_process_state": "absent", "manual_intervention_required": True,
+                "reason_code": "expired_internal_fence_requires_operator_resolution", "reaped": False}
+
+    monkeypatch.setattr(mcp_server.CLIENT, "post", post)
+    result = mcp_server.local_ai_coord(action="gpu_reservation_status", response_profile="minimal")
+    assert result["owner_process_state"] == "absent"
+    assert result["manual_intervention_required"] is True
+    assert result["reaped"] is False
+    assert validate_operation_output("local_ai_coord", "gpu_reservation_status", result) is None
+
+
 def test_successful_gpu_release_response_satisfies_mcp_output_contract(monkeypatch):
     seen = {}
     def post(path, payload, **kwargs):

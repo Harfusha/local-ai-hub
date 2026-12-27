@@ -226,6 +226,8 @@ class CommandDaemonLifecycleMixin:
         task_id: str = "",
     ) -> dict[str, Any]:
         """Spawn a detached background daemon process with bounded logging and lifecycle tracking."""
+        if not self.enabled:
+            return {"success": False, "error": "command broker disabled", "terminal": True, "retryable": False}
         argv, command_label, command_error = self._daemon_argv(command)
         if command_error or argv is None:
             return {"success": False, "error": command_error or "daemon command could not be parsed"}

@@ -43,9 +43,16 @@ def checked_get(control: Any, path: str, *, offline_fallback: Any = None) -> dic
     client = control._client()
     try:
         if not client._online(timeout=2.0):
-            # No API request has been dispatched. Only explicitly supplied,
-            # read-only local projections may be used here.
-            if offline_fallback is not None:
+            # A timeout alone does not establish absence. On Windows the
+            # listener table can independently confirm that the port is free.
+            readiness = getattr(client, "_readiness_local", None)
+            absent = getattr(readiness, "connection_refused", False) is True
+            if (offline_fallback is not None and not absent
+                    and getattr(readiness, "transport_timeout", False) is True):
+                from tools.desktop_offline_projects import listener_confirmed_absent
+
+                absent = listener_confirmed_absent(client)
+            if offline_fallback is not None and absent:
                 return offline_fallback()
             raise RuntimeError("Hub is not reachable.")
         result = client.get(path, timeout=15.0, requires_heavy_work=False)

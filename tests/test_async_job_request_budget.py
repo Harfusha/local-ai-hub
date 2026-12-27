@@ -257,11 +257,12 @@ def test_async_task_context_compiles_inside_budget_and_receipt_reaches_result(tm
     monkeypatch.setattr(http_server, "_trusted_project_context", lambda _root: None)
     monkeypatch.setattr(http_server, "compose_task_context", compose_task_context)
     app = SimpleNamespace(
+        config={"security": {"allowed_roots": [str(tmp_path)]}},
         agent_context=_Context(),
         services=SimpleNamespace(adaptive_context_pack=adaptive_context_pack, reason=reason),
     )
     budget = RequestBudget.create(
-        "reason", {"task": "bounded", "task_id": "task-ctx", "max_tokens": 128},
+        "reason", {"task": "bounded", "task_id": "task-ctx", "max_tokens": 128, "include_task_context": True},
         max_attempts=1, deadline_seconds=30, completion_reserve_seconds=3,
     )
     assert budget.reserve_attempt()["accepted"] is True
@@ -269,7 +270,7 @@ def test_async_task_context_compiles_inside_budget_and_receipt_reaches_result(tm
     with bind_request_budget(budget.snapshot()):
         result = AppRuntimeMixin._execute_async_task_admitted(
             app, "reason", {
-                "task": "bounded", "task_id": "task-ctx", "max_tokens": 128,
+                "task": "bounded", "task_id": "task-ctx", "max_tokens": 128, "include_task_context": True,
                 "root": str(tmp_path), "phase": "implementation", "focus": ["budget"],
                 "preload_profile": "focused", "changed_paths": ["a.py"],
             },
@@ -295,7 +296,7 @@ def test_async_task_context_deadline_after_compile_skips_repository_and_model(tm
     from local_ai_hub.app_runtime import AppRuntimeMixin
 
     budget = RequestBudget.create(
-        "reason", {"task": "bounded", "task_id": "task-ctx", "max_tokens": 128},
+        "reason", {"task": "bounded", "task_id": "task-ctx", "max_tokens": 128, "include_task_context": True},
         max_attempts=1, deadline_seconds=30, completion_reserve_seconds=3,
     )
     assert budget.reserve_attempt()["accepted"] is True
@@ -318,6 +319,7 @@ def test_async_task_context_deadline_after_compile_skips_repository_and_model(tm
     monkeypatch.setattr(http_server, "build_context_request", lambda *_args, **_kwargs: request)
     monkeypatch.setattr(http_server, "_trusted_project_context", lambda _root: None)
     app = SimpleNamespace(
+        config={"security": {"allowed_roots": [str(tmp_path)]}},
         agent_context=_Context(),
         services=SimpleNamespace(
             adaptive_context_pack=lambda *_args, **_kwargs: calls.append("repository"),
@@ -327,7 +329,8 @@ def test_async_task_context_deadline_after_compile_skips_repository_and_model(tm
 
     with bind_request_budget(budget.snapshot()):
         result = AppRuntimeMixin._execute_async_task_admitted(
-            app, "reason", {"task": "bounded", "task_id": "task-ctx", "max_tokens": 128, "root": str(tmp_path)},
+            app, "reason", {"task": "bounded", "task_id": "task-ctx", "max_tokens": 128, "root": str(tmp_path),
+                            "include_task_context": True},
         )
 
     assert result["error_code"] == "request_budget_deadline_exhausted"

@@ -1,5 +1,904 @@
 # Local AI Hub: repo-wide end-to-end completeness audit
 
+## Retired model provider boundary — 27 December
+
+The Ollama request boundary rejects the host-retired model before dispatch for
+chat, generation and both embedding endpoints. Previously the embedding paths
+could bypass the stream-only retirement check. Explicit unload remains allowed.
+The focused preparation, proxy, pull and admission suites passed 69/69 in
+21.29 s. Tests used no live inference or model downloads.
+
+
+## Per-capability profile enforcement — 27 December
+
+Operation admission now reads the registered minimum hardware profile for both
+repository and task actions. Previously registered non-task actions and known
+task actions always resolved to CPU, even if the registry specified a higher
+minimum. Unknown or invalid registered minima fail closed. Existing CPU-tier
+operations remain available. A focused registry override regression and profile
+suite passed 21/21. No model was dispatched or profile changed.
+
+
+## Native Projects render coverage — 27 December
+
+A compiled egui render test now checks the invalid-only inventory title and
+registration count at compact and wide sizes in English and Czech. It passed
+1/1. This is a headless candidate render. The installed 8.2.1 window was visible,
+but a Windows firewall prompt intercepted input before Projects could be opened.
+No firewall permissions or installation were changed. Interactive acceptance
+remains unverified.
+
+
+## Cross-surface interrupted preprocessing — 27 December
+
+The temporary-project HTTP, MCP stdio and desktop bridge lifecycle test now
+compares error codes and recovery actions as well as status, phase and pause.
+It seeds a durable unknown checkpoint outcome after cancellation and verifies
+that all three surfaces recommend inspection. The complete isolated lifecycle
+passed 1/1 in 33.23 s. This uses a synthetic interruption and no model inference.
+Installed runtime and interactive UI remain unverified.
+
+
+## Page-local scheduler observations — 27 December
+
+Desktop inventory assembly now marks scheduler activity unknown when it spans
+multiple HTTP pages. Independent samples cannot establish a simultaneous global
+snapshot. Queue aggregation is limited to known count fields; page-local
+metadata is not added as a count. The focused desktop page suite passed 8/8.
+Per-project observations remain in their rows. Installed UI remains unverified.
+
+
+## Desktop inventory page consistency — 27 December
+
+The desktop now rejects changes in global registration counts or revision scope
+between pages even when the server repeats the same revision. It preserves
+legacy responses when those fields are consistently absent. The focused page
+and loopback HTTP suites passed 8/8 in 30.07 s. Installed visual acceptance
+remains unverified.
+
+
+## Offline registration validation — 27 December
+
+The desktop offline registry reader now applies the same root and registration
+timestamp validation as the live inventory. Corrupt records cannot appear as
+valid offline projects. Invalid counts are withheld for scoped configurations.
+The focused offline transport, page privacy and inventory budget suites passed
+15/15 in 11.08 s. The regression compares live and offline SQLite results.
+Scoped diff checks passed. Ruff was unavailable in the active Python environment.
+Installed UI behavior remains unverified.
+
+
+## Empty All Projects with invalid registrations — 27 December
+
+The desktop distinguishes a registry containing only invalid entries from
+an empty page or an unregistered workspace. It directs the operator to Hub
+diagnostics for invalid-only inventories. Stale or inconsistent counts do
+not establish that state. The focused Rust test
+`empty_inventory_distinguishes_invalid_registrations_from_paging` passed 1/1.
+Compilation emitted eight existing warnings outside this change. Installed
+interactive behavior remains unverified.
+
+
+## Desktop invalid registration visibility — 27 December
+
+All Projects now displays the authorized invalid registration count alongside
+registered totals when the counts agree with the total project count. Missing
+legacy counts remain unknown and inconsistent counts are not displayed.
+English and Czech labels are covered by the focused native Rust test
+`passive_content_coverage_uses_loaded_rows_and_not_raw_ready_counts` (1/1).
+The test compiled with eight existing warnings outside this change. Scoped
+`git diff --check` passed. This exercises the rendering helper, and installed
+interactive display remains unverified.
+
+
+## Current focused candidate checks — 27 December
+
+On HEAD `c2f0d64aafa1f0a922d1b839801615cec411c49f`, the named
+reachability and git_change_evidence checks passed 25/25 and 5/5.
+The runner confirmed unchanged physical/index candidate
+`4d94db2a4542892af5f81bc248dee77d6b37643c76851a78c8dc766b3c21bc7f`.
+This document and plan edits change the whole-checkout identity afterward.
+The result covers local focused checks only. Hosted CI and installed
+acceptance remain unverified.
+
+
+## Named candidate checks — 27 December
+
+The candidate runner now includes reachability and paired Git evidence
+checks. Both passed 25 and 5 tests respectively on unchanged snapshot
+`88eca224fbf536729d8ae4d5e977a0d0add4708c26a5266b16d42ae83d0900a9`.
+The check-registration regression passed 1/1 and Ruff passed. Subsequent
+plan and audit edits change the whole-checkout identity. These are local
+focused checks, with no hosted CI or provider billing evidence.
+
+## F3 reachability traversal — 27 December
+
+The file-level call graph now expands each file once with a deduplicated
+queue. A 500-symbol regression previously iterated the same edges 501 times.
+The focused reachability suites passed 25/25 and Ruff passed. This preserves
+the existing conservative dynamic-dispatch uncertainty. Source SHA-256
+`CE1213D09FB1EB4132D76FCB64C0A9227B2A0DC5F62B9A4BB0F782559355F228`,
+test `E6DFEE76E097ACC4204B30384F9A41C2A9B0F54531D99AA3AE004A5C9AD46151`.
+
+## F8 deleted-file evidence — 27 December
+
+Historical corpus validation now reads deleted paths from the pinned base
+and other changed paths from the pinned head. It rejects evidence attributed
+to the wrong revision. A disposable Git repository exercises both cases.
+Three focused tests and Ruff passed. Evaluator SHA-256
+`A5066B0E798BDC0CED75BC9D5F8A0BB917C5DA9EF7200E6C9CD329F0796A2ECA`, test
+`A36E0F886F78A3B8BA84E9F03E06B5BDA9B33678CEDD95E623C8D1EE6E0DAFD5`.
+
+## F8 paired source verification — 27 December
+
+The Python paired-corpus API now requires a repository root and verifies
+pinned fixture bytes and historical Git ranges before returning corpus
+provenance. The CLI uses the same path. A tampered fixture is rejected.
+Two focused tests passed and Ruff passed. SHA-256 evaluator
+`30FE2BB41F777C84F1D5D2171007D5BB97C0EC2B3636D94ABC34CB49DA4059EF`, test
+`27F42E2D312553DF19BAC92C208DEF837F023757C1953A030340A8EA3CCB1F3F`.
+Provider usage and independent adjudication remain externally unverified.
+
+## Diagnostics export preflight — 27 December
+
+The desktop export screen now visibly identifies installation-wide scope and
+warns of private traces, paths, tasks and memories before confirmation. The
+receipt retains its warning and separate password controls. The compiled egui
+accessibility test passed 1/1 for English and Czech. Cargo emitted eight
+existing warnings. Source SHA-256 `9054B4D97C9DC7DECD2BA3658EDD21111918F08187DC34E2CE9E20B971E0B9E1`
+and `0B59B1D8B7FFEEA4F1C50C681E8999CC16AA12518042B053287F28F5009A9239`.
+Installed interactive acceptance remains unverified.
+
+## Business evaluator unavailable-file metrics — 27 December
+
+When any source cannot be evaluated, whole-manifest precision and recall
+are unknown. Metrics for evaluated files remain available with an explicit
+file count and scope. The focused evaluator suite passed 6/6 in 0.52 s and
+Ruff passed. SHA-256 evaluator `FF5335A23F4A3B5FE90B9DD73F5997C0E8B06FC771C7428042098EC67EA759BA`,
+test `561979FF57D035E2261763A62A834BA1E46A9FD5640B50948A3CB8303DCD9540`.
+Independent representative labels are still required.
+
+## Business evaluator unsupported input — 27 December
+
+Unsupported source suffixes now produce an unavailable-file result instead of
+an apparently complete evaluation with zero predictions. The final source
+verification read is bounded by the same 8 MiB limit as the initial read.
+Five focused evaluator tests and Ruff passed. Evaluator SHA-256
+`3317BEB127CB46B4D25DC4F55F625F35DD048B0FE0BA1C52E3E3AEF81B1C484C`, test SHA-256
+`AC4F8FF7D4DBE0BBFD9EFBA7CFB69C670E3C0F79D0246F600E14BBC4A297B60E`.
+Independent representative labels remain unavailable.
+
+## Projects diagnosis desktop test — 27 December
+
+The serial offline desktop test build succeeded with eight warnings. Its
+initial exact filter selected zero tests. Running the compiled executable with
+`views::projects::project_context_tests::indexing_errors_explain_unsafe_resume_in_both_languages`
+passed 1/1, exit 0. Source hashes are `83BA3526ED7A925070CEBE5FEC15D0A1DA49E0DA70778AEA3A7A61F02D099D2B`
+and `A865201AB10C80FC8D7CF01279095B47FA645EE04E7CDB0BE591D3058CC21E8B`.
+The executable SHA-256 is `A3915E2A998580C0402D9377B7A06DF9B39ACC5E7C66767BD520E9B2C3B60CF7`.
+Installed visual acceptance remains unverified.
+
+## Cold RAG cohort reconciliation — 27 December
+
+The six-path candidate is already present in commit `757e5748`. Current HEAD
+`c2f0d64a` also contains later policy-prune and nonblocking route safeguards.
+The original exact-preimage verifier correctly rejected the changed baseline;
+no candidate was reapplied. `rag_workspaces.py` has retained dirty changes.
+
+Focused serial pytest passed 10/10 in 9.74 s (exit 0) across structural status
+batching, passive root binding, nonblocking metadata and workspace routing.
+This is isolated source evidence. Installed runtime, native UI and warm model
+qualification remain unverified. No deployment or restart was performed.
+
+## Isolated Rust checkpoint diagnosis — 27 December
+
+Both Projects Rust files parse with rustfmt. An isolated rustc executable
+compiled the exact source explanation function with the actual shared
+translation lookup and Projects catalog. English/Czech assertions and unknown
+code rejection passed. One unused-function warning came from the catalog.
+The full desktop unit test remains unrun because other Cargo builds were
+active with low free memory. This does not verify native rendering.
+Source hashes remain `83BA3526ED7A925070CEBE5FEC15D0A1DA49E0DA70778AEA3A7A61F02D099D2B`
+and `A865201AB10C80FC8D7CF01279095B47FA645EE04E7CDB0BE591D3058CC21E8B`.
+
+
+## Desktop checkpoint diagnosis — 27 December
+
+The Projects view now explains invalid retry timestamps and unreadable
+checkpoints in English and Czech. Exact source-to-catalog mapping checks
+passed for both codes and scoped diff checks passed. The focused Rust test
+was extended but not compiled or run because other Cargo builds were active.
+Projects source SHA-256 `83BA3526ED7A925070CEBE5FEC15D0A1DA49E0DA70778AEA3A7A61F02D099D2B`;
+catalog SHA-256 `A865201AB10C80FC8D7CF01279095B47FA645EE04E7CDB0BE591D3058CC21E8B`.
+Native rendering remains unverified.
+
+
+## Desktop inventory listener loss — 27 December
+
+If the Hub disappears between inventory pages, the desktop discards partial
+pages and can read a complete authorized local snapshot. A pre-dispatch
+refusal or independently confirmed absent listener is required. Timeouts
+without absence evidence, authorization failures and changed revisions remain
+errors. A real loopback listener-loss test and focused paging/readiness tests
+passed 9/9 in 3.47 s. Scoped diff check passed.
+Desktop source SHA-256 `C12DD9A1518EABADD3B0285BB3FD95645517A5F6578CD751D50636E12FB9AF25`,
+paging source `F042483E5CDF8BA64930A0432E972B6D86626DAA2933E83B329DFAD8FF65D6F5`,
+acceptance test `4E24042AB843EA7498F72D00097F3A00281ABD654770AE052DFF3551DE13CFFF`.
+Installed native window behavior remains unverified.
+
+
+## Preprocessing retry recovery — 27 December
+
+Automatic battery recovery now preserves damaged retry timestamps and keeps
+affected projects paused. An explicit manual resume rechecks inventory before
+continuing. Both scoped and global resume paths were exercised using temporary
+SQLite. Seven focused tests passed in 3.50 s. Scoped diff check passed.
+Registry SHA-256 `ED9DB2E2AEFBB3F42A958C94E2D39A5BC377609834AB1ED606F753A0CD2FF5BA`;
+test SHA-256 `C1A053E8840107AA0BC25B78D0D0BE6D87B60F6C55A0498D6F071918CA3007FA`.
+Installed service behavior remains unverified.
+
+
+## Preprocessing retry state isolation — 27 December
+
+Malformed, nonfinite or negative retry timestamps now produce a per-project
+unknown-state diagnosis. Other projects remain visible and JSON stays finite.
+The scheduler rechecks the retry timestamp at claim time, pauses a damaged
+row without erasing its evidence, and respects a newer future cooldown.
+Three SQLite corruption variants and the existing retry tests passed 5/5.
+Scoped diff check passed.
+Source SHA-256 `92849BBCB4EDC5AA363DF9D9671DA5F33D65F1580210BEC42154281D76253FA1`
+and `988403AE9846FB97C57108B25A5EF86F83B74C3BB4480C69C8C8B046DAD8E75B`;
+test SHA-256 `96F623659DFC441D4902BCD2043E822B37F73C1C5ABC7A45F7CF4B8480F7CA6F`.
+Installed service behavior remains unverified.
+
+
+## Existing warm Ollama identity gate — 27 December
+
+An opt-in native metadata test now verifies execution identity against an
+already resident artifact and its observed context, with a final tag and
+residency fence. It performs no load, unload, retag or inference.
+The current native run skipped 1/1 because the selected model was not
+resident with a known context. AST and scoped diff checks passed.
+Test SHA-256 `22893B9A795E898DF87780FBC5DCE723F8D71EE9BD4E466ACFC054473A46D4B5`.
+Warm execution remains unverified until the opt-in test actually passes
+on an already resident model.
+
+
+## Basalt STQ3 local artifact reconciliation — 27 December
+
+The configured STQ3 pack now exists at the runtime-configured path,
+with size 28,511,192,485 bytes. The existing receipt passes
+`valid_basalt_artifact_proof` and both file-receipt checks. Its pack
+and engine SHA-256 values match the pinned STQ3 and v0.11.0 references.
+The native Qwen4 encoder bundle also passes the receipt validation.
+Receipt SHA-256 `27ee384cf10d9677619672feaac9c515ac9b74001a7855eb7f88fb142cb4c1d8`.
+Source basalt_identity.py SHA-256
+`3a34d95bd1fa2056a8cfb55bcb6141dcf1272e01e7e576d680c454c3e6eb50ca`.
+
+This checks previously verified identities against current file metadata.
+No 28 GB rehash, inference, model load, runtime restart or deployment
+was performed. Physical qualification and actual warm execution remain
+unverified. Do not substitute STQ4 or infer readiness from the receipt.
+
+
+## Native Ollama tag ambiguity — 27 December
+
+Native tag identity now canonicalizes implicit latest tags and rejects
+conflicting or missing digests for duplicate normalized names, independent
+of response order. The focused native identity, dispatch and alias-rebind
+tests passed 16/16 in 5.53 s. Scoped diff check passed.
+Source SHA-256 `AED6F661D6687F6FA865956DA2FA181F6568D4E03C65386D686E0237F0AB1842`;
+test SHA-256 `CF4EEE29366586964F614FA79EFFADB7B7D42AA19318E453D244968B2EABF3AB`.
+This is isolated HTTP/contract evidence, not proof of a live warm model
+or an installed runtime update.
+
+
+## Projection watcher disappearance — 27 December
+
+A missing or unsafe metadata directory now retires its previous watcher
+outside the global registry lock. Recreating the directory binds a new
+watcher. The synthetic replacement regression covers both observed and
+unobserved disappearance. The cold-task module passed 16/16 in 20.01 s.
+Scoped diff check passed. Ruff was unavailable in the active Python environment.
+Source SHA-256 `7548F7E502A5556AAAD3A062E649728A73AD71BB34EDFF3E23AE7D341FCB1A23`;
+test SHA-256 `87ABB2FEE5BFE0719CF65866E97981717A5FADBEBBE729E766F2591ADBC7F067`.
+This is isolated source evidence, with no installed-runtime verification.
+
+The proposed cold-six transfer was not applied. Three current files match
+its output exactly and three have newer changes. Reconcile those changes as
+one coherent candidate before any further integration.
+
+
+## Missing RAG source recovery — 27 December
+
+Preprocessing now sends absent, escaped and directory-replaced paths through
+the indexed deletion transaction. The transaction rechecks classification,
+stored provenance and foreign ownership before deleting. A reappearing file
+keeps its index and is queued for hashing. A real temporary SQLite RAG test
+covers directory-to-file replacement and conflicting ownership. The focused
+preprocessing and RAG cases passed 6/6 in 4.24 s. Ruff and scoped diff checks
+passed. Installed recovery remains unverified.
+
+Source SHA-256 `9E84C8C656F22B624836C9FF525FE36733F147182915025D034A7B9A67E79AF4`
+and `4A0E571630C1BDC44994A521264BF1B44C74AB336A298EC7A76F83242F47FFAD`.
+Test SHA-256 `C4A7BAFECB7E2D51F9D1430B5A73810228E713AA25348ABEBBCFA6958ADC0247`
+and `5029151C359C38DB142DAE9ACE61330C88622153041B29B254F7F8D5CAEF3D86`.
+
+### Real preprocessing and RAG deletion — 27 December
+
+Four isolated cases now run the preprocessing step against a real temporary
+RAG SQLite store. Missing and directory-replaced files are removed when the
+source remains invalid. If the file reappears before deletion, the stored
+index is preserved and the reference is queued for hashing. All four passed
+in 3.61 s. Ruff and scoped diff checks passed. Test SHA-256
+`2A8522C501BD4BA04F6CF2257988F93B8E3C6D424D1150DCC3C999B9C33B6528`.
+This does not prove installed recovery or physical symlink behavior.
+
+### Reference cleanup source recheck — 27 December
+
+Reference cleanup rechecks the source classification inside its bounded
+SQLite write transaction. A file that reappears after the earlier inventory
+observation retains its reference and source index and is queued for hashing.
+The new regression failed before the fix. Eight focused cases passed in
+3.92 s, with Ruff and scoped diff checks passing. Source SHA-256
+`54C83EF736BD055318F20AD9BC89C2830E2B939392ACE7AC73E4FE83A637139B`,
+test SHA-256 `33B9A889ECBB9018437567FE981266952016E7AE4FC5081CA105BA877772DD72`.
+Filesystem changes after the final check remain possible.
+
+### Global resume preserves recovery fences — 27 December
+
+Global resume now retains unconfirmed-write fences for unreadable checkpoints
+and pending cleanup, matching the scoped resume restriction. Confirmed card
+failures are reset only for eligible projects, in batches of at most 500 roots.
+The new real SQLite regression reproduced the lost fences before the fix.
+Eight focused cases passed in 3.53 s. Ruff and scoped diff checks passed.
+Source SHA-256 `22061DF371C99429F81194ABD00B7BD7C2E400A7CD706A27D036F2AEDA1D3210`,
+test SHA-256 `37FF69A4E278EB29EEB3C04F6280FCCD167399E8397E25A8CEC4527C2B43C537`.
+Installed service behavior remains unverified.
+
+### Candidate-bound cross-surface preprocessing — 27 December
+
+The real temporary HTTP, MCP stdio and desktop bridge lifecycle passed 1/1
+in 28.68 s. Git-visible candidate identity was unchanged before and after the
+test, HEAD `c2f0d64aafa1f0a922d1b839801615cec411c49f`, SHA-256
+`2a1628b91e3c4b692f792a876a45399fc8ec9adbc1f0e6a5875817f04a67a0b8`.
+This identity predates this documentation and plan update. The test exercises
+two projects, registration, pause, removal and file changes. Desktop bridge
+coverage does not establish native UI or installed-service behavior.
+
+### Candidate-bound registered lifecycle — 27 December
+
+The first registered-lifecycle check failed 11/12 because the watcher
+test adapter omitted the CPU wakeup event initialized by the real
+constructor. The adapter now initializes that event. The repeated named
+check passed 12/12 in 20.399 s with no skips. Receipt verification passed
+against the unchanged candidate `129887394bef9e1e84362bf41a87b3b3efe58fa8ff4535da360c40e692738dec`
+at HEAD `c2f0d64aafa1f0a922d1b839801615cec411c49f`.
+Receipt `C:/AI/benchmarks/hub-registered-lifecycle-20261227-resume-02.json`
+is local and unauthenticated. This document and plan update change the
+candidate identity. Native UI and installed behavior remain unverified.
+
+### Candidate-bound project status — 27 December
+
+The named project-status check passed 45/45, with no skips or failures,
+in 27.025 s. Receipt verification matched the unchanged Git-visible
+candidate `7a5cf30559472bec4ed847065b82390d844ad481abedf7f6637fe96adb919b14`
+at HEAD `c2f0d64aafa1f0a922d1b839801615cec411c49f`.
+Receipt `C:/AI/benchmarks/hub-project-status-20261227-resume-01.json` is
+local and unauthenticated. The audit and plan update change candidate
+identity. This check covers source and isolated status projections only.
+
+### Candidate-bound registered catalog wire — 27 December
+
+The named `all_projects_wire` check passed 39/39 without skips in 40.974 s.
+The local receipt matched unchanged candidate
+`e12aeb68758fedb5e462e41eaa465d609f96600fc7ea0a37ee41756bff7ef79a`
+at HEAD `c2f0d64aafa1f0a922d1b839801615cec411c49f`.
+Receipt `C:/AI/benchmarks/hub-all-projects-wire-20261227-resume-01.json`
+is unauthenticated. The check covers registered catalog and operation
+contracts. It does not by itself prove the native preprocessing Projects
+screen. The following audit and plan updates change candidate identity.
+
+### Basalt and installed status readback — 27 December
+
+The current source config resolves the STQ3 logical route and its
+28,511,192,485-byte pack. The existing stat-bound artifact proof validates
+without hashing weight contents or starting a runtime. Hardware probing was
+disabled for this check. STQ4 was not substituted.
+
+One live MCP status response reported Hub 8.2.1 online, high profile,
+no active model and GPU admission state available. VRAM pressure was unknown
+with telemetry sampling pending. This does not establish available capacity,
+STQ3 residency or successful inference. No model was loaded or pulled.
+
+### Generated surface inventory — 27 December
+
+Source inventory passed with 682 rows and no drift. The initial full check
+failed because the ignored local reports contained 670 rows. The prior
+reports were copied and hash-verified at
+`C:/AI/benchmarks/hub-api-coverage-prior-20261227-16ef6919f62b43e9b1864eaf2a6c6427`.
+The supported report writer regenerated the ignored outputs. The subsequent
+full check passed with both reports matching. Markdown SHA-256
+`B64AB334A692B46CAF6741BB7EC5089CECF343DCC035F4C2ED560F7A21178634`,
+JSON SHA-256 `76DDBCD671C6EBB7A5446E10C3961641CEDE608F00D122CE02D8CF60AADEEC4B`.
+This establishes static inventory parity only. External host acceptance
+remains open.
+
+### Installed desktop accessibility readback — 27 December
+
+The existing 8.2.1 desktop window exposed Projects, Index inventory and
+“Projects: response received” through Windows accessibility. Screenshot capture
+failed twice with 0x80070057 after refreshing the window selection. This is
+installed accessibility evidence only. Visual acceptance of the current source
+remains unverified. No UI input, restart or installation was performed.
+
+### CPU and integrated preprocessing qualification — 27 December
+
+Hardware profiles retain Qwen 3.5 4B Q4 for capable GPU routes. CPU and
+integrated profiles, and insufficient-CUDA-capacity fallbacks, select the
+smaller Gemma E2B QAT Q4_0 route. Explicit user configuration takes precedence.
+The separate NTB CPU/SYCL measurement used 12 synthetic cases and found 9/12
+fully safe, grounded cards on each route, with 32/35 grounded criteria. This is
+measured performance and limited quality evidence, not full qualification.
+Do not replace the capacity-aware fallback blindly or claim full quality.
+Qualification against the selected Qwen route and representative CPU/iGPU
+workloads remains open. No model was loaded or downloaded for this review.
+
+### Native plan identity validation — 27 December
+
+The all-project plan catalog now rejects IDs outside the backend's
+`plan_[A-Za-z0-9][A-Za-z0-9_-]{0,79}` format and revisions other than lowercase
+SHA-256 before offering an open action. The regression covers malformed IDs
+and revisions and uses realistic catalog fixtures. Rustfmt parsed the file and scoped diff checks passed. After the other
+Cargo build finished, the focused native regression passed 1/1 with one
+build job. Source SHA-256 remained
+`4368810A8BCEC6A0DA8DDA22E68AFD882263A3E3887F6615EE5ACD93D02838AC`
+before and after. Eight warnings came from other files. Native visual
+acceptance remains open.
+
+### Native operation inventory validation — 27 December
+
+The global operations view now rejects control characters and oversized
+identities, malformed availability and continuation fields, and pages whose
+returned rows exceed the reported total. The focused native regression passed
+1/1 after the other Cargo build finished, using one build job. Source SHA-256
+`9023B519BB1F5C31E3D377BA076F0EB0B1E2E2F77C5BBCE1AF8C846E3142A965`
+was unchanged before and after. Eight warnings came from other files. This is
+native unit-test evidence, with installed visual acceptance still open.
+
+### Native plan pagination fence — 27 December
+
+The desktop now rejects a continuation that skips past the observed root
+window or assigns a plan continuation to a different root. Fixtures reflect the
+backend's actual one-root continuation. All eight global-scope native tests
+passed, including the click and render fixtures. Source SHA-256
+`2241FE0ECD0B6B130DD2AEC587A3B23DE4453D4229139468D76F880E98BD5486`
+was unchanged before and after the serial build. Eight unrelated warnings
+remain. This does not establish installed interactive rendering.
+
+### Native plan continuation progress — 27 December
+
+A same-root plan continuation must now advance its offset and retain the
+original directory revision. Repeated, backward and changed-revision cursors
+are rejected before replacing the displayed snapshot. Nine global-scope Rust
+tests passed on unchanged source SHA-256
+`56F47542D1520F6F3199CBC8A194D35876BBFF6CF0E94B60C6C04E68C93B0D16`.
+The serial build reported eight unrelated warnings. Installed interactive
+behavior remains unverified.
+
+### Current All Projects wire candidate — 27 December
+
+The named All Projects wire check passed 39/39 without skips in 36.278 s.
+It includes the real loopback HTTP, desktop bridge and MCP stdio catalog
+acceptance, operation inventory and focused pagination tests. Receipt verification
+matched unchanged Git-visible candidate
+`8abf8fbc9158789f995c6e1ae7f5b4a2908aa7e26391fe78f351cb0ed33440dc`
+at HEAD `c2f0d64aafa1f0a922d1b839801615cec411c49f`.
+The local unauthenticated receipt is
+`C:/AI/benchmarks/hub-all-projects-wire-20261227-continuation-02.json`.
+The following audit and plan updates change candidate identity. Native UI unit
+checks are separate from installed interactive acceptance.
+
+### Business evidence review seed — 27 December
+
+A source-read, agent-authored partial draft labels three task-binding decisions
+in `tests/fixtures/business_evidence_review_seed.json`. Labels were written
+before inspecting extractor output. The first evaluation found two of three;
+the missing case was a bare Python return, semantically equivalent to
+`return None`. Guard extraction now handles both. The focused regression
+passed 1/1 and the draft evaluation now observes 3/3 labels. Unlabelled
+observations remain unadjudicated. The seed binds raw checkout bytes and may
+need a separately reviewed digest on a different line-ending checkout.
+The guard, multilingual holdout and source-quality matrix suites then passed
+84/84 in 40.54 s. Source SHA-256 remained
+`A46CCFFA8DAC45F8933B328B45949B2DEBF1D15E884FF34221E0E0DAADC9949E`
+before and after. This is scoped source evidence, with no independent human
+review or representative quality benchmark.
+
+### Projection watcher directory replacement — 27 December
+
+When the metadata directory identity changes, the cached watcher is detached
+and a new watcher is bound to the replacement directory. Native worker stop
+runs outside the global watcher lock. A regression replaces the directory,
+checks old-watcher retirement and verifies invalidation on the new watcher.
+The first suite run exposed an existing test expecting two scan attempts while
+source already allowed four for startup notifications. The expectation now
+matches the bounded four-attempt behavior. The focused cold-task suite passed
+15/15 in 18.55 s; Ruff passed. Source SHA-256 remained
+`ECDDE17A58F8968A85FF51DB3FBD4B8070A6D432599DC6AD4B992369878B832E`.
+The replacement test uses a simulated watcher, not installed-service recovery.
+
+## Current acceptance scope
+
+Retain the original HUB-001–140 audit and existing plan task. For the
+Dot/Miguel handoff, track these additional acceptance boundaries:
+
+- All Projects must enumerate every authorized project across HTTP, MCP and
+  desktop, including pagination, explicit unavailable data and scoped fallback.
+  Verify preprocessing from registration through progress, cancellation,
+  recovery and cleanup. Cheap permitted features must remain available in
+  restricted modes and the native client must handle Hub unavailability.
+- Check effective role routing against the active hardware profile. MiniCPM5
+  15B Q4 serves fast, draft, background and context relevance roles, Qwen4 35B
+  Basalt STQ3 serves the remaining foreground roles, Qwen9B NVFP4 serves vision,
+  and Qwen3.5 4B Q4 serves preprocessing. Verify suitable CPU/iGPU fallbacks
+  and NPU-first embedding/reranking routes against actual capability evidence.
+- Reject retired implicit and benchmark routes. Qualify the actual Basalt STQ3
+  artifact before changing its configured path. Preserve fine-tuned embedding
+  and reranking weights. Check weight identity on startup or replacement.
+- Keep source, isolated transport tests, native UI, installed runtime and
+  production evidence separate. A missing runtime or UI proof stays open.
+  Do not deploy, restart, pull models or apply partial Plan/Operations cohorts
+  automatically. Retain the existing master and all unrelated work.
+
+## F2 — session-bound resume replay
+
+A repeated resume with an exact session binding now enters the serialized transition replay check, including the binding revision. Previously the retry attempted a checkpoint with the transition's idempotency key and was rejected. The real isolated MCP-to-HTTP session-bound resume regression failed before the fix and passed afterward (1/1, 27.13 s). Ruff and scoped diff checks passed. Source SHA-256 4C4A7B103262B73CE0D86853ACB68978EE1492B2F9325D8743A154C396CECB07, test 1832A12A7F8FFD699AF1734E754CBCE9A9E7E98ECC82BF34FEF2EB0E9C7C3475. Source contains other work. Installed service acceptance remains open.
+
+## F2 — checkpoint digest replay
+
+A retry with the original checkpoint digest and idempotency key can now reach the transactional event comparison after a lost response. Different payloads and new keys with stale digests remain rejected. The isolated store regression failed before the fix. Store CAS and real loopback session-bound HTTP replay checks passed 3/3 in 16.07 s, with Ruff and scoped diff checks passing. Source SHA-256 257EE61D12D7DF45B714D57EED76AC62E913213DBE8E4BC8BAEED615CB8D7185, CAS test A91E7C4D0C50616EECBBB1FBF4669067CCBB62716570B15AFD950CEEAAC429BF, HTTP test 972E8686AAFF9EB029FA671452F355EA1A3798E8C0E96E5CBE9467909705469C. Installed migration and cross-clone acceptance remain open. The source file contains other work.
+
+## F4 — advisory role across repository delegation
+
+Repository advisory selection now passes its selected role to delegation through an internal argument. Delegation resolves the role against current project settings and rejects a changed model instead of accepting an arbitrary override. This also preserves project-only model identities. The isolated delegation and Laya entrypoint suites passed 47/47; Ruff and scoped diff checks passed. No live model was loaded.
+
+## F4 — role identity through delegation
+
+Project profile application and Laya advisory selection now resolve the same task role across fast and heavy reasoning depths. Review uses heavy_code and reasoning uses reasoning. Explicit resident and advisory selections retain their selected role. Previously the delegate could apply a different role than the router selected. Focused delegation, routing and advisory regressions passed 70/70; Ruff and scoped diff checks passed. The service_context.py file also contains unrelated work. Installed routing and physical model qualification remain unverified.
+
+## F4 — explicit model override policy
+
+The router now rejects retired host models and malformed configured identities in explicit overrides, matching role resolution before dispatch. The focused router suite passed 37/37. Source SHA-256 42F17159AD35AE8D6C11461754E2813EC3EAD3D427C59D35D996351C1341AD8F, test SHA-256 E79E028CD36F84076543600E3C606EFE7D32EBD194B4190D3B67B0B74B870E9C. Physical model qualification remains open.
+
+## F4 — native Ollama origin, 27 December
+
+Read-only native metadata at 127.0.0.1:11434 returned Ollama 0.40.16, 14 tags and the configured MiniCPM digest e39397b489201415d6161ce853674d83f30cb78fa39d3a461f387a9d3c04b026. Show returned template SHA-256 cc945752db555d60949b16989df4ccfeb52a313d6b4b5c5229dd786e2e9fcf1c. The resident inventory was empty. The source execution_identity call with num_ctx=4096 returned unverified, as required without residency; source SHA-256 B591A64382202FD76B572309651D5E247B3B77CEB9F82F875F920C36958CE839 matched before and after the call. No inference was dispatched. This is native metadata and source-adapter evidence only. A warm alias, context match and installed Hub admission still require an authorized live workload.
+
+## F3 — mutated importlib
+
+Literal dynamic imports no longer establish reachability after an explicit assignment, deletion, setattr or delattr of importlib.import_module. The analyzer retains incomplete status for these cases. The focused reachability suite passed 24/24. Source SHA-256 9DF17AE81D4643A069F6E861951099B153275231F93BC6D4FA2E01638FE63B91, test SHA-256 D2BD2475C4A28C137AC86BA98EE069F71081A053BAD6A545B9A8CAA878285337. Dynamic behavior outside the supported static patterns remains unproven.
+
+## F7 — protected transaction manifests
+
+Caller-supplied replacements and retirements now reject transaction ownership and release baseline manifests, including protected runtime directories. This prevents a caller target from colliding with files generated after preflight. The isolated installer recovery suite passed 58/58, including both manifest operations. SHA-256 tools/update_transaction.py 5FB0DBC58DCE1AC7873CE629B7CF92A9BD080AAF3C49938A88AAF5508876BDB8; tests/test_installer_recovery.py 139BAC83AA4B5E7AEA8B0AD3420004C12EBB23DDB5D97669250736EE61B8D8BC. Installed upgrade and rollback remain unverified.
+
+## F7 — duplicate install targets
+
+The staged installer now rejects duplicate replacement/retirement targets before stopping the runtime. Reusing a backup name could otherwise overwrite the original payload during rollback. The isolated installer recovery suite passed 54/54, including repeated file, retired config and repeated retirement cases. Scoped diff check passed. SHA-256 tools/update_transaction.py 1E9638C10172E14240857A12613B53EA7415AC0441A3EA524A58881C740BDDC0; tests/test_installer_recovery.py 90ADD62B69CEF892E3B613911BB46349D01C4645563B1DADDC94178885C6233E. Installed upgrade and service rollback remain unverified.
+
+## Startup model role resolution — 27 December
+
+Startup prewarm now rejects missing role identities and malformed values
+instead of treating a role name or a coerced value as a model name. Explicit
+model names and configured valid roles remain supported. No model was loaded.
+Named ollama_native_identity passed 153/153 on unchanged candidate
+`d0901772ca44e62af125ee59d1becad5a3fa7854b2f33c292b16c3a04859fc81`.
+Receipt `C:/AI/benchmarks/hub-startup-model-role-20261227-01.json`.
+Later metadata edits change the full candidate identity. Real model/device
+qualification and installed runtime acceptance remain open.
+
+## Diagnostic download identity — 27 December
+
+The HTTP download opens the completed archive with a nonblocking, no-follow
+where supported, read-only handle. Before sending the password it verifies
+the opened path, regular-file identity, size and modification time against the
+completed archive. A same-size replacement is rejected in the HTTP test.
+The named diagnostics check passed 32 tests with one skip on unchanged
+candidate `3b4a00b540b74a74b3a34a4ee4bde22835a0be884ee28e161f16a739e5bc45e1`.
+Receipt `C:/AI/benchmarks/hub-diagnostic-download-identity-20261227-01.json`.
+Later metadata edits change the full candidate identity. Installed UI and
+authenticated-session privacy acceptance remain unverified.
+
+## All Projects light status projection — 27 December
+
+The live light endpoint omitted passive content_coverage and the registered
+content summary, preventing the desktop project inventory from displaying
+typed coverage. Both fields now survive the HTTP projection. A real isolated
+HTTP regression failed before the fix. Named project_status passed 45/45 on
+unchanged candidate `5081f0644617c2df6be34fefdbfa95464602a6df7c9c20a27362b0f7515b97c9`.
+Receipt `C:/AI/benchmarks/hub-all-projects-light-20261227-01.json`.
+Later metadata edits change the full candidate identity. Native rendering
+and installed runtime remain unverified for this change.
+
+## Business review source opening — 27 December
+
+The independent review source collector now uses the bounded stable source
+reader. Redirected opens, noncanonical paths and credential files are rejected.
+A synthetic redirected-open and credential regression covers the collector.
+The named business_flow_review check passed 64/64 on unchanged candidate
+`89fec51cfd627e66ee343b70f2f469cbb1155292fd4e00ed64e020dfea70e509`.
+Receipt `C:/AI/benchmarks/hub-business-source-open-20261227-01.json`.
+Later metadata edits change the full candidate identity. Independent signed
+labels and installed arbitrary-project acceptance remain open.
+
+## Passive structural RAG regression coverage — 27 December
+
+Added permanent tests for passive metadata while the embedding route lock is
+held and for exact existing workspace binding without database mutation.
+The two focused modules passed 24 tests; one physical symlink test skipped
+because Windows denied symlink creation (WinError 1314). Ruff and scoped
+diff checks passed. Test SHA-256 values
+`8365AB5F823224D089209A2F4E91D3E6451906F5D972AC9EA1F156D311B9F2E0` and
+`F8983E67D65F8AADD6C685A9C13FB5CE5F9A73D4E800DA9BF2EFC11D90BE7B69`.
+The named project_status check passed 44/44 on unchanged candidate
+`8b760cfb9ba7a6ca472b910a6143eed096923c34eb9bba09f718745a99ebb42c`.
+Receipt `C:/AI/benchmarks/hub-passive-structural-status-20261227-01.json`.
+Later audit and plan edits change the full candidate identity.
+This covers isolated source behavior. Physical symlink and installed
+runtime acceptance remain unverified.
+
+## Business rule publication identity — 27 December
+
+Repeated identical guards at different source lines now retain distinct
+candidate IDs, including across publication pages. The first occurrence keeps
+the legacy ID. Regression failed before the fix; the focused candidate
+coverage module passed 21/21, Ruff and scoped diff checks passed. Source and
+test SHA-256 respectively
+`B830CAF1BBC15EB947A8C33109CABCA1867B7394505F43B3E8A4455BDA7DDDCB` and
+`08CC0C741FC654F0149D80C2E2AC53CD9929D49B6293A87A8A9714B7465B0FEB`.
+The named business_evidence check passed 135/135 on unchanged candidate
+`742534b04f0da8aaddaedf3162a907d48641b28965012633be5055d8bc5deb18`.
+Receipt `C:/AI/benchmarks/hub-business-rule-lines-20261227-01.json`.
+Later audit and plan metadata edits change the full candidate identity.
+This is isolated source validation. Installed and independent semantic
+acceptance remain open.
+
+## Cold RAG transfer reconciliation
+
+The supplied cold-six transfer no longer matches the current checkout.
+Three paths match its candidate and three have diverged. Of 24 literal
+replacement results, 22 already occur in current source; the remaining two
+are evolved methods in rag_index.py and services.py. No transfer was applied.
+Review those methods against the current contracts before claiming equivalent
+behavior. No partial apply or deployment was performed.
+
+## Business process citation locations — 27 December
+
+Publication and preprocessing now suppress a duplicate process only when both
+its quote and source location match. Identical transitions elsewhere remain
+available. A focused regression failed before the publication fix. The
+candidate, sequence and query projection tests passed 70/70 in 44.60 s.
+Ruff and scoped diff checks passed. The existing preprocessing model-routing
+edits were retained. Independent semantic review remains open.
+
+
+## Business evidence location preservation — 27 December
+
+Identical guard text at different source locations was deduplicated.
+Evidence now retains source locations, including when suppressing a decision
+already represented by a guard. A two-location regression failed before
+the fix. The evaluator, guard and source-quality files passed 83 tests in
+45.47 s. Ruff and scoped diff checks passed. The named `business_evidence`
+check covers this path. This is citation preservation, not independent
+semantic precision or recall qualification.
+
+
+## Candidate test execution evidence — 27 December
+
+Candidate checks now parse a bounded pytest JUnit report. A zero exit code
+with only skipped tests, or without a valid report, cannot produce a receipt.
+Schema version 2 requires positive passed counts and no failures or errors.
+Older version 1 receipts lack this execution evidence and are not accepted
+by the new verifier. Focused checker tests passed 16/16, with Ruff and scoped
+diff checks passing. A fresh named check is needed for the new receipt format.
+
+
+## Basalt renderer receipt reuse — 27 December
+
+Repeated qualification now reuses stat-bound renderer receipts. Only changed
+renderer files are rehashed. The Qwen encoder bundle is rechecked after
+qualification so a concurrent replacement cannot publish a mixed receipt.
+Synthetic tests verify no rehash on reuse, one rehash on replacement, and
+switching without reopening weights. The three focused files passed 14/14.
+Ruff and scoped diff checks passed. No model files or running services changed.
+The named `basalt_identity` check covers these regressions. Real native
+qualification remains unverified. Missing STQ3 is still a blocker.
+
+
+## Diagnostic import opened-path fence — 27 December
+
+The offline importer checks the actual opened output handle path and
+rechecks owned parent identities before writing archive bytes. A redirected
+handle or replaced directory is rejected without claiming the foreign file.
+An empty unconfirmed file may remain for operator inspection.
+Synthetic redirected-handle and real directory-replacement regressions passed
+with the focused import and desktop/HTTP roundtrips, 14 passed and one
+platform-specific FIFO test skipped. Ruff and scoped diff checks passed.
+Source SHA-256 BB2E2024A5D21A82EAAEC91C267F10253028DAE6088FAD31384938942FCBDC9E.
+Test SHA-256 D7020D479EC5BA41156A35A7BEC2E0B211121D976F9346BD1D051AA68871000D.
+The named diagnostics check now includes offline import and real HTTP export.
+Installed download and interactive acceptance remain unverified.
+
+
+## All Projects candidate coverage — 27 December
+
+The named `all_projects_wire` candidate check now includes the catalog
+continuation regressions and the real loopback HTTP/MCP catalog test.
+The checker regression suite passed 15/15, with Ruff and scoped diff checks
+passing. Run the named check after plan updates to capture a current-tree
+receipt in the benchmark evidence directory. Installed UI behavior remains unverified.
+
+
+## Plan catalog read-generation fence — 27 December
+
+A plan could change while a catalog page was being read. The catalog now
+rechecks the directory revision after reading the page. A changed directory
+returns a catalog conflict, and an incomplete recheck returns unavailable.
+The new race regression failed before the fix. The two focused catalog files
+passed 32/32 in 7.26 s. Ruff and scoped diff checks passed.
+Source SHA-256 2D332589DE545D36C896AFFF2A3DB7926C75E4505EDBCA4E67C977AD3F1AD174.
+Test SHA-256 B4A666390877656E2120D0305C2C5BCFF1E88628AB1583D65D2DDEE80F9CB300.
+This verifies temporary source fixtures. Installed UI behavior is unverified.
+
+
+## Cold RAG candidate reconciliation — 27 December
+
+At master `c2f0d64a`, the six source paths in the cold-six transfer are
+clean. The transfer's original preimage verifier rejects this newer tree.
+Three paths match the candidate exactly after CRLF normalization
+(`preprocess_rag_routes.py`, `rag_structural_store.py`,
+`rag_workspace_router.py`). The other three contain subsequent changes in
+`757e5748`, `d3f26a03`, `f261821d` and `42a76912`, including route-status,
+vector retention and ownership-fenced pruning. No transfer was applied over
+these changes. The donor's Windows synthetic proof was 8/9 with symlink
+creation blocked by WinError 1314; its Cloud 9/9 result is not proof of this
+current tree. Current integrated runtime and native acceptance remain open.
+
+
+## Candidate-bound project transport and recovery check — 27 December
+
+The named `project_transport_lifecycle` check binds focused privacy, real
+MCP HTTP, desktop bridge and checkpoint recovery cases to the Git-visible
+candidate. The first run passed with zero changed paths, HEAD
+`c2f0d64aafa1f0a922d1b839801615cec411c49f` and candidate SHA-256
+`5a93659b0bdea996e534a558358843925ad26f3f469e85796cb0ceaa25ce06db`.
+Its receipt is `C:/AI/benchmarks/hub-project-lifecycle-20261227-01.json`.
+This documentation and the subsequent plan update change the candidate
+identity. A fresh run is required for a receipt on the resulting tree.
+The check does not cover installed native UI or live inference.
+
+## Support export URL redaction — 27 December
+
+Effective configuration export now redacts URL fragment credentials and
+signed URL parameters, including signature and sig. Four regression cases
+failed before the fix. The redaction cases and encrypted archive fixture
+passed 20/20 in 3.99 s. Ruff and scoped diff checks passed.
+Source SHA-256 `239F1526CE50CBE4985553C6B432B37E2B2AE8FAB48E7B19A8BE10A4BC002754`.
+Test SHA-256 `A6EB3424E79368B63AAECDC3F6626D480A4FF61F97F75DA0D0AD6A4F3940F62B`.
+This covers synthetic configuration values and an isolated archive.
+
+## Offline project metadata redaction — 27 December
+
+The offline desktop bridge previously returned arbitrary recorded status,
+phase and timestamp values from SQLite. It now allows known status and
+phase values and finite nonnegative numeric timestamps. Unrecognized
+metadata becomes unknown or null. A real SQLite fixture verifies that
+secret-like values do not appear in the response. The offline transport
+module passed 4/4 in 3.52 s. Ruff and scoped diff checks passed.
+Source SHA-256 `0C3273AD493427F6D8C4C6068BF8D69526094F3E6F7E9DF2B650F7EE9546A7C0`.
+Test SHA-256 `80588EC6065EC1D4F6788ED94F594067408DB1EC8CFE2E8AA747077BF121EC86`.
+Installed native UI behavior remains unverified.
+
+## Real Basalt file admission and scheduler fallback — 27 December
+
+A focused test now connects the actual Basalt router and Ollama preparation
+path to the real affinity scheduler. A missing temporary pack is rejected
+before native start. Only the configured fallback reaches the simulated
+generation boundary. Hardware inventory and fallback execution are fixtures.
+The test passed 1/1 in 1.93 s. Ruff and scoped diff checks passed.
+Test SHA-256 `3EBB7764FF8ED88CF4FC375DFF3F024E4700C3D36EC33910CE767B40F65AAB46`.
+No GPU, model load or installed-service execution was used.
+
+## Contradictory retryable pack rejection — 27 December
+
+Direct generation could retry an explicitly retryable missing-pack error
+even when dispatch evidence contradicted its unstarted admission. Four
+focused cases reproduced the extra dispatch. Unverified missing-pack
+admission now returns an unresolved, non-retryable result before switching
+models. Confirmed missing-pack fallback remains supported.
+
+The four contradiction cases, real-scheduler recovery and HTTP regression
+passed 6/6 in 8.61 s. Ruff and scoped diff checks passed.
+Source SHA-256 `EF466A3FBE79964306A845CDB4397169C49995273EFB9D308E31C465A30120C7`.
+Test SHA-256 `4F6F9D4D9F480AAB35B66DE66CD3E5D368BC5CA9B19EA7C5DE69010B9EABDF85`.
+All provider outcomes are synthetic.
+
+## Basalt missing-pack dispatch fence — 27 December
+
+The HTTP regression also exercises the structured missing-pack rejection.
+A contradictory request-sent flag was lost during error projection, allowing
+a later check to mistake the result for an unstarted request. The projection
+now retains dispatch and partial-result evidence. Confirmed missing packs can
+fall back to an explicitly configured model; contradictory evidence blocks it.
+The HTTP test and eight contradictory-evidence cases passed 9/9 in 17.44 s.
+Ruff and scoped diff checks passed. Source SHA-256
+`9F8DFE41686AA8030D7D5B409389FBDA853F080A80A83C28611B1260E39AABF5`.
+Test SHA-256 `B396A318DADA0198E772727108FAD58C8C3C2F1FFE8EEEFC84C7F02DDE327809`.
+Provider outcomes are synthetic. No pack was downloaded or model run.
+
+## Shared model-load fallback over HTTP — 27 December
+
+A real loopback /api/reason request exposed a source bug. Shared generation
+discarded the confirmed model-load failure when projecting the final error,
+so the configured fallback was never admitted. The projection now retains
+that bounded signal for a single failed attempt. Each subscriber still
+admits its own fallback. Explicit model selection and contradictory dispatch
+evidence suppress the replacement. No real model was loaded.
+
+The HTTP regression covers recovery, explicit selection and contradictory
+request-sent evidence. It and four focused scheduler/admission cases passed
+5/5 in 9.26 s. Ruff and scoped diff checks passed.
+Source SHA-256 `997965DBD93B8EAD918A15D69862A518C52923734EB8D009F444870E34D1D6C6`.
+Test SHA-256 `E44067839D5B9C8784AC433FE52526D71097B0A612FC51FD7A907FA05C298781`.
+Installed runtime and actual inference remain unverified.
+
+## Shadow link metadata regression — 27 December
+
+Four focused cases now verify directory and SQLite file rejection for
+symlink mode and Windows reparse attributes. They exercise the real shadow
+path validator with simulated lstat metadata and preserve the fixture bytes.
+All four passed in 0.41 s. Ruff and scoped diff checks passed.
+Test SHA-256 `500BAB68C05974CCA4A6E0C6CD998443E1A386698E88B1511D1C86EA83EC01B9`.
+Physical symlink creation and race behavior remain unverified on this host.
+
+## Cold RAG cohort reconciliation — 27 December
+
+The cold-six transfer was based on an older clean tree. At HEAD
+`c2f0d64a`, three files match the proposed normalized candidate exactly.
+The other three contain later changes to policy pruning, vector retention,
+and passive route status. No old patch was applied. A synthetic proof against
+the six current source files passed 8 of 9 tests. The remaining test reached
+Windows symlink creation and failed with WinError 1314. Symlink refusal
+therefore remains unverified on this host. The proof observed one read-only
+target open and two registry reads for 61 roots, with no model or owner
+access. Lock contention returned unavailable in 1.957 ms. This is isolated
+source evidence, with no installed runtime or deployment claim.
+
+Working-file SHA-256 values at verification
+
+- `preprocess_rag_routes.py` `7F99121BD0EBA188602EB2A39DAA5A74DD2E118FC876A25FAB8173F181F00CF7`
+- `rag_index.py` `5EE42D9CB2822457A0737F9D71E13EF09915368E4D40F4F3A4CFD8670D4C244B`
+- `rag_structural_store.py` `D3AD4731BC592B063AB8B7A760F200F413D0F00F47D4237728A4B48247F0FE8C`
+- `rag_workspace_router.py` `524E8E1FF57363B92D46D46C0B3AFB17144047143CF0D1E2D57F582FD7A5517D`
+- `rag_workspaces.py` `76A958FDDAF39DF3AF5FBD468D4399749F1DE3327CFA727B321F4E03188C386`
+- `services.py` `33F14C9EBD5851B2A71477802893DCAED6AEA80E0AA7D623AF0D28D8F5F6A3A8`
+
+## Native Ollama metadata observation — 27 December
+
+At 01:12 UTC, HEAD `c2f0d64a`, read-only native loopback requests to
+`127.0.0.1:11434` observed `minicpm5:15b-a2.5b-q4-k-m` in tags with
+digest `e39397b489201415d6161ce853674d83f30cb78fa39d3a461f387a9d3c04b026`.
+The second tags read matched. Show returned a template and declared
+`minicpm5_moe.context_length=524288`; show supplied no digest.
+The ps snapshot contained no resident entry with that digest. The declared
+model context is not a resident context or proof of warm alias rebinding.
+No inference, model load, pull or service restart was requested.
+Source `ollama.py` SHA-256
+`17BEDF08E867774F38691EC11403969AF12EED03B8146A1449733D765172D20C`.
+Warm native execution identity remains unverified.
+
+
 ## All projects compact progress follow-up
 
 The MCP response budget can require a compact project row. That projection now
@@ -10141,6 +11040,133 @@ Candidate SHA-256: `mcp_tools_repo.py`
 `test_http_preprocess_pause_lifecycle.py`
 `FB11C39495CBCB5AAA85AAE7C81C63B174708B837B53A51860280870088E1F9F`.
 
+### Desktop offline project authorization — 27 December
+
+The Python desktop Projects fallback now reads the local registry only after
+an explicit connection refusal. HTTP denial and timeout leave the fallback
+closed. `python -B -m pytest -n 0 -q --tb=short tests/unit/test_desktop_projects_readiness.py tests/unit/test_desktop_offline_plan_catalog.py`
+passed 13/13 in 1.55 s. This is a source-level client/controller fixture, not
+native UI or installed-Hub proof. Scoped `git diff --check` passed.
+
+Post-run SHA-256: `client.py` `23305BECBF501BA2A997F1CF5DA5DB7AFCE29DDA0A025E9F6959428F56050C85`,
+`tools/desktop.py` `5C56DCA9EBA5AC2289D2F6AFD1967B72BE4643C0AF85F98272A291CA418B307B`,
+`test_desktop_offline_plan_catalog.py` `FC09DBD947334C0F664244A7574537E48AB006B517D5A0634A6FE23A9F3EBB52`,
+`test_desktop_projects_readiness.py` `0B24B7F78D2588249FCD191F9645745C88CC4D08BA7D711BF2E9A9FECEE9B5E7`.
+
+### Cold RAG transfer reconciliation — 27 December
+
+The proposed six-path Dot manifest no longer matches its original preimages at
+HEAD `c2f0d64a`. Read-only comparison found `preprocess_rag_routes.py`,
+`rag_structural_store.py` and `rag_workspace_router.py` identical to the
+proposed postimages. `rag_index.py`, `rag_workspaces.py` and `services.py`
+contain subsequent changes. Relevant shared commits include `757e5748`,
+`d3f26a03`, `f261821d` and `42a76912`. No old patch was applied. This comparison
+establishes source reconciliation only, not current runtime or performance proof.
+
+### Ollama HTTP business flow — 27 December
+
+`python -B -m pytest -n 0 -q --tb=short tests/unit/test_http_ollama_compat.py::test_ollama_compat_routes_work_over_local_http`
+passed 1/1 in 2.79 s. Real loopback HTTP exercised tags, ps, show and chat,
+including assistant content and token counts. The runtime and chat response
+were synthetic; no provider inference or installed-service proof was obtained.
+Pre/post SHA-256 matched for the test `29B6E63A20B74162A5A2C207BF53E95B5369B9D45582E536A1F59CEBFFFF6477`,
+`http_ollama_compat.py` `DAD10D7AEC2E25F1DCDFB980AC3E1834AC743A0F7E3B4075873880E19870DF2E`,
+`http_routes_post.py` `0E398E6EAB2A587AD3D6388A6A17B5C142B245D3CC9B505B2631DC283E01714B`,
+and `http_api_get.py` `6B77843D821957DBE7D765935FC50ABE6FA27A52B59A3022C664B787FFCFAC55`.
+
+### Desktop post-readiness fallback fence — 27 December
+
+The earlier desktop fallback change was incomplete. A terminal unsent request
+can have causes other than a refused connection. The client now reports
+`connection_refused` only for confirmed refusal before any write, and the
+desktop requires that evidence even after successful readiness. The first
+focused run found one obsolete test expectation. After updating it, the two
+desktop test modules passed 16/16 in 3.81 s with identical pre/post hashes.
+This supersedes the earlier 13/13 candidate. No installed UI was exercised.
+
+SHA-256: `client.py` `37E96AA4C9099BAAA7147FF02809ACCDB850173676F2DA30C147C454AA35FF3C`,
+`tools/desktop.py` `FC13F4DB64CA7E1AB3C8381F4F6259DECD6AAA952083D4BA799BC496EC4211E0`,
+`test_desktop_projects_readiness.py` `AD0B52CD5E4D51EB80FDF40B88AD053AB9C110B1BE822507EE438337D0B41D0A`,
+and `test_desktop_offline_plan_catalog.py` `479947DBFEB1046C90E5E8B01FE672BF37CF36FEE69465FD872DDDF4D2814FFA`.
+
+### Desktop bridge and Windows absent-listener recovery — 27 December
+
+On this Windows host a closed loopback port timed out instead of returning
+connection refusal. The desktop now permits the local registry after a
+readiness timeout only when the Windows TCP listener table independently
+confirms no listener on the configured port. A present listener, table error,
+HTTP denial or non-Windows timeout remains fail-closed. This supersedes the
+refusal-only readiness behavior; post-dispatch fallback still requires
+confirmed refusal before any write.
+
+The actual desktop bridge subprocess read two temporary projects through
+loopback HTTP and then read their stale registry through a reserved
+non-listening port. Together with listener and desktop unit tests, 23/23
+passed in 14.68 s, with stable pre/post hashes. This exercises the Python
+bridge used by the native desktop, not native rendering or installed Hub.
+
+SHA-256: `client.py` `3890B3F4D616D9CBFFEB5BC51CC1878BABDE3B8365B76820F99CA141C36D970E`,
+`desktop.py` `F1DAB52061B587447B1C0BA92D614045660AD74F7153558195D6FE66EEE24F36`,
+`desktop_project_pages.py` `30223AD77520A89D501508AD4D35E779E4865DE52E580EF789EB9ECF297F87A6`,
+`desktop_offline_projects.py` `538153ED8F28163C197B2408F90462D751D944D9D7DEB34183AF6F775C33F43E`,
+`test_desktop_bridge_projects.py` `482B51FCD8500A1CBDD2D058B2D970FC434FD4F864554E5F83F336904F93484E`,
+and `test_desktop_listener_absence.py` `E237EDC847807AE1EF2421FE9DEF6FA8EB24126C686FF089488AFE01031EE638`.
+
+### Cross-surface preprocessing lifecycle — 27 December
+
+`tests/acceptance/test_preprocess_cross_surface_lifecycle.py` passed 1/1 in
+25.35 s. A temporary project was registered, paused, resumed, indexed,
+moved outside the root, recreated, refreshed, cancelled and unregistered.
+Each stage compared real loopback HTTP, MCP stdio and the desktop bridge
+subprocess. The fixture drove bounded deterministic steps and explicitly
+notified the directory move. SQLite confirmed removal of indexed files.
+No model inference, OS watcher delivery or native GUI rendering was tested.
+
+Pre/post SHA-256 matched for `preprocess.py` `7715B187FF5ED72C0D3D498FDA6BC3314259F468504975FF28F3B04276D81815`,
+`preprocess_registry.py` `7E04BA1D4FB7621F437FBB8912AC4F4AAF884EAFD66927B7CC4634AE3A53D329`,
+`preprocess_status.py` `203417DF9AE34C4CA68486E1343E81E542EDB1A4A16FDE3AC2B0D707BAE9D26C`,
+`mcp_tools_repo.py` `C5C3D229E9B8F516CADDC46AFB828F4FB75DC14ABC0CA3D127CAB15A78B65019`,
+`desktop.py` `F1DAB52061B587447B1C0BA92D614045660AD74F7153558195D6FE66EEE24F36`,
+`desktop_project_pages.py` `30223AD77520A89D501508AD4D35E779E4865DE52E580EF789EB9ECF297F87A6`,
+and the test `230D7A2D1D2CB8297B4138D51E5BD401942E36DEC1340FB6BC2C93C6CD958E07`.
+
+### Installed wheel byte binding — 27 December
+
+The wheel smoke now checks the archive SHA-256 and compares installed Hub
+package files against the archive before importing the application. Malformed
+digest metadata, missing files, changed bytes and invalid package paths fail
+closed. The two focused smoke modules passed 28/28.
+
+A temporary Windows Python 3.13 environment built and installed a local
+wheel without network access. The installed smoke passed planner schema and
+the seven-tool MCP status roundtrip. Wheel SHA-256
+`7985994653b0fa15eb55ba2428d81be493658ba89559b6c8a5ebc4ab24b179cd`;
+697 source files matched the snapshot before and after. The temporary venv
+reused existing local dependencies via site initialization, so this is not a
+clean dependency-resolution or hosted CI receipt. The first two attempts
+failed on missing isolated environment dependencies (`psutil`, then
+`pywintypes`); no production installation was changed.
+
+Source SHA-256: `tools/wheel_smoke.py`
+`1D8A6C2C639C6E3D9C6228FD001BF97FF7E548A6A358E46DB89C1988737FA6E5`,
+`test_wheel_installed_bytes.py`
+`1503BD6C2FBDB5AFFE6D5EF3DC8CD06153E9B440022AC15B40E1A59CCB6D9B38`.
+
+### Desktop GET recovery evidence — 27 December
+
+The GET transport recovery now carries confirmed connection refusal through
+all bounded attempts. A timeout mixed with a refusal cannot authorize the
+offline registry. The previous post-readiness test used a constructed result;
+the new test also exercises `HubClient.get` with two transport attempts.
+The focused desktop modules passed 18/18 in 1.52 s, with identical pre/post
+hashes. This supersedes the earlier 16/16 candidate. Installed UI remains
+unverified.
+
+SHA-256: `client.py` `FFD3E797F6C525129023240A332967CCD495F0AD5B39DCF8676E20D7D72F0E22`,
+`tools/desktop.py` `FC13F4DB64CA7E1AB3C8381F4F6259DECD6AAA952083D4BA799BC496EC4211E0`,
+`test_desktop_projects_readiness.py` `EF4857CA8A995212C572AB70B048A5FFB1B03630A2341C984BBA8346AD02FD4C`,
+and `test_desktop_offline_plan_catalog.py` `479947DBFEB1046C90E5E8B01FE672BF37CF36FEE69465FD872DDDF4D2814FFA`.
+
 ### Native desktop All projects and missing-root recovery — 27 December, 00:22 UTC
 
 Read-only inspection of the running Local AI Hub desktop 8.2.1 showed the
@@ -10256,3 +11282,284 @@ Test SHA-256: `test_preprocess_registered_lifecycle.py`
 `CCB9A6D9FB163E119D06973B46AB7A6BF14074EFA76391ED266D6D91350129CF`, and
 `test_http_preprocess_pause_lifecycle.py`
 `FB11C39495CBCB5AAA85AAE7C81C63B174708B837B53A51860280870088E1F9F`.
+
+### Cross-surface filesystem watcher lifecycle — 27 December
+
+The temporary-project HTTP/MCP/desktop-bridge fixture uses a real OS watcher for the move-out. It waits for attachment, pause detachment and resume reattachment, then verifies queued reconciliation and removal from both stores. The fixture also verifies automatic recreation, content edit and deletion before explicit refresh. It waits for durable checkpoints after watcher events. The expanded focused serial test passed 1/1 in 27.34 s with stable pre/post hashes. Earlier attempts exposed a fixture assumption that every Windows move increments an inventory generation. File-level deletion notifications can also queue work. The final test checks queued state and resulting data instead.
+
+Test SHA-256 E3055F7422799D704774C75EEDEE03C648838CCD55D04EE663D3EF343938AE16.
+Source SHA-256
+preprocess.py 7715B187FF5ED72C0D3D498FDA6BC3314259F468504975FF28F3B04276D81815
+preprocess_scheduler.py 9D83C20951BFFD57FF21EE7EB0DB2E62B83ABBAD9CB85020D96214549AEA63B4
+preprocess_registry.py 7E04BA1D4FB7621F437FBB8912AC4F4AAF884EAFD66927B7CC4634AE3A53D329
+preprocess_watchdog.py 54A7449761B215F1070E43D2E9019F029B0017BC009B5D497CE03F0DC22399EF
+preprocess_status.py 203417DF9AE34C4CA68486E1343E81E542EDB1A4A16FDE3AC2B0D707BAE9D26C
+preprocess_inventory.py 74CC4DA812363DFB13D3B1F597F851C79EDCFA839099D75DDC746A50CF5112B4
+deterministic.py 76D2DEBCDFB466E32CAF843DDE9737A7587C8733C8E767B821B940225F5F3BD1
+
+Ruff passed. This exercises the Python desktop bridge and temporary stores. Native GUI rendering, installed-service timing and model execution remain unverified.
+
+### Native Ollama versus installed Hub metadata — 27 December
+
+Read-only native /api/tags returned 14 entries and /api/ps returned zero residents. Native /api/show reported minicpm5:15b-a2.5b-q4-k-m architecture minicpm5_moe and maximum context 524288. The gemma4:12b and gemma4:12b-it-q4_K_M tags shared digest 6114515d63c17436a7c0417d82820ac65ad643e2806c5a3c89cb62846436ed0b and both reported maximum context 262144. These are model limits, not execution context evidence.
+
+The installed Hub /api/tags returned 17 entries, complete=true and identity_complete=false. Its minicpm tag digest was null; /api/show returned the native digest e39397b489201415d6161ce853674d83f30cb78fa39d3a461f387a9d3c04b026. Hub /api/ps reported complete=true and zero residents. The installed tags/show discrepancy persists. No inference was submitted. Warm alias identity and actual execution context remain unverified; source and installed Hub identities must be reconciled before attributing this to the current source.
+
+The current source now also passed an opt-in real HTTP test against the already-running native Ollama server. The temporary Hub used the source OllamaRuntime, not a mock. All 14 tag digests matched native tags; show matched the selected MiniCPM digest and returned real metadata. The resident inventory was empty and complete. No model was loaded or invoked.
+
+LOCAL_AI_HUB_NATIVE_METADATA_TEST=1 .venv/Scripts/python.exe -B -m pytest -n 0 -q --tb=short tests/acceptance/test_ollama_native_metadata.py passed 1/1 in 7.72 s. Pre/post source hashes matched. Test SHA-256 092DCC00FFF79083DC68E90BD5D9DDD32D259DFE1357F9045D0A211EF6C28FD4. Source SHA-256: ollama.py 17BEDF08E867774F38691EC11403969AF12EED03B8146A1449733D765172D20C, ollama_models.py E8929DDE12E43AA3D24B51BD86142AEC88B15E7452D6B3CFC170846A89C91E31, http_ollama_compat.py DAD10D7AEC2E25F1DCDFB980AC3E1834AC743A0F7E3B4075873880E19870DF2E, http_api_get.py 6B77843D821957DBE7D765935FC50ABE6FA27A52B59A3022C664B787FFCFAC55, http_api_post.py B381CA195D48B0947A3E43681D02B3F016A898D67EE2B87300065988A95D09A5. Ruff passed. This is source HTTP against native metadata, not installed Hub or warm inference.
+
+### Resident alias identity over loopback transport — 27 December
+
+A synthetic native Ollama HTTP server exercised the real source runtime transport. The requested and resident names differed. Matching fresh digest and 4096 context were accepted. Rebinding the requested digest during the /api/ps read and reporting 8192 instead of requested 4096 were rejected. Only tags, show, version and ps endpoints were contacted. No inference was dispatched.
+
+`tests/acceptance/test_ollama_identity_transport.py` passed 3/3 in 2.40 s, with stable pre/post hashes and clean Ruff. Test SHA-256 BD43AC0CB3B0DB825E2970C6EF09F956E3778CE139234E6DACFBC916CB8BC707. `ollama.py` SHA-256 17BEDF08E867774F38691EC11403969AF12EED03B8146A1449733D765172D20C. This proves transport and identity fencing against controlled responses, not physical warm execution.
+
+### Registered project inventory scan — 27 December
+
+Preprocessing page snapshots count rows during their ordered metadata read. They omit the separate COUNT(*) because incomplete pages are rejected. Catalog consumers retain the original known-total behavior on partial reads. A deadline break or interrupted cursor leaves the page total unknown and the snapshot incomplete. Invalid registrations remain counted separately.
+
+Six focused tests passed in 7.51 s with stable pre/post hashes, including real HTTP/MCP pagination and revision change. SQLite trace confirms one SELECT for the page mode. Partial-count tests cover both modes. Source SHA-256 registered_project_snapshot.py 442310F6A7467BFADB28301219098ECF345AAB2519386F42BCFD0F342DE0B023; preprocess_project_page.py 6D19128905FB4F2CC45E447DD7D5BE6A8D41084CD6AB23590D8B4A4AD8BCF4BA; test_registered_plan_catalog.py 69B349FA9AD2E106E6D81116216172D178D68C202EC9D875C79D9276C3057327. No installed-service latency measurement was made.
+
+### Project generation failure details — 27 December
+
+The project-phase status projection now supplies safe explanations for known generation outcome, truncation, unusable-card and context-budget codes. Raw exception messages remain private. Unknown outcomes still require inspection before resuming; root availability and unreadable checkpoint diagnoses take precedence. Other phases do not receive project-specific explanations.
+
+The focused error-code suite passed 16/16 in 4.42 s with stable pre/post hashes. It exercises stored project status, recovery actions, redaction and phase separation. Source SHA-256 preprocess_status.py 3396DF2BB601F2B5282339432EC1F4C5D3CCDFBA4F88B40393C4FDF8D1C6B58B; test SHA-256 AAC19F19DF0C820C8DB5E8C74EBE9B716EEF87B75854C5DB995C8E2D84B4A69E. Installed desktop rendering and live failure recovery remain unverified.
+
+### Bounded preprocessing page reads — 27 December
+
+The selected-project status projection now opens the same read-only SQLite connection type as the registry inventory, with the shared page deadline. SQL progress and busy waits are bounded. Interrupted or expired projections return an unavailable page without partial results. A deadline check also precedes each project projection. This does not guarantee preemption of an individual filesystem call.
+
+### Authorized preprocessing inventory — 27 December
+
+All-project pages now authorize registered roots before status projection. Missing roots under an authorized ancestor remain visible. Excluded roots do not contribute to page counts or the scope digest. Changing the authorized scope invalidates continuation. Unpaged public status uses the same scope and requires pagination above 100 projects. Scoped status checks authorization before and after the read.
+
+The focused suite initially exposed a test spy assumption. After correcting the spy, the authorization test passed 1/1; the other 10 tests had passed on the same source. Tests cover authorized, missing and excluded registrations, scope change, HTTP/MCP pagination and restricted modes. Ruff passed for changed files, with the pre-existing unused import in http_admin.py excluded. Installed UI remains a separate verification boundary.
+
+### Live preprocessing scope — 27 December
+
+Live status now filters projects against the configured repository allowlist and recomputes project counts and activity summaries from the visible rows. Global preprocessing statistics are omitted when scope is restricted. An interrupted scope projection reports incomplete status. Live response cache identity includes the security configuration, and the probe uses a captured scope.
+
+Focused live HTTP scope-change test, scope unit tests and existing light-status test passed 4/4 in 20.00 s with matching pre/post hashes. Related authorized-page and HTTP/MCP tests passed 3/3 after the shared authorization helper change. Ruff and scoped diff checks passed. This covers source runtime over loopback, not the installed service or native GUI.
+
+### Command fallback authorization — 27 December
+
+A denied unknown command previously advertised native fallback despite the command policy refusing execution. Policy denials now always set native_fallback_allowed=false. Unknown commands retain a specific authorization-required reason. No command was executed by the regression tests.
+
+Three focused command-policy tests passed with stable hashes. Ruff and scoped diff checks passed. SHA-256 command_run.py 18352C668C4BE53A36ED68B3DB07397ECE17544D89C3FA8EBD8B2F6F7A035352; test_command_unblocked.py 970806E4918E77142B467518E15F735166F48F9C42199411C5ACDFBF353D4047. Native client presentation remains unverified.
+
+The Work executor now treats explicit command-policy denial as terminal, even when the command result reports success or a nonzero exit. It retains the denial in validation evidence and does not enter model repair or allow native fallback. The public command endpoint is intentionally retired; this is the internal Work validation path. Focused test `test_execute_rejects_ambiguous_validation_without_repair`: 8 passed in 77.94s. SHA-256 `work_executor.py` 45B254675FE78D698234156A3AC4F1753537252A9F5DE6EF495EE1F4378A7681, `test_work_orchestrator.py` B6B7D49A3E0868AA80EE50C803C7593734182BC0272F915D07AA471D4444A92A. Scoped diff check passed. Native UI presentation remains unverified.
+
+### Current scope and cold RAG reconciliation
+
+The existing native goal remains active. Its objective cannot be edited by the available native goal API, so expanded acceptance and constraints are recorded in the existing plan task `task_audits`. Retain the original audit scope. Verify All projects selection and pagination across HTTP/MCP/native UI, explicit bounded unavailable-Hub fallback, and preprocessing registration, pause/resume, rename/delete, recovery and measured progress including unknown outcomes. Keep source, isolated tests, native UI, runtime and production evidence distinct. Preserve role-specific models, preprocessing, embeddings and reranker; do not silently substitute an unqualified model for the missing STQ3 pack.
+
+The cold-six transfer from `C:/AI/benchmarks/hub-cold-six-20261226-2153` is superseded as an exact patch on HEAD c2f0d64a. The read-only verifier rejected its preimage. Three files match its exact normalized postimages; three have subsequent changes. Of 24 replacement postimages, 22 match uniquely and two have evolved. No patch was applied. Historical synthetic proof does not establish current candidate acceptance; preserve newer ownership and publication fences.
+
+### Desktop project fallback over real loopback
+
+A focused integration test now uses the real HubClient readiness path with a reserved non-listening loopback port and the actual desktop bridge and SQLite registry. It verifies the stale-source marker, paused recorded state, and exclusion of unauthorized roots. Test `test_desktop_projects_real_refused_listener_uses_scoped_registry` passed 1/1 in 2.91 s; Ruff and scoped diff checks passed. Test SHA-256 C527B775D946DF3C6A0569FBB2FC4BC99CCDA35CDF61FC357B681B7ACC9FA7EF; bridge F1DAB52061B587447B1C0BA92D614045660AD74F7153558195D6FE66EEE24F36; offline reader 538153ED8F28163C197B2408F90462D751D944D9D7DEB34183AF6F775C33F43E; pagination 30223AD77520A89D501508AD4D35E779E4865DE52E580EF789EB9ECF297F87A6. This proves the Python bridge fallback with a synthetic registry, not installed native rendering or a production outage.
+
+### Shared project inventory integration
+
+`tests/test_desktop_mcp_projects_parity.py` exercises the desktop bridge, real HTTP pagination and public MCP action against one temporary HTTP service and three registered projects. Two authorized roots appear in the same order with the same inventory revision; the private root is excluded. Focused test 1/1 passed in 6.76 s, Ruff passed. Test SHA-256 BDE95D10B54BC7945EF2C18E7A60C77052484949F00AB8E2E1B316418CC070FB. Observed source hashes after the run: desktop.py F1DAB52061B587447B1C0BA92D614045660AD74F7153558195D6FE66EEE24F36, desktop_project_pages.py 30223AD77520A89D501508AD4D35E779E4865DE52E580EF789EB9ECF297F87A6, preprocess_project_page.py 101289126811404A3BF65054617E46B201BBBD16E098F73BCCFC51D58B4F8582, mcp_tools_repo.py 888820215E7BE7AB4A5AD174BADD438000DB3C049B65DAF15A71CA7C2C688EED. Native GUI rendering and installed service behavior remain unverified.
+
+### Global resume after a scoped pause
+
+A global resume also resumes individually paused projects even when no global pause marker is set. Those projects now force content verification, including when a watcher is active. Unpaused completed projects retain their schedule. The full isolated lifecycle and focused resume/registration suites passed 15/15 in 26.24 s; Ruff and scoped diff checks passed. Current source SHA-256 B2E112A2C48146845CB0FBB6B572F9235170A15BAE581E97E674E62B92F958EA, lifecycle test SHA-256 D7D4A3240981030A66840F1550417CFBE7F819B30CA93C6E647C4E21C52F068E, resume test SHA-256 81BA3F4339215D7D2C2B3F6E1349464CB5B4D2A09D8748C423A917E89FD666EB. Installed runtime remains unverified.
+
+### Paused checkout edits with preserved metadata
+
+An isolated move/edit/restore regression reproduced stale content hashes when the edit retained file size and modification time. Manual scoped and global resume now force content verification for paused projects being rechecked, including with a live watcher: paused roots do not receive watcher events. Three regression cases and eight related resume/registration checks passed (11/11, 9.77 s); Ruff and scoped diff checks passed. Source SHA-256 49A4B220682777C26239855633234D345541EB954D4934D3C1BF662D461D9FAD, lifecycle test SHA-256 C620118235EE2A1E419D70F7821FF02F5E84A306FA7DDB60C29F3C385C3B495B, resume test SHA-256 81BA3F4339215D7D2C2B3F6E1349464CB5B4D2A09D8748C423A917E89FD666EB. Installed runtime behavior remains unverified.
+
+### Explicit registration after a detached checkout returns
+
+A returned checkout can now be explicitly registered without waiting for the missing-root retry timer. Registration forces a fresh inventory and clears the root error while preserving operator pauses and unknown checkpoint fences. The isolated startup/re-registration regression passed 1/1 in 2.80 s, including a previously cleared force-refresh flag. Registration/pause, exclusive resume and unregister fence tests passed 11/11 in 3.50 s before this final flag correction. Ruff and scoped diff checks passed. Source SHA-256 C0811FBA1325F1EC7BFAFFD51F698108DAFAED60BBCA82032B9F89F076B9223D, test SHA-256 5D758033B083240DFD3A7B6400DAC88302E59BB727BC4A0C901A03B3C2369EAD. This is isolated source evidence; installed runtime recovery remains unverified.
+
+### Startup recovery for detached checkouts
+
+A real isolated restart reproduced a missing root being marked as an operator pause. Startup now retains unpaused detached roots as waiting with an explicit reason, preserves manual pauses, and fences unacknowledged running checkpoints as unknown. The slot rebalancer cannot promote a root-waiting row using a cached positive checkout hint. Idle recovery requeues inventory when the root returns. Inaccessible roots also retain a retryable waiting marker.
+
+Focused startup, root recovery, slot and resume checks passed 19/19 in 4.96 s. Ruff and scoped diff checks passed. SHA-256: preprocess_storage.py F34EE871E62AB694778BBD9F8CE19F91D515AC1643546B38047F797D1272D9C9, preprocess_registry.py EE412FFE74232AA6C717A125708D1FA207FD241CA10CADFBE306A65720EBCE00, preprocess_controls.py C4CE62C3B6F2F59EEE6125E04DB2C09B62BB1327E9CA13066913B48B36FAFF35, test_preprocess_isolated_lifecycle.py A7785D0A445F050A20C332F23B51436263771AA88D5633F081C0D9B92EB5860D, test_preprocess_checkout_slots.py D5FB3F1BDA5BB4A2795CC3EBD456A61F2F88325C8A385661D35396D5C700FAE2, test_slot_rebalance_and_stuck_fixes.py 2FEEBA1459AFB6AF7FC1C5C6094D4EA8823DC3DDADC0572D34B67F4E1F79A154. Installed-service recovery remains unverified.
+
+### Scoped resume after a detached checkout
+
+A real isolated checkout move exposed stale content after pausing a completed project: scoped resume previously preserved `complete` even though watcher events could be missed. Scoped resume now queues an inventory check for a paused completed project. Global manual resume also queues paused inventories when no live watcher is available; with a live watcher, reattachment reconciles detached watches. Unpaused completed projects remain unchanged. The test moves the checkout, edits it while paused, restores it, verifies the prior index survives, then resumes and checks the new content hash. Focused run 9/9 passed in 6.72 s, including scoped and global pause with no watcher; Ruff and scoped diff checks passed. SHA-256: preprocess_registry.py E0A1320790CBDADF736341CD56248B5624A4B65B6D8C6A631993862D65A2D08E, test_preprocess_exclusive_resume.py D50076FD3A5523868006F4B5F755713636F1608067B764F4074E5FC62F597549, test_preprocess_isolated_lifecycle.py 766D5F079DA336C9EEAAFB8517AE21EBDA8E8705FB6EC545D65306B973A73700. Installed-service behavior remains unverified.
+
+SHA-256 app_status.py F36A28BD17E7B7B3C4BCB8454C3370B01F8F4C138CAC3E76FF0F57E71BFD7F5C; preprocess_project_page.py 101289126811404A3BF65054617E46B201BBBD16E098F73BCCFC51D58B4F8582; test_live_preprocess_scope.py E9E273ED4D85813A8818333F72CAE715F34459FAC22C1C24EEF5745D33CD2344.
+
+Source SHA-256: preprocess_project_page.py 8B182A6E24173A4BA19943A057968CB0BAC8FC28D54ADB8FAD3DED8D24D20FFC; http_admin.py 291601F75597E8D329F83EABFB1B8D4E5B23A968A625A8CB9F0ACDB60C7EA631; service_review.py C5CF65001881A3F97FBF0322F9C3EE68B9348CC03EFD59DEDDC70DD258370B04. Test SHA-256: test_preprocess_page_authorization.py 1964DE1EF2AD1A71C38F931C334EC417A378A1152610D334938E5E43B1C7793B.
+
+Focused read-only/interruption test and real HTTP/MCP pagination test passed 2/2 in 5.49 s; Ruff and scoped diff check passed. Pre/post SHA-256: preprocess_status.py D6CAC735D16868823CC338F43596DDC3E0CB0835CDE8BDE8554BBFDC237F64D7, preprocess_project_page.py B8436EBFB1FAF471D375A1C06AFC9B91B0A5ADAC82AA2F0F0FFC06B886EA9252, test_preprocess_page_read_deadline.py 4A8FE0396DE2A96E1DFD051B322E77170E26D73DDFB30D37323AE71A286C9A47, test_mcp_preprocess_projects.py 3F662AF76EBDA10B9C4A06B0B5A22F20E7FBC6A47F44AB807988E8A6EE9552D7.
+
+### Tiered Ollama metadata over loopback HTTP
+
+The isolated Hub HTTP acceptance test uses two loopback native-protocol servers with colliding model names and differing tag digests. It verifies `/api/tags`, `/api/show` and `/api/ps`, including a stale resident digest on the other tier. It also checks a different warm alias with matching digest and context, rejects a context mismatch and rejects a tag rebound during show. No inference endpoint was called. Synthetic HTTP 1/1 passed in 10.88 s; current test SHA-256 12C070CA9FFBF9BB43E24A569B480FF57D0AF58F3EEFB25C9158700A9E460EB3. The opt-in live metadata check passed 1/1 in 7.42 s on prior test SHA-256 80B45D438AEB1283F3AD285C44BB3874E0B233363BF01DF388B6F57216C5E954, before the additive synthetic assertions. Ruff and scoped diff checks passed. Physical warm inference remains unverified.
+
+### Native Ollama resident identity across tiers
+
+The resident status path now checks native Ollama rows against `/api/tags` from the exact observed tier, even when a managed provider publishes the same name. Native tag snapshots are reused per tier; unavailable or malformed evidence remains unknown. A collision regression and tier-routing test pass as part of 46/46 compatibility tests. The opt-in native metadata HTTP acceptance test passed 1/1 against the running Ollama origin in 12.83 s. It does not load a model or establish a warm physical execution. Ruff and scoped diff checks passed. SHA-256: http_ollama_compat.py 33A5186554117CB54EA01D076F8621F3FAC9571FA866DF107B2F3E0833C0FA46, tiered_ollama.py 199413E615F53BBFF28FA6A5AB915E58AF148962B92D4FCEE378B22F08AFE5A5, compatibility tests C395517F0723C78FFEC80518964B44FCFF0FA89EFD347096C28E967E824D51B7.
+
+### Ollama business HTTP loopback — 27 December
+
+A temporary Hub and synthetic native Ollama HTTP server exercised GET tags/ps and POST show/chat through the real runtime transport. The chat returned a completed assistant message and measured fixture usage fields. Scheduler admission was bypassed in this transport test. No physical model was loaded or invoked.
+
+Focused test 1/1 passed in 7.99 s; Ruff passed. Test SHA-256 04F432BD738975A84CAFD41C6C4684ED72D19027BE528C555C108AA349FA53BF. Source SHA-256 ollama.py 17BEDF08E867774F38691EC11403969AF12EED03B8146A1449733D765172D20C, service_commands.py EF1A890BAD2B9F073D046A27B6B42A72249035884193D6C6E949A626AFB7472A, http_ollama_compat.py DAD10D7AEC2E25F1DCDFB980AC3E1834AC743A0F7E3B4075873880E19870DF2E. Native execution and installed scheduler admission remain unverified.
+
+### Token comparison table reconciliation — 27 December
+
+Current native source contains a three-column grid with row labels and Conservative/Modeled values for total, input, output and cache. Strict cache remains unknown. The existing `current_token_efficiency_exposes_estimation_method` egui test passed 1/1 against the current compiled source, checking painted text and accessibility labels. SHA-256 summary.rs 6D41631FE91CD230C80DB0D48BD1F59017AEA5AB2E62C494DF59BA5A62B6874F. The earlier plan statement that the table is absent is superseded. Card width and centering still require current native screenshot evidence and UI ownership handoff for further changes.
+
+### Native project progress pagination — 27 December
+
+The native Projects progress card previously showed only the first 100 entries. It now provides previous/next controls for all returned projects, with a clamped page after inventory changes. At most 100 project rows render per page. The focused Rust page-range test passed 1/1 after a serial offline build. Production cargo check passed before the final deprecation-only adjustment; the test build compiled the final source. Existing unrelated compiler warnings remain. A second focused Rust test drives the Next button through egui pointer input and checks the accessibility tree for project 101. It passed 1/1 after a serial offline build. Current summary.rs SHA-256 6D41631FE91CD230C80DB0D48BD1F59017AEA5AB2E62C494DF59BA5A62B6874F. Native interactive rendering remains unverified.
+
+### Offline project error redaction — 27 December
+
+The offline desktop registry snapshot no longer returns stored exception text. It preserves only explicitly recognized project error codes and otherwise reports unavailable details. A focused test checks that a stored credential-like value does not appear in the response while a known recovery code remains visible. Test 1/1 passed in 2.69 s; Ruff and scoped diff checks passed. SHA-256: desktop_offline_projects.py 1025EDAB5C29AFF83ADE2D06ADD899B99CAE78BF09A349562A77E71D53465FD1, test_desktop_offline_plan_catalog.py 04DFB9FC38A71919EB9BFA74B049B75978237449E497701125827F2892C5C69B. Native UI presentation remains unverified.
+
+### Desktop inventory across HTTP pages — 27 December
+
+The shared desktop/HTTP/MCP parity test now forces one-row HTTP pages for the desktop consumer and verifies it follows the inventory revision to the second page. The two authorized roots agree across surfaces and the private root stays excluded. Focused loopback run 1/1 passed in 6.37 s; Ruff passed. Test SHA-256 58CDD68434DB616DACB5675CB5B40508718358EF2BF1F6CFF5614A8EE9D86E42. Native UI rendering remains unverified.
+
+### Directory watcher recovery after failed request — 27 December
+
+A failed durable inventory request after a directory change now withdraws watcher coverage and schedules reconciliation. The watcher recovery test covers directory change, lost events and attachment failures. Three focused cases passed in 2.93 s; Ruff and scoped diff checks passed. SHA-256: preprocess_registry.py 50DE6DD43F41EB7CFBD76562B759E5CC21B2CCFF541AB4FD5CB51F039D34B7F0, test_preprocess_watcher_recovery.py 83129B7365EF4E36DFBD1976419079CF04AE78FE6F6B2D2DA64BBE940D81FEA4. This is isolated failure injection, not installed-service recovery evidence.
+
+### File rename and deletion through the OS watcher — 27 December
+
+The temporary real OS watcher test now changes, renames and deletes a source file, waits for observed events and queued processing, and checks that the lexical index contains only the new path after rename and neither path after deletion. The test uses isolated temporary storage with lexical fallback and no model inference. Focused run 1/1 passed in 6.85 s, Ruff and scoped diff checks passed. Test SHA-256 6C4F45BF9268BBD8A4212A1EA9CDE5CE4F192AF47ED60BFC386581C83A56F917. Installed-service behavior remains unverified.
+
+### Independent context relevance routing — 27 December
+
+Native CUDA profile selection no longer changes the context relevance model when only `fast_code` is explicitly overridden. The profile's dedicated relevance route remains selected unless the operator explicitly overrides it. This prevents a foreground code choice from silently changing the background role. Five focused hardware-profile cases passed in 1.07 s, including explicit relevance override. Ruff and scoped diff checks passed. Source SHA-256 config.py 586593A80B8B84226A951C559E9289B23506480039A17737A5A83FA7CE4B2109; test_config_hardware.py 251C3C4201B1A817A4616898385612B373A4A793C2422DFBCD7EF29747DA01CB. An additional config-to-adaptive-generation dispatch test passed 1/1 in 1.30 s with a stub generator; current test SHA-256 BC736FB32E08DE0D78BEC93548A30A53B26CA69592DD9EBDB7927B8256D39149. No model was loaded or benchmarked.
+
+### Business acceptance bound to current sources — 27 December
+
+The acceptance evaluator now re-reads the bounded scoped source files and verifies their hashes and exact source packets. A Git revision must match current HEAD, or a scoped manifest revision must match the canonical digest. Signed reviews alone cannot pass acceptance without current source binding. The CLI accepts `assess --source-root`; missing binding remains unverified. Independent real-world labeling and promotion remain outstanding.
+
+Focused isolated business acceptance and evaluation suites passed 15/15 in 1.99 s before the additive Git HEAD regression. The new Git HEAD/worktree binding test passed 1/1 in 0.38 s. Ruff and scoped diff checks passed. SHA-256: business_logic_acceptance.py 623EFF9D6454E84DE76DDA2C9E78F2F49A0F68C7AC60427CFD2A11DAEB33C103; current test_business_logic_acceptance.py D6ED4F5F465187DA99E123682EEBCF474B210DCAE9DC102102C6AFEF55AAC85D. No production corpus or native UI was validated.
+
+### Isolated real-child startup — 27 December
+
+The existing startup acceptance test now disables the shared HTTP MCP listener in its temporary config. Ollama, smart Ollama, llama.cpp and preprocessing are disabled. The serial real-child test started its own Hub and supervisor against a temporary state directory and free HTTP port, obtained the search result, and verified cleanup of its owned processes. It passed 1/1 in 12.61 s. Ruff and scoped diff checks passed. SHA-256 client.py `3890B3F4D616D9CBFFEB5BC51CC1878BABDE3B8365B76820F99CA141C36D970E`, test_t04_real_child_startup_acceptance.py `35A6BF85B6ADC716F1E58FBD480A721CE137600C804CA8B35ECEF7E5BB73EA88`. This verifies isolated startup only; installed host behavior and production rollout remain unverified.
+
+### HTTP and MCP budgeted inventory integration — 27 December
+
+A temporary preprocessor with three authorized roots was read through the real loopback HTTP handler and an in-memory MCP client/server session using the registered tool. Oversized project details forced summary compaction and multiple pages. The test verifies advancing cursors, exact returned roots, page-scoped status/queue/content counts and truncation markers. Focused test 1/1 passed in 6.43 s; Ruff passed. Test SHA-256 `91773AE6642C43B27A3A60451D3C19DC6098D76C87B0C3C811C6AE813B3261EC`. This does not prove a separate MCP network listener or installed UI.
+
+### MCP budgeted project summaries — 27 December
+
+When the MCP response budget shortens an HTTP inventory page, status counts, queue counts, activity counts and registered-content summaries now describe the returned rows. The continuation cursor still points to the first omitted row. Compacting fields in the final row now also reports truncation, even without a next page; a new regression reproduced the missing flag before the fix. Unknown or malformed source summaries remain unknown. A focused regression and the existing continuation and compact-row checks passed 3/3 in 5.45 s. Ruff and scoped diff checks passed. SHA-256 mcp_wire.py `CD01CC21FA98E6BEE080DBD502166B41E47F0B8734955D4A1CEA414ACECF5F11`, test_mcp_project_page_summaries.py `E4E04C254A9694C4F86CAD85A8382BA87AC838C82034216BD99E5AF3DCEF39A0`. This is source-level validation only.
+
+### Scoped preprocessing page privacy — 27 December
+
+The paginated project endpoint previously returned process-wide storage maintenance and ingestion reuse metrics alongside authorized project rows. When repository scope is configured, the page now omits global maintenance and reports reuse as unknown. Unscoped behavior is unchanged. The new isolated regression failed before the fix and passed afterward; the existing real loopback MCP All projects test also passed (2/2, 10.24 s). Ruff and scoped diff checks passed. Source SHA-256 preprocess_project_page.py `955C0BD69C9B351A1AC050FB2AF69CF5685BE06F79082320E43FF1968C152CB0`, test_preprocess_page_scope_privacy.py `FD372597E5A00721B9B489F09BD4E76ABF93B3656E764A953CD21B1F78841FCB`. The scoped projection now also skips the process-wide metric readers before constructing the response. A real temporary preprocessor regression confirms neither reader is called. The first test run had a fixture error for an absent optional reader; after correcting the fixture the focused test passed 1/1. The loopback MCP test passed in the preceding run. Ruff and scoped diff checks passed. Updated SHA-256 preprocess_status.py `546AF1A6B2A06B29C618CB5DAD7C22E9F09E073F15F461DA1AD58596B7039E90`, preprocess_project_page.py `2DCA05C8093E9984B3BE927180069AEA8E03F61C02F5C6091A8E283E5EE395B7`, test_preprocess_page_scope_privacy.py `21A1AB2FBB960690DEBF117381A3108606E51F0EFBF1E9828B3F702EDCEE2691`. Installed runtime was unchanged.
+
+### Bounded Ollama execution identity — 27 December
+
+The Ollama execution identity probe now shares a two-second monotonic deadline across both tag reads and show/version/ps. A shorter parent deadline still wins. Expired or timed-out observations return unknown, without claiming a resident identity. Other providers retain their existing handling. The focused shared-deadline, expired-parent, matching-alias and stale-alias checks passed 3/3 in 1.07 s. An additional loopback HTTP regression passed 1/1 in 2.01 s. A stalled show response stops at the shorter parent deadline and no version or ps request reaches the server. Ruff and scoped diff checks passed. Source SHA-256 ollama.py `B591A64382202FD76B572309651D5E247B3B77CEB9F82F875F920C36958CE839`, test_ollama_execution_identity.py `DC66B290C95BAE95E28F5FB602D7768596C760C57115A9721EAED43D6D7763C0`. This is source-level validation; the installed Hub was unchanged.
+
+### Installed native Ollama versus Hub metadata — 27 December
+
+Read-only live metadata requests to native Ollama `127.0.0.1:11434` returned 14 tags and no resident models. `minicpm5:15b-a2.5b-q4-k-m` had digest `e39397b489201415d6161ce853674d83f30cb78fa39d3a461f387a9d3c04b026` in tags and show; native show reported the architecture context limit 524288. The installed Hub at `127.0.0.1:11435` returned 17 tags and no residents. Its show returned the same digest, but its tags row had no digest and show did not report the native context-limit field. The Hub inventory includes other provider routes, so inventory counts need not match. This observation does not establish a warm alias or execution context, nor bind the installed 8.2.1 runtime to checkout HEAD. No inference, load, pull or restart was requested.
+
+### Native token comparison visual review — 27 December
+
+The existing native section review executable rendered all 14 synthetic section screenshots. Home was inspected at 1500×1080 and 1046×1500. Both show the Conservative/Modeled columns distributed across the card, including total, input, output and unknown conservative cache. The unused right-hand strip reported in older screenshots is absent in these captures. Assumptions remain readable, though rendered inline. Source SHA-256 summary.rs `6D41631FE91CD230C80DB0D48BD1F59017AEA5AB2E62C494DF59BA5A62B6874F`. Captures are local ignored artifacts under `desktop/target/ui-review-candidate-42691c6368214a819029fc783aedb469`. This proves synthetic native rendering only; installed interactive behavior remains unverified. GUI subsystem process exit code was not captured, so this is screenshot evidence, not a passing test receipt.
+
+### Cold RAG candidate reconciliation — 27 December
+
+The six-path cold RAG transfer is already present in commit `757e5748`: all six Git blobs match the transfer manifest's after identities. Current master `c2f0d64a` has subsequent changes in `rag_index.py`, `rag_workspaces.py` and `services.py` for ownership fencing, pruning, vector preservation and route status. Those changes are retained; the transfer must not be replayed. All six paths were clean at inspection. The transfer's Windows isolated proof reported 8/9, with symlink creation blocked by WinError 1314; the reported Cloud 9/9 and contention measurement are historical, not current installed-runtime evidence. On current HEAD `c2f0d64a`, the focused `test_selected_route_restart_and_rollback_fences_search_result`, `test_active_unavailable_never_creates_empty_or_falls_back` and `test_local_operator_explicit_stage_status_activation_and_rollback` passed 3/3 in 6.44 s. The six source paths and tested files were clean before and after. No build, inference or deployment was performed for this reconciliation.
+
+### Business evidence evaluation — 27 December
+
+`tools/evaluate_business_evidence.py ROOT MANIFEST` evaluates source-range predictions against explicitly reviewed, SHA-256-bound labels. Partial labels leave unmatched observations unadjudicated. Complete labels treat unmatched observations as false positives. Metrics count unique line ranges, not semantic claims. No independently reviewed corpus has yet been supplied, so real-world precision and recall remain unverified.
+
+The focused evaluator suite passed 3/3 in 0.47 s. Ruff passed. SHA-256: evaluator 31E22D5E53C9F5395092924B890228BC4025D2F11297C2EABA174B1184E0A22C, tests 61E12EBFFA6868EE35F12E7936F02268B14D889519ECE3709B00167AC13F7370, extractor 39CA138067ABD0A938006811E3027E7D933C1021658892B267007945880BAE27.
+
+### Checkpoint shadow replay fencing — 27 December
+
+A checkpoint replay can return a newer task projection. Shadow observations skip replayed event IDs rather than attributing that projection to the historical event. Verified-execution progress is server-generated and may include later checkpoints, so replay comparison retains the original progress while strictly comparing the remaining event payload and actor. The real store regression failed before the fix and now checks replay after a later checkpoint, unchanged projection and shadow events, and rejection of a different payload. Seven focused cases passed in 2.04 s, with Ruff and scoped diff checks passing. Source SHA-256 06FB450F2E8BFE1DE36E8DA35A2080BF3A51AC6B5D7A5EB945E001EBE76D798F, test SHA-256 9EEFEA0A4718BD4249C40CF5AAFDF78710CF0C2834C4EC4BF9B995C6C433AF96. Installed-host behavior remains unverified.
+
+### Tight MCP project response budget — 27 December
+
+The installed 64-project API response exposed a source projection failure at a 1,200-token budget. Even one compact row required 2,378 estimated wire tokens because optional aggregates and nested fields were retained. A final minimal projection now preserves identity, status, recovery and measured progress, with explicit summary omission and an advancing cursor. Against the live API data it returned two rows at 1,032 tokens, with matching counts and successful source validation. A subsequent source-only continuation pass over one live snapshot returned all 64 unique roots in 33 pages, with matching page counts and a maximum 1,142 estimated wire tokens. Projection took 1.802 s excluding the HTTP read. No installed MCP calls were made. This is source projection against live data, not an installed MCP deployment. The focused module passed 9/9 in 5.20 s, including continuation across compact pages. Ruff and scoped diff checks passed. SHA-256 mcp_wire.py 3C366393658A9333F8ACBA04A02B9308EA7AE203640CB41BAE8D4C9B879F5FA1, test_mcp_preprocess_projects.py 9C89AD7E74A5247D8FA0F833565BF6D255247A1A4BFFD368044FA6A91705639C.
+
+### MCP project inventory over loopback HTTP — 27 December
+
+The three-root inventory test now also exercises the registered tool through the real loopback MCP HTTP service and a separate Hub HTTP handler. A child process isolates the MCP session manager. The test verifies session initialization, rejection of a foreign Origin, advancing cursors, page-scoped counts and truncation. All four inventory tests passed in 10.17 s; Ruff and scoped diff checks passed. Test SHA-256 2807CA18529831C95FD07CA0BC0B03686CB91AEDB18A96D40380DFED338D5C31. Installed host integration and native UI remain unverified.
+
+### Desktop project fallback over real transport — 27 December
+
+A temporary registry and real refused loopback connection exercise the desktop controller and Hub client together. The stale snapshot includes only authorized roots, preserves recorded pause, redacts stored errors and leaves the database unchanged. A second loopback server returns readiness followed by HTTP 403; the desktop must reject the inventory without reading the local fallback. Both acceptance tests passed in 3.54 s. Ruff passed. Test SHA-256 E67CBEC757E9E0D7FBB557D3100E7D477997547FCB736E060776E3FF628300C7. Native interactive rendering remains unverified.
+
+### Multi-project preprocessing lifecycle — 27 December
+
+The cross-surface acceptance flow now registers a second project and checks both inventories through HTTP, MCP stdio and the desktop bridge. Pausing and unregistering the first project preserve the second project's state and indexed file. The isolated lifecycle passed 1/1 in 26.02 s, including watcher attachment, move, edit, deletion, refresh and cancellation. Ruff passed. Test SHA-256 E32D1B34C950E8B79495732A0A45D73B85D0458776D0F7328D5F77CAFB888670. This exercises the desktop bridge, the real temporary filesystem watcher and isolated services, not native interactive rendering or installed-service latency.
+
+### Inventory summary validation — 27 December
+
+The shared page validator now rejects supplied status counts that disagree with the returned project rows, including boolean, negative and missing-row status values. This prevents a malformed page from publishing misleading desktop or MCP totals. Sixteen focused cases passed in 13.99 s across summary validation, desktop paging and MCP inventory, including loopback HTTP. Ruff and scoped diff checks passed. This does not establish installed UI behavior.
+
+### Basalt STQ3 local artifact reconciliation — 27 December
+
+The current config.runtime.toml declares the STQ3 route. Its pack exists under C:/AI/models and has the pinned filename and size (28,511,192,485 bytes). The existing identity proof passes valid_basalt_artifact_proof's stat-only checks, including renderer receipts where applicable. Its pack and engine SHA-256 values and runtime version match the registered STQ3 references. No weight contents were rehashed and no model was loaded. The earlier missing-pack blocker is superseded for this configuration. Actual runtime selection, residency, resource admission and current-workload inference remain unverified. STQ4 was not substituted.
+
+### Effective local model routing — 27 December
+
+Using the source configuration loader with hardware probing and capability evidence disabled, config.toml plus its runtime overlay resolves code to MiniCPM5 Q4, review/reasoning/general to Basalt STQ3, context relevance to MiniCPM5 Q4 and preprocessing to Qwen3.5 4B Q4. ModelRouter.classify was exercised for each of those task types without dispatch. Benchmark candidates were the two configured foreground identities, with no retired Qwen2.5 3B. The explicit warm Basalt compact-card option is also configured; its residency and admission were not tested. These are source configuration results, not proof of the installed service's loaded configuration or inference.
+
+### Desktop missing status summaries — 27 December
+
+When a project page omits status counts, the desktop bridge now derives counts from explicit row statuses. Missing row statuses fail the inventory read instead of displaying invented zero totals. Four focused desktop paging tests passed in 0.57 s; Ruff and scoped diff checks passed. Native interactive rendering remains unverified.
+
+### Live installed API through source desktop bridge — 27 December
+
+Read-only loopback GET against installed port 11435 returned HTTP 200 in 0.36 s with 64 projects, a revision and no next page. The current source page validator accepted the response and its status counts matched the rows. The current desktop_project_pages bridge separately assembled 64 unique roots with matching counts in 0.355 s using a read-only loopback adapter. This tests the source bridge against the installed API. It does not establish that the installed desktop runs this source or that its visual UI succeeded. Source SHA-256: desktop_project_pages.py AA32F2357831454272BAAA22A70181822B873FD5E130FA98DDC600103D816254, preprocess_project_page.py 8B9059F9598B1957C04BD44F407DDC3D277865188F3DDE7145A65E4706F94158.
+
+### Installed Projects window observation — 27 December
+
+The installed 8.2.1 window exposed All projects and 64 loaded projects. The accessibility tree initially reported Request failed and status counts unavailable, then Projects: response received. A Windows Security permission dialog for an unrelated executable obscured the window in the captured screenshot. No security prompt was acted on. The current checkout was not installed, and native visual acceptance remains unverified.
+
+### Offline Projects native presentation — 27 December
+
+The native Projects workspace now labels the local registry snapshot as non-live and shows the recorded project state separately from current status. This addresses the dedicated workspace, which does not use the generic Projects summary renderer. A focused Rust unit test and an egui accessibility-tree test covering the offline workspace were added. The render fixture checks the non-live notice, recorded state, known checkpoint guidance, and absence of live progress. Offline cards now show guidance for allowlisted recorded error codes only. Unknown codes are suppressed. Rustfmt parsed the source and scoped diff checks passed. The two focused Rust tests passed on source SHA-256 C16FF9D75DF913DE312028EAF350F5E1A7C50525A5367B7E27CCC4E7D4197766. The build used one job and emitted eight warnings in other files. The accessibility-tree test exercises egui rendering with a fixture. Installed interactive native rendering remains unverified.
+
+### Offline project registry streaming — 27 December
+
+The desktop offline inventory now filters registrations as SQLite batches are read, avoiding a second full list of untrusted rows. One read snapshot remains open until filtering completes, with the existing three-second deadline and explicit close on early exit. The real refusal and authorization-denial tests plus the streaming/close regression passed 3/3 in 3.78 s. Ruff and scoped diff checks passed. Native rendering and installed service behavior remain unverified.
+
+### Expired GPU fence diagnostics — 27 December
+
+Read-only GPU reservation status now reports the recorded scheduler PID's observed liveness as alive, absent or unknown for expired internal fences. PID absence does not prove provider cleanup. The fence and operator-consent requirements remain unchanged. Fifteen scheduler status cases passed in 2.36 s and one minimal MCP contract case passed in 4.83 s. Ruff and scoped diff checks passed. Source SHA-256 98740B74E01AB5699D9EED8157D5691CDAE080219E6EDB17947B67AAD46ACC1C, status test AD43AAD837FEE08DC96822B9FD2B8979682E63E7F5804E86BFA9E23A8AE37C58, MCP test C2FB36832C8701B24E83148C818BD340E4E70BE66DFF1D13273E6142D2B96ABE. No live reservation was read or released for this check.
+
+### Preprocessing recovery and cleanup fence — 27 December
+
+A successful step could clear a newer cleanup error after reading the old checkpoint. Recovery now clears only the unchanged, unpaused checkpoint in one conditional SQL update. It preserves cleanup and unknown-outcome fences and unreadable checkpoint data. The condition also checks phase, inventory request generation and update time, so a newer request with the same error text remains intact. Both races were reproduced with temporary SQLite. Three focused current-candidate cases passed in 5.12 s, with Ruff and scoped diff checks passing. Source SHA-256 E3286DDE0FEFE87F1689F39A6EE2F888D654F153F0195C8BC4FE1CD350E0BA03, test SHA-256 4E72FD40D9A5D78AFB105049E21030543E61678387752C1EF16443E0EF8DBB36. Installed-service recovery remains unverified.
+
+### All projects invalid registration counts — 27 December
+
+The authorized snapshot now reports invalid rows in registered_count and invalid_count for unrestricted callers and changes its revision when that count changes. Scoped callers receive only authorized rows and no global invalid count or revision change. Minimal MCP responses preserve both counts, and the shared page validator rejects incomplete, negative or inconsistent counts. Both new regressions failed before their respective fixes. The focused MCP, privacy and authorization files passed 14/14 in 9.28 s, with Ruff and scoped diff checks passing. Source SHA-256 2338439666BFAEFF5D7517747475C713777B834CFE441CBFA8A21E99B6815769 (preprocess_project_page.py), 485B47D142D948D56C991C641013D4EFDCF3E7C85D7E9126799725ED0D5F189A (mcp_wire.py), test SHA-256 E7CD39FB27571DE7F9A72F70FDBFF83F5D6447931702EC9887F31D6DD0AC3891 (test_mcp_preprocess_projects.py). A temporary SQLite corruption case also passed through real loopback HTTP, the MCP handler and the desktop bridge, with scoped and unrestricted counts checked. The parity test passed 1/1 in 5.66 s. Test SHA-256 DD3D13541C6792E6D833F3AA2779B7F3BF8B438ECD4B991F01D2EA2214010E04. The actual MCP HTTP session also returned the invalid and registered counts after a temporary registry row was made malformed. The loopback transport test passed 1/1 in 7.88 s, with Ruff and scoped diff checks passing. Test SHA-256 8A7AC89D2CC53D9AFD6C3099625DCC44B1D4E0E38E536BA945181CC606704562. Native display of invalid registration details remains unverified.
+
+### Support export reparse-point inventory — 27 December
+
+Source and state inventories skip Windows reparse points and symlinks. Allowed source roots are checked before traversal, including installed-package enumeration. Source export checks the actual open handle path against the approved resolved path before both scanning and copying. Windows uses the handle's final path. Linux and macOS have handle-resolution paths, and unsupported platforms fail closed. Five focused cases passed in 2.49 s, including simulated inside/outside path swaps, private-key changes during copy, installed-package export and reparse inventory. Ruff and scoped diff checks passed. Source SHA-256 F8490A535CB1DC621343A0BCB1E13D48CC970D9A8876D16B43330C3A99514582, test SHA-256 6878F94F5DE40AD2814111BB95449198444C6C6D392ED068B5AB359C93B811CB77. Windows handle resolution ran on temporary files. Physical junction creation and Linux/macOS paths remain unverified. No installed service was changed.
+
+### Incomplete document vectors — 27 December
+
+A same-document embedding failure could preserve a partial vector publication
+without identifying the incomplete index. The response now reports
+`index_complete` using the recorded file identity, chunk count, contiguous
+chunk numbers and embedding-space checks in the same SQLite snapshot.
+Incomplete data remains intact and the response recommends retrying document
+ingestion. The focused regression reproduced the missing signal before the
+fix. Four focused cases passed in 2.69 s. Ruff and scoped diff checks passed.
+Source SHA-256 `EE29D2DCDCEFC48D3F90148169B43FBFC661251920DD517379AA3E8215BE3384`,
+test SHA-256 `A30477B8D52A66D5E30A81D9FDE3EEE9C0F1AF5FE0C93B32065910A48F4EFB04`.
+This is isolated SQLite/source evidence, not installed runtime qualification.
+
+### Ollama alias and chat loopback — 27 December
+
+The isolated Hub HTTP business flow now uses a synthetic native Ollama origin with a differently named resident alias. Fresh tags, show, version and ps evidence accepts the matching digest and 4096 context, rejects a 2048 context and rejects a tag rebind during show. The chat returns a completed assistant response with usage and is dispatched once. The test passed 1/1 in 9.43 s and Ruff passed. This is a synthetic provider, not live model inference. Test SHA-256 50E13F2EBA4B6904B58C5DEB22D9E2C4BF5BE3D93BDCFDF161E522B8D9CDA6A7.

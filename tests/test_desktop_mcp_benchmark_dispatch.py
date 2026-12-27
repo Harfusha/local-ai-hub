@@ -139,6 +139,9 @@ def test_hardware_benchmark_mcp_preserves_preparation_failure(
         "success": False, "error_code": "model_preparation_failed",
         "error": "model_preparation: unclassified_failure",
         "preparation_failure": failure, "terminal": True, "retryable": False,
+        "vram_admission": "rejected", "vram_admission_phase": "post_unload",
+        "vram_estimate_source": "configured", "vram_required_bytes": 200,
+        "vram_admission_budget_bytes": 100,
     }
     with patch("local_ai_hub.mcp_server.CLIENT.post", return_value=response):
         result = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {
@@ -146,6 +149,9 @@ def test_hardware_benchmark_mcp_preserves_preparation_failure(
             "response_profile": "compact",
         }))
     assert result[1]["preparation_failure"] == failure
+    for key in ("vram_admission", "vram_admission_phase", "vram_estimate_source",
+                "vram_required_bytes", "vram_admission_budget_bytes"):
+        assert result[1][key] == response[key]
 
 
 def test_benchmark_continues_only_after_confirmed_unstarted_model():

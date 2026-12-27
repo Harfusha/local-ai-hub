@@ -24,10 +24,12 @@ RepositoryTools = None
 
 class RepoToolsWorkspaceMixin:
     def _search_terms(self, query: str) -> tuple[list[str], str]:
+        from .search_modes import prefers_lexical_precision
+
         phrase = query.strip().lower()
         literal = (
             phrase if phrase and not re.search(r"\s", phrase)
-            and re.search(r"[-_/.:]", phrase) else ""
+            and (re.search(r"[-_/.:]", phrase) or prefers_lexical_precision(query)) else ""
         )
         return ([literal] if literal else self._terms(query)), literal
 

@@ -326,9 +326,9 @@ def test_native_basalt_proxy_preserves_loaded_context_and_explicit_effort(tmp_pa
     service, runtime, scheduler, _ = proxy_service(tmp_path)
     name = "basalt:qwen4-35b-a3b"
     service.config["models"]["general"] = name
-    service.config["basalt"] = {"enabled": True, "model": name, "pack": "fixture.basalt",
-                                "alias": "Qwen4-35B-A3B", "executable": "basalt.exe",
-                                "python": "python.exe", "context_tokens": 32768}
+    service.config["basalt"] = {"enabled": True, "models": {name: {
+        "pack": "fixture.basalt", "alias": "Qwen4-35B-A3B", "executable": "basalt.exe",
+        "python": "python.exe", "context_tokens": 32768}}}
     service.config["model_execution"]["generic"] = {"context_tokens":32768,"max_context_tokens":32768,"reasoning_effort":"high"}
     service.model_policy = ModelExecutionPolicy(service.config)
     service._available_vram_mb = lambda: 2500
@@ -362,9 +362,9 @@ def test_proxy_scheduler_admits_effective_long_resident_context(tmp_path, contex
     service, runtime, scheduler, _ = proxy_service(tmp_path)
     name = "basalt:qwen4-35b-a3b"
     service.config["models"]["general"] = name
-    service.config["basalt"] = {"enabled": True, "model": name, "pack": "fixture.basalt",
-                                "alias": "Qwen4", "executable": "basalt.exe",
-                                "python": "python.exe", "context_tokens": context}
+    service.config["basalt"] = {"enabled": True, "models": {name: {
+        "pack": "fixture.basalt", "alias": "Qwen4", "executable": "basalt.exe",
+        "python": "python.exe", "context_tokens": context}}}
     service.config["model_execution"][tier] = {"context_tokens":32768,
         "large_context_tokens":65536,"max_context_tokens":context}
     service.model_policy = ModelExecutionPolicy(service.config)
@@ -509,8 +509,8 @@ def test_proxy_explicit_measured_fixed_context_cold_admission_is_exact(tmp_path,
     service, runtime, scheduler, _ = proxy_service(tmp_path)
     name = 'basalt:fixture-long'
     service.config['models']['general'] = name
-    service.config['basalt'] = {'enabled':True,'model':name,'pack':'fixture.basalt','alias':'fixture',
-        'executable':'basalt.exe','python':'python.exe','context_tokens':context,'prefill_chunk_tokens':4096}
+    service.config['basalt'] = {'enabled':True,'models':{name:{'pack':'fixture.basalt','alias':'fixture',
+        'executable':'basalt.exe','python':'python.exe','context_tokens':context,'prefill_chunk_tokens':4096}}}
     service.config['model_execution']['generic'] = {'context_tokens':32768,'large_context_tokens':65536,'max_context_tokens':context}
     service.model_policy = ModelExecutionPolicy(service.config)
     service._available_vram_mb = lambda: available
@@ -553,8 +553,8 @@ def _long_proxy_fixture(tmp_path):
         'max_input_tokens':262144,'max_output_tokens':32768}}
     service.config['models']['general'] = name
     service.config['models']['opencode'] = name
-    service.config['basalt'] = {'enabled':True,'model':name,'pack':'fixture.basalt','alias':'fixture',
-        'executable':'basalt.exe','python':'python.exe','context_tokens':262144,'prefill_chunk_tokens':4096}
+    service.config['basalt'] = {'enabled':True,'models':{name:{'pack':'fixture.basalt','alias':'fixture',
+        'executable':'basalt.exe','python':'python.exe','context_tokens':262144,'prefill_chunk_tokens':4096}}}
     for tier in ('generic','opencode'):
         service.config['model_execution'][tier] = {'context_tokens':65536,'large_context_tokens':131072,
             'max_context_tokens':262144,'max_prompt_tokens':258048,'context_reserve_tokens':4096}

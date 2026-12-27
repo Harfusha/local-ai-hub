@@ -26,7 +26,7 @@ def test_profile_uses_installed_latest_alias_without_fallback(requested, install
 def test_profile_fallback_resolves_default_alias_without_equating_other_tags():
     catalog = OllamaSubagentCatalog({
         "ollama": {"enabled": True},
-        "models": {"fast_code": "fallback"},
+        "resilience": {"model_fallbacks": {"model:custom": ["fallback"]}},
         "ollama_subagents": {"enabled": True, "profiles": {
             "qwen-explorer": {"model": "model:custom"},
         }},
@@ -99,12 +99,12 @@ def test_mixed_managed_profile_is_dispatched_to_its_own_provider():
     assert not result["model_fallback"]
 
 
-def test_missing_profile_can_use_managed_default_without_ollama_listing():
+def test_missing_profile_can_use_explicit_managed_fallback_without_ollama_listing():
     catalog = OllamaSubagentCatalog({
         "ollama": {"enabled": True},
         "llama_cpp": {"managed_with_ollama": True, "mode": "on", "backend": "cuda",
                       "managed_model_logical": "managed"},
-        "models": {"fast_code": "managed"},
+        "resilience": {"model_fallbacks": {"missing": ["managed"]}},
         "ollama_subagents": {"enabled": True, "profiles": {
             "qwen-explorer": {"model": "missing"},
         }},

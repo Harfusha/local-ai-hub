@@ -142,7 +142,6 @@ cloud_provider = ""
 # Optional managed Basalt provider, activated only for compatible hardware and
 # an explicitly installed model/runtime. No background preload or external URL.
 enabled = false
-model = "basalt:qwen4-35b-a3b-stq3"
 alias = "qwen4-stq3"
 executable = ""
 python = ""
@@ -746,6 +745,8 @@ tool_tokens = { local_ai_status = 2000, local_ai_task = 8192, local_ai_repo = 81
 [workflow]
 # Optional extra model pass for adaptive context; deterministic retrieval works without it.
 context_model_relevance = false
+# Optional semantic review pass for review-phase context packs.
+context_semantic_critic = false
 direct_repo_context_tokens = 3000
 # Deterministic policy hints used by the compact task/repo tools.
 fast_repo_context_tokens = 8000

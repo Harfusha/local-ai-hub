@@ -85,12 +85,12 @@ def source_business_rule_evidence(source: Path, expected_digest: str, *, strict:
             return []
         guards = python_guard_evidence(source, expected_digest, _parsed=parsed,
                                        include_test_code=include_test_code, limit=observation_limit)
-        guard_quotes = {item["quote"] for item in guards}
+        guard_quotes = {(item.get("line_start"), item["quote"]) for item in guards}
         decisions = python_return_decision_evidence(source, expected_digest, _parsed=parsed,
                                                     include_test_code=include_test_code, limit=observation_limit)
         pairs = python_boolean_return_pair_evidence(source, expected_digest, _parsed=parsed,
                                                    include_test_code=include_test_code, limit=observation_limit)
-        items = (pairs + guards + [item for item in decisions if item["quote"] not in guard_quotes]
+        items = (pairs + guards + [item for item in decisions if (item.get("line_start"), item["quote"]) not in guard_quotes]
                  + python_lookup_table_evidence(source, expected_digest, _parsed=parsed,
                                                 include_test_code=include_test_code, limit=observation_limit)
                  + python_match_decision_evidence(source, expected_digest, _parsed=parsed,
@@ -103,14 +103,14 @@ def source_business_rule_evidence(source: Path, expected_digest: str, *, strict:
         observations = _parsed_business_observations(source, expected_digest, strict=strict,
                                                       full=observation_limit is None)
         guards = observations.get("business_guards", [])
-        guard_quotes = {item.get("quote") for item in guards if isinstance(item, dict)}
-        items = (guards + [item for item in observations.get("business_decisions", []) if item.get("quote") not in guard_quotes]
+        guard_quotes = {(item.get("line_start"), item.get("quote")) for item in guards if isinstance(item, dict)}
+        items = (guards + [item for item in observations.get("business_decisions", []) if (item.get("line_start"), item.get("quote")) not in guard_quotes]
                  + observations.get("business_transitions", []))
     unique = {}
     for item in items:
         if not isinstance(item, dict) or not isinstance(item.get("quote"), str) or not isinstance(item.get("value"), str):
             continue
-        unique.setdefault((item["quote"], item["value"]), item)
+        unique.setdefault((item.get("line_start"), item.get("line_end"), item["quote"], item["value"]), item)
     return list(unique.values())
 
 
@@ -286,9 +286,11 @@ def python_guard_evidence(source: Path, expected_digest: str, *,
                 if not isinstance(exception, (ast.Name, ast.Attribute)):
                     continue
                 outcome = f"raises {_source_segment(text, exception) or ''}"
-            elif (isinstance(terminal, ast.Return) and isinstance(terminal.value, ast.Constant)
-                  and (terminal.value.value is False or terminal.value.value is None)):
-                outcome = f"returns {terminal.value.value!r}"
+            elif (isinstance(terminal, ast.Return)
+                  and (terminal.value is None or (isinstance(terminal.value, ast.Constant)
+                       and (terminal.value.value is False or terminal.value.value is None)))):
+                result = None if terminal.value is None else terminal.value.value
+                outcome = f"returns {result!r}"
             else:
                 continue
             condition = _source_segment(text, guard.test) or ""

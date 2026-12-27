@@ -20,6 +20,7 @@ from typing import Any, Mapping
 import psutil
 
 from . import model_quality
+from .benchmark_sampling import benchmark_sample_interval
 from .execution_admission import explicit_evaluation_request, installed_policy, request_budgeted
 from .monotonic_deadline import current_deadline
 from .request_budget import BudgetExceededError
@@ -258,7 +259,7 @@ class HardwareBenchmarkRunner:
         def sample_vram_loop() -> None:
             while not sampler_stop.is_set():
                 sample_vram()
-                if sampler_stop.wait(0.1):
+                if sampler_stop.wait(benchmark_sample_interval(self.vram_balancer)):
                     return
 
         def record_backend_metrics(chunk: Mapping[str, Any]) -> None:
@@ -1040,8 +1041,13 @@ class HardwareBenchmarkRunner:
             if reports_http_attempts:
                 with inference_attempts_lock:
                     count = inference_attempts
-                return {"inference_attempts": count,
-                        "inference_attempts_status": "observed" if count else "observed_zero"}
+                if count:
+                    return {"inference_attempts": count, "inference_attempts_status": "observed"}
+                if isinstance(result, Mapping) and (
+                    result.get("operation_not_started") is True or result.get("request_not_sent") is True
+                ):
+                    return {"inference_attempts": 0, "inference_attempts_status": "observed_zero"}
+                return {"inference_attempts": None, "inference_attempts_status": "unknown"}
             if isinstance(result, Mapping) and (
                 result.get("operation_not_started") is True or result.get("request_not_sent") is True
             ):
@@ -1119,7 +1125,7 @@ class HardwareBenchmarkRunner:
         def sample_vram_loop() -> None:
             while not sampler_stop.is_set():
                 sample_vram_once()
-                if sampler_stop.wait(0.1):
+                if sampler_stop.wait(benchmark_sample_interval(self.vram_balancer)):
                     return
 
         def execute_generation() -> dict[str, Any]:
@@ -1426,6 +1432,19 @@ class HardwareBenchmarkRunner:
                     vram_admission = admission.get("vram_admission")
                     if isinstance(vram_admission, str):
                         result["vram_admission"] = vram_admission
+                    for key in ("vram_required_bytes", "vram_incremental_required_bytes",
+                                "vram_available_bytes", "vram_admission_budget_bytes"):
+                        value = admission.get(key)
+                        if type(value) is int and value >= 0:
+                            result[key] = value
+                    for key, allowed in (
+                        ("vram_admission_phase", {"post_unload", "pre_dispatch"}),
+                        ("vram_estimate_source", {"measured", "configured", "measured_and_configured",
+                                                  "runner_adaptive_moe_fit", "unknown"}),
+                    ):
+                        value = admission.get(key)
+                        if isinstance(value, str) and value in allowed:
+                            result[key] = value
                 if isinstance(exc, TimeoutError):
                     result.update(timed_out=True, outcome_unknown=True, retryable=False)
                     if isinstance(exc, SchedulerTimeoutError):

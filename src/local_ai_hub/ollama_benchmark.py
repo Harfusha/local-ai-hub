@@ -10,6 +10,7 @@ import time
 from typing import Any
 
 from . import model_quality
+from .benchmark_sampling import benchmark_sample_interval
 from .model_retirement import retired_benchmark_response
 
 
@@ -194,7 +195,7 @@ class OllamaBenchmarkMixin:
         def sample_vram_loop() -> None:
             while not sampler_stop.is_set():
                 capture_vram()
-                if sampler_stop.wait(0.1):
+                if sampler_stop.wait(benchmark_sample_interval(resource_sampler)):
                     return
 
         def run_item(

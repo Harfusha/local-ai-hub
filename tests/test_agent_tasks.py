@@ -269,6 +269,41 @@ def test_checkpoint_shadow_proposal_uses_only_safe_metadata(
     ) == events
 
 
+def test_checkpoint_replay_does_not_shadow_a_later_projection(store: TaskStore, monkeypatch):
+    from local_ai_hub.repo_plan import host_adapters
+
+    task_id = "task-shadow-replay"
+    task = store.create(
+        GoalContract(goal="PRIVATE GOAL"),
+        ScopeContext(repository_id="b" * 64, branch="main", task_id=task_id),
+        task_id=task_id,
+    )
+    store.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="agent",
+                     idempotency_key="activate-shadow-replay")
+    store.checkpoint(task_id, TaskCheckpoint(phase="initialize"), actor="agent",
+                     idempotency_key="initialize-checkpoint")
+    first = TaskCheckpoint(phase="first")
+    def fail_shadow(*_args, **_kwargs):
+        raise RuntimeError("shadow sink failed")
+    with monkeypatch.context() as patch:
+        patch.setattr(host_adapters, "record_agent_task_checkpoint_shadow", fail_shadow)
+        store.checkpoint(task_id, first, actor="agent", idempotency_key="first-checkpoint")
+    store.checkpoint(task_id, TaskCheckpoint(phase="second"), actor="agent",
+                     idempotency_key="second-checkpoint")
+    def shadows():
+        return tuple(event for event in store.state_store.events(f"task:{task_id}")
+                     if event.kind == "host.shadow.observation.v3")
+    before = shadows()
+    assert len(before) == 2
+    store.checkpoint(task_id, first, actor="agent", idempotency_key="first-checkpoint")
+    assert shadows() == before
+    assert store.get(task_id).checkpoint.phase == "second"
+    with pytest.raises(ValueError, match="idempotency key was already used"):
+        store.checkpoint(task_id, TaskCheckpoint(phase="different"), actor="agent",
+                         idempotency_key="first-checkpoint")
+    assert shadows() == before
+
+
 def test_checkpoint_shadow_failure_does_not_change_task_result(store: TaskStore, monkeypatch):
     repository_id = "b" * 64
     task_id = "task-shadow-failure"

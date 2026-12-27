@@ -880,6 +880,8 @@ def test_execute_missing_receipt_preserves_patch_for_primary_review(tmp_path):
     {"success": True, "exit_code": 1},
     {"success": False, "exit_code": 0},
     {"success": "true", "exit_code": 0},
+    {"success": False, "exit_code": 1, "policy_blocked": True, "native_fallback_allowed": True},
+    {"success": True, "exit_code": 0, "execution_authorized": False},
 ])
 def test_execute_rejects_ambiguous_validation_without_repair(tmp_path, response):
     root = init_repo(tmp_path)
@@ -911,6 +913,10 @@ def test_execute_rejects_ambiguous_validation_without_repair(tmp_path, response)
         assert (root / "a.txt").read_text(encoding="utf-8") == "old\n"
         report = json.loads(artifacts.data[result["artifact_id"]]["text"])
         assert report["validation"][0]["success"] is False
+        if response.get("policy_blocked") or response.get("execution_authorized") is False:
+            assert report["validation"][0]["policy_blocked"] is True
+            assert report["validation"][0]["native_fallback_allowed"] is False
+            assert "blocked by command policy" in report["error"]
     finally:
         wo.close()
 

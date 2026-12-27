@@ -312,8 +312,10 @@ when they contain private project data.
   `source_paths` in each draft instead of `source_files`. Only explicitly
   selected UTF-8 files are read. The collector rejects paths outside the root,
   duplicates and oversized bundles. It preserves original line endings.
-  The revision is a 40-character Git or 64-character source digest. Extraction
-  rejects stale evidence and missing claim citations.
+  The revision is a 40-character Git HEAD or 64-character scoped source
+  manifest digest. For the latter, use `digest` on
+  `{"cases": {case_id: {relative_path: sha256}}}`. Extraction rejects stale
+  evidence and missing claim citations and records the source hashes.
 - `prepare` accepts the extracted candidate and emits a source-only packet.
   Give this packet to the label reviewer without the candidate predictions.
 - `digest` computes the canonical JSON SHA-256 of any input document.
@@ -326,9 +328,16 @@ when they contain private project data.
 - Freeze the policy independently before assessment. It contains `languages`,
   `min_cases_per_language`, `min_no_match_cases_per_language`,
   `min_precision`, `min_recall`, and `min_no_match_accuracy`.
-  Run `assess --policy-sha256 HASH` with a bundle containing `candidate`,
-  `gold`, `mapping`, and `policy`. The hash uses the `digest` command.
-  Exit codes are 0 for pass, 1 for failed thresholds, and 2 for invalid input.
+  Run `assess --policy-sha256 HASH --source-root <absolute-project-root>` with
+  a bundle containing `candidate`, `gold`, `mapping`, and `policy`. Supply
+  `review_signatures` and `--config` with the configured reviewer public keys
+  for authenticated acceptance. The policy hash uses the `digest` command.
+  Exit codes are 0 for pass, 1 for failed thresholds, 2 for invalid input, and
+  3 for unverified acceptance.
+
+Assessment checks current scoped source bytes and the Git HEAD or scoped
+manifest revision. Without a source root or authenticated reviews, acceptance
+remains unverified. A Git HEAD alone does not establish a clean worktree.
 
 The tool checks content identities and distinct declared reviewer IDs.
 An operator must verify actual reviewer identity, independent labeling,

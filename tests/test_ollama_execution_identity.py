@@ -10,6 +10,24 @@ import pytest
 from local_ai_hub.ollama import OllamaRuntime
 
 
+@pytest.mark.parametrize(("digests", "expected"), [
+    (["a" * 64, "a" * 64], "a" * 64),
+    (["a" * 64, "b" * 64], None),
+    (["b" * 64, "a" * 64], None),
+    (["a" * 64, None], None),
+    ([None, "a" * 64], None),
+])
+def test_native_tag_identity_rejects_ambiguous_normalized_names(digests, expected):
+    runtime = object.__new__(OllamaRuntime)
+    runtime.config = {"ollama": {"enabled": True}}
+    runtime.request = lambda endpoint, **_kwargs: {"models": [
+        {"name": name, "digest": digest}
+        for name, digest in zip(("registry:5000/Model", "registry:5000/model:latest"), digests)
+    ]} if endpoint == "/api/tags" else pytest.fail("unexpected endpoint")
+    assert runtime.model_digest("registry:5000/model", force_refresh=True, native_ollama=True) == expected
+    assert runtime.model_digest("registry:5000/model:latest", native_ollama=True) == expected
+
+
 def test_managed_preset_digest_reuses_startup_proof_and_rejects_changes(tmp_path, monkeypatch):
     import hashlib
     from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
@@ -235,6 +253,86 @@ def test_final_context_must_match_the_prepared_allocation(actual_context):
         lambda endpoint, payload, *, timeout, should_stop, deadline: responses[endpoint]
     )
     assert runtime.execution_identity("small", provider="ollama", payload={"options": {"num_gpu": 0, "num_ctx": 4096}}) is None
+
+
+def test_execution_identity_deadline_stops_slow_native_show_over_http():
+    import time
+
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, deadline_scope
+
+    show_started, release = threading.Event(), threading.Event()
+    calls = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            calls.append(self.path)
+            body = json.dumps({"models": [{"name": "requested:latest", "digest": "a" * 64}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            calls.append(self.path)
+            self.rfile.read(int(self.headers["Content-Length"]))
+            show_started.set()
+            release.wait(5)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        runtime = object.__new__(OllamaRuntime)
+        runtime.config = {"ollama": {"enabled": True, "request_attempts": 1}}
+        runtime.base_url = f"http://127.0.0.1:{server.server_port}"
+        runtime.timeout = 3
+        runtime._meta_cache = {}
+        runtime._meta_cache_at = {}
+        started = time.monotonic()
+        with deadline_scope(MonotonicDeadline.from_timeout(0.6)):
+            assert runtime.execution_identity("requested:latest", provider="ollama") is None
+        assert time.monotonic() - started < 2
+        assert show_started.is_set()
+        assert calls == ["/api/tags", "/api/show"]
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_execution_identity_shares_metadata_deadline_and_respects_expired_parent():
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, current_deadline, deadline_scope
+
+    runtime = object.__new__(OllamaRuntime)
+    runtime.config = {"ollama": {"enabled": True}}
+    observed = []
+
+    def digest(_model, **_kwargs):
+        observed.append(current_deadline().deadline)
+        return "a" * 64
+
+    def metadata(endpoint, _payload, **kwargs):
+        observed.append(current_deadline().deadline)
+        assert kwargs["deadline"] == current_deadline().deadline
+        return {
+            "/api/show": {"template": "template", "model_info": {}, "details": {}},
+            "/api/version": {"version": "fixture"},
+            "/api/ps": {"models": [{"name": "requested", "digest": "a" * 64,
+                                    "context_length": 4096, "size": 100, "size_vram": 0}]},
+        }[endpoint]
+
+    runtime.model_digest = digest
+    runtime._request_json_interruptible = metadata
+    assert runtime.execution_identity("requested", provider="ollama") is not None
+    assert len(observed) == 5 and len(set(observed)) == 1
+    observed.clear()
+    with deadline_scope(MonotonicDeadline.from_timeout(0)):
+        assert runtime.execution_identity("requested", provider="ollama") is None
+    assert observed == []
 
 
 def test_execution_identity_rebinds_residency_to_same_digest_alias():

@@ -9,6 +9,78 @@ from local_ai_hub.config import ConfigError, load_config
 from tools.config_migrations import ConfigMigrationError, _toml_value, run_config_migrations
 
 
+@pytest.mark.parametrize("version", [0, 1])
+@pytest.mark.parametrize("empty_models", ["", "models = {}\n", "[basalt.models]\n"])
+def test_updater_migrates_single_basalt_route_without_losing_settings(tmp_path, empty_models, version):
+    path = tmp_path / "config.toml"
+    original = (f'[local_ai_hub]\nconfig_schema_version = {version}\n'
+                '[basalt]\nenabled = true\nmodel = "basalt:example"\n'
+                'pack = "C:/AI/models/example.basalt"\nalias = "example"\n'
+                'executable = "engine.exe"\npython = "python.exe"\n' + empty_models)
+    path.write_text(original, encoding="utf-8")
+    outcome = run_config_migrations(path)
+    assert outcome["status"] == "migrated"
+    assert Path(outcome["backups"][0]).read_text(encoding="utf-8") == original
+    config = tomllib.loads(path.read_text(encoding="utf-8"))
+    from local_ai_hub.basalt_routes import configured_basalt_routes
+    routes = configured_basalt_routes(config)
+    assert set(routes) == {"basalt:example"}
+    assert routes["basalt:example"]["pack"] == "C:/AI/models/example.basalt"
+    assert routes["basalt:example"]["alias"] == "example"
+    assert run_config_migrations(path)["status"] == "current"
+
+
+def test_legacy_basalt_prefill_moves_to_explicit_route(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('[basalt]\nenabled = true\nmodel = "basalt:example"\n'
+                    'prefill_chunk_tokens = 1024\npack = "example.basalt"\n'
+                    'alias = "example"\nexecutable = "engine.exe"\npython = "python.exe"\n', encoding="utf-8")
+    assert run_config_migrations(path)["status"] == "migrated"
+    config = tomllib.loads(path.read_text(encoding="utf-8"))
+    basalt = config["basalt"]
+    assert "model" not in basalt and "prefill_chunk_tokens" not in basalt
+    assert basalt["models"]["basalt:example"]["prefill_chunk_tokens"] == 1024
+    from local_ai_hub.basalt_routes import configured_basalt_routes
+    assert configured_basalt_routes(config)["basalt:example"]["prefill_chunk_tokens"] == 1024
+    assert run_config_migrations(path)["status"] == "current"
+
+
+def test_conflicting_legacy_basalt_model_leaves_config_unchanged(tmp_path):
+    path = tmp_path / "config.toml"
+    original = '[basalt]\nenabled = true\nmodel = "basalt:old"\nmodels = { "basalt:new" = {} }\n'
+    path.write_text(original, encoding="utf-8")
+    with pytest.raises(ConfigMigrationError, match="conflicting legacy Basalt"):
+        run_config_migrations(path)
+    assert path.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize(("settings", "message"), [
+    ('model = "basalt:old"', "basalt.model is retired"),
+    ('prefill_chunk_tokens = 1024', "must be explicit per model"),
+])
+def test_config_rejects_retired_global_basalt_settings(tmp_path, settings, message):
+    path = tmp_path / "config.toml"
+    path.write_text("[local_ai_hub]\nconfig_schema_version = 1\n[basalt]\n" + settings + "\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match=message):
+        load_config(path, probe_hardware=False)
+
+
+@pytest.mark.parametrize(("basalt", "message"), [
+    ("invalid", "basalt.*TOML table"),
+    ({"enabled": "true"}, "basalt.enabled"),
+    ({"models": []}, "basalt.models must be a table"),
+    ({"models": {"fixture": 3}}, "basalt.models must map"),
+    ({"models": {"": {}}}, "basalt.models must map"),
+    ({"models": {"fixture": {"enabled": "yes"}}}, "basalt model enabled"),
+    ({"models": {"fixture": {"model": "other"}}}, "basalt model identity"),
+])
+def test_config_rejects_malformed_basalt_routes(basalt, message):
+    from local_ai_hub.config import validate_config
+
+    with pytest.raises(ConfigError, match=message):
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "basalt": basalt})
+
+
 def test_inline_toml_value_quotes_non_bare_keys_and_roundtrips_nested_values():
     source = (
         'value = { bare_key = "kept bare", "literal.dot" = '

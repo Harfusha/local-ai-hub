@@ -110,3 +110,19 @@ def test_explicit_evaluation_provider_rejection_does_not_report_attempt(tmp_path
     assert attempts == []
     # This is the reserved budget slot, not a provider request attempt.
     assert budget.snapshot()["usage"]["physical_calls"] == 1
+
+
+def test_explicit_evaluation_policy_failure_is_known_pre_dispatch(tmp_path):
+    cfg = {"server": {"state_dir": str(tmp_path)}}
+    runtime = SimpleNamespace(
+        config=cfg,
+        model_policy=SimpleNamespace(apply_payload=lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("fixture"))),
+    )
+    budget = ExecutionBudget.from_request(cfg, {})
+    with execution_budget_scope(budget):
+        result = explicit_evaluation_request(
+            runtime, {"model": "fixture", "prompt": "test", "options": {"num_predict": 8}},
+        )
+    assert result["error_code"] == "evaluation_admission_failed"
+    assert result["operation_not_started"] is True and result["request_not_sent"] is True
+    assert budget.snapshot()["usage"]["physical_calls"] == 0

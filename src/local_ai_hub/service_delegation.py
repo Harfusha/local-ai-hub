@@ -102,11 +102,8 @@ class ServiceDelegationMixin:
 
         task_type = str(route.get("task_type", "general"))
         complexity = str(route.get("complexity", "fast"))
-        current_role = (
-            "heavy_code" if complexity == "heavy" else "fast_code"
-        ) if task_type in {"code", "review"} else (
-            "reasoning" if complexity == "heavy" else "heavy_code"
-        ) if task_type == "reasoning" else "general"
+        from .router import foreground_route_role
+        current_role = foreground_route_role(route)
         available = available_routes(current_role, project_settings=project_settings)
         options = [option for option in ("fast", "smart", "generic") if option in available]
         baseline_suggestion = {
@@ -187,6 +184,7 @@ class ServiceDelegationMixin:
             return None
         route["model"] = selected_model
         route["laya_model_route"] = suggestion
+        route["advisory_execution_role"] = target_role
         record_laya_usage(self, "model_route", "applied", "changed_route")
         return suggestion
 
@@ -217,7 +215,7 @@ class ServiceDelegationMixin:
     @request_budgeted
     def delegate(
         self, args: dict[str, Any], *, cancel_event: threading.Event | None = None,
-        laya_checked: bool = False,
+        laya_checked: bool = False, advisory_execution_role: str | None = None,
     ) -> dict[str, Any]:
         reject_retired_tenancy_fields(args)
         cancel_event = resolve_request_cancel_event(cancel_event)
@@ -271,7 +269,20 @@ class ServiceDelegationMixin:
         complexity_override = str(args.get("complexity", "auto"))
         route = self.router.classify(task, context, task_type_override, complexity_override)
         try:
-            route = self.router.apply_model_override(route, str(args.get("model", "")))
+            if advisory_execution_role is not None:
+                if not laya_checked or advisory_execution_role not in {"fast_code", "heavy_code", "reasoning", "general"}:
+                    raise ValueError("Invalid advisory execution role")
+                selected = self.router.model_for_role(advisory_execution_role)
+                if project_settings is not None:
+                    selected, _ = self.model_policy.apply_project_settings(
+                        selected, {"model": selected}, settings=project_settings, role=advisory_execution_role,
+                    )
+                if not selected or selected != args.get("model"):
+                    raise ValueError("Advisory model no longer matches the configured role")
+                route = {**route, "model": selected, "model_override": True,
+                         "advisory_execution_role": advisory_execution_role}
+            else:
+                route = self.router.apply_model_override(route, str(args.get("model", "")))
         except ValueError as exc:
             return {"success": False, "error": str(exc), "error_code": "model_override_not_configured",
                     "status_code": 400, "terminal": True, "retryable": False}
@@ -283,12 +294,8 @@ class ServiceDelegationMixin:
         )
         if cancel_event is not None and cancel_event.is_set():
             return {"success": False, "cancelled": True, "operation_not_started": True, "reason": "cancelled"}
-        if task_type in {"code", "review"}:
-            project_role = "heavy_code" if route.get("complexity") == "heavy" else "fast_code"
-        elif task_type == "reasoning":
-            project_role = "reasoning" if route.get("complexity") == "heavy" else "heavy_code"
-        else:
-            project_role = "general"
+        from .router import foreground_route_role
+        project_role = foreground_route_role(route)
         if project_settings is not None and route.get("model_override") is not True:
             route["model"], _project_payload = self.model_policy.apply_project_settings(
                 route["model"], {"model": route["model"]},

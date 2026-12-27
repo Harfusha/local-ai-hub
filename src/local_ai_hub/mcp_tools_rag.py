@@ -82,7 +82,7 @@ def local_ai_rag(
             "root": root, "query": query, "workspace": effective_workspace,
             "top_k": max(1, min(top_k, 12)), "use_reranker": use_reranker,
             **({"language": language} if language is not None else {}),
-        }))
+        }), extra_fields=["reindex_requested", "reindex_scheduled", "reindex_required"])
     if action == "docset_index":
         request = {"name": workspace, "root": root}
         if document_languages is not None:

@@ -279,6 +279,19 @@ fn error_details(ui: &mut egui::Ui, result: &Value, locale: crate::settings::Loc
         ("Error code", "error_code"),
         ("Scheduler state", "scheduler_state"),
         ("Wait reason", "wait_reason"),
+        ("VRAM admission", "vram_admission"),
+        ("VRAM admission phase", "vram_admission_phase"),
+        ("VRAM estimate source", "vram_estimate_source"),
+        ("Required VRAM (bytes)", "vram_required_bytes"),
+        (
+            "Incremental VRAM (bytes)",
+            "vram_incremental_required_bytes",
+        ),
+        ("Available VRAM (bytes)", "vram_available_bytes"),
+        (
+            "VRAM admission budget (bytes)",
+            "vram_admission_budget_bytes",
+        ),
         ("Job", "job_id"),
     ] {
         if result

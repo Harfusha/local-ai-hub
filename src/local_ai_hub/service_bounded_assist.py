@@ -431,7 +431,10 @@ def _validate_answer(kind: str, value: Any, *, text: str, labels: list[str],
                         literal = json.loads(span)
                     except (ValueError, TypeError):
                         return None
-                if (type(literal) is not type(extracted) or literal != extracted
+                same_type = type(literal) is type(extracted)
+                if requested_type == "number":
+                    same_type = type(literal) in (int, float) and type(extracted) in (int, float)
+                if (not same_type or literal != extracted
                         or (type(extracted) is float and not math.isfinite(extracted))):
                     return None
             checked[name] = {"value": extracted, "span": span}

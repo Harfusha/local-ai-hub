@@ -1,0 +1,176 @@
+"""Hub HTTP to a synthetic native Ollama server; no real inference."""
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.request import Request, urlopen
+
+from local_ai_hub.ollama import OllamaRuntime
+from tests.test_http_route_operation_acceptance import running_http_hub
+
+
+def test_ollama_metadata_and_chat_cross_http_boundary(running_http_hub, tmp_path, monkeypatch):
+    base, app = running_http_hub
+    calls = []
+    digest = "a" * 64
+    state = {"rebind_on_show": False, "rebound": False}
+
+    class NativeHandler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def respond(self):
+            payload = (json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                       if self.command == "POST" else None)
+            calls.append((self.command, self.path, payload))
+            if self.path == "/api/tags":
+                body = {"models": [{"name": "fixture:latest", "digest": "b" * 64 if state["rebound"] else digest,
+                                     "size": 123},
+                                    {"name": "resident:latest", "digest": digest, "size": 123}]}
+            elif self.path == "/api/show":
+                if state["rebind_on_show"]:
+                    state["rebound"] = True
+                body = {"template": "native fixture template", "details": {"quantization_level": "Q4"},
+                        "model_info": {"fixture": True}}
+            elif self.path == "/api/ps":
+                body = {"models": [{"name": "resident:latest", "digest": digest, "size": 123,
+                                    "size_vram": 123, "context_length": 4096}]}
+            elif self.path == "/api/version":
+                body = {"version": "fixture"}
+            elif self.path == "/api/chat":
+                body = {"model": "fixture:latest", "done": True,
+                        "message": {"role": "assistant", "content": "Fixture response"},
+                        "prompt_eval_count": 4, "eval_count": 8}
+            else:
+                self.send_error(404)
+                return
+            data = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        do_GET = respond
+        do_POST = respond
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), NativeHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        runtime = OllamaRuntime({
+            "server": {"ollama_url": f"http://127.0.0.1:{server.server_port}", "state_dir": str(tmp_path / "native")},
+            "ollama": {"enabled": True, "request_attempts": 1}, "llama_cpp": {"mode": "off"},
+        })
+        monkeypatch.setattr(app, "runtime", runtime)
+        monkeypatch.setattr(app.services, "runtime", runtime)
+        # Admission is covered separately. Keep this transport test hardware independent.
+        monkeypatch.setattr(app.services.scheduler, "submit", lambda model, *, execute, **kwargs: execute())
+
+        def read(path, payload=None):
+            request = Request(base + path, data=json.dumps(payload).encode() if payload is not None else None,
+                              headers={"Content-Type": "application/json"} if payload is not None else {})
+            with urlopen(request, timeout=15) as response:
+                return json.load(response)
+
+        assert read("/api/tags")["models"][0]["digest"] == digest
+        assert read("/api/ps")["inventory_complete"] is True
+        assert read("/api/show", {"model": "fixture:latest"})["digest"] == digest
+        identity = runtime.execution_identity("fixture:latest", provider="ollama",
+                                              payload={"options": {"num_ctx": 4096}})
+        assert identity is not None and identity["model_digest"] == digest
+        assert runtime.execution_identity("fixture:latest", provider="ollama",
+                                          payload={"options": {"num_ctx": 2048}}) is None
+        result = read("/api/chat", {"model": "fixture:latest", "stream": False,
+                                   "messages": [{"role": "user", "content": "Hello"}]})
+        assert result["done"] is True
+        assert result["message"] == {"role": "assistant", "content": "Fixture response"}
+        assert (result["prompt_eval_count"], result["eval_count"]) == (4, 8)
+        chat = [payload for method, path, payload in calls if (method, path) == ("POST", "/api/chat")]
+        assert len(chat) == 1 and chat[0]["stream"] is False
+        assert chat[0]["messages"][-1] == {"role": "user", "content": "Hello"}
+        assert all(message["role"] == "system" for message in chat[0]["messages"][:-1])
+        state["rebind_on_show"] = True
+        assert runtime.execution_identity("fixture:latest", provider="ollama",
+                                          payload={"options": {"num_ctx": 4096}}) is None
+        assert state["rebound"] is True
+        assert len([1 for method, path, _ in calls if (method, path) == ("POST", "/api/chat")]) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_reason_fallback_across_http_boundary(running_http_hub, monkeypatch):
+    from types import SimpleNamespace
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+    from local_ai_hub.router import ModelRouter
+    from local_ai_hub.resilience import CircuitBreakerRegistry
+
+    base, app = running_http_hub
+    service = app.services
+    primary, fallback = "primary:fixture", "fallback:fixture"
+    service.config["models"].update({role: primary for role in (
+        "primary", "general", "fast_code", "heavy_code", "reasoning", "opencode"
+    )})
+    service.config["resilience"]["model_fallbacks"] = {primary: [fallback]}
+    service.router = ModelRouter(service.config)
+    service.model_policy = ModelExecutionPolicy(service.config)
+    service.breakers = CircuitBreakerRegistry(failure_threshold=100, cooldown_seconds=20)
+    calls = []
+    contradictory = False
+    missing_pack = False
+
+    def request_stream(_endpoint, payload, _on_chunk, **_kwargs):
+        calls.append(payload["model"])
+        if payload["model"] == primary:
+            if missing_pack:
+                return {"error": "Configured pack missing", "error_code": "basalt_model_pack_missing",
+                        "admission": {"state": "rejected", "reason": "basalt_model_pack_missing"},
+                        "operation_not_started": True, "terminal": True, "retryable": False,
+                        **({"request_sent": True} if contradictory else {})}
+            return {"error": "model failed to load before generation started",
+                    **({"request_sent": True} if contradictory else {})}
+        return {"response": "Fallback answer.", "done": True}
+
+    monkeypatch.setattr(service, "runtime", SimpleNamespace(is_online=lambda: True, request_stream=request_stream))
+    monkeypatch.setattr(service.scheduler, "submit", lambda _model, *, execute, **_kwargs: execute())
+
+    def reason(extra):
+        req = Request(base + "/api/reason", data=json.dumps({
+            "problem": "Explain the supplied result.", "delivery": "sync", **extra
+        }).encode(), headers={"Content-Type": "application/json"})
+        from urllib.error import HTTPError
+        try:
+            with urlopen(req, timeout=15) as response:
+                return json.load(response)
+        except HTTPError as exc:
+            assert exc.code in (409, 502)
+            return json.load(exc)
+
+    recovered = reason({})
+    assert recovered["success"] is True, recovered
+    assert recovered["requested_model"] == primary
+    assert recovered["model"] == fallback and recovered["fallback_used"] is True
+    assert calls == [primary, fallback]
+    calls.clear()
+    explicit = reason({"model": primary, "problem": "Explicit model fixture."})
+    assert explicit["success"] is False, explicit
+    assert calls == [primary]
+    calls.clear()
+    contradictory = True
+    uncertain = reason({"problem": "Contradictory dispatch fixture."})
+    assert uncertain["success"] is False, uncertain
+    assert calls == [primary]
+    calls.clear()
+    contradictory = False
+    missing_pack = True
+    pack_recovery = reason({"problem": "Missing configured pack fixture."})
+    assert pack_recovery["success"] is True, pack_recovery
+    assert pack_recovery["model"] == fallback and pack_recovery["fallback_used"] is True
+    assert calls == [primary, fallback]
+    calls.clear()
+    contradictory = True
+    pack_uncertain = reason({"problem": "Contradictory pack fixture."})
+    assert pack_uncertain["success"] is False, pack_uncertain
+    assert calls == [primary]

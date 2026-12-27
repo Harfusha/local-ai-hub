@@ -1,4 +1,6 @@
 const CATALOG: &[(&str, &str)] = &[
+    ("Diagnostics export covers the entire Hub installation and all registered projects.", "Export diagnostiky zahrnuje celou instalaci Hubu a všechny zaregistrované projekty."),
+    ("This encrypted archive may contain sensitive traces, paths, tasks, and memories. Store it privately and share it only with trusted recipients.", "Tento šifrovaný archiv může obsahovat citlivé stopy, cesty, úkoly a vzpomínky. Uchovávejte ho v soukromí a sdílejte jen s důvěryhodnými příjemci."),
     ("Project ZIPs include saved references, cards and search records, but not source files or separate code symbols.", "ZIP projektu obsahuje uložené odkazy, karty a záznamy hledání, nikoli zdrojové soubory ani samostatné kódové symboly."),
     ("Hub reports indexing complete for this project.", "Hub hlásí dokončené indexování projektu."),
     ("Indexing is partial; files still awaiting indexing are absent.", "Indexování je částečné; soubory čekající na indexování chybí."),

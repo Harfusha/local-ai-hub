@@ -725,6 +725,34 @@ def test_http_task_cancel_passes_exact_binding_and_returns_conflict_for_mismatch
     handle_agent_state_tasks(handler, payload)
     assert handler.response[0] == 200
     assert handler.response[1]["task"]["status"] == "cancelled"
+def test_checkpoint_digest_retry_replays_only_same_event(tmp_path):
+    store = TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
+    from local_ai_hub.agent_task_mutation import _checkpoint_revision
+
+    task = store.create(
+        task_contract(goal="Retry a checkpoint after losing the response"),
+        ScopeContext(repository_id="repo-1", session_id="session-1", task_id="retry-cas"),
+        task_id="retry-cas",
+    )
+    revision = _checkpoint_revision(task.checkpoint)
+    checkpoint = TaskCheckpoint(phase="coding", next_action="review")
+    store.checkpoint(task.task_id, checkpoint, expected_revision=revision, actor="agent",
+                     idempotency_key="retry-checkpoint")
+    store.checkpoint(task.task_id, TaskCheckpoint(phase="testing"), actor="agent", idempotency_key="later")
+    latest = store.get(task.task_id)
+    events = store.state_store.events(stream_id=f"task:{task.task_id}")
+    replay = store.checkpoint(task.task_id, checkpoint, expected_revision=revision, actor="agent",
+                              idempotency_key="retry-checkpoint")
+    assert replay == latest
+    assert store.state_store.events(stream_id=f"task:{task.task_id}") == events
+    with pytest.raises(ValueError, match="idempotency key"):
+        store.checkpoint(task.task_id, TaskCheckpoint(phase="different"), expected_revision=revision,
+                         actor="agent", idempotency_key="retry-checkpoint")
+    with pytest.raises(ConcurrentTaskUpdateError):
+        store.checkpoint(task.task_id, checkpoint, expected_revision=revision, actor="agent",
+                         idempotency_key="new-checkpoint")
+
+
 def test_checkpoint_revision_cas_is_shared_by_independent_task_stores(tmp_path):
     from local_ai_hub.agent_task_mutation import _checkpoint_revision
 

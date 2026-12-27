@@ -7,6 +7,49 @@ from local_ai_hub.operation_contracts import validate_operation_arguments
 from local_ai_hub.registered_project_snapshot import RegisteredProjectRow, RegisteredProjectSnapshot
 
 
+def test_catalog_rejects_directory_change_during_page_read(tmp_path, monkeypatch):
+    from local_ai_hub.repo_plan.storage import RepoPlanStorage
+
+    plans = tmp_path / ".local-ai-hub" / "plans"
+    plans.mkdir(parents=True)
+    plan = plans / "plan_a.plan.json"
+    plan.write_text(json.dumps({"schema_version": 1, "id": "plan_a", "title": "Original",
+                                "lifecycle": "active", "tasks": {}}), encoding="utf-8")
+    original_read = RepoPlanStorage.read_catalog_plan_bytes
+
+    def read_then_change(storage, relative):
+        raw = original_read(storage, relative)
+        plan.write_text(raw.decode("utf-8").replace("Original", "Changed and longer"), encoding="utf-8")
+        return raw
+
+    monkeypatch.setattr(RepoPlanStorage, "read_catalog_plan_bytes", read_then_change)
+    with pytest.raises(catalog.CatalogChanged):
+        catalog._root_catalog(str(tmp_path), deadline=time.monotonic() + 5, limit=10)
+
+
+def test_catalog_rejects_incomplete_directory_recheck(tmp_path, monkeypatch):
+    from local_ai_hub.repo_plan.storage import RepoPlanStorage
+
+    plans = tmp_path / ".local-ai-hub" / "plans"
+    plans.mkdir(parents=True)
+    (plans / "plan_a.plan.json").write_text(json.dumps({
+        "schema_version": 1, "id": "plan_a", "title": "Original",
+        "lifecycle": "active", "tasks": {},
+    }), encoding="utf-8")
+    original_scan = RepoPlanStorage.catalog_plan_snapshot
+    scans = 0
+
+    def incomplete_second_scan(storage, *args, **kwargs):
+        nonlocal scans
+        scans += 1
+        names, partial, revision = original_scan(storage, *args, **kwargs)
+        return (names, True, None) if scans == 2 else (names, partial, revision)
+
+    monkeypatch.setattr(RepoPlanStorage, "catalog_plan_snapshot", incomplete_second_scan)
+    with pytest.raises(catalog.CatalogUnavailable):
+        catalog._root_catalog(str(tmp_path), deadline=time.monotonic() + 5, limit=10)
+
+
 def test_interrupted_directory_scan_is_not_a_stable_page(tmp_path, monkeypatch):
     from local_ai_hub.repo_plan.storage import RepoPlanStorage
 

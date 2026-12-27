@@ -11,6 +11,68 @@ from local_ai_hub.rag import RAGStore
 from local_ai_hub.repo_tools import RepositoryTools
 
 
+@pytest.mark.parametrize("kind", ["missing", "directory"])
+@pytest.mark.parametrize("reappears", [False, True])
+def test_preprocess_real_rag_removal_rechecks_source(tmp_path, monkeypatch, kind, reappears):
+    import sqlite3
+    import threading
+
+    root = tmp_path / "project"
+    root.mkdir()
+    source = root / "example.txt"
+    source.write_text("original source", encoding="utf-8")
+    cfg = {"server": {"state_dir": str(tmp_path / "state")},
+           "preprocessing": {"enabled": False, "fs_watcher_enabled": False},
+           "rag": {"extensions": [".txt"]}, "models": {}, "hardware": {"profile": "cpu"}}
+    rag = RAGStore(cfg)
+    monkeypatch.setattr(rag, "_embedding_retrieval_route", lambda *a, **k: None)
+    workspace = rag.workspace_id(str(root))
+    assert rag.index_paths_step(str(root), workspace=workspace, paths=["example.txt"])["success"]
+    source.unlink()
+    if kind == "directory":
+        source.mkdir()
+
+    db = tmp_path / "refs.sqlite"
+    def connect():
+        con = sqlite3.connect(db)
+        con.row_factory = sqlite3.Row
+        return con
+
+    with closing(connect()) as con:
+        con.execute("CREATE TABLE file_refs(root TEXT,path TEXT,content_hash TEXT,needs_hash INTEGER,"
+                    "rag_hash TEXT,last_accessed_at REAL,size INTEGER,updated_at REAL,centrality_score REAL)")
+        con.execute("CREATE TABLE source_index(root TEXT,path TEXT,content_hash TEXT,text TEXT)")
+        con.execute("INSERT INTO file_refs VALUES(?, 'example.txt', 'old', 0, NULL, 0, 3, 0, 0)", (str(root),))
+        con.execute("INSERT INTO source_index VALUES(?, 'example.txt', 'old', 'original source')", (str(root),))
+        con.commit()
+
+    prep = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    prep._db_lock, prep._stats_lock = threading.RLock(), threading.RLock()
+    prep._stats = {"rag_steps": 0}
+    prep._connect, prep._yield = connect, lambda: False
+    prep._audit_rag_sync_batch = lambda *a: False
+    prep._rag_reindex_paths = lambda *a, **k: []
+    prep._record_progress = lambda *a: None
+    prep.cfg, prep.deterministic, prep.rag = {"rag_files_per_step": 1}, None, rag
+    original_index = rag.index_paths_step
+    def race_index(*args, **kwargs):
+        if reappears and (kwargs.get("deleted_paths") or kwargs.get("_invalidated_sources")):
+            if source.is_dir():
+                source.rmdir()
+            source.write_text("replacement", encoding="utf-8")
+        return original_index(*args, **kwargs)
+    monkeypatch.setattr(rag, "index_paths_step", race_index)
+
+    finished = prep._step_rag({"root": str(root), "workspace": workspace})
+    assert finished is (not reappears)
+    with closing(rag._connect()) as con:
+        assert bool(con.execute("SELECT 1 FROM files WHERE workspace=? AND path=?",
+                                (workspace, "example.txt")).fetchone()) is reappears
+    with closing(connect()) as con:
+        row = con.execute("SELECT needs_hash FROM file_refs").fetchone()
+        assert (row[0] if row else None) == (1 if reappears else None)
+
+
 def test_local_inventory_hash_and_code_index_project_status(tmp_path, monkeypatch):
     root = tmp_path / "project"
     root.mkdir()

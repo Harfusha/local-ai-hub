@@ -339,11 +339,11 @@ class CommandAuthorizationMixin:
 
         action_name = action if type(action) is str else ""
         policy_config = self.config.get("agent_policy", {})
-        policy_enabled = isinstance(policy_config, dict) and bool(policy_config.get("enabled", True))
+        policy_enabled = isinstance(policy_config, dict) and policy_config.get("enabled", True) is True
         developer_authorized = (
             policy_enabled
             and isinstance(policy_config, dict)
-            and bool(policy_config.get("allow_developer_authorized_mutations", False))
+            and policy_config.get("allow_developer_authorized_mutations", False) is True
         )
         if action_name not in AUXILIARY_ACTION_POLICIES:
             return {

@@ -21,9 +21,18 @@ def _startup_foreground_model(config: dict[str, Any], prewarm: dict[str, Any]) -
 
     if not feature_allowed(config, "local_models"):
         return None
-    model_ref = str(prewarm.get("startup_model", "fast_code"))
-    model = config.get("models", {}).get(model_ref, model_ref)
-    if isinstance(model, str) and is_retired_model_on_host(model):
+    model_ref = prewarm.get("startup_model", "fast_code")
+    if not isinstance(model_ref, str) or not model_ref or model_ref != model_ref.strip() or "\x00" in model_ref:
+        return None
+    models = config.get("models", {})
+    if not isinstance(models, dict):
+        return None
+    roles = {"primary", "general", "fast_code", "heavy_code", "reasoning", "opencode"}
+    # A missing role is unavailable. Never send its name as an Ollama model.
+    model = models.get(model_ref) if model_ref in roles else models.get(model_ref, model_ref)
+    if not isinstance(model, str) or not model or model != model.strip() or "\x00" in model:
+        return None if model != "" else ""
+    if is_retired_model_on_host(model):
         return None
     return model
 
@@ -798,7 +807,8 @@ class AppRuntimeMixin:
         task_context_receipt: dict[str, Any] | None = None
         # These operations act on the supplied text. Task ownership must not
         # trigger context compilation or change the text being routed/compressed.
-        if action not in {"route", "compress"} and str(async_payload.get("task_id") or "").strip():
+        if (action not in {"route", "compress"} and async_payload.get("include_task_context") is True
+                and str(async_payload.get("task_id") or "").strip()):
             remaining = remaining_request_seconds()
             if remaining is not None and remaining <= 0:
                 return {

@@ -99,7 +99,7 @@ def test_retry_cooldown_does_not_consume_a_preprocessing_slot(tmp_path: Path) ->
         prep.close()
 
 
-def test_repair_registry_resets_orphaned_running_status(tmp_path: Path) -> None:
+def test_repair_registry_fences_unconfirmed_running_checkpoint(tmp_path: Path) -> None:
     cfg = {
         "server": {"state_dir": str(tmp_path / "state")},
         "preprocessing": {"enabled": True},
@@ -128,13 +128,13 @@ def test_repair_registry_resets_orphaned_running_status(tmp_path: Path) -> None:
         prep._repair_registry()
 
         with closing(prep._connect()) as con:
-            status = con.execute("SELECT status FROM projects WHERE root=?", (str(p),)).fetchone()[0]
-            assert status == "queued"
+            row = con.execute("SELECT status,paused,last_error FROM projects WHERE root=?", (str(p),)).fetchone()
+            assert tuple(row) == ("error", 1, "checkpoint_outcome_unknown")
     finally:
         prep.close()
 
 
-def test_register_promotes_waiting_project_to_queued(tmp_path: Path) -> None:
+def test_register_preserves_waiting_project_during_global_pause(tmp_path: Path) -> None:
     cfg = {
         "server": {"state_dir": str(tmp_path / "state")},
         "preprocessing": {"enabled": True, "max_preprocessing_projects": 3},
@@ -166,7 +166,7 @@ def test_register_promotes_waiting_project_to_queued(tmp_path: Path) -> None:
 
         with closing(prep._connect()) as con:
             status = con.execute("SELECT status FROM projects WHERE root=?", (str(p),)).fetchone()[0]
-            assert status == "queued"
+            assert status == "waiting"
     finally:
         prep.close()
 

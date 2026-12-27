@@ -265,10 +265,14 @@ class HubControl:
         client = self._client()
         try:
             if not self._reachable(client):
+                readiness = getattr(client, "_readiness_local", None)
                 if view == "Projects":
-                    from tools.desktop_offline_projects import offline_projects
+                    from tools.desktop_offline_projects import listener_confirmed_absent, offline_projects
 
-                    return offline_projects(self)
+                    if (getattr(readiness, "connection_refused", False) is True
+                            or (getattr(readiness, "transport_timeout", False) is True
+                                and listener_confirmed_absent(client))):
+                        return offline_projects(self)
                 raise RuntimeError("Hub is not reachable. Use Start Hub if it is stopped.")
             monitor_resources = (
                 desktop_monitor is True and view == "Tray resources"
@@ -286,11 +290,15 @@ class HubControl:
             if (view == "Projects" and data.get("success") is False
                     and data.get("request_not_sent") is True and data.get("outcome_unknown") is False
                     and data.get("terminal") is True and data.get("retryable") is False):
-                # The listener can disappear after the reachability check. Only
-                # a confirmed pre-dispatch failure permits the local snapshot.
-                from tools.desktop_offline_projects import offline_projects
+                from tools.desktop_offline_projects import listener_confirmed_absent, offline_projects
 
-                return offline_projects(self)
+                refused = data.get("connection_refused") is True
+                timed_out_before_send = (data.get("status_code") == 503
+                                         and data.get("error") == "read request unavailable after bounded transport recovery")
+                # Windows can time out connecting to an absent listener. Confirm
+                # absence independently before using the complete local snapshot.
+                if refused or (timed_out_before_send and listener_confirmed_absent(client)):
+                    return offline_projects(self)
             if view in {"Projects", "Project and diagnostics archives"} and (
                 data.get("success") is not True or not isinstance(data.get("projects"), list)
             ):
@@ -319,13 +327,18 @@ class HubControl:
                 summary = report["summary"]
                 required = {"Model statistics": "by_model", "Agent statistics": "by_agent",
                             "Cache layers": "cache_layers", "Execution routes": "execution_routes"}[view]
+                # HTTP and inference events can exist without a recorded route.
+                # An empty route projection does not establish zero route usage.
+                route_unobserved = view == "Execution routes" and report.get(required) == []
                 data["observability"] = {
                     **summary,
                     **{key: report[key] for key in ("by_model", "by_agent", "cache_layers", "execution_routes") if key in report},
                     "scope": report.get("scope", summary.get("scope")),
-                    "reason": report.get("reason", summary.get("reason")),
+                    "reason": report.get("reason") or summary.get("reason") or (
+                        "execution_route_not_observed" if route_unobserved else None),
                     "data_available": (report.get("status") != "unavailable" and isinstance(report.get(required), list)
-                                       and summary.get("enabled") is not False and not summary.get("degraded")),
+                                       and not route_unobserved and summary.get("enabled") is not False
+                                       and not summary.get("degraded")),
                     "stale": bool(summary.get("stale") or summary.get("summary_cache_stale")),
                 }
             if view == "Project and diagnostics archives":

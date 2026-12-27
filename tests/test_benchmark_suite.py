@@ -899,3 +899,21 @@ def test_hardware_benchmark_provider_preflight_rejection_is_zero_attempt(tmp_pat
     persisted = json.loads(path.read_text(encoding="utf-8"))[-1]
     assert persisted["inference_attempts"] == 0
     assert persisted["inference_attempts_status"] == "observed_zero"
+
+
+def test_hardware_benchmark_missing_attempt_callback_is_unknown(tmp_path):
+    from types import SimpleNamespace
+
+    def request_stream(_path, _payload, _on_delta, **_kwargs):
+        return {"done": True, "response": "OK", "eval_count": 2}
+
+    policy = SimpleNamespace(apply_payload=lambda _model, payload, **_kwargs:
+                             (payload, SimpleNamespace(prompt_budget_tokens=65536)))
+    runtime = SimpleNamespace(request_stream=request_stream, model_policy=policy,
+                              _supports_http_attempt_telemetry=True)
+    result = HardwareBenchmarkRunner(tmp_path / "benchmarks.json", runtime=runtime,
+        config={"_execution_manifest": {}, "hardware": {"profile": "cpu"}}).run(
+            model="fixture", prompt="test", num_tokens=32)
+    assert result["success"] is True
+    assert result["inference_attempts"] is None
+    assert result["inference_attempts_status"] == "unknown"

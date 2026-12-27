@@ -88,15 +88,22 @@ def explicit_evaluation_request(
     output = payload.get("options", {}).get("num_predict")
     if not isinstance(model, str) or not model or type(output) is not int or output < 1:
         raise ValueError("evaluation requires an explicit model and finite positive output limit")
-    from .model_policy import resource_device_for_model
-    applied, profile = runtime.model_policy.apply_payload(
-        model, dict(payload), role="benchmark", task_strategy="generic", input_tokens=model_input_tokens(payload),
-        output_tokens=output, preserve_explicit_think=True,
-        context_budget_factor=context_budget_factor,
-        vram_free_mb=vram_free_mb, resource_device=resource_device_for_model(runtime, model))
-    if model_input_tokens(applied) > profile.prompt_budget_tokens:
-        return capability_rejection("The complete evaluation input exceeds the active context.")
-    ticket = budget.reserve(model, model_input_tokens(applied), output)
+    try:
+        from .model_policy import resource_device_for_model
+        applied, profile = runtime.model_policy.apply_payload(
+            model, dict(payload), role="benchmark", task_strategy="generic", input_tokens=model_input_tokens(payload),
+            output_tokens=output, preserve_explicit_think=True,
+            context_budget_factor=context_budget_factor,
+            vram_free_mb=vram_free_mb, resource_device=resource_device_for_model(runtime, model))
+        if model_input_tokens(applied) > profile.prompt_budget_tokens:
+            return capability_rejection("The complete evaluation input exceeds the active context.")
+        ticket = budget.reserve(model, model_input_tokens(applied), output)
+    except BudgetExceededError as exc:
+        return {**exc.result(), "operation_not_started": True, "request_not_sent": True}
+    except Exception as exc:
+        return {"success": False, "error": f"Evaluation admission failed: {type(exc).__name__}",
+                "error_code": "evaluation_admission_failed", "terminal": True,
+                "retryable": False, "operation_not_started": True, "request_not_sent": True}
     from .client import CURRENT_REQUEST_CANCEL_EVENT
     from .async_jobs import current_job_should_stop
     cancel = CURRENT_REQUEST_CANCEL_EVENT.get()

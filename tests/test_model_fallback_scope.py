@@ -105,6 +105,78 @@ def test_missing_basalt_fallback_rejects_contradictory_evidence(change):
     assert _missing_basalt_before_dispatch(response) is False
 
 
+def test_real_basalt_missing_pack_recovers_without_native_start(tmp_path, monkeypatch):
+    from local_ai_hub.ollama import OllamaRuntime
+    from local_ai_hub.scheduler import AffinityScheduler
+    from tests.scheduler_fixture_support import fresh_gpu_resource
+
+    monkeypatch.setattr("local_ai_hub.basalt_provider.detect_hardware",
+                        lambda *a, **k: {"basalt": {"compatible": True, "candidate": True}})
+    engine, python = tmp_path / "engine.exe", tmp_path / "python.exe"
+    engine.touch()
+    python.touch()
+    primary, fallback = "basalt:missing", "fallback:local"
+    service, calls = _service(primary, fallback)
+    service.config["basalt"] = {
+        "enabled": True, "executable": str(engine), "python": str(python),
+        "models": {primary: {"pack": str(tmp_path / "absent.basalt"), "alias": "missing"}},
+    }
+    service.config["server"] = {"ollama_url": "http://127.0.0.1:1", "state_dir": str(tmp_path)}
+    runtime = OllamaRuntime(service.config)
+    assert runtime.basalt is not None, runtime.basalt_error
+    assert runtime.basalt.preparation_blocker(primary) == "basalt_model_pack_missing"
+    prepared = []
+
+    def prepare_other(model, **_kwargs):
+        prepared.append(model)
+        assert model == fallback
+        return []
+
+    def request(_endpoint, payload, _on_chunk, **_kwargs):
+        calls.append(payload["model"])
+        return {"response": "Fallback answer.", "done": True}
+
+    monkeypatch.setattr(runtime, "_prepare_model_impl", prepare_other)
+    monkeypatch.setattr(runtime, "request_stream", request)
+    monkeypatch.setattr(runtime, "is_online", lambda: True)
+    monkeypatch.setattr(runtime, "loaded_model_inventory", lambda **_kwargs: {"complete": True, "models": []})
+    monkeypatch.setattr(runtime, "loaded_models", lambda: [])
+    monkeypatch.setattr(runtime, "loaded_model_details", lambda: [])
+    monkeypatch.setattr(runtime, "resource_status", fresh_gpu_resource, raising=False)
+    service.runtime = runtime
+    service.scheduler = AffinityScheduler(runtime, {
+        "scheduler": {"max_parallel": 1, "max_queue": 8, "max_loaded_models": 1},
+        "preprocessing": {"idle_grace_seconds": 0, "model_switch_idle_seconds": 0},
+        "models": {}, "model_execution": {},
+    })
+    try:
+        result = service._generate(primary, "Review the supplied source.", "", 64, 0.0,
+                                   source="review", priority=5, use_cache=False)
+        assert result["success"] is True, result
+        assert result["model"] == fallback and result["fallback_used"] is True
+        assert prepared == [fallback] and calls == [fallback]
+    finally:
+        service.scheduler.close()
+
+
+@pytest.mark.parametrize("contradiction", ["request_sent", "generation_dispatched", "partial", "incomplete"])
+def test_missing_pack_cannot_retry_with_contradictory_dispatch(contradiction):
+    requested, fallback = "primary:local", "fallback:local"
+    service, calls = _service(requested, fallback)
+
+    def request(_endpoint, payload, _on_chunk, **_kwargs):
+        calls.append(payload["model"])
+        return {"error": "pack unavailable", "error_code": "basalt_model_pack_missing",
+                "admission": {"state": "rejected", "reason": "basalt_model_pack_missing"},
+                "operation_not_started": True, "retryable": True, contradiction: True}
+
+    service.runtime.request_stream = request
+    result = service._generate(requested, "Review the supplied source.", "", 64, 0.0,
+                               source="review", priority=5, use_cache=False)
+    assert result["success"] is False
+    assert calls == [requested]
+
+
 @pytest.mark.parametrize("candidate", [
     "qwen2.5-coder:0.5b", "qwen2.5-coder:1.5b", "qwen2.5-coder:3b",
     "fixture-preprocess:custom", "qwen3-vl:4b", "custom:14b",

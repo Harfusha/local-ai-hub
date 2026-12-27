@@ -73,6 +73,13 @@ const CATALOG: &[(&str, &str)] = &[
     ("Input truncated", "Vstup zkrácen"),
     ("Device changed", "Zařízení změněno"),
     ("Recovery reason", "Důvod obnovy"),
+    ("VRAM admission", "Přijetí do VRAM"),
+    ("VRAM admission phase", "Fáze kontroly VRAM"),
+    ("VRAM estimate source", "Zdroj odhadu VRAM"),
+    ("Required VRAM (bytes)", "Požadovaná VRAM (bajty)"),
+    ("Incremental VRAM (bytes)", "Dodatečná VRAM (bajty)"),
+    ("Available VRAM (bytes)", "Dostupná VRAM (bajty)"),
+    ("VRAM admission budget (bytes)", "Limit pro přijetí do VRAM (bajty)"),
     ("Observed model VRAM", "Zjištěná VRAM modelu"),
     ("Sampled peak VRAM", "Vzorkované maximum VRAM"),
     ("Peak memory scope", "Rozsah měření maxima paměti"),
@@ -182,6 +189,22 @@ pub(super) fn text(locale: crate::settings::Locale, english: &'static str) -> &'
 mod tests {
     use super::text;
     use crate::settings::Locale;
+
+    #[test]
+    fn vram_admission_fields_are_localized() {
+        for (english, czech) in [
+            ("VRAM admission", "Přijetí do VRAM"),
+            ("VRAM admission phase", "Fáze kontroly VRAM"),
+            ("VRAM estimate source", "Zdroj odhadu VRAM"),
+            ("Required VRAM (bytes)", "Požadovaná VRAM (bajty)"),
+            ("Incremental VRAM (bytes)", "Dodatečná VRAM (bajty)"),
+            ("Available VRAM (bytes)", "Dostupná VRAM (bajty)"),
+            ("VRAM admission budget (bytes)", "Limit pro přijetí do VRAM (bajty)"),
+        ] {
+            assert_eq!(text(Locale::Czech, english), czech);
+            assert_eq!(text(Locale::English, english), english);
+        }
+    }
 
     #[test]
     fn benchmark_copy_uses_czech_catalog_and_keeps_english_default() {

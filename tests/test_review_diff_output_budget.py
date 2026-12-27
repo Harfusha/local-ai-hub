@@ -40,6 +40,28 @@ def test_supplied_diff_does_not_trigger_repository_retrieval(tmp_path):
     assert result["error_code"] == "model_unavailable"
 
 
+def test_review_diff_passes_explicit_context_without_retrieval(tmp_path):
+    payloads = []
+
+    def delegate(payload, **_kwargs):
+        payloads.append(payload)
+        return {"success": True, "model": "fixture",
+                "text": 'SUMMARY: No actionable defects found.\n\x60\x60\x60json\n{"verdict":"pass","findings":[]}\n\x60\x60\x60\n'}
+
+    service = SimpleNamespace(
+        config={}, deterministic=None, _battery_context_budget_factor=lambda: 1.0,
+        router=SimpleNamespace(classify=lambda *_args: {"model": "fixture", "complexity": "fast"}),
+        _resident_optimize=lambda route, *_args: route,
+        model_policy=SimpleNamespace(profile=lambda *_args, **_kwargs: SimpleNamespace(prompt_budget_tokens=8192)),
+        vram_balancer=None, delegate=delegate,
+        _hybrid_context=lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("duplicate retrieval")),
+        repo_diff=lambda *_args, **_kwargs: {"success": True, "diff": "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n", "changed_files": ["a.py"]},
+    )
+    result = LocalAIServices.review_diff(service, {"root": str(tmp_path), "context": "Task facts for review"})
+    assert result["success"] is True
+    assert payloads and "Task facts for review" in payloads[0]["task"]
+
+
 def test_supplied_diff_does_not_read_project_incidents(tmp_path, monkeypatch):
     from local_ai_hub import repo_project_incidents
     from local_ai_hub.deterministic import DeterministicEngine

@@ -14,7 +14,8 @@ def _successful_receipt_result():
         "changed_path_count": 0, "changed_paths": [], "changed_paths_truncated": False,
         "evidence_scope": "local_focused_checks",
         "checks": [{"check": "knowledge", "status": "passed", "exit_code": 0,
-                    "output_sha256": "c" * 64, "output_bytes": 10}],
+                    "output_sha256": "c" * 64, "output_bytes": 10,
+                    "test_counts": {"passed": 1, "skipped": 0, "failed": 0, "errors": 0}}],
     }
 
 
@@ -53,10 +54,68 @@ def test_local_receipt_rejects_invalid_evidence(tmp_path, change):
     else:
         result["candidate_after"]["sha256"] = "invalid"
     with pytest.raises(ValueError):
-        candidate_check.validate_candidate_receipt({"schema_version": 1, "result": result})
+        candidate_check.validate_candidate_receipt({"schema_version": 2, "result": result})
+
+
+def test_candidate_check_rejects_all_skipped_and_missing_reports(tmp_path, monkeypatch):
+    monkeypatch.setattr(candidate_check, "candidate_identity", lambda *_args, **_kwargs: {"sha256": "same"})
+
+    def run(command, **_kwargs):
+        from pathlib import Path
+
+        report = Path(next(arg.split("=", 1)[1] for arg in command if arg.startswith("--junitxml=")))
+        report.write_text('<testsuites><testsuite><testcase><skipped /></testcase></testsuite></testsuites>',
+                          encoding="utf-8")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(candidate_check.subprocess, "run", run)
+    result = candidate_check.run_candidate_checks(tmp_path, ["knowledge"])
+    assert not result["success"]
+    assert result["checks"][0]["status"] == "no_tests_executed"
+    assert result["checks"][0]["test_counts"]["skipped"] == 1
+    monkeypatch.setattr(candidate_check.subprocess, "run", lambda *_args, **_kwargs: SimpleNamespace(returncode=0))
+    result = candidate_check.run_candidate_checks(tmp_path, ["knowledge"])
+    assert result["checks"][0]["status"] == "report_unavailable"
+    assert not result["success"]
+
+
+def test_candidate_check_reports_selected_node_failure_without_parameters():
+    selected = candidate_check.CHECKS["project_transport_lifecycle"]
+    tail = (b"FAILED tests/test_preprocess_unregister_fence.py::"
+            b"test_step_recovery_cannot_clear_a_new_checkpoint[False] - error\n"
+            b"FAILED tests/unrelated.py::test_other - error\n")
+    assert candidate_check._failure_locations(tail, selected) == [
+        "tests/test_preprocess_unregister_fence.py::test_step_recovery_cannot_clear_a_new_checkpoint"
+    ]
+
+
+def test_candidate_checks_include_reachability_and_paired_evidence():
+    assert "tests/unit/test_reachability_analysis.py" in candidate_check.CHECKS["reachability"]
+    assert "tests/unit/test_reachability_traversal.py" in candidate_check.CHECKS["reachability"]
+    assert any("test_historical_corpus_pins_deleted_evidence_to_base" in path
+               for path in candidate_check.CHECKS["git_change_evidence"])
+    assert any("test_paired_benchmark_refuses_estimated_or_inconsistent_usage" in path
+               for path in candidate_check.CHECKS["git_change_evidence"])
 
 
 def test_candidate_checks_include_current_budget_and_laya_regressions():
+    assert "tests/unit/test_plan_catalog_continuation.py" in candidate_check.CHECKS["all_projects_wire"]
+    assert "tests/test_registered_catalog_http_mcp.py" in candidate_check.CHECKS["all_projects_wire"]
+    assert "tests/unit/test_evaluate_business_evidence.py" in candidate_check.CHECKS["business_evidence"]
+    assert any("test_publication_deduplicates_processes_only_at_same_source_location" in path
+               for path in candidate_check.CHECKS["business_evidence"])
+    assert any("test_rule_candidates_preserve_identical_guards_at_distinct_lines" in path
+               for path in candidate_check.CHECKS["business_evidence"])
+    assert "tests/unit/test_basalt_change_identity.py" in candidate_check.CHECKS["basalt_identity"]
+    assert "tests/unit/test_basalt_switch_identity.py" in candidate_check.CHECKS["basalt_identity"]
+    assert any("test_light_live_http_preserves_passive_project_inventory" in path
+               for path in candidate_check.CHECKS["project_status"])
+    assert any("test_passive_metadata_never_creates_owner_or_waits_for_route_lock" in path
+               for path in candidate_check.CHECKS["project_status"])
+    assert any("test_passive_metadata_requires_existing_exact_binding_without_mutation" in path
+               for path in candidate_check.CHECKS["project_status"])
+    assert "tests/unit/test_prewarm_retired_model.py" in candidate_check.CHECKS["ollama_native_identity"]
+    assert "tests/unit/test_retired_model_pull.py" in candidate_check.CHECKS["ollama_native_identity"]
     assert "tests/test_request_budget.py" in candidate_check.CHECKS["execution_budget"]
     assert "tests/test_generation_execution_policy.py" in candidate_check.CHECKS["execution_budget"]
     assert "tests/test_review_claim_grounding.py" in candidate_check.CHECKS["execution_budget"]
@@ -64,6 +123,8 @@ def test_candidate_checks_include_current_budget_and_laya_regressions():
     assert "tests/test_business_logic_export.py" in candidate_check.CHECKS["knowledge"]
     assert "tests/test_desktop_diagnostics_roundtrip.py" in candidate_check.CHECKS["diagnostics"]
     assert "tests/test_diagnostics_http_roundtrip.py" in candidate_check.CHECKS["diagnostics"]
+    assert "tests/unit/test_diagnostics_import.py" in candidate_check.CHECKS["diagnostics"]
+    assert "tests/test_diagnostics_real_http_export.py" in candidate_check.CHECKS["diagnostics"]
 
 
 def test_candidate_check_rejects_changed_candidate(tmp_path, monkeypatch):
@@ -80,6 +141,9 @@ def test_candidate_check_rejects_changed_candidate(tmp_path, monkeypatch):
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(candidate_check.subprocess, "run", run)
+    monkeypatch.setattr(candidate_check, "_test_counts", lambda _report: {
+        "passed": 1, "skipped": 0, "failed": 0, "errors": 0,
+    })
     result = candidate_check.run_candidate_checks(tmp_path, ["knowledge"])
     assert result["success"] is False and result["candidate"]["unchanged"] is False
     assert result["candidate"]["sha256"] == "first"

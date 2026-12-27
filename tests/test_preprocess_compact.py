@@ -74,8 +74,8 @@ def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_
     alias = "basalt:fixture"
     if warm != "disabled":
         cfg["preprocessing"]["warm_basalt_model"] = alias
-        cfg["basalt"] = {"enabled": warm != "cpu", "model": alias, "pack": "fixture.basalt",
-                         "alias": "fixture", "executable": "fixture.exe", "python": "fixture.py"}
+        cfg["basalt"] = {"enabled": warm != "cpu", "models": {alias: {"pack": "fixture.basalt",
+                         "alias": "fixture", "executable": "fixture.exe", "python": "fixture.py"}}}
     requests = []
     warm_requests = []
     def generate_many(tasks, **_kwargs):
@@ -226,8 +226,8 @@ def test_gpu_loop_schedules_only_due_warm_cards_when_dedicated_cold(tmp_path, mo
         "enabled": False, "model": model, "cascade_enabled": False, "compact_semantic": True,
         "disable_llm_card_synthesis": False, "prefer_deterministic_cards": True,
         "warm_basalt_model": alias, "startup_delay_seconds": 0, "poll_seconds": 0.2,
-    }, "basalt": {"enabled": True, "model": alias, "pack": "fixture.basalt", "alias": "fixture",
-                  "executable": "fixture.exe", "python": "fixture.py"}}
+    }, "basalt": {"enabled": True, "models": {alias: {"pack": "fixture.basalt", "alias": "fixture",
+                  "executable": "fixture.exe", "python": "fixture.py"}}}}
     calls, hints = [], []
     def forbidden(*_args, **_kwargs):
         pytest.fail("warm-only worker must not generate cold cards or summaries")
@@ -359,8 +359,8 @@ def test_warm_context_rejection_defers_one_file_and_continues_other_due_cards(tm
     cfg = {"server": {"state_dir": str(state)}, "preprocessing": {"enabled": True, "model": model,
         "cascade_enabled": False, "compact_semantic": True, "prefer_deterministic_cards": True,
         "disable_llm_card_synthesis": False, "warm_basalt_model": alias},
-        "basalt": {"enabled": True, "model": alias, "pack": "fixture.basalt", "alias": "fixture",
-                   "executable": "fixture.exe", "python": "fixture.py"}}
+        "basalt": {"enabled": True, "models": {alias: {"pack": "fixture.basalt", "alias": "fixture",
+                   "executable": "fixture.exe", "python": "fixture.py"}}}}
     calls = []
     def warm(logical, prompt, *_args, **_kwargs):
         calls.append(logical)

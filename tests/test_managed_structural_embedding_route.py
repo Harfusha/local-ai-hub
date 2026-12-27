@@ -188,6 +188,32 @@ def test_status_transition_and_shutdown_retry_do_not_claim_two_residents(service
     assert legacy.closes==closed and e5._model is None
 
 
+def test_passive_metadata_never_creates_owner_or_waits_for_route_lock(service, monkeypatch):
+    legacy = service.embeddings
+    monkeypatch.setattr(embeddings, "EmbeddingModel", lambda *_a, **_kw: pytest.fail("unexpected owner"))
+    config = service.structural_e5_metadata_config(backend="openvino", device="NPU.0")
+    assert config["models"]["embedding"] == embedding_contracts._E5_MODEL
+    assert service._structural_embedding_model is None
+    assert service.embeddings is legacy and legacy._model is None
+
+    result = []
+    def observe():
+        try:
+            service.structural_e5_metadata_config(backend="openvino", device="NPU.0")
+        except RuntimeError as exc:
+            result.append(str(exc))
+
+    with service._embedding_route_lock:
+        worker = threading.Thread(target=observe)
+        worker.start()
+        worker.join(timeout=1)
+        finished_without_unlock = not worker.is_alive()
+    worker.join(timeout=2)
+    assert finished_without_unlock
+    assert result == ["structural embedding metadata busy"]
+    assert service._structural_embedding_model is None
+
+
 def test_unverified_tensor_backend_cannot_silently_admit(service):
     for backend,device in [("sentence-transformers","cuda"),("sentence-transformers","cpu"),("sentence-transformers","cuda:00"),("torch","cuda:0")]:
         with pytest.raises(ValueError,match="verified offline"):

@@ -18,6 +18,7 @@ import uuid
 
 from .monotonic_deadline import MonotonicDeadline, current_deadline, deadline_scope
 from .budget import estimate_tokens
+from .model_fallback_policy import configured_model_fallback_limit
 
 
 # Initial automatic interactive time, call and output ceilings. Input fit is
@@ -102,10 +103,7 @@ def _batch_workflow_allowance(config: Mapping[str, Any], payload: Mapping[str, A
     tools = tools if isinstance(tools, Mapping) else {}
     steps = tools.get("max_steps", 3)
     steps = min(3, max(1, steps)) if type(steps) is int else 3
-    resilience = config.get("resilience", {})
-    resilience = resilience if isinstance(resilience, Mapping) else {}
-    fallbacks = resilience.get("max_model_fallbacks", 2)
-    fallbacks = min(15, max(0, fallbacks)) if type(fallbacks) is int else 2
+    fallbacks = configured_model_fallback_limit(config)
     items = payload.get("tasks", [])
     items = items[:16] if isinstance(items, list) else []
     calls = output = 0
@@ -260,10 +258,7 @@ class ExecutionBudget:
             worker = stage_tokens("worker_max_tokens", 32768)
             critic = stage_tokens("critic_max_tokens", 750)
             refinement = max(700, int(worker * 0.8))
-            resilience = config.get("resilience", {})
-            resilience = resilience if isinstance(resilience, Mapping) else {}
-            fallbacks = resilience.get("max_model_fallbacks", 2)
-            fallbacks = min(15, max(0, fallbacks)) if type(fallbacks) is int else 2
+            fallbacks = configured_model_fallback_limit(config)
             delegate_calls = max(steps if payload.get("profile") and payload.get("root") else 1 + fallbacks, 1)
             solve_calls = 4 * (steps + 1) + delegate_calls
             requested_solve_output = payload.get("max_tokens")
@@ -361,10 +356,7 @@ class ExecutionBudget:
         if action in text_workflows and not durable:
             # Synchronous workflows may use configured fallbacks. Durable jobs
             # keep their own attempt budget across dispatches and recovery.
-            resilience = config.get("resilience", {})
-            resilience = resilience if isinstance(resilience, Mapping) else {}
-            fallbacks = resilience.get("max_model_fallbacks", 2)
-            fallbacks = min(15, max(0, fallbacks)) if type(fallbacks) is int else 2
+            fallbacks = configured_model_fallback_limit(config)
             calls = min(hard["max_model_calls"], 1 + fallbacks)
             if payload.get("max_tokens") in (None, 0) and type(requested_output) is int:
                 output = min(hard["max_output_tokens"], requested_output * calls)
@@ -383,10 +375,7 @@ class ExecutionBudget:
             output = min(hard["max_output_tokens"], per_step * calls)
         if action == "generate_tests":
             # Test generation can use the configured compatible model fallbacks.
-            resilience = config.get("resilience", {})
-            resilience = resilience if isinstance(resilience, Mapping) else {}
-            fallbacks = resilience.get("max_model_fallbacks", 2)
-            fallbacks = min(15, max(0, fallbacks)) if type(fallbacks) is int else 2
+            fallbacks = configured_model_fallback_limit(config)
             calls = min(hard["max_model_calls"], 1 + fallbacks)
             output = min(hard["max_output_tokens"], 1500 * calls)
         if action in {"assist", "complete_code"}:
@@ -400,10 +389,7 @@ class ExecutionBudget:
             calls = min(hard["max_model_calls"], 3)
             output = min(hard["max_output_tokens"], min(draft_output, 1024) + draft_output + 512)
         if action in {"batch_delegate", "continue_conversation"}:
-            resilience = config.get("resilience", {})
-            resilience = resilience if isinstance(resilience, Mapping) else {}
-            fallbacks = resilience.get("max_model_fallbacks", 2)
-            fallbacks = min(15, max(0, fallbacks)) if type(fallbacks) is int else 2
+            fallbacks = configured_model_fallback_limit(config)
             if action == "batch_delegate":
                 calls = min(hard["max_model_calls"], batch_calls)
                 output = min(hard["max_output_tokens"], batch_output)
@@ -866,11 +852,12 @@ class RequestBudget:
             output_tokens *= calls
         task_context_tokens = (
             min(128_000, max(1, _positive_int(payload.get("max_tokens"), 4000)))
-            if str(payload.get("task_id") or "").strip() else 0
+            if payload.get("include_task_context") is True
+            and isinstance(payload.get("task_id"), str) and payload["task_id"].strip() else 0
         )
         input_tokens = (estimate_tokens(str(payload)) + 2048 * nested_calls + task_context_tokens) * fallbacks
         if action == "review_diff":
-            input_tokens = (estimate_tokens(str(payload)) + 8192 * segments) * fallbacks
+            input_tokens = (estimate_tokens(str(payload)) + 8192 * segments + task_context_tokens) * fallbacks
         return cls(
             budget_id=uuid.uuid4().hex,
             deadline_at=time.time() + max(1.0, float(deadline_seconds)),

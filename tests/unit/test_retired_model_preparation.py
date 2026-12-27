@@ -7,6 +7,33 @@ from local_ai_hub.model_retirement import retired_inference_response
 from local_ai_hub.llama_cpp import LlamaCppRouter
 
 
+@pytest.mark.parametrize("endpoint", ["/api/chat", "/api/generate", "/api/embed", "/api/embeddings"])
+def test_retired_inference_rejected_at_provider_boundary(monkeypatch, endpoint):
+    monkeypatch.setenv("COMPUTERNAME", "AdamPC")
+    runtime = object.__new__(OllamaRuntime)
+    result = runtime.request(endpoint, {
+        "model": "library/qwen2.5-coder:3b-instruct-q4_K_M", "input": "test", "prompt": "test",
+    })
+    assert result["error_code"] == "model_retired_on_host"
+    assert result["request_not_sent"] and result["operation_not_started"]
+    assert result["terminal"] and result["retryable"] is False
+    assert retired_inference_response(endpoint, {"model": "other-model", "input": "test"}) is None
+
+
+@pytest.mark.parametrize("requested", ["qwen2.5-coder:3b", "primary"])
+def test_hardware_benchmark_reports_retired_identity_before_dispatch(monkeypatch, requested):
+    from local_ai_hub.benchmark import HardwareBenchmarkRunner
+
+    monkeypatch.setenv("COMPUTERNAME", "AdamPC")
+    runner = object.__new__(HardwareBenchmarkRunner)
+    runner.config = {"models": {"primary": "qwen2.5-coder:3b"}}
+    result = runner._run_attempt(model=requested)
+    assert result["error_code"] == "model_retired_on_host"
+    assert result["model"] == "qwen2.5-coder:3b"
+    assert result["request_not_sent"] and result["operation_not_started"]
+    assert result["terminal"] and result["retryable"] is False
+
+
 @pytest.mark.parametrize("model", ["qwen2.5-coder:3b", "library/qwen2.5-coder:3b-instruct-q4_K_M"])
 def test_retired_preparation_rejected_before_provider_access(monkeypatch, model):
     monkeypatch.setenv("COMPUTERNAME", "AdamPC")

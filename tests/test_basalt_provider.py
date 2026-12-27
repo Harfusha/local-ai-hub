@@ -161,7 +161,8 @@ def test_router_config_legacy_and_multiple_pack_inheritance(tmp_path, monkeypatc
     assert router.route_for_model("max").native.ram_cap_bytes == 10240
     assert router.inventory() == {"complete": True, "models": []}
     legacy = {"basalt": {**common, "model": "old", "pack": str(p1), "alias": "a"}}
-    assert BasaltProviderRouter.from_config(legacy).supports("old")
+    with pytest.raises(ValueError, match="requires basalt.models"):
+        BasaltProviderRouter.from_config(legacy)
     assert BasaltProviderRouter.from_config({"basalt": {"enabled": False}}) is None
 
 
@@ -306,7 +307,8 @@ def test_prefill_chunk_is_explicit_model_local_and_type_checked(tmp_path, monkey
     with pytest.raises(ValueError, match='explicit per model'):
         BasaltProviderRouter.from_config(cfg)
     legacy = {'basalt':{**common, 'model':'long',**models['long']}}
-    assert BasaltProviderRouter.from_config(legacy).route_for_model('long').native.prefill_chunk_tokens == 4096
+    with pytest.raises(ValueError, match="requires basalt.models"):
+        BasaltProviderRouter.from_config(legacy)
 
 
 def test_prefill_chunk_config_validation_and_toml_roundtrip(tmp_path):

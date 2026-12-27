@@ -22,14 +22,26 @@ def desktop_project_pages(client: Any) -> dict[str, Any]:
             query["revision"] = revision
         raw = client.get("/api/preprocess/projects?" + urlencode(query),
                          timeout=remaining, requires_heavy_work=False)
-        # Only the first request can establish a safe offline fallback.
-        if not pages and isinstance(raw, dict) and raw.get("success") is False:
-            return raw
+        if isinstance(raw, dict) and raw.get("success") is False:
+            # A confirmed pre-dispatch refusal can occur between pages.
+            # Discard all accumulated pages so the caller can read one complete
+            # local snapshot. Other failures must not authorize fallback.
+            unsent_transport = (raw.get("request_not_sent") is True
+                                and raw.get("outcome_unknown") is False
+                                and raw.get("terminal") is True and raw.get("retryable") is False
+                                and (raw.get("connection_refused") is True
+                                     or (raw.get("status_code") == 503 and raw.get("error")
+                                         == "read request unavailable after bounded transport recovery")))
+            if not pages or unsent_transport:
+                return raw
         page = validate_preprocess_projects_page(raw, offset, 100, revision)
         if page.get("success") is not True:
             raise RuntimeError(str(page.get("error_code") or page.get("error") or "Project inventory unavailable"))
-        if pages and page["total_projects"] != pages[0]["total_projects"]:
-            raise RuntimeError("Project inventory changed.")
+        if pages:
+            first = pages[0]
+            global_fields = ("total_projects", "registered_count", "invalid_count", "revision_scope")
+            if any((key in page, page.get(key)) != (key in first, first.get(key)) for key in global_fields):
+                raise RuntimeError("Project inventory changed.")
         for row in page["projects"]:
             if row["root"] in roots:
                 raise RuntimeError("Duplicate project in inventory.")
@@ -43,20 +55,64 @@ def desktop_project_pages(client: Any) -> dict[str, Any]:
     result["projects"] = [row for page in pages for row in page["projects"]]
     result["status_counts"] = {}
     for page in pages:
-        counts = page.get("status_counts", {})
+        counts = page.get("status_counts")
+        if counts is None and "status_counts" not in page:
+            # Older or incomplete pages may omit the summary. Derive only
+            # from explicit row states, never present an empty count as fact.
+            counts = {}
+            for row in page["projects"]:
+                state = row.get("status")
+                if not isinstance(state, str) or not state:
+                    raise RuntimeError("Project status counts unavailable.")
+                counts[state] = counts.get(state, 0) + 1
         if not isinstance(counts, dict) or any(type(count) is not int or count < 0 for count in counts.values()):
             raise RuntimeError("Invalid project status counts.")
         for key, count in counts.items():
             result["status_counts"][key] = result["status_counts"].get(key, 0) + count
-    for field in ("queue_summary", "activity_snapshot"):
-        summaries = [page.get(field, {}) for page in pages]
-        merged = dict(summaries[0])
-        for key, value in merged.items():
-            if type(value) is int or (field == "activity_snapshot" and key in ("executing_projects", "reserved_projects")):
-                values = [summary.get(key) for summary in summaries]
-                merged[key] = sum(values) if all(type(item) is int for item in values) else None
-        result[field] = merged
-    result["queue_summary"]["scope"] = "all_registered"
+    queues = [page.get("queue_summary", {}) for page in pages]
+    if not all(isinstance(queue, dict) for queue in queues):
+        raise RuntimeError("Invalid project queue summary.")
+    queue = dict(queues[0])
+    count_keys = ("registered_projects", "queued_projects", "running_slots", "waiting_projects",
+                  "waiting_indicator_projects", "paused_projects", "error_projects",
+                  "retry_cooldown_projects", "recheck_scheduled_projects")
+    for key in count_keys:
+        if key in queue:
+            values = [item.get(key) for item in queues]
+            queue[key] = sum(values) if all(type(value) is int and value >= 0 for value in values) else None
+    queue["scope"] = "all_registered"
+    result["queue_summary"] = queue
+    result["activity_snapshot"] = pages[0].get("activity_snapshot", {})
+    summaries = [page.get("registered_content_summary") for page in pages]
+    if any(summary is not None for summary in summaries):
+        if not all(isinstance(summary, dict) and summary.get("scope") == "page" for summary in summaries):
+            raise RuntimeError("Invalid registered content summary.")
+        count_keys = (
+            "registered_projects", "checkout_candidates", "metadata_only_projects",
+            "missing_projects", "uninspectable_projects", "configured_phases_complete",
+            "inventory_known_empty", "inventory_known_nonempty", "inventory_unknown",
+            "observed_inventory_projects",
+        )
+        if any(type(summary.get(key)) is not int or summary[key] < 0
+               for summary in summaries for key in count_keys):
+            raise RuntimeError("Invalid registered content summary.")
+        combined = {**summaries[0], "scope": "all_registered"}
+        for key in count_keys:
+            combined[key] = sum(summary[key] for summary in summaries)
+        observed = [summary.get("observed_inventory_files") for summary in summaries]
+        if any((value is not None and (type(value) is not int or value < 0))
+               or (summary["observed_inventory_projects"] > 0 and value is None)
+               or summary["registered_projects"] != len(page["projects"])
+               for page, summary, value in zip(pages, summaries, observed)):
+            raise RuntimeError("Invalid registered content summary.")
+        combined["observed_inventory_files"] = (
+            sum(value for value in observed if value is not None)
+            if combined["observed_inventory_projects"] or not combined["checkout_candidates"] else None
+        )
+        # Page-local measurements cannot establish global source/card coverage.
+        combined.update(source_index_current_files=None, linked_current_card_files=None,
+                        content_ready_projects=None, content_coverage_state="not_measured")
+        result["registered_content_summary"] = combined
     for key in ("content_ready_projects", "empty_projects", "metadata_only_aliases"):
         values = [page.get(key) for page in pages]
         result[key] = sum(values) if all(type(value) is int for value in values) else None
@@ -64,8 +120,9 @@ def desktop_project_pages(client: Any) -> dict[str, Any]:
         # Page-local rates and timestamps cannot establish one global measurement.
         result["ingestion_reuse_rate"] = None
         result["snapshot_at"] = None
-        result["activity_snapshot"]["sampled_at"] = None
-        if any(page.get("activity_snapshot", {}).get("state") != "observed" for page in pages):
-            result["activity_snapshot"].update(state="unknown", executing_projects=None, reserved_projects=None)
+        # Separate requests cannot establish one simultaneous scheduler snapshot.
+        result["activity_snapshot"] = {
+            "state": "unknown", "sampled_at": None, "executing_projects": None, "reserved_projects": None,
+        }
     result.update(scope="all_projects", summary_scope="assembled", offset=0, next_offset=None)
     return result

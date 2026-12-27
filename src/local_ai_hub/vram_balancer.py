@@ -10,6 +10,7 @@ import re
 from typing import Any
 
 from .gpu_monitor import (
+    GPU_TELEMETRY_CACHE_SECONDS,
     get_gpu_telemetry, get_gpu_telemetry_for_hardware, get_host_resource_telemetry,
     is_battery_saver_active,
 )
@@ -74,6 +75,9 @@ class VRAMBalancer:
     pairs fast draft models for speculative decoding, and signals background worker throttling
     to prevent desktop GPU OOM crashes.
     """
+
+    # GPU telemetry is cached for this interval. Faster polling repeats samples.
+    benchmark_sample_interval_seconds = GPU_TELEMETRY_CACHE_SECONDS
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         self.config = dict(config) if isinstance(config, dict) else {}

@@ -174,7 +174,7 @@ def test_long_context_uses_measured_resident_capacity_and_respects_model_limit()
 @pytest.mark.parametrize("context", [131072, 262144])
 def test_fixed_native_resident_context_obeys_exact_route_and_tier_caps(context):
     name = "basalt:qwen4-35b-a3b"
-    cfg = {"basalt": {"enabled": True, "model": name, "pack": "fixture.basalt",
+    cfg = {"basalt": {"enabled": True, "models": {name: {}}, "pack": "fixture.basalt",
                       "alias": "Qwen4", "executable": "basalt.exe", "python": "python.exe",
                       "context_tokens": context},
            "model_execution": {"generic": {"context_tokens": 32768, "large_context_tokens": 65536,
@@ -222,7 +222,7 @@ def test_basalt_qwen4_native_effort_matches_selected_task_strategy():
     name = "basalt:qwen4-35b-a3b"
     policy = ModelExecutionPolicy({
         "models": {"general": name, "fast_code": name, "heavy_code": name, "opencode": name},
-        "basalt": {"enabled": True, "model": name, "pack": "fixture.basalt",
+        "basalt": {"enabled": True, "models": {name: {}}, "pack": "fixture.basalt",
                    "alias": "Qwen4-35B-A3B", "executable": "basalt.exe",
                    "python": "python.exe", "context_tokens": 32768},
         "model_execution": {"fast": {"reasoning_effort": "medium"},

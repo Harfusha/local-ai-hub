@@ -356,9 +356,10 @@ def test_unknown_command_policy_block_is_not_suppressed(tmp_path):
     second = broker.run("unknown-tool", str(tmp_path))
 
     assert first["policy_blocked"] is True
-    assert first["native_fallback_allowed"] is True
+    assert first["native_fallback_allowed"] is False
+    assert first["native_fallback_reason"] == "unknown_command_requires_authorization"
     assert second["policy_blocked"] is True
-    assert second["native_fallback_allowed"] is True
+    assert second["native_fallback_allowed"] is False
     assert second.get("suppression_cache_hit") is not True
     assert broker.stats()["blocked"] == 2
 

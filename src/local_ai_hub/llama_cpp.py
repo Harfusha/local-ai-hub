@@ -7,7 +7,7 @@ and process lifecycle live in :mod:`llama_cpp_runtime`.
 
 from __future__ import annotations
 
-from .managed_routes import managed_model_names, managed_model_scope, managed_cuda_admission
+from .managed_routes import loopback_url, managed_model_names, managed_model_scope, managed_cuda_admission
 
 import base64
 import ipaddress
@@ -724,16 +724,7 @@ def _interrupt_connection_when_stopped(connection: Any, should_stop: Any, deadli
 
 
 def _loopback_url(value: Any) -> str:
-    url = str(value or "").strip().rstrip("/")
-    parsed = urlsplit(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        return ""
-    host = parsed.hostname.lower()
-    if host not in {"localhost", "127.0.0.1", "::1"}:
-        return ""
-    if parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in {"", "/"}:
-        return ""
-    return url
+    return loopback_url(value)
 
 
 def _runner_memory_fields(detail: Any) -> dict[str, Any]:

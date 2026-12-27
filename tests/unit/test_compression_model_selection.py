@@ -135,7 +135,7 @@ def test_mcp_submit_preserves_explicit_model(mcp_diagnostics_enabled, configured
 def test_async_compression_uses_default_instruction_when_absent():
     from local_ai_hub.app_runtime import AppRuntimeMixin
 
-    runtime = SimpleNamespace(services=SimpleNamespace(compress=Mock(return_value={"success": True})))
+    runtime = SimpleNamespace(config={}, services=SimpleNamespace(compress=Mock(return_value={"success": True})))
     AppRuntimeMixin._execute_async_task_admitted(runtime, "compress", {"context": "log", "model": "fast-local"})
     payload = runtime.services.compress.call_args.args[0]
     assert payload["model"] == "fast-local"
@@ -146,7 +146,7 @@ def test_async_compression_uses_default_instruction_when_absent():
 def test_async_compression_preserves_default_and_explicit_target(requested, expected):
     from local_ai_hub.app_runtime import AppRuntimeMixin
 
-    runtime = SimpleNamespace(services=SimpleNamespace(compress=Mock(return_value={"success": True})))
+    runtime = SimpleNamespace(config={}, services=SimpleNamespace(compress=Mock(return_value={"success": True})))
     AppRuntimeMixin._execute_async_task_admitted(
         runtime, "compress", {"context": "log", "max_tokens": requested})
     assert runtime.services.compress.call_args.args[0]["target_tokens"] == expected
@@ -157,7 +157,7 @@ def test_async_text_operations_do_not_compile_task_context(action):
     from local_ai_hub.app_runtime import AppRuntimeMixin
 
     operation = Mock(return_value={"success": True})
-    runtime = SimpleNamespace(services=SimpleNamespace(compress=operation, route_context=operation))
+    runtime = SimpleNamespace(config={}, services=SimpleNamespace(compress=operation, route_context=operation))
     AppRuntimeMixin._execute_async_task_admitted(
         runtime, action, {"task_id": "task-1", "task": "needle", "context": "source text"})
     payload = operation.call_args.args[0]

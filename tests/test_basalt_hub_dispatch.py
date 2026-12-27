@@ -45,17 +45,32 @@ def test_owned_basalt_is_local_but_installed_scope_is_required():
 
 
 def test_configured_but_unloaded_basalt_cannot_dispatch():
-    runtime, calls = make_runtime(ready=False)
+    from local_ai_hub.basalt_provider import BasaltProviderRouter
+
+    runtime, calls = make_runtime()
+    provider = SimpleNamespace(
+        route=SimpleNamespace(logical_model="basalt:qwen4"),
+        inventory=lambda: {"complete": True, "models": []},
+        request_stream=lambda *args, **kwargs: calls.append(args),
+    )
+    runtime.basalt = BasaltProviderRouter([provider])
     payload = {"model": "basalt:qwen4", "prompt": "text", "options": {"num_ctx": 4096, "num_predict": 8}}
     with generation_boundary(runtime.config, "local", {"local_only": True, "advisory_model": payload["model"]}):
         result = runtime._request_stream_impl("/api/generate", payload, None)
-    assert result["error_code"] == "external_dispatch_not_allowed" and not calls
+    assert result["request_not_sent"] and result["operation_not_started"]
+    assert "not scheduler-resident" in result["error"] and not calls
 
 
 def test_context_bound_for_explicit_basalt_only():
-    policy = ModelExecutionPolicy({"basalt": {"enabled": True, "model": "basalt:qwen4", "context_tokens": 32768}})
+    policy = ModelExecutionPolicy({"basalt": {"enabled": True, "models": {"basalt:qwen4": {}}, "context_tokens": 32768}})
     assert policy._configured_runtime_context_limit("basalt:qwen4") == 32768
     assert policy._configured_runtime_context_limit("other") is None
+    legacy = ModelExecutionPolicy({"basalt": {"enabled": True, "model": "basalt:qwen4", "context_tokens": 32768}})
+    assert legacy._configured_runtime_context_limit("basalt:qwen4") is None
+    for entry in ({"enabled": False}, {"model": "basalt:other"}):
+        invalid = ModelExecutionPolicy({"basalt": {"enabled": True, "context_tokens": 32768,
+                                                  "models": {"basalt:qwen4": entry}}})
+        assert invalid._configured_runtime_context_limit("basalt:qwen4") is None
 
 
 def test_tiered_sidecar_keeps_one_basalt_owner():

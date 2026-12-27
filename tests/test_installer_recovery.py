@@ -36,6 +36,47 @@ def assert_old_payload(install):
     assert (install / "config.toml").read_text(encoding="utf-8") == "old config"
 
 
+@pytest.mark.parametrize("name", [".local-ai-hub-install-ownership.json", ".local-ai-hub-release-assets.json"])
+@pytest.mark.parametrize("operation", ["replace", "retire"])
+def test_transaction_manifests_cannot_be_supplied_or_retired(payload, name, operation):
+    source, install, config = payload
+    (source / name).write_text("untrusted", encoding="utf-8")
+    (install / name).write_text("original", encoding="utf-8")
+    stopped = []
+    success, detail = update_transaction.replace_install_payload(
+        source, install, config, (name,) if operation == "replace" else (),
+        retired_files=(name,) if operation == "retire" else (),
+        before_commit=lambda: (stopped.append(True) or True, "stopped"),
+    )
+    assert not success
+    assert "rejected" in detail or "unsafe" in detail
+    assert stopped == []
+    assert (install / name).read_text(encoding="utf-8") == "original"
+    assert_old_payload(install)
+
+
+@pytest.mark.parametrize("collision", ["repeated_file", "retired_config", "repeated_retired"])
+def test_duplicate_targets_are_rejected_before_stopping_runtime(payload, collision):
+    source, install, config = payload
+    (source / "extra.txt").write_text("new", encoding="utf-8")
+    (install / "extra.txt").write_text("old", encoding="utf-8")
+    names = ("extra.txt", "extra.txt") if collision == "repeated_file" else ()
+    retired = {"retired_config": ("config.toml",), "repeated_retired": ("extra.txt", "extra.txt")}.get(collision, ())
+    stopped = []
+
+    success, detail = update_transaction.replace_install_payload(
+        source, install, config, names, retired_files=retired,
+        before_commit=lambda: (stopped.append(True) or True, "stopped"),
+    )
+
+    assert not success
+    assert "duplicate install target" in detail
+    assert stopped == []
+    assert_old_payload(install)
+    assert (install / "extra.txt").read_text(encoding="utf-8") == "old"
+    assert not list(install.parent.glob(".install.update-stage-*"))
+
+
 def test_staging_reports_source_change_and_preserves_install(payload, monkeypatch):
     source, install, config = payload
     copytree = shutil.copytree

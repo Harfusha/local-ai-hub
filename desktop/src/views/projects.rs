@@ -64,6 +64,22 @@ fn project_passive_inventory_label(project: &Value, locale: crate::settings::Loc
     Some(translations::text(locale, label).to_owned())
 }
 
+fn empty_project_state(snapshot: &Value, stale: bool) -> (&'static str, &'static str) {
+    let invalid_only = !stale && snapshot["scope"] == "all_projects"
+        && snapshot["total_projects"].as_u64() == Some(0)
+        && snapshot["invalid_count"].as_u64().is_some_and(|count| {
+            count > 0 && snapshot["registered_count"].as_u64() == Some(count)
+        });
+    if invalid_only {
+        ("No valid project registrations", "Hub reported invalid registrations. Review Hub diagnostics before retrying.")
+    } else if snapshot["scope"] == "all_projects"
+        && snapshot["registered_count"].as_u64().is_some_and(|count| count > 0) {
+        ("No projects loaded on this page", "Reload projects to return to the registered inventory.")
+    } else {
+        ("No registered projects yet", "Open a folder to use its plans, tasks and knowledge. Register it to index its files.")
+    }
+}
+
 fn project_content_summary(snapshot: &Value, locale: crate::settings::Locale) -> Option<String> {
     let rows = snapshot["projects"].as_array();
     let typed = snapshot.get("registered_content_summary").is_some()
@@ -123,10 +139,17 @@ fn project_content_summary(snapshot: &Value, locale: crate::settings::Locale) ->
                 snapshot["registered_count"].as_u64(), snapshot["total_projects"].as_u64(),
                 snapshot["inventory_revision"].as_str(),
             ) {
-                if registered >= total && total >= rows.len() as u64 && revision.len() == 64
+                let counts_consistent = snapshot.get("invalid_count").map_or(true, |value| {
+                    value.as_u64().and_then(|invalid| total.checked_add(invalid)) == Some(registered)
+                });
+                if registered >= total && counts_consistent && total >= rows.len() as u64 && revision.len() == 64
                     && revision.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
                     parts.push(translations::text(locale, "{registered} registrations reported by Hub")
                         .replace("{registered}", &registered.to_string()));
+                    if let Some(invalid) = snapshot["invalid_count"].as_u64().filter(|count| *count > 0) {
+                        parts.push(translations::text(locale, "Invalid registrations: {invalid}")
+                            .replace("{invalid}", &invalid.to_string()));
+                    }
                 }
             }
         }
@@ -257,6 +280,44 @@ fn project_status_display(
     }
 }
 
+fn offline_project_recorded_status(
+    snapshot: &Value,
+    project: &Value,
+    locale: crate::settings::Locale,
+) -> Option<String> {
+    if snapshot["desktop_read_source"] != "local_registry_hub_unavailable" {
+        return None;
+    }
+    let status = project["recorded_status"].as_str().filter(|s| !s.is_empty())?;
+    let (label, _) = project_status_display(locale, status);
+    let prefix = match locale {
+        crate::settings::Locale::Czech => "Zaznamenaný stav",
+        crate::settings::Locale::English => "Recorded state",
+    };
+    Some(format!("{prefix}: {label}"))
+}
+
+fn offline_project_recorded_guidance(
+    snapshot: &Value,
+    project: &Value,
+    locale: crate::settings::Locale,
+) -> Option<&'static str> {
+    if snapshot["desktop_read_source"] != "local_registry_hub_unavailable" {
+        return None;
+    }
+    let message = match project["error_code"].as_str()? {
+        "checkpoint_outcome_unknown" => "Indexing was interrupted. Inspect the checkpoint before resuming.",
+        "project_cleanup_pending" => "Project cleanup is incomplete. Inspect cleanup diagnostics before retrying removal.",
+        "project_root_missing" => "Restore project access, then reload projects.",
+        "code_index_budget_limited" => return Some(match locale {
+            crate::settings::Locale::Czech => "Indexování dosáhlo limitu. Po spuštění Hubu zkontrolujte rozpočet indexování.",
+            crate::settings::Locale::English => "Indexing reached its budget. Check the indexing budget when the Hub is available.",
+        }),
+        _ => return None,
+    };
+    Some(translations::text(locale, message))
+}
+
 fn inventory_project_status_display(
     locale: crate::settings::Locale,
     state: &str,
@@ -320,6 +381,8 @@ fn project_index_error_explanation(locale: crate::settings::Locale, code: &str) 
         "operation_timeout" => "An indexing operation timed out. Check the affected service if retries continue.",
         "write_outcome_unknown" => "Index write outcome is unconfirmed. Inspect project diagnostics before resuming.",
         "checkpoint_outcome_unknown" => "Indexing was interrupted. Inspect the checkpoint before resuming.",
+        "project_retry_state_unreadable" => "The saved retry time is invalid. Inspect project diagnostics before resuming to recheck inventory.",
+        "project_stats_unreadable" => "The project checkpoint cannot be read. Inspect Hub state storage before resuming.",
         _ => return None,
     };
     Some(translations::text(locale, message))
@@ -531,6 +594,12 @@ impl Desktop {
         let restore_target_id = egui::Id::unique(("project_row_return_target", self.scope_id));
         let status_stale =
             self.response_error.is_some() || records::preprocessing_status_stale(&snapshot);
+        if snapshot["desktop_read_source"] == "local_registry_hub_unavailable" {
+            ui.small(match locale {
+                crate::settings::Locale::Czech => "Místní registr. Hub není dostupný, průběh není živý.",
+                crate::settings::Locale::English => "Local registry. Hub is unavailable; progress is not live.",
+            });
+        }
         if !status_stale {
             ctx.data_mut(|data| {
                 data.insert_temp(
@@ -663,13 +732,7 @@ impl Desktop {
             }
         }
         if projects.is_empty() {
-            let other_registrations = snapshot["scope"] == "all_projects"
-                && snapshot["registered_count"].as_u64().is_some_and(|count| count > 0);
-            let (title, description) = if other_registrations {
-                ("No projects loaded on this page", "Reload projects to return to the registered inventory.")
-            } else {
-                ("No registered projects yet", "Open a folder to use its plans, tasks and knowledge. Register it to index its files.")
-            };
+            let (title, description) = empty_project_state(&snapshot, status_stale);
             theme::empty_state(
                 ui, translations::text(locale, title), translations::text(locale, description),
             );
@@ -1239,6 +1302,10 @@ impl Desktop {
         let waiting_summary = current_detail
             .filter(|(label, _)| *label == "Waiting")
             .and_then(|(_, detail)| project_waiting_reason_summary(self.locale, detail));
+        let recorded_status = self.snapshot.as_ref()
+            .and_then(|snapshot| offline_project_recorded_status(snapshot, project, self.locale));
+        let recorded_guidance = self.snapshot.as_ref()
+            .and_then(|snapshot| offline_project_recorded_guidance(snapshot, project, self.locale));
         ui.push_id(&root, |ui| {
                 let structured = ui.available_width() >= 720.0;
             let actions_inline = ui.available_width() >= 620.0 && (!structured || progress.is_none());
@@ -1248,6 +1315,12 @@ impl Desktop {
                 let is_current = root == self.repo;
                 let preview = previews.get(root.as_str()).map(String::as_str).unwrap_or(&root);
                 let identity = |ui: &mut egui::Ui| {
+                    if let Some(recorded) = &recorded_status {
+                        ui.small(recorded.as_str());
+                    }
+                    if let Some(guidance) = recorded_guidance {
+                        ui.small(guidance);
+                    }
                     if structured {
                         ui.horizontal_wrapped(|ui| {
                             let label = if is_current {
@@ -2460,6 +2533,21 @@ mod project_context_tests {
     use super::*;
 
     #[test]
+    fn offline_recorded_state_is_labeled_and_never_used_for_live_rows() {
+        let locale = crate::settings::Locale::English;
+        let offline = serde_json::json!({"desktop_read_source":"local_registry_hub_unavailable"});
+        let row = serde_json::json!({"status":"unavailable","recorded_status":"paused"});
+        assert_eq!(offline_project_recorded_status(&offline, &row, locale).as_deref(),
+                   Some("Recorded state: Paused"));
+        assert!(offline_project_recorded_status(&serde_json::json!({}), &row, locale).is_none());
+        assert!(offline_project_recorded_status(&offline, &serde_json::json!({}), locale).is_none());
+        let error = serde_json::json!({"error_code":"checkpoint_outcome_unknown"});
+        assert!(offline_project_recorded_guidance(&offline, &error, locale).unwrap().contains("checkpoint"));
+        assert!(offline_project_recorded_guidance(&serde_json::json!({}), &error, locale).is_none());
+        assert!(offline_project_recorded_guidance(&offline, &serde_json::json!({"error_code":"private"}), locale).is_none());
+    }
+
+    #[test]
     fn card_failure_summary_localizes_known_reasons_only() {
         use crate::settings::Locale;
         let project = json!({"file_card_failure_reasons": {
@@ -2531,6 +2619,18 @@ mod project_context_tests {
     }
 
     #[test]
+    fn empty_inventory_distinguishes_invalid_registrations_from_paging() {
+        let snapshot = json!({"scope":"all_projects","registered_count":2,"total_projects":0,"invalid_count":2});
+        assert_eq!(empty_project_state(&snapshot, false).0, "No valid project registrations");
+        assert_eq!(empty_project_state(&snapshot, true).0, "No projects loaded on this page");
+        let page = json!({"scope":"all_projects","registered_count":2,"total_projects":2,"invalid_count":0});
+        assert_eq!(empty_project_state(&page, false).0, "No projects loaded on this page");
+        let empty = json!({"scope":"all_projects","registered_count":0,"total_projects":0,"invalid_count":0});
+        assert_eq!(empty_project_state(&empty, false).0, "No registered projects yet");
+        assert_eq!(translations::text(crate::settings::Locale::Czech, "No valid project registrations"), "Žádné platné registrace projektů");
+    }
+
+    #[test]
     fn passive_content_coverage_uses_loaded_rows_and_not_raw_ready_counts() {
         let row = |root: &str, available: bool, eligibility: &str, inventory: &str,
                    files: Value, complete: bool| json!({
@@ -2555,6 +2655,14 @@ mod project_context_tests {
         let summary=project_content_summary(&snapshot,locale).unwrap();
         assert!(summary.contains("Loaded coverage: 3/5 checkout candidates · 1 phases complete"));
         assert!(summary.contains("61 registrations reported by Hub"));
+        snapshot["invalid_count"] = json!(1);
+        assert!(project_content_summary(&snapshot,locale).unwrap().contains("Invalid registrations: 1"));
+        assert!(project_content_summary(&snapshot,crate::settings::Locale::Czech).unwrap().contains("Neplatné registrace: 1"));
+        snapshot["invalid_count"] = json!(2);
+        let inconsistent = project_content_summary(&snapshot,locale).unwrap();
+        assert!(!inconsistent.contains("Invalid registrations"));
+        assert!(!inconsistent.contains("61 registrations reported by Hub"));
+        snapshot.as_object_mut().unwrap().remove("invalid_count");
         assert!(summary.contains("1 nonempty · 1 known empty · 1 unknown"));
         assert!(summary.contains("Known inventories: 5 files"));
         assert!(summary.contains("Current source/card coverage not measured"));
@@ -2887,6 +2995,33 @@ mod project_context_tests {
             ]}),
         );
         app
+    }
+
+    #[test]
+    fn invalid_only_inventory_renders_diagnostics_at_both_widths() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            for size in [egui::vec2(390.0, 700.0), egui::vec2(1200.0, 760.0)] {
+                let mut app = fixture();
+                app.locale = locale;
+                app.snapshot = Some(json!({
+                    "success":true,"enabled":true,"paused":false,"scope":"all_projects",
+                    "inventory_revision":"a".repeat(64),"registered_count":2,"total_projects":0,
+                    "invalid_count":2,"registered_content_summary":{"scope":"page"},"projects":[]
+                }));
+                let ctx = egui::Context::default();
+                theme::install(&ctx);
+                ctx.enable_accesskit();
+                let output = frame(&mut app, &ctx, size, false, vec![]);
+                let title = translations::text(locale, "No valid project registrations");
+                let count = translations::text(locale, "Invalid registrations: {invalid}").replace("{invalid}", "2");
+                assert!(output.shapes.iter().any(|shape| matches!(
+                    &shape.shape, egui::Shape::Text(text) if text.galley.text() == title
+                )), "{title} at {size:?}");
+                assert!(output.shapes.iter().any(|shape| matches!(
+                    &shape.shape, egui::Shape::Text(text) if text.galley.text().contains(&count)
+                )), "{count} at {size:?}");
+            }
+        }
     }
 
     #[test]
@@ -3458,6 +3593,31 @@ mod project_context_tests {
     }
 
     #[test]
+    fn offline_project_workspace_renders_recorded_state_without_live_progress() {
+        let mut app = fixture();
+        app.locale = crate::settings::Locale::English;
+        let snapshot = app.snapshot.as_mut().unwrap();
+        snapshot["snapshot_stale"] = json!(true);
+        snapshot["desktop_read_source"] = json!("local_registry_hub_unavailable");
+        let project = &mut snapshot["projects"][0];
+        project["recorded_status"] = json!("paused");
+        project["status"] = json!("unavailable");
+        project["error_code"] = json!("checkpoint_outcome_unknown");
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let output = frame(&mut app, &ctx, egui::vec2(1200.0, 760.0), true, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels = tree.nodes.iter().filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"Local registry. Hub is unavailable; progress is not live."));
+        assert!(labels.contains(&"Recorded state: Paused"));
+        assert!(labels.contains(&"Indexing was interrupted. Inspect the checkpoint before resuming."));
+        assert!(!labels.iter().any(|label| label.starts_with("Overall progress:")));
+        assert!(app.operations.is_empty());
+    }
+
+    #[test]
     fn project_toolbar_marks_stale_status_counts_unavailable() {
         let mut app = fixture();
         app.snapshot.as_mut().unwrap()["snapshot_stale"] = json!(true);
@@ -3494,13 +3654,16 @@ mod project_context_tests {
         for locale in [Locale::English, Locale::Czech] {
             assert!(project_index_error_explanation(locale, "rag_outcome_unknown").is_some());
             assert!(project_index_error_explanation(locale, "rag_embedding_incomplete").is_some());
-            for code in ["storage_full", "storage_busy", "storage_corrupt", "access_denied", "file_not_found", "operation_timeout"] {
+            for code in ["storage_full", "storage_busy", "storage_corrupt", "access_denied", "file_not_found",
+                         "operation_timeout", "project_retry_state_unreadable", "project_stats_unreadable"] {
                 assert!(project_index_error_explanation(locale, code).is_some());
             }
             assert!(project_index_error_explanation(locale, "other_error").is_none());
         }
         assert!(project_index_error_explanation(Locale::Czech, "rag_outcome_unknown")
             .unwrap().contains("GPU"));
+        assert!(project_index_error_explanation(Locale::Czech, "project_retry_state_unreadable")
+            .unwrap().contains("čas"));
     }
 
     #[test]

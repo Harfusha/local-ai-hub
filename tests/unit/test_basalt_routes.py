@@ -21,9 +21,9 @@ def test_exact_configured_ids_do_not_infer_from_hardware_candidate():
     assert configured_basalt_model_ids(cfg)==frozenset()
 
 
-def test_legacy_route_is_configured_without_hardware_probe():
+def test_legacy_single_route_is_not_a_runtime_configuration():
     cfg={"basalt":{"enabled":True,"model":"basalt:legacy","alias":"a","pack":"local.basalt","executable":"exe","python":"py"}}
-    assert set(configured_basalt_routes(cfg))=={"basalt:legacy"}
+    assert configured_basalt_routes(cfg) == {}
 
 
 def test_setup_filters_explicit_distinct_basalt_ids_not_ordinary_same_name_fallback():

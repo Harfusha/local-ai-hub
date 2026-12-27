@@ -291,6 +291,19 @@ def test_http_session_bound_task_get_and_checkpoint_preserve_goal_state(tmp_path
             "idempotency_key": "opencode-goal-http-test",
         })
         assert status == 200 and saved["success"] is True, saved
+        # A lost response must permit the same fenced request to replay with
+        # its original checkpoint digest and idempotency key.
+        status, replayed = post({
+            "action": "checkpoint", "root": str(root), "task_id": task_id,
+            "session_id": session_id, "checkpoint": checkpoint,
+            "attempt_fence": claimed["attempt_fence"],
+            "expected_binding": {"goal": goal, "session_id": session_id},
+            "expected_root": str(root), "expected_criteria": criteria,
+            "expected_revision": loaded["task"]["checkpoint_revision"],
+            "idempotency_key": "opencode-goal-http-test",
+        })
+        assert status == 200 and replayed["success"] is True, replayed
+        assert replayed["task"]["checkpoint"] == saved["task"]["checkpoint"]
         saved_state_data = saved["task"]["checkpoint"]["state_data"]
         loaded_state_data = loaded["task"]["checkpoint"]["state_data"]
         assert saved_state_data["_opencode_goal"] == record

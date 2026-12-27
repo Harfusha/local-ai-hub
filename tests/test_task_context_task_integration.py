@@ -46,6 +46,7 @@ def test_local_ai_task_loads_unified_context_before_model_call(monkeypatch):
         problem="Assess the change",
         context="Caller notes",
         task_id="task-1",
+        include_task_context=True,
         root="C:\\repo",
         phase="review",
         focus=["context"],
@@ -92,11 +93,50 @@ def test_local_ai_task_uses_agent_only_context_without_repository_root(monkeypat
         action="reason",
         problem="Summarize task state",
         task_id="task-agent-only",
+        include_task_context=True,
     )
 
     assert result["success"] is True
     model_call = next(payload for path, payload in calls if path == "/api/reason")
     assert "Durable Agent OS task state" in model_call["context"]
+
+
+def test_task_identity_alone_does_not_compile_context(monkeypatch):
+    calls = []
+
+    def post(path, payload, **_kwargs):
+        calls.append((path, payload))
+        return {"success": True, "text": "answer"}
+
+    monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
+    monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
+    monkeypatch.setattr(mcp_server.CLIENT, "post", post)
+    result = mcp_server.local_ai_task(action="reason", problem="Explain this", task_id="tracking-id")
+    assert result["success"] is True
+    assert [path for path, _ in calls] == ["/api/reason"]
+    assert "task_context_id" not in result
+
+
+def test_context_opt_in_is_exposed_by_mcp_schema(monkeypatch):
+    import asyncio
+
+    calls = []
+
+    def post(path, payload, **_kwargs):
+        calls.append(path)
+        if path == "/api/agent-state/context":
+            return {"success": True, "complete": True, "task_context": {
+                "success": True, "complete": True, "text": "task facts", "context_id": "ctx",
+            }}
+        return {"success": True, "text": "answer"}
+
+    monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
+    monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
+    monkeypatch.setattr(mcp_server.CLIENT, "post", post)
+    asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {
+        "action": "reason", "problem": "Explain", "task_id": "task-1", "include_task_context": True,
+    }))
+    assert calls == ["/api/agent-state/context", "/api/reason"]
 
 
 def test_local_ai_task_returns_reason_without_an_extra_semantic_gate(monkeypatch):
@@ -120,6 +160,7 @@ def test_local_ai_task_returns_reason_without_an_extra_semantic_gate(monkeypatch
         action="reason",
         problem="Diagnose src/auth.py",
         task_id="task-2",
+        include_task_context=True,
         root="C:\\repo",
         changed_paths=["src/auth.py"],
     )

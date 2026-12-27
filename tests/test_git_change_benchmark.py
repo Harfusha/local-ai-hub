@@ -385,23 +385,92 @@ def test_historical_benchmark_reports_measured_request_and_cache_costs(tmp_path)
     assert report["performance"]["atom_analysis_ms"] >= 0
 
 
-def test_corpus_evaluation_rejects_result_drift(paired_results):
+def test_corpus_evaluation_rejects_result_drift(paired_results, tmp_path):
     from tools.benchmark_git_change_evaluation import evaluate_with_corpus
 
     corpus = _evaluation_corpus(paired_results)
-    assert evaluate_with_corpus(corpus, paired_results)["case_count"] == 1
+    case = corpus["cases"][0]
+    paths = case["changed_paths"]
+    for path in paths:
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("fixture\n", encoding="utf-8")
+    files = [{"path": path, "fixture": path,
+              "sha256": hashlib.sha256((tmp_path / path).read_bytes()).hexdigest()} for path in paths]
+    revision = hashlib.sha256(json.dumps(
+        sorted((item["path"], item["sha256"]) for item in files),
+        separators=(",", ":"), ensure_ascii=False,
+    ).encode()).hexdigest()
+    case["source"] = {"kind": "synthetic_fixture", "files": files}
+    case["revision"] = paired_results["cases"][0]["revision"] = revision
+    for arm in ("raw", "compact"):
+        paired_results["cases"][0][arm]["identity"]["revision"] = revision
+    for ref in case["adjudication"]["evidence_refs"] + [ref for f in case["findings"] for ref in f["evidence"]]:
+        ref["revision"] = revision
+    assert evaluate_with_corpus(corpus, paired_results, repository_root=tmp_path)["case_count"] == 1
 
     wrong_revision = deepcopy(paired_results)
     wrong_revision["cases"][0]["revision"] = "d" * 40
     for arm in ("raw", "compact"):
         wrong_revision["cases"][0][arm]["identity"]["revision"] = "d" * 40
     with pytest.raises(ValueError, match="does not match pinned corpus"):
-        evaluate_with_corpus(corpus, wrong_revision)
+        evaluate_with_corpus(corpus, wrong_revision, repository_root=tmp_path)
 
     wrong_gold = deepcopy(paired_results)
     wrong_gold["cases"][0]["expected_finding_ids"] = ["F-002"]
     with pytest.raises(ValueError, match="does not match pinned corpus"):
-        evaluate_with_corpus(corpus, wrong_gold)
+        evaluate_with_corpus(corpus, wrong_gold, repository_root=tmp_path)
+
+    (tmp_path / paths[0]).write_text("changed source\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="content digest changed"):
+        evaluate_with_corpus(corpus, paired_results, repository_root=tmp_path)
+
+
+def test_historical_corpus_pins_deleted_evidence_to_base(paired_results, tmp_path):
+    from tools.benchmark_git_change_evaluation import validate_corpus_sources
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    corpus = _evaluation_corpus(paired_results)
+    case = corpus["cases"][0]
+    paths = case["changed_paths"]
+    for path in paths:
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("fixture\n", encoding="utf-8")
+    git("add", "--", ".")
+    git("commit", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / paths[0]).unlink()
+    for path in paths[1:]:
+        (tmp_path / path).write_text("updated\n", encoding="utf-8")
+    git("add", "--", ".")
+    git("commit", "-m", "delete and modify")
+    head = git("rev-parse", "HEAD")
+    case["revision"] = head
+    case["source"] = {"kind": "historical_git", "base": base, "head": head}
+    refs = case["adjudication"]["evidence_refs"] + [ref for f in case["findings"] for ref in f["evidence"]]
+    for ref in refs:
+        ref["revision"] = base
+    validate_corpus_sources(corpus, tmp_path)
+    for ref in refs:
+        ref["revision"] = head
+    with pytest.raises(ValueError, match="evidence revision"):
+        validate_corpus_sources(corpus, tmp_path)
+
+    for ref in refs:
+        ref["path"] = paths[1]
+        ref["revision"] = base
+    with pytest.raises(ValueError, match="evidence revision"):
+        validate_corpus_sources(corpus, tmp_path)
+    for ref in refs:
+        ref["revision"] = head
+        ref["snippet"] = "updated"
+    validate_corpus_sources(corpus, tmp_path)
 
 
 def test_checked_in_corpus_has_synthetic_and_historical_adjudicated_cases():

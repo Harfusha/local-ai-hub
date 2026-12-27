@@ -72,6 +72,40 @@ def test_invalid_exact_route_fails_before_creating_shadow(tmp_path,override):
     assert not state.exists()
 
 
+@pytest.mark.parametrize("kind", ["symlink", "reparse"])
+@pytest.mark.parametrize("entry", ["directory", "database"])
+def test_shadow_rejects_link_metadata_without_native_privileges(tmp_path, monkeypatch, kind, entry):
+    import stat
+    from types import SimpleNamespace
+    from local_ai_hub.rag_structural_store import _check_shadow_directory
+
+    base = tmp_path.resolve()
+    protocol = base / "rag-shadow" / STRUCTURAL_CONTEXT_PROTOCOL
+    directory = protocol / "fixture"
+    directory.mkdir(parents=True)
+    database = directory / "rag.sqlite3"
+    database.write_bytes(b"preserve")
+    _check_shadow_directory(base, directory)
+    target = protocol if entry == "directory" else database
+    path_type = type(target)
+    original_lstat = path_type.lstat
+    observed = original_lstat(target)
+
+    def linked_lstat(path):
+        if path != target:
+            return original_lstat(path)
+        return SimpleNamespace(
+            st_mode=stat.S_IFLNK | 0o777 if kind == "symlink" else observed.st_mode,
+            st_file_attributes=0x400 if kind == "reparse" else 0,
+            st_nlink=observed.st_nlink,
+        )
+
+    monkeypatch.setattr(path_type, "lstat", linked_lstat)
+    with pytest.raises(RuntimeError, match="unsafe shadow directory|linked shadow artifact"):
+        _check_shadow_directory(base, directory)
+    assert database.read_bytes() == b"preserve"
+
+
 def test_shadow_marker_mismatch_and_hardlink_fail_closed(tmp_path):
     cfg=config(tmp_path);shadow=create_e5_structural_shadow_store(cfg)
     with closing(shadow._connect()) as con:

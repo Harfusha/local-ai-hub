@@ -278,15 +278,15 @@ def test_hardware_benchmark_qualifies_context_from_post_request_runner(tmp_path)
 
 def test_hardware_benchmark_does_not_reuse_pre_request_context_when_runner_disappears(tmp_path):
     class Runtime:
-        call_count = 0
+        generated = False
 
         def request_stream(self, endpoint, payload, on_chunk, timeout=None):
+            self.generated = True
             on_chunk("ok")
             return {"response": "ok"}
 
         def loaded_model_details(self, **_kwargs):
-            self.call_count += 1
-            if self.call_count == 1:
+            if not self.generated:
                 return [{"name": "fixture-coder", "context_length": 16384, "vram_bytes": 1234}]
             return []
 

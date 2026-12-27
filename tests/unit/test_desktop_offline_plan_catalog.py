@@ -53,6 +53,7 @@ def test_offline_catalog_reads_only_authorized_existing_registry(tmp_path, monke
     )
     client = Mock()
     client._online.return_value = False
+    client._readiness_local.connection_refused = True
     control = SimpleNamespace(config=str(config), _client=lambda: client)
     result = dispatch_coordination(Mock(), control, "plan_catalog", {"root_offset": 0})
     assert result["desktop_read_source"] == "local_registry_hub_unavailable"
@@ -112,6 +113,7 @@ def test_offline_operations_use_authorized_registered_roots_only(tmp_path, monke
     })
     client = Mock()
     client._online.return_value = False
+    client._readiness_local.connection_refused = True
     result = registered_operations_request(SimpleNamespace(config=None, _client=lambda: client),
                                            {"kind": "swarms", "offset": 0, "limit": 50})
     assert result["desktop_read_source"] == "local_registry_hub_unavailable"
@@ -125,7 +127,9 @@ def test_offline_operations_use_authorized_registered_roots_only(tmp_path, monke
 
 @pytest.mark.parametrize("failure, fallback", [
     ({"success": False, "request_not_sent": True, "outcome_unknown": False,
-      "terminal": True, "retryable": False}, True),
+      "connection_refused": True, "terminal": True, "retryable": False}, True),
+    ({"success": False, "request_not_sent": True, "outcome_unknown": False,
+      "terminal": True, "retryable": False}, False),
     ({"success": False, "status_code": 403, "terminal": True, "retryable": False}, False),
     ({"success": False, "request_not_sent": False, "outcome_unknown": True,
       "terminal": False, "retryable": False}, False),
@@ -165,9 +169,9 @@ def test_offline_projects_preserve_recorded_pause_without_claiming_live_progress
         con.execute("CREATE TABLE projects(root TEXT PRIMARY KEY, status TEXT, phase TEXT, paused INTEGER, "
                     "retry_after REAL, next_check_at REAL, updated_at REAL, last_error TEXT)")
         con.executemany("INSERT INTO projects VALUES (?,?,?,?,?,?,?,?)", [
-            (str(allowed.resolve()), "paused", "inventory", 1, 0, 0, 123, "retry required"),
+            (str(allowed.resolve()), "paused", "inventory", 1, 0, 0, 123, "token=private-secret-value"),
             (str(denied.resolve()), "running", "index", 0, 0, 0, 123, None),
-            (str(allowed / "missing"), "paused", "index", 1, 0, 0, 123, "missing checkout"),
+            (str(allowed / "missing"), "paused", "index", 1, 0, 0, 123, "project_root_missing"),
             (str(denied / "missing"), "paused", "index", 1, 0, 0, 123, "private"),
         ])
         con.commit()
@@ -178,6 +182,7 @@ def test_offline_projects_preserve_recorded_pause_without_claiming_live_progress
     control = HubControl()
     monkeypatch.setattr(control, "_client", lambda: client)
     monkeypatch.setattr(control, "_reachable", lambda _: False)
+    client._readiness_local.connection_refused = True
     result = control.read("Projects")
     assert result["snapshot_stale"] is True
     assert result["desktop_read_source"] == "local_registry_hub_unavailable"
@@ -185,10 +190,12 @@ def test_offline_projects_preserve_recorded_pause_without_claiming_live_progress
     assert len(result["projects"]) == 2 and str(denied) not in json.dumps(result)
     project = next(p for p in result["projects"] if p["root"] == str(allowed.resolve()))
     assert project["paused"] is True and project["status"] == "unavailable"
-    assert project["recorded_phase"] == "inventory" and project["last_error_short"] == "retry required"
+    assert project["recorded_phase"] == "inventory" and project["error_code"] is None
+    assert project["last_error_short"] == "Recorded error unavailable while Hub is offline."
+    assert "private-secret-value" not in json.dumps(result)
     missing = next(p for p in result["projects"] if p["root"] == str(allowed / "missing"))
     assert missing["root_available"] is False and missing["paused"] is True
-    assert missing["last_error_short"] == "missing checkout"
+    assert missing["last_error_short"] == missing["error_code"] == "project_root_missing"
     assert "private" not in json.dumps(result)
     client.get.assert_not_called()
     client.close.assert_called_once()

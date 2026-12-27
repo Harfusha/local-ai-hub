@@ -15,6 +15,12 @@ def explicit_relevance_model(config: dict[str, Any]) -> Any:
     return config.get("context_relevance_model") or (models.get("context_relevance_model") if isinstance(models, dict) else None)
 
 
+def context_relevance_model(config: dict[str, Any]) -> Any:
+    """Use the dedicated route or the configured primary model."""
+    models = config.get("models", {})
+    return explicit_relevance_model(config) or (models.get("primary") if isinstance(models, dict) else None)
+
+
 def preprocessing_generation_route(source: str) -> dict[str, str]:
     """Describe the actual preprocessing stage at either provider boundary."""
     stage = source.removeprefix("preprocess:").replace("-", "_")
@@ -336,8 +342,9 @@ class ModelExecutionPolicy:
                 return mini_route.get("context_tokens", 32768) if mini_route else None
             routes = basalt_cfg.get("models", {})
             entry = routes.get(target) if isinstance(routes, Mapping) else None
-            if isinstance(entry, Mapping) or basalt_cfg.get("model") == target:
-                value = entry.get("context_tokens", basalt_cfg.get("context_tokens")) if isinstance(entry, Mapping) else basalt_cfg.get("context_tokens")
+            if (isinstance(entry, Mapping) and entry.get("enabled", True) is not False
+                    and entry.get("model", target) == target):
+                value = entry.get("context_tokens", basalt_cfg.get("context_tokens"))
                 if type(value) is int and value >= 4096:
                     return value
         llama_cfg = self.config.get("llama_cpp", {})

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -23,17 +24,53 @@ else:
 
 
 CHECKS = {
+    "reachability": (
+        "tests/unit/test_reachability_analysis.py",
+        "tests/unit/test_reachability_traversal.py",
+    ),
+    "git_change_evidence": (
+        "tests/test_git_change_benchmark.py::test_historical_corpus_pins_deleted_evidence_to_base",
+        "tests/test_git_change_benchmark.py::test_corpus_evaluation_rejects_result_drift",
+        "tests/test_git_change_benchmark.py::test_checked_in_corpus_has_synthetic_and_historical_adjudicated_cases",
+        "tests/test_git_change_intelligence.py::test_paired_benchmark_keeps_quality_regression_visible",
+        "tests/test_git_change_intelligence.py::test_paired_benchmark_refuses_estimated_or_inconsistent_usage",
+    ),
+    "business_evidence": (
+        "tests/unit/test_evaluate_business_evidence.py",
+        "tests/test_source_business_guards.py",
+        "tests/test_business_source_quality_matrix.py",
+        "tests/unit/test_business_candidate_coverage.py::test_publication_deduplicates_processes_only_at_same_source_location",
+        "tests/unit/test_business_candidate_coverage.py::test_rule_candidates_preserve_identical_guards_at_distinct_lines",
+        "tests/test_source_business_sequences.py::test_python_sequence_dedup_preserves_distinct_transition_in_same_file",
+        "tests/test_business_logic_query_projection.py",
+    ),
+    "basalt_identity": (
+        "tests/unit/test_basalt_change_identity.py",
+        "tests/unit/test_basalt_identity.py",
+        "tests/unit/test_basalt_switch_identity.py",
+    ),
     "ollama_native_identity": (
         "tests/test_ollama_execution_identity.py",
+        "tests/unit/test_prewarm_retired_model.py",
+        "tests/unit/test_retired_model_pull.py",
         "tests/unit/test_http_ollama_compat.py",
         "tests/unit/test_ollama_transport_deadline.py",
         "tests/test_proxy_execution_admission.py",
+    ),
+    "project_transport_lifecycle": (
+        "tests/test_preprocess_page_scope_privacy.py",
+        "tests/test_mcp_project_page_summaries.py::test_http_mcp_budgeted_pages_over_loopback",
+        "tests/test_desktop_mcp_projects_parity.py",
+        "tests/test_preprocess_unregister_fence.py::test_step_recovery_cannot_clear_a_new_checkpoint",
+        "tests/test_preprocessor_and_deterministic.py::test_successful_preprocess_step_clears_stale_error_state",
     ),
     "all_projects_wire": (
         "tests/test_registered_catalog_wire.py",
         "tests/test_registered_operations_wire.py",
         "tests/test_registered_operation_real_store.py",
         "tests/unit/test_registered_plan_catalog.py",
+        "tests/unit/test_plan_catalog_continuation.py",
+        "tests/test_registered_catalog_http_mcp.py",
     ),
     "projection_watch": (
         "tests/test_iocp_file_watcher.py",
@@ -61,7 +98,13 @@ CHECKS = {
         "tests/test_business_logic_export.py", "tests/test_t10_treesitter_parser_thread_safety.py",
         "tests/unit/test_treesitter_native_parser.py",
     ),
-    "project_status": ("tests/test_preprocess_status_scaling.py",),
+    "project_status": (
+        "tests/test_preprocess_status_scaling.py",
+        "tests/unit/test_live_preprocess_scope.py::test_light_live_http_preserves_passive_project_inventory",
+        "tests/unit/test_structural_rag_status_batch.py",
+        "tests/test_managed_structural_embedding_route.py::test_passive_metadata_never_creates_owner_or_waits_for_route_lock",
+        "tests/unit/test_rag_repository_binding_no_tenancy.py::test_passive_metadata_requires_existing_exact_binding_without_mutation",
+    ),
     "recovery_journal": (
         "tests/test_recovery_journal_contract.py", "tests/unit/test_recovery_journal_write_behind.py",
         "tests/unit/test_single_owner_request_journal.py", "tests/test_t19_recovery_journal_schema.py",
@@ -86,7 +129,8 @@ CHECKS = {
     "execution_budget": ("tests/test_request_budget.py", "tests/test_generation_execution_policy.py",
                          "tests/test_review_claim_grounding.py"),
     "diagnostics": ("tests/test_diagnostics_http_roundtrip.py", "tests/test_desktop_diagnostics_roundtrip.py",
-                    "tests/test_desktop_archive_receipts.py"),
+                    "tests/test_desktop_archive_receipts.py", "tests/unit/test_diagnostics_import.py",
+                    "tests/test_diagnostics_real_http_export.py"),
     "migration": ("tests/test_state_migration_registry.py", "tests/test_state_migration_composition.py"),
     "execution": (
         "tests/test_git_first_verified_execution.py", "tests/unit/test_verified_execution.py",
@@ -158,13 +202,32 @@ def _failure_locations(tail: bytes, paths: tuple[str, ...]) -> list[str]:
             continue
         location = line.partition(" ")[2].partition("[")[0].partition(" ")[0].replace("\\", "/")
         path, *names = location.split("::")
-        if path not in paths or any(not re.fullmatch(r"[A-Za-z_]\w{0,127}", name) for name in names):
+        if path not in {selected.split("::", 1)[0] for selected in paths} or any(not re.fullmatch(r"[A-Za-z_]\w{0,127}", name) for name in names):
             continue
         if len(location) <= 320 and location not in locations:
             locations.append(location)
             if len(locations) == 20:
                 break
     return locations
+
+
+def _test_counts(report: Path) -> dict[str, int] | None:
+    """Count actual pytest outcomes. Missing or malformed reports cannot prove a pass."""
+    try:
+        if report.stat().st_size > 64 * 1024 * 1024:
+            return None
+        tree = ET.parse(report)
+        if tree.getroot().tag not in {"testsuite", "testsuites"}:
+            return None
+        counts = {"passed": 0, "skipped": 0, "failed": 0, "errors": 0}
+        for case in tree.iter("testcase"):
+            outcome = ("errors" if case.find("error") is not None else
+                       "failed" if case.find("failure") is not None else
+                       "skipped" if case.find("skipped") is not None else "passed")
+            counts[outcome] += 1
+        return counts
+    except (OSError, ET.ParseError, ValueError):
+        return None
 
 
 def run_candidate_checks(root: Path, names: list[str]) -> dict[str, Any]:
@@ -176,7 +239,9 @@ def run_candidate_checks(root: Path, names: list[str]) -> dict[str, Any]:
     for name in names:
         command = [sys.executable, "-m", "pytest", "-q", "-n", "0", *CHECKS[name]]
         started = time.monotonic()
-        with tempfile.TemporaryFile() as output:
+        with tempfile.TemporaryFile() as output, tempfile.TemporaryDirectory() as report_dir:
+            report = Path(report_dir) / "pytest.xml"
+            command.append(f"--junitxml={report}")
             try:
                 process = subprocess.run(command, cwd=root, stdout=output, stderr=subprocess.STDOUT, timeout=600)
                 code, status = process.returncode, "passed" if process.returncode == 0 else "failed"
@@ -184,6 +249,14 @@ def run_candidate_checks(root: Path, names: list[str]) -> dict[str, Any]:
                 code, status = None, "timed_out"
             except OSError:
                 code, status = None, "launch_failed"
+            counts = _test_counts(report)
+            if status == "passed":
+                if counts is None:
+                    status = "report_unavailable"
+                elif counts["failed"] or counts["errors"]:
+                    status = "failed"
+                elif not counts["passed"]:
+                    status = "no_tests_executed"
             output.seek(0)
             digest = hashlib.sha256()
             while chunk := output.read(65536):
@@ -194,6 +267,7 @@ def run_candidate_checks(root: Path, names: list[str]) -> dict[str, Any]:
                 output.seek(max(0, size - 65536))
                 locations = _failure_locations(output.read(65536), CHECKS[name])
         results.append({"check": name, "status": status, "exit_code": code,
+                        "test_counts": counts,
                         **({"failure_locations": locations} if locations else {}),
                         "elapsed_seconds": round(time.monotonic() - started, 3),
                         "output_sha256": digest.hexdigest(), "output_bytes": size})
@@ -238,13 +312,13 @@ def write_candidate_receipt(path: Path, root: Path, result: dict[str, Any]) -> N
     destination = _receipt_destination(path, root)
     if result.get("success") is not True:
         raise ValueError("Cannot issue a receipt for a failed check")
-    validate_candidate_receipt({"schema_version": 1, "result": result})
+    validate_candidate_receipt({"schema_version": 2, "result": result})
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=destination.parent,
                                          delete=False) as stream:
             temporary = Path(stream.name)
-            json.dump({"schema_version": 1, "result": result}, stream, sort_keys=True)
+            json.dump({"schema_version": 2, "result": result}, stream, sort_keys=True)
             stream.flush()
             os.fsync(stream.fileno())
         os.link(temporary, destination)
@@ -254,7 +328,7 @@ def write_candidate_receipt(path: Path, root: Path, result: dict[str, Any]) -> N
 
 
 def validate_candidate_receipt(receipt: Any) -> dict[str, Any]:
-    if not isinstance(receipt, dict) or type(receipt.get("schema_version")) is not int or receipt["schema_version"] != 1:
+    if not isinstance(receipt, dict) or type(receipt.get("schema_version")) is not int or receipt["schema_version"] != 2:
         raise ValueError("Unsupported candidate receipt")
     result = receipt.get("result")
     if not isinstance(result, dict) or result.get("success") is not True:
@@ -280,6 +354,11 @@ def validate_candidate_receipt(receipt: Any) -> dict[str, Any]:
                 or not re.fullmatch(r"[0-9a-f]{64}", check["output_sha256"])
                 or type(check.get("output_bytes")) is not int or check["output_bytes"] < 0):
             raise ValueError("Invalid candidate check receipt")
+        counts = check.get("test_counts")
+        if (not isinstance(counts, dict) or set(counts) != {"passed", "skipped", "failed", "errors"}
+                or any(type(value) is not int or value < 0 for value in counts.values())
+                or counts["passed"] < 1 or counts["failed"] or counts["errors"]):
+            raise ValueError("Invalid candidate test counts")
         names.add(check["check"])
     return result
 

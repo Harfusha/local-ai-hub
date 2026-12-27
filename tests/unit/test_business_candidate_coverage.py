@@ -14,6 +14,52 @@ from local_ai_hub.preprocess_cards import (
 )
 
 
+def test_rule_candidates_preserve_identical_guards_at_distinct_lines(tmp_path):
+    from local_ai_hub.repo_knowledge_discovery import business_rule_candidate_from_file_card
+
+    source = tmp_path / "orders.py"
+    source.write_text("def check(x):\n    assert x > 0\n    x -= 1\n    assert x > 0\n", encoding="utf-8")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    evidence = source_business_rule_evidence(source, digest, observation_limit=None)
+    store = SimpleNamespace(root=tmp_path, manifest=lambda: ({"project_id": "12345678-1234-1234-1234-123456789abc"}, "revision"))
+    records = business_rule_candidate_from_file_card(store, source.name, digest, {"evidence": evidence}, "source-ast-guard")
+    assert [r["evidence"][0]["start_line"] for r in records] == [2, 4]
+    assert len({r["id"] for r in records}) == 2
+    assert records == business_rule_candidate_from_file_card(store, source.name, digest, {"evidence": evidence}, "source-ast-guard")
+    pages = [
+        business_rule_candidate_from_file_card(store, source.name, digest, {"evidence": [item]}, "source-ast-guard")[0]
+        for item in evidence
+    ]
+    assert pages == records
+    from local_ai_hub.repo_knowledge import _digest_value
+    from local_ai_hub.repo_knowledge_discovery import _BUSINESS_RULE_GENERATOR
+    assert records[0]["id"] == "auto-rule-" + _digest_value(
+        [_BUSINESS_RULE_GENERATOR, source.name, evidence[0]["quote"], evidence[0]["value"].strip()]
+    )[:24]
+
+
+def test_publication_deduplicates_processes_only_at_same_source_location(tmp_path, monkeypatch):
+    from local_ai_hub import repo_knowledge_discovery as discovery
+    from local_ai_hub import source_business_guards as guards
+    from local_ai_hub import source_business_sequences as sequences
+
+    source = tmp_path / "flow.py"
+    source.write_text("# synthetic source", encoding="utf-8")
+    quote = "if ready: advance()"
+
+    def card(line):
+        return {"evidence": [{"quote": quote, "line_start": line}]}
+
+    monkeypatch.setattr(guards, "source_business_rule_evidence", lambda *_a, **_kw: [])
+    monkeypatch.setattr(guards, "source_state_transition_processes", lambda *_a, **_kw: [card(2), card(10)])
+    monkeypatch.setattr(sequences, "source_call_sequence_processes", lambda *_a, **_kw: [card(2)])
+    try:
+        _, transitions, _, _, _ = discovery._source_publication_items(str(source), "fixture")
+        assert [item["evidence"][0]["line_start"] for item in transitions] == [10]
+    finally:
+        discovery._source_publication_items.cache_clear()
+
+
 @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
 def test_source_segment_matches_python_for_unicode_and_multiline(newline):
     from local_ai_hub.source_business_guards import _source_segment

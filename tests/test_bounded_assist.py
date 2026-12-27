@@ -204,6 +204,15 @@ def test_structured_schemas_keep_source_spans_and_literal_values():
     assert status["value"]["type"] == ["integer", "null"]
 
 
+def test_extraction_accepts_equivalent_json_number_representation():
+    request = {"task_kind": "extract", "purpose": "fixture_check", "language": "en",
+               "text": "Temperature: 12.", "fields": {"temperature": "number"}}
+    service = Fake(output={"fields": {"temperature": {"value": 12.0, "span": "12"}}})
+    result = service.assist(request)
+    assert result["success"] is True
+    assert result["result"]["fields"]["temperature"]["value"] == 12
+
+
 def test_extraction_rejects_top_level_abstention_and_accepts_missing_field():
     request = {"task_kind": "extract", "purpose": "fixture_check", "language": "en",
                "text": "No duration provided.", "fields": {"duration_seconds": "integer"}}

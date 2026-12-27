@@ -58,6 +58,7 @@ class ContextRequest:
     coordination_id: str = ""
     settings_digest: str | None = None
     path_hints: tuple[ContextPathHint, ...] = ()
+    query: str | None = None
 
     def __post_init__(self) -> None:
         tid = str(self.task_id).replace("\x00", "").strip() if self.task_id is not None else ""

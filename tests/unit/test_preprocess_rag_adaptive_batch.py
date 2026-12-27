@@ -8,6 +8,47 @@ from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.rag import RAGStore
 
 
+def test_gpu_admission_retry_reduces_unpublished_batch(tmp_path):
+    import pytest
+    from types import SimpleNamespace
+    from local_ai_hub import preprocess
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    content = b"text"
+    (root / "example.py").write_bytes(content)
+    db = tmp_path / "index.sqlite"
+
+    def connect():
+        con = sqlite3.connect(db)
+        con.row_factory = sqlite3.Row
+        return con
+
+    with closing(connect()) as con:
+        con.execute("CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, size INTEGER, centrality_score REAL)")
+        con.execute("INSERT INTO file_refs VALUES(?,?,?,0,NULL,0,4,0)", (str(root), "example.py", hashlib.sha256(content).hexdigest()))
+        con.commit()
+
+    prep = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    prep._db_lock, prep._stats_lock = threading.RLock(), threading.RLock()
+    prep._stats = {"rag_steps": 0}
+    prep._connect, prep._yield = connect, lambda: False
+    prep._audit_rag_sync_batch = lambda *_: False
+    prep._rag_reindex_paths = lambda *args, **kwargs: []
+    prep._learned_priority_paths = lambda *_: ()
+    prep.cfg, prep.deterministic, prep.repo_tools = {"rag_files_per_step": 8}, None, None
+    prep.rag = SimpleNamespace(index_paths_step=lambda *args, **kwargs: {
+        "success": False, "error_code": "gpu_reserved", "operation_not_started": True,
+        "retryable": True, "gpu_admission_reason": "gpu_gate_busy",
+    })
+    with pytest.raises(preprocess._RetryablePreprocessingError):
+        prep._step_rag({"root": str(root), "workspace": "test"})
+    assert prep._rag_batch_limits[str(root)] == 4
+    with closing(connect()) as con:
+        assert con.execute("SELECT rag_hash FROM file_refs").fetchone()[0] is None
+
+
+
 def _seed_source_fts(con, rows):
     con.commit()
     preprocess_lexical.initialize_fts_rows(con, allow_create=True)
@@ -153,6 +194,7 @@ def test_scheduler_foreground_wait_resets_recovery_streak(monkeypatch):
 
 def test_removing_project_forgets_only_its_adaptive_batch_state():
     pre = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    pre._stats_lock = threading.RLock()
     pre._dirty_lock, pre._touch_lock = threading.RLock(), threading.RLock()
     pre._step_locks_guard, pre._hash_git_maps_lock = threading.RLock(), threading.RLock()
     pre._db_lock = threading.RLock()

@@ -3388,9 +3388,13 @@ def _provisional_enrichment_fixture(tmp_path, gpu):
     source = b"class Existing:\n    pass\n"
     (root / "existing.py").write_bytes(source)
     cfg = {"server": {"state_dir": str(tmp_path / "state")},
-           "preprocessing": {"model": "configured-model", "disable_llm_card_synthesis": False}}
+           "preprocessing": {"enabled": False, "fs_watcher_enabled": False,
+                            "model": "configured-model", "disable_llm_card_synthesis": False}}
     prep = ProjectPreprocessor(cfg, _Noop(), SimpleNamespace(index_reset=False), _Noop(), _Noop(),
                                RepositoryTools(cfg), background_gpu=gpu)
+    # Keep registration enabled for direct fixture steps, but avoid starting
+    # unrelated background workers that race the selector state under test.
+    prep.enabled = True
     digest = hashlib.sha256(source).hexdigest()
     card_key = path_file_card_key(digest, "deterministic-stub", str(root), "existing.py")
     with closing(prep._connect()) as con:

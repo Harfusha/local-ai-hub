@@ -56,6 +56,14 @@ def _preprocess_error_code(error: Exception) -> str | None:
     return None
 
 
+_PROJECT_FAILURE_DETAILS = {
+    "backend_outcome_unknown": "Project generation outcome is unknown; inspect the backend before resuming.",
+    "backend_output_truncated": "Project generation output was truncated; check the model context and output limits.",
+    "backend_generation_failed": "Project generation returned no usable card; check the model route before resuming.",
+    "context_budget_exceeded": "Project generation exceeded its context budget; check the configured context limit.",
+}
+
+
 def _project_recovery_action(status: str, paused: bool, error_code: str | None,
                              unknown_cards: int, terminal_cards: int,
                              retry_after: float = 0) -> str | None:
@@ -66,7 +74,7 @@ def _project_recovery_action(status: str, paused: bool, error_code: str | None,
         return "restore_project_access"
     if error_code == "project_cleanup_pending":
         return "inspect_cleanup_pending"
-    if unknown_cards or error_code == "project_stats_unreadable" or (error_code and "outcome_unknown" in error_code):
+    if unknown_cards or error_code in {"project_stats_unreadable", "project_retry_state_unreadable"} or (error_code and "outcome_unknown" in error_code):
         return "inspect_unknown_outcome"
     if error_code == "inventory_incomplete":
         return "preprocess_refresh"
@@ -571,6 +579,15 @@ def _wall_timestamp(value: Any) -> float | None:
     return float(value)
 
 
+def _retry_timestamp(value: Any) -> float | None:
+    # SQLite can contain nonnumeric or nonfinite values after a damaged restore.
+    if value is None:
+        return 0.0
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        return None
+    return float(value)
+
+
 def _delay_seconds(value: Any, sampled_at: float) -> float | None:
     timestamp = _wall_timestamp(value)
     return round(max(0.0, timestamp - sampled_at), 1) if timestamp is not None else None
@@ -748,7 +765,7 @@ def format_status_details(
 ) -> tuple[bool, str, str, float, bool]:
     """Derive waiting state, waiting reason, and active detail string for a project row."""
     last_err = str(row["last_error"] or "")
-    retry_after_val = float(row["retry_after"] or 0)
+    retry_after_val = _retry_timestamp(row["retry_after"]) or 0.0
     is_paused_row = bool(row["paused"])
     is_project_waiting = status_str == "waiting" and not is_paused_row
     is_model_waiting = bool(
@@ -940,6 +957,7 @@ def _derive_preprocess_status(
     preprocessor: Any,
     root: str | None = None,
     *, include_vector_coverage: bool = False, selected_roots: tuple[str, ...] | None = None,
+    read_deadline: float | None = None, include_global_metrics: bool = True,
 ) -> dict[str, Any]:
     """Calculate and return live preprocessing status snapshot for all or a specific project."""
     now_mono = time.monotonic()
@@ -956,7 +974,9 @@ def _derive_preprocess_status(
     if cached and cached.get("mode_paused") == mode_paused and now_mono - cached["time"] < _STATUS_CACHE_TTL_SECONDS:
         return dict(cached["data"])
 
-    with closing(preprocessor._connect()) as con:
+    connection = (preprocessor._read_connection(deadline=read_deadline)
+                  if read_deadline is not None else preprocessor._connect())
+    with closing(connection) as con:
         if selected_roots is not None:
             if len(selected_roots) > 100:
                 raise ValueError("Too many selected projects")
@@ -1087,6 +1107,8 @@ def _derive_preprocess_status(
         with guard if guard is not None else nullcontext():
             unconfirmed_writes = frozenset(getattr(preprocessor, "_unconfirmed_writes", ()))
         for row in rows:
+            if read_deadline is not None and time.monotonic() >= read_deadline:
+                raise TimeoutError("preprocessing status read deadline")
             git_common_dir, is_worktree = _project_git_identity(str(row["root"]))
             status_str = str(row["status"] or "queued")
             phase_str = "complete" if status_str == "complete" else str(row["phase"] or "inventory")
@@ -1442,6 +1464,22 @@ def _derive_preprocess_status(
                 waiting_reason = active_detail = "Project checkpoint could not be inspected"
                 speed_str, eta_str = "idle", "—"
 
+            retry_state_valid = _retry_timestamp(row["retry_after"]) is not None
+            if (not retry_state_valid and root_available is True and not metadata_only
+                    and row["last_error"] != "project_cleanup_pending"):
+                # One damaged retry timestamp must not break the entire inventory
+                # or present this project as complete or safely retryable.
+                status_str = "error"
+                is_paused_row, is_waiting_row = bool(row["paused"]), False
+                error_code, error_class = "project_retry_state_unreadable", None
+                waiting_reason = active_detail = "Project retry state could not be inspected"
+                speed_str, eta_str = "idle", "—"
+
+            # Only known codes may supply public detail. Never expose the raw
+            # exception or override a more specific root/checkpoint diagnosis.
+            if phase_str == "project" and status_str in {"error", "waiting"} and error_code in _PROJECT_FAILURE_DETAILS:
+                waiting_reason = active_detail = _PROJECT_FAILURE_DETAILS[error_code]
+
             # Root availability and metadata-only worktree checks can replace
             # the persisted status. Recompute the public lifecycle projection
             # after those overrides so stale/missing roots cannot stay "complete".
@@ -1481,7 +1519,7 @@ def _derive_preprocess_status(
                 "recovery_action": _project_recovery_action(
                     status_str, is_paused_row, error_code, unknown_cards, terminal_cards,
                     retry_after_val if has_error else 0),
-                "retry_after": retry_after_val, "waiting_reason": waiting_reason,
+                "retry_after": retry_after_val if retry_state_valid else None, "waiting_reason": waiting_reason,
                 "retry_in_seconds": _delay_seconds(row["retry_after"], status_sampled_at),
                 "updated_at": _wall_timestamp(row["updated_at"]),
                 "next_check_at": _wall_timestamp(row["next_check_at"]),
@@ -1563,10 +1601,10 @@ def _derive_preprocess_status(
     if stale_count and "metadata" not in global_diagnostic:
         global_diagnostic += f" {stale_count} registered worktree folder(s) contain only metadata."
 
-    reuse_rate_fn = getattr(preprocessor, "ingestion_reuse_rate", None)
-    reuse_rate = reuse_rate_fn() if callable(reuse_rate_fn) else 0.0
+    reuse_rate_fn = getattr(preprocessor, "ingestion_reuse_rate", None) if include_global_metrics else None
+    reuse_rate = (reuse_rate_fn() if callable(reuse_rate_fn) else 0.0) if include_global_metrics else None
 
-    maintenance_reader = getattr(preprocessor, "storage_maintenance_status", None)
+    maintenance_reader = getattr(preprocessor, "storage_maintenance_status", None) if include_global_metrics else None
     try:
         maintenance = _storage_maintenance_projection(maintenance_reader()) if callable(maintenance_reader) else None
     except (AttributeError, RuntimeError, TypeError, ValueError):

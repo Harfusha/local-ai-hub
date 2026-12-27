@@ -278,13 +278,15 @@ class CommandRunMixin:
             with self._lock:
                 self.blocked += 1
                 self._blocked_by_reason[reason] = self._blocked_by_reason.get(reason, 0) + 1
-            native_fallback_allowed = command_class == "unknown" and command_input_valid
+            # A policy denial cannot authorize execution through another tool.
+            native_fallback_allowed = False
             return {
                 "success": False, "error": f"command blocked: {reason}",
                 "classification": classification, "classification_allowed": classification_allowed,
                 "execution_authorized": False, "policy_blocked": True,
                 "native_fallback_allowed": native_fallback_allowed,
-                "native_fallback_reason": "unknown_command" if native_fallback_allowed else "policy_denial",
+                "native_fallback_reason": ("unknown_command_requires_authorization"
+                                           if command_class == "unknown" and command_input_valid else "policy_denial"),
                 "request_not_sent": True, "terminal": True, "retryable": False,
             }
         # Unknown code may mutate regardless of the classifier's lexical heuristics.

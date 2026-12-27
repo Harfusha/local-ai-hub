@@ -40,6 +40,8 @@ class CommandPatchMixin:
         _work_attempt_fence: WorkAttemptFence | None = None,
     ) -> dict[str, Any]:
         """Apply a unified diff, run verification tests, and auto-rollback on failure."""
+        if not self.enabled:
+            return {"success": False, "error": "command broker disabled", "terminal": True, "retryable": False}
         cwd_path = Path(cwd).resolve(strict=True) if _transaction_context else Path(canonical_root(cwd))
         if not patch or not patch.strip():
             return {"success": False, "error": "patch text is empty", "terminal": True, "retryable": False}

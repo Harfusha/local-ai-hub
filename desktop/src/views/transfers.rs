@@ -1216,6 +1216,14 @@ impl Desktop {
                     if !project_selected {
                         ui.label(translations::text(self.locale, "Choose a project to export its indexes and cards."));
                     }
+                    ui.label(translations::text(
+                        self.locale,
+                        "Diagnostics export covers the entire Hub installation and all registered projects.",
+                    ));
+                    ui.small(translations::text(
+                        self.locale,
+                        "This encrypted archive may contain sensitive traces, paths, tasks, and memories. Store it privately and share it only with trusted recipients.",
+                    ));
                     let diagnostics_title = translations::text(self.locale, "Export encrypted diagnostics");
                     let diagnostics = ui
                         .add_enabled(file_selected, egui::Button::new(diagnostics_title))
@@ -1378,6 +1386,28 @@ mod tests {
             assert_eq!(data.get_temp::<String>(export_path_id).as_deref(), Some(r"C:\drafts\diagnostics.zip"));
             assert_eq!(data.get_temp::<String>(restore_path_id).as_deref(), Some(r"C:\drafts\restore.zip"));
         });
+    }
+
+    #[test]
+    fn diagnostics_export_warns_before_confirmation_in_both_languages() {
+        for (locale, warning) in [
+            (crate::settings::Locale::English, "This encrypted archive may contain sensitive traces, paths, tasks, and memories. Store it privately and share it only with trusted recipients."),
+            (crate::settings::Locale::Czech, "Tento šifrovaný archiv může obsahovat citlivé stopy, cesty, úkoly a vzpomínky. Uchovávejte ho v soukromí a sdílejte jen s důvěryhodnými příjemci."),
+        ] {
+            let mut app = Desktop::ready_for_test();
+            app.locale = locale;
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ctx.data_mut(|data| {
+                data.insert_temp(transfer_mode_id(app.scope_id), TransferMode::Export.index());
+            });
+            let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.transfers(ui, &ctx));
+            let tree = output.platform_output.accesskit_update.unwrap();
+            assert!(tree.nodes.iter().any(|(_, node)| node.label().or_else(|| node.value()) == Some(warning)));
+            let scope = translations::text(locale, "Diagnostics export covers the entire Hub installation and all registered projects.");
+            assert!(tree.nodes.iter().any(|(_, node)| node.label().or_else(|| node.value()) == Some(scope)));
+            assert!(app.operations.is_empty());
+        }
     }
 
     #[test]

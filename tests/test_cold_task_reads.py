@@ -152,7 +152,8 @@ def test_projection_watch_rejects_repeated_changes_during_scan(tmp_path, monkeyp
 
     with pytest.raises(RuntimeError, match="changed during generation scan"):
         watch.get_generation(None, changing_scan)
-    assert len(scans) == 2
+    # Startup notifications may require up to four bounded scan attempts.
+    assert len(scans) == 4
     assert watch.generation is None
     assert watch.get_generation(None, lambda: ("stable",)) == ("stable",)
 
@@ -510,6 +511,59 @@ def test_projection_watch_rescans_if_direct_edit_arrives_during_generation_scan(
         assert len(observed) == 4
         assert repo_agent_state._projection_generation_for_projection(root) == generation
         assert len(observed) == 4
+    finally:
+        state = repo_agent_state._PROJECTION_WATCHERS.pop(key, None)
+        if state is not None and state.watcher is not None:
+            state.watcher.stop()
+
+
+@pytest.mark.parametrize("observe_missing", [False, True])
+def test_projection_watch_rebinds_after_metadata_directory_replacement(tmp_path, monkeypatch, observe_missing):
+    from types import SimpleNamespace
+    from local_ai_hub import repo_agent_state
+
+    root = tmp_path / "repo"
+    metadata = root / ".local-ai-hub"
+    metadata.mkdir(parents=True)
+    watchers = []
+
+    class Watcher:
+        def __init__(self, callback):
+            self.callback = callback
+            self.stopped = False
+
+        def stop(self):
+            self.stopped = True
+
+    def create_watcher(path, callback):
+        watcher = Watcher(callback)
+        watchers.append(watcher)
+        callback(SimpleNamespace(path=str(path), action="watcher_rearmed"))
+        return watcher
+
+    monkeypatch.setattr(repo_agent_state, "_projection_watching_supported", lambda: True)
+    monkeypatch.setattr(repo_agent_state, "_create_projection_watcher", create_watcher)
+    key = str(root.resolve(strict=False)).casefold()
+    repo_agent_state._PROJECTION_WATCHERS.pop(key, None)
+    try:
+        first = repo_agent_state._projection_generation_watch(root)
+        assert first is not None
+        metadata.rename(root / "old-metadata")
+        if observe_missing:
+            assert repo_agent_state._projection_generation_watch(root) is None
+            assert watchers[0].stopped
+            assert key not in repo_agent_state._PROJECTION_WATCHERS
+        metadata.mkdir()
+        second = repo_agent_state._projection_generation_watch(root)
+        assert second is not None and second is not first
+        assert len(watchers) == 2 and watchers[0].stopped
+        scans = []
+        def scan():
+            scans.append(1)
+            return ("generation", len(scans))
+        assert second.get_generation(None, scan) == second.get_generation(None, scan)
+        watchers[1].callback(SimpleNamespace(path=str(metadata / "project.json"), action="modified"))
+        assert second.get_generation(None, scan) != ("generation", 1)
     finally:
         state = repo_agent_state._PROJECTION_WATCHERS.pop(key, None)
         if state is not None and state.watcher is not None:

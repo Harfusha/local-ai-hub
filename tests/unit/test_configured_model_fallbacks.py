@@ -4,12 +4,51 @@ import pytest
 
 from local_ai_hub.config import ConfigError, validate_config
 from local_ai_hub.services import LocalAIServices, configured_model_fallback_limit
+from local_ai_hub.preprocess_controls import PreprocessControlsMixin
 
 
 def test_roles_do_not_authorize_model_substitution():
     service = SimpleNamespace(config={"models": {"heavy_code": "heavy", "reasoning": "reason",
                                                 "fast_code": "fast", "general": "general"}})
     assert LocalAIServices._fallback_models(service, "heavy") == []
+
+
+@pytest.mark.parametrize("limit,expected", [(1, ""), (0, "basalt:fixture"), (True, "basalt:fixture"),
+                                            ("1", "basalt:fixture"), (None, "basalt:fixture")])
+def test_warm_preprocessing_uses_the_shared_fallback_limit(monkeypatch, limit, expected):
+    from local_ai_hub import basalt_routes
+
+    monkeypatch.setattr(basalt_routes, "configured_basalt_model_ids", lambda *_args, **_kwargs: {"basalt:fixture"})
+    controls = PreprocessControlsMixin()
+    controls.cfg = {"model": "primary", "draft_model": "draft", "cascade_enabled": True,
+                    "compact_semantic": True, "warm_basalt_model": "basalt:fixture"}
+    controls.config = {"preprocessing": controls.cfg, "resilience": {"max_model_fallbacks": limit}}
+    assert controls._warm_file_card_model() == expected
+
+
+@pytest.mark.parametrize("limit,expected", [(1, True), (0, False), (16, False), (True, False), ("1", False)])
+def test_subagent_uses_shared_fallback_limit(limit, expected):
+    from local_ai_hub.ollama_subagents import OllamaSubagentCatalog
+
+    catalog = OllamaSubagentCatalog({
+        "ollama": {"enabled": True},
+        "ollama_subagents": {"enabled": True, "profiles": {"qwen-explorer": {"model": "missing"}}},
+        "resilience": {"max_model_fallbacks": limit, "model_fallbacks": {"missing": ["backup"]}},
+    })
+    assert catalog.resolve("qwen-explorer", {"backup"}).model_fallback is expected
+
+
+def test_invalid_candidates_do_not_consume_subagent_fallback_limit(monkeypatch):
+    from local_ai_hub.ollama_subagents import OllamaSubagentCatalog
+
+    monkeypatch.setenv("COMPUTERNAME", "AdamPC")
+    catalog = OllamaSubagentCatalog({
+        "ollama": {"enabled": True},
+        "ollama_subagents": {"enabled": True, "profiles": {"qwen-explorer": {"model": "missing"}}},
+        "resilience": {"max_model_fallbacks": 1,
+                       "model_fallbacks": {"missing": ["missing", " backup", "qwen2.5-coder:3b", "backup"]}},
+    })
+    assert catalog.resolve("qwen-explorer", {"backup"}).model == "backup"
 
 
 def test_explicit_fallbacks_are_ordered_bounded_and_deduplicated():

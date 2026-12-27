@@ -65,11 +65,24 @@ def test_real_watcher_queues_and_reindexes_changed_source(tmp_path):
         wait_for(lambda: prep._watcher_covers(root))
         source.write_text("def answer():\n    return 43\n", encoding="utf-8")
         wait_for(lambda: bool(prep.recent_change_events(root, ["example.py"])))
+        wait_for(lambda: prep._project_row(root)["status"] != "complete")
+        row = finish_index()
+        assert content_hash() != original
+        workspace = row["workspace"]
+        renamed = source.with_name("renamed.py")
+        source.rename(renamed)
+        wait_for(lambda: "renamed.py" in prep.recent_change_events(root, ["renamed.py"])
+                 and prep._project_row(root)["status"] != "complete")
+        finish_index()
+        assert rag.indexed_lexical_paths(workspace=workspace, paths=["example.py", "renamed.py"]) == {"renamed.py"}
+        renamed.unlink()
+        wait_for(lambda: prep.recent_change_events(root, ["renamed.py"]).get("renamed.py", {}).get("event") == "deleted"
+                 and prep._project_row(root)["status"] != "complete")
+        finish_index()
+        assert not rag.indexed_lexical_paths(workspace=workspace, paths=["example.py", "renamed.py"])
         prep._stop.set()
         worker.join(timeout=5)
         assert not worker.is_alive()
-        finish_index()
-        assert content_hash() != original
     finally:
         prep._stop.set()
         if worker is not None:

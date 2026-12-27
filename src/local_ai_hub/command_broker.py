@@ -257,7 +257,7 @@ class CommandBroker(CommandAuthorizationMixin, CommandClassificationMixin, Comma
             repo_state = RepoStateTracker(config)
         self.repo_state = repo_state
         cfg = config.get("commands", {})
-        self.enabled = bool(cfg.get("enabled", True))
+        self.enabled = cfg.get("enabled", True) is True
         self.timeout = int(cfg.get("timeout_seconds", 1800))
         self.max_output_chars = int(cfg.get("max_output_chars", 2_000_000))
         self.max_output_bytes = int(cfg.get("max_output_bytes", 8_000_000))

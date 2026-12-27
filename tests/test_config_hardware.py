@@ -344,6 +344,34 @@ def _config(tmp_path: Path, extra: str = "", server_bind: str | None = None):
     return load_config(str(path))
 
 
+def test_native_profile_relevance_reaches_generation_without_fast_role_override(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import local_ai_hub.hardware as hw
+    from local_ai_hub.services import LocalAIServices
+
+    detected = {"platform": "win32", "arch": "AMD64", "profile": "high",
+                "gpus": [{"vendor": "nvidia", "name": "RTX fixture", "vram_mb": 16384}],
+                "ram": {"total_gb": 32}}
+    monkeypatch.setattr(hw, "detect_hardware", lambda *args, **kwargs: dict(detected))
+    config_path = tmp_path / "config.toml"
+    config_path.write_text('[local_ai_hub]\nconfig_schema_version = 1\n'
+                           '[ollama]\nenabled = true\n[hardware]\nprofile = "auto"\nauto_tune = true\n'
+                           '[models]\nfast_code = "custom:7b"\n', encoding="utf-8")
+    config = load_config(str(config_path))
+    service = LocalAIServices.__new__(LocalAIServices)
+    service.config = config
+    service.consistency_guard = SimpleNamespace(
+        structured_evidence=lambda evidence, limit: [{"evidence_id": "e1", "path": "main.py"}])
+    captured = []
+    service._generate = lambda model, *args, **kwargs: captured.append(model) or {"success": False}
+    service._repo_cached = lambda _op, _root, _params, compute: compute()
+    request = SimpleNamespace(root=str(tmp_path), task_id="task", session_id="session", phase="edit",
+                              preload_profile="default", focus=(), changed_paths=(), query="inspect", token_budget=512)
+    service._adaptive_relevance(request, ({"evidence_id": "e1", "path": "main.py"},), "rev", "mem")
+    assert captured == ["minicpm5:15b-a2.5b-q4-k-m"]
+    assert config["models"]["fast_code"] == "custom:7b"
+
+
 @pytest.mark.parametrize("profile,vram,mini,smart,context", [
     ("medium", 10240, "minicpm5:15b-a2.5b-iq3-m", "minicpm5:15b-a2.5b-iq3-m", 16384),
     ("medium", 12288, "minicpm5:15b-a2.5b-q4-k-m", "gemma4:12b-it-q4_K_M", 32768),
@@ -372,8 +400,10 @@ def test_native_cuda_profile_is_selected_without_overwriting_explicit_models(tmp
     explicit = load_config(str(path))
     assert explicit["models"]["fast_code"] == "custom:7b"
     assert explicit["models"]["general"] == mini
-    assert explicit["models"]["context_relevance_model"] == "custom:7b"
+    assert explicit["models"]["context_relevance_model"] == mini
     assert explicit["ollama_subagents"]["profiles"]["qwen-explorer"]["model"] == "custom:7b"
+    path.write_text(base + '[models]\nfast_code = "custom:7b"\ncontext_relevance_model = "context:3b"\n', encoding="utf-8")
+    assert load_config(str(path))["models"]["context_relevance_model"] == "context:3b"
     assert explicit["llama_cpp"]["managed_with_ollama"] is True
     path.write_text(base + '[llama_cpp]\nmode = "auto"\n', encoding="utf-8")
     explicit = load_config(str(path))
@@ -797,16 +827,15 @@ def test_explicit_preprocessing_override_remains_authoritative(tmp_path, monkeyp
     assert cfg["laya"]["enabled"] and cfg["features"]["preprocessing"]
     assert cfg["features"]["rag"] and cfg["features"]["reranker"]
     assert cfg["models"]["embedding_device"] == cfg["models"]["reranker_device"] == "auto"
-    # Actual native route selection; local pinned artifact presence is the only
-    # mocked prerequisite. Explicit SYCL remains available but not auto-picked.
+    # The explicit model remains configured even when its dedicated GPU is absent.
+    # This model must not silently move to the integrated adapter.
     model = cfg["preprocessing"]["model"]
     monkeypatch.setattr(background_gpu, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(LlamaCppManagedRuntime, "_host_platform", staticmethod(lambda: ("win32", "amd64")))
     monkeypatch.setattr(background_gpu, "_local_preprocessing_artifacts",
                         lambda *_: (tmp_path, {model: MANAGED_MODEL_ASSETS[model][2:]}))
     route = background_gpu._native_gpu_preprocessing_config(cfg, model)
-    assert route["_preprocessing_igpu"]["name"] == "Intel Arc Graphics"
-    assert route["llama_cpp"]["fallback_to_ollama"] is False
+    assert route is None
 
 
 @pytest.mark.parametrize("profile", ["low", "balanced", "medium", "high", "max"])

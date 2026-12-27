@@ -156,7 +156,7 @@ class TelemetryQueryMixin:
         try:
             with closing(self._connect()) as con:
                 rows = con.execute(
-                    """SELECT id,created_at,request_id,agent,root,action,status_code,duration_ms,success,error_type,route,success_measured
+                    """SELECT id,created_at,request_id,agent,root,action,status_code,duration_ms,success,error_type,route,success_measured,duration_measured
                        FROM events WHERE event_type='http'""" + time_filter + " ORDER BY id DESC LIMIT ?", parameters
                 ).fetchall()
         except (sqlite3.OperationalError, sqlite3.DatabaseError):
@@ -167,7 +167,7 @@ class TelemetryQueryMixin:
             {
                 "id": int(row[0]), "created_at": float(row[1]), "request_id": row[2], "agent": row[3],
                 "root": row[4], "action": row[5], "status_code": int(row[6] or 0),
-                "duration_ms": float(row[7] or 0), "success": bool(row[8]) if row[11] == 1 else None, "error_type": row[9],
+                "duration_ms": float(row[7]) if row[12] == 1 else None, "success": bool(row[8]) if row[11] == 1 else None, "error_type": row[9],
                 "route": str(row[10] or "") or None,
             }
             for row in rows
@@ -185,7 +185,7 @@ class TelemetryQueryMixin:
             with closing(connect_sqlite(self.path, read_only=True, timeout_seconds=0.001, wal=False)) as con:
                 rows = con.execute(
                     """SELECT event_type, stage, success, success_measured, status_code,
-                              cache_hit, coalesced, fallback_used, degraded, duration_ms
+                              cache_hit, coalesced, fallback_used, degraded, duration_ms, duration_measured
                        FROM events WHERE action=? ORDER BY created_at DESC, id DESC LIMIT 501""",
                     (str(action)[:160],),
                 ).fetchall()
@@ -197,10 +197,10 @@ class TelemetryQueryMixin:
                 and not any(row[5:9])
             ]
             values = [
-                float(row[9] or 0.0) for row in candidates
-                if row[3] == 1 and row[2] == 1
+                float(row[9]) for row in candidates
+                if row[3] == 1 and row[2] == 1 and row[10] == 1
             ][:bounded]
-            unknown_success = any(row[3] != 1 for row in candidates)
+            unknown_success = any(row[3] != 1 or (row[2] == 1 and row[10] != 1) for row in candidates)
             window_limited = len(rows) > 500 and len(values) < bounded
             if not values:
                 return {"samples": 0, "p95_duration_ms": None, "p99_duration_ms": None,

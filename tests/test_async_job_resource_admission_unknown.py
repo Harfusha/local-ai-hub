@@ -68,11 +68,10 @@ def test_resource_admission_does_not_claim_capacity_without_telemetry(
 
     admission = manager._resource_admission()
 
-    assert admission["state"] == "degraded"
-    assert admission["reason"] == "resource_telemetry_unavailable"
+    assert admission["state"] == "accepted"
+    assert admission["reason"] == "model_capacity_checked_at_dispatch"
     assert admission["retryable"] is False
-    assert admission["resource_sample"]["available"] is not True
-    assert admission["resource_sample"]["telemetry_error"] == telemetry_error
+    assert "resource_sample" not in admission
 
 
 def test_status_reports_persisted_job_without_claiming_current_capacity(tmp_path, monkeypatch):
@@ -92,7 +91,7 @@ def test_status_reports_persisted_job_without_claiming_current_capacity(tmp_path
             "reason", {"task": "bounded"}, dispatch_delay_seconds=30
         )
         assert submitted["success"] is True
-        assert submitted["admission"]["reason"] == "resource_telemetry_unavailable"
+        assert submitted["admission"]["reason"] == "model_capacity_checked_at_dispatch"
 
         status = manager.status(submitted["job_id"])
 

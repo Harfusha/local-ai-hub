@@ -21,6 +21,8 @@ from typing import Any
 from .hardware import _is_integrated_gpu, _memory_bytes, _windows_commit_available_bytes, detect_hardware
 from .process_utils import hidden_run_kwargs
 
+GPU_TELEMETRY_CACHE_SECONDS = 1.5
+
 # Per-process opaque identity prevents publishing a raw physical hardware UUID.
 _GPU_CAPACITY_IDENTITY_KEY = secrets.token_bytes(32)
 
@@ -481,7 +483,7 @@ def get_gpu_telemetry(*, refresh: bool = False) -> dict[str, Any]:
     """Return vendor-neutral GPU information and live metrics where available."""
     global _GPU_CACHE, _GPU_CACHE_TIME
     now = time.time()
-    if not refresh and _GPU_CACHE and now - _GPU_CACHE_TIME < 1.5:
+    if not refresh and _GPU_CACHE and now - _GPU_CACHE_TIME < GPU_TELEMETRY_CACHE_SECONDS:
         return dict(_GPU_CACHE)
     if not _GPU_LOCK.acquire(timeout=_GPU_LOCK_TIMEOUT_SECONDS):
         return {
@@ -493,7 +495,7 @@ def get_gpu_telemetry(*, refresh: bool = False) -> dict[str, Any]:
         }
     try:
         now = time.time()
-        if not refresh and _GPU_CACHE and now - _GPU_CACHE_TIME < 1.5:
+        if not refresh and _GPU_CACHE and now - _GPU_CACHE_TIME < GPU_TELEMETRY_CACHE_SECONDS:
             return dict(_GPU_CACHE)
         live = _nvidia_live()
         if live is None:

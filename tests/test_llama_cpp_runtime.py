@@ -25,6 +25,60 @@ from local_ai_hub.inference_route import scoped_required_inference_device
 from local_ai_hub.ollama import OllamaRuntime
 
 
+def test_managed_preset_hash_reused_until_preset_changes(tmp_path, monkeypatch):
+    runtime = object.__new__(LlamaCppManagedRuntime)
+    runtime.runtime_dir = tmp_path
+    monkeypatch.setattr(runtime, "_vision_route_digest", lambda: "route")
+    preset, binary = tmp_path / "hub.models.ini", tmp_path / "llama-server.exe"
+    preset.write_bytes(b"first preset")
+    binary.write_bytes(b"runtime fixture")
+    hashes = []
+    original = runtime._sha256
+
+    def counted(path):
+        hashes.append(path)
+        return original(path)
+
+    monkeypatch.setattr(runtime, "_sha256", counted)
+    native = {"executable": str(binary)}
+    first = runtime._inventory_artifact_proof(native)
+    second = runtime._inventory_artifact_proof(native)
+    assert first["preset_sha256"] == second["preset_sha256"]
+    assert hashes == [preset]
+    preset.write_bytes(b"replacement preset")
+    third = runtime._inventory_artifact_proof(native)
+    assert third["preset_sha256"] != first["preset_sha256"]
+    assert hashes == [preset, preset]
+
+
+def test_managed_asset_hash_reused_across_model_switches(tmp_path, monkeypatch):
+    runtime = object.__new__(LlamaCppManagedRuntime)
+    runtime.model_dir = tmp_path
+    first, second = tmp_path / "first.gguf", tmp_path / "second.gguf"
+    first.write_bytes(b"first model")
+    second.write_bytes(b"second model")
+
+    def digest(data):
+        return hashlib.sha256(data).hexdigest()
+
+    hashes = []
+    original = runtime._sha256
+
+    def counted(path):
+        hashes.append(path)
+        return original(path)
+
+    monkeypatch.setattr(runtime, "_sha256", counted)
+    for path, expected in ((first, digest(b"first model")), (second, digest(b"second model")),
+                           (first, digest(b"first model")), (second, digest(b"second model"))):
+        assert runtime._verify_model_asset_once(path, expected)
+    assert hashes == [first, second]
+    first.write_bytes(b"replacement model")
+    assert not runtime._verify_model_asset_once(first, digest(b"first model"))
+    assert runtime._verify_model_asset_once(first, digest(b"replacement model"))
+    assert hashes == [first, second, first, first]
+
+
 @pytest.mark.parametrize(("allow_download", "allow_models", "expected"), [
     (True, False, 0), (False, True, 0), (True, True, 1),
 ])

@@ -7,6 +7,7 @@ import json
 import math
 from pathlib import Path
 import re
+import subprocess
 import sys
 from typing import Any
 
@@ -103,11 +104,16 @@ def collect_sources(bundle: dict[str, Any], root: Path) -> dict[str, Any]:
                 raise ValueError("invalid source file")
             if path in files:
                 raise ValueError("duplicate source file")
-            resolved = (root / path).resolve()
-            if not resolved.is_relative_to(root) or not resolved.is_file():
+            from .source_slice import read_source_document
+
+            result = read_source_document(str(root), path)
+            if result.get("success") is not True:
+                if "exceeds" in str(result.get("error")):
+                    raise ValueError("source bundle exceeds size limit")
                 raise ValueError("source file outside root or unavailable")
-            with resolved.open("rb") as stream:
-                data = stream.read(2 * 1024 * 1024 + 1)
+            if result["relative_path"] != path:
+                raise ValueError("source file must use its canonical path")
+            data = result["_content"].encode("utf-8")
             total_bytes += len(data)
             if len(data) > 2 * 1024 * 1024 or total_bytes > 16 * 1024 * 1024:
                 raise ValueError("source bundle exceeds size limit")
@@ -248,11 +254,55 @@ def extract_candidate(value: dict[str, Any]) -> dict[str, Any]:
             for path, content in sorted(source_files.items())
         )
         cases.append({"case_id": key, "language": _text(entry.get("language")),
-                      "source": source_packet,
+                      "source": source_packet, "source_sha256": file_digests,
                       "predictions": list(predictions.values()), "coverage": draft.get("coverage", {})})
     candidate = {"revision": value.get("revision"), "cases": cases}
     blind_packet(candidate)
     return candidate
+
+
+def verify_candidate_sources(candidate: dict[str, Any], root: Path) -> bool:
+    """Verify the reviewed source packet against the current checkout."""
+    cases = _cases(candidate.get("cases"))
+    manifest = {}
+    drafts = []
+    for key, case in cases.items():
+        hashes = case.get("source_sha256")
+        if not isinstance(hashes, dict) or not hashes or any(
+            not isinstance(path, str) or not isinstance(value, str)
+            or not re.fullmatch(r"[a-f0-9]{64}", value) for path, value in hashes.items()
+        ):
+            raise ValueError("candidate source manifest required")
+        manifest[key] = hashes
+        drafts.append({"case_id": key, "source_paths": list(hashes)})
+    collected = collect_sources({"drafts": drafts}, root)
+    for entry in collected["drafts"]:
+        key, files = entry["case_id"], entry["source_files"]
+        hashes = {path: hashlib.sha256(content.encode("utf-8")).hexdigest()
+                  for path, content in files.items()}
+        if hashes != manifest[key]:
+            raise ValueError("current source digest mismatch")
+        packet = "\n\n".join(
+            f"--- {path} (sha256 {hashes[path]}, {len(content)} characters) ---\n{content}"
+            for path, content in sorted(files.items())
+        )
+        if packet != cases[key].get("source"):
+            raise ValueError("current source packet mismatch")
+    revision = candidate.get("revision")
+    if isinstance(revision, str) and len(revision) == 64:
+        if revision != digest({"cases": manifest}):
+            raise ValueError("source manifest revision mismatch")
+    elif isinstance(revision, str) and len(revision) == 40:
+        try:
+            head = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "HEAD"],
+                                  capture_output=True, text=True, timeout=3, check=True).stdout.strip()
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError("current Git revision unavailable") from exc
+        if head != revision:
+            raise ValueError("current Git revision mismatch")
+    else:
+        raise ValueError("invalid candidate revision")
+    return True
 
 
 def _policy(value: Any) -> dict[str, Any]:
@@ -276,7 +326,8 @@ def _policy(value: Any) -> dict[str, Any]:
 def assess(candidate: dict[str, Any], gold: dict[str, Any], mapping: dict[str, Any],
            policy: dict[str, Any], expected_policy_sha256: str,
            review_signatures: dict[str, Any] | None = None,
-           reviewer_config_path: str | None = None) -> dict[str, Any]:
+           reviewer_config_path: str | None = None,
+           source_root: Path | None = None) -> dict[str, Any]:
     """Assess candidate-bound reviews using server-configured reviewer keys."""
     packet = blind_packet(candidate)
     policy = _policy(policy)
@@ -354,13 +405,19 @@ def assess(candidate: dict[str, Any], gold: dict[str, Any], mapping: dict[str, A
     # Reviewer signatures authenticate configured keys and bind each review to
     # this exact candidate. The offline evaluator never authorizes promotion.
     authentication_verified = authenticated_reviews is not None
-    status = "failed" if reasons else ("passed" if authentication_verified else "unverified")
-    acceptance_reasons = [] if authentication_verified else ["reviewer_authentication_unverified"]
+    source_binding_verified = verify_candidate_sources(candidate, source_root) if source_root is not None else False
+    status = "failed" if reasons else ("passed" if authentication_verified and source_binding_verified else "unverified")
+    acceptance_reasons = []
+    if not authentication_verified:
+        acceptance_reasons.append("reviewer_authentication_unverified")
+    if not source_binding_verified:
+        acceptance_reasons.append("current_source_binding_unverified")
     return {"status": status, "metric_status": metric_status,
             "reasons": reasons, "acceptance_reasons": acceptance_reasons, "score": result,
             "candidate_sha256": digest(candidate), "packet_sha256": digest(packet),
             "gold_sha256": digest(gold), "mapping_sha256": digest(mapping), "policy_sha256": digest(policy),
             "reviewer_authentication_verified": authentication_verified,
+            "current_source_binding_verified": source_binding_verified,
             "authenticated_reviewers": authenticated_reviews, "promotion_authorized": False,
             "promotion_reason": "offline_evaluator_does_not_authorize_promotion"}
 
@@ -374,8 +431,8 @@ def main() -> int:
     args = parser.parse_args()
     try:
         data = json.load(sys.stdin)
-        if args.source_root is not None and args.action != "extract":
-            raise ValueError("source root is only valid for extraction")
+        if args.source_root is not None and args.action not in {"extract", "assess"}:
+            raise ValueError("source root is only valid for extraction or assessment")
         if args.action == "digest":
             result = {"sha256": digest(data)}
         elif args.action == "extract":
@@ -388,7 +445,7 @@ def main() -> int:
             result = review_signature_payloads(data["candidate"], data["gold"], data["mapping"])
         else:
             result = assess(data["candidate"], data["gold"], data["mapping"], data["policy"],
-                            args.policy_sha256, data.get("review_signatures"), args.config)
+                            args.policy_sha256, data.get("review_signatures"), args.config, args.source_root)
         print(json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
         return {"failed": 1, "unverified": 3}.get(result.get("status"), 0)
     except (ValueError, KeyError, TypeError, OSError) as exc:

@@ -370,8 +370,9 @@ def validate_corpus(document: Any) -> dict[str, Any]:
         if not refs:
             raise ValueError("Every corpus case requires pinned source evidence")
         for ref in refs:
+            evidence_revisions = (revision, source["base"]) if source["kind"] == "historical_git" else (revision,)
             if (not isinstance(ref, dict) or set(ref) != {"path", "revision", "start_line", "end_line", "snippet", "basis"}
-                    or ref["path"] not in paths or ref["revision"] != revision
+                    or ref["path"] not in paths or ref["revision"] not in evidence_revisions
                     or type(ref["start_line"]) is not int or type(ref["end_line"]) is not int
                     or not 1 <= ref["start_line"] <= ref["end_line"] <= 1_000_000
                     or not isinstance(ref["snippet"], str) or not ref["snippet"].strip()
@@ -411,9 +412,18 @@ def validate_corpus_sources(document: Any, repository_root: Path) -> None:
             actual_paths = sorted(path.decode("utf-8") for path in result.stdout.split(b"\0") if path)
             if actual_paths != sorted(case["changed_paths"]):
                 raise ValueError("Historical Git path inventory does not match the pinned corpus")
+            deleted_result = subprocess.run(
+                ["git", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--diff-filter=D",
+                 "--name-only", "-z", source["base"], source["head"], "--"],
+                cwd=root, capture_output=True, check=False,
+            )
+            if deleted_result.returncode:
+                raise ValueError("Pinned historical deletion inventory is unavailable")
+            deleted = {path.decode("utf-8") for path in deleted_result.stdout.split(b"\0") if path}
             contents = {}
             for path in case["changed_paths"]:
-                show = subprocess.run(["git", "show", f"{case['revision']}:{path}"], cwd=root,
+                evidence_revision = source["base"] if path in deleted else source["head"]
+                show = subprocess.run(["git", "show", f"{evidence_revision}:{path}"], cwd=root,
                                       capture_output=True, check=False)
                 if show.returncode:
                     raise ValueError("Pinned historical evidence blob is unavailable")
@@ -422,13 +432,17 @@ def validate_corpus_sources(document: Any, repository_root: Path) -> None:
         for finding in case["findings"]:
             refs.extend(finding["evidence"])
         for ref in refs:
+            expected_revision = (source["base"] if source["kind"] == "historical_git" and ref["path"] in deleted
+                                 else case["revision"])
+            if ref["revision"] != expected_revision:
+                raise ValueError("Corpus evidence revision does not match the changed path")
             lines = contents[ref["path"]].splitlines()
             if ref["end_line"] > len(lines) or ref["snippet"] not in "\n".join(
                     lines[ref["start_line"] - 1:ref["end_line"]]):
                 raise ValueError("Pinned corpus evidence does not match its source lines")
 
 
-def evaluate_with_corpus(corpus_document: Any, results_document: Any) -> dict[str, Any]:
+def evaluate_with_corpus(corpus_document: Any, results_document: Any, *, repository_root: Path) -> dict[str, Any]:
     corpus = validate_corpus(corpus_document)
     results = evaluate(results_document)
     pinned = {case["case_id"]: case for case in corpus["cases"]}
@@ -442,6 +456,7 @@ def evaluate_with_corpus(corpus_document: Any, results_document: Any) -> dict[st
             ("expected_commit_groups", "expected_commit_groups"),
         )):
             raise ValueError("Evaluation does not match pinned corpus identity or gold labels")
+    validate_corpus_sources(corpus, repository_root)
     report = results
     report["corpus_sha256"] = hashlib.sha256(json.dumps(
         corpus, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
@@ -504,8 +519,7 @@ def main() -> int:
     try:
         results = _read_json_file(args.results, "Evaluation")
         corpus = validate_corpus(_read_json_file(args.corpus, "Corpus"))
-        validate_corpus_sources(corpus, args.repository_root)
-        report = evaluate_with_corpus(corpus, results)
+        report = evaluate_with_corpus(corpus, results, repository_root=args.repository_root)
         if args.billing:
             report["billing"] = evaluate_billing(results, _read_json_file(args.billing, "Billing"))
     except (OSError, ValueError) as exc:

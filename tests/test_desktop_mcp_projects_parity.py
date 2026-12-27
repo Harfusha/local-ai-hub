@@ -1,0 +1,101 @@
+"""Compare project inventory consumers against one isolated HTTP service."""
+
+import logging
+import threading
+from contextlib import closing
+from types import SimpleNamespace
+
+from local_ai_hub import client as client_module, http_server, mcp_server
+from local_ai_hub.preprocess import ProjectPreprocessor
+from local_ai_hub.repo_tools import RepositoryTools
+from tools.desktop import HubControl
+
+
+def test_desktop_http_and_mcp_share_authorized_inventory(tmp_path, monkeypatch):
+    roots = [tmp_path / name for name in ("alpha", "beta", "private")]
+    for root in roots:
+        root.mkdir()
+    config = {
+        "server": {"state_dir": str(tmp_path / "state")},
+        "security": {"allowed_roots": [str(root) for root in roots[:2]]},
+        "preprocessing": {"enabled": False, "fs_watcher_enabled": False,
+                          "require_project_markers": False, "reject_temp_projects": False},
+    }
+    pre = ProjectPreprocessor(config, None, SimpleNamespace(workspace_id=str),
+                              SimpleNamespace(background_allowed=lambda: False), None, RepositoryTools(config))
+    pre.enabled = True
+    try:
+        for root in roots:
+            assert pre.register(str(root))["success"]
+        app = SimpleNamespace(config=config, logger=logging.getLogger(__name__), preprocessor=pre)
+        monkeypatch.setattr(http_server, "APP", app)
+        with http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler) as server:
+            server.daemon_threads = True
+            monkeypatch.setattr(client_module, "load_config", lambda *a, **k: {
+                "server": {"port": server.server_address[1]}
+            })
+            client = client_module.HubClient(auto_start=False)
+            monkeypatch.setattr(client, "post", lambda *a, **k: {"success": True})  # telemetry only
+            monkeypatch.setattr(mcp_server, "CLIENT", client)
+            control = HubControl()
+            monkeypatch.setattr(control, "_client", lambda: client)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                first = client.get("/api/preprocess/projects?page=1&offset=0&limit=1")
+                assert first["next_offset"] == 1
+                revision = first["inventory_revision"]
+                second = client.get(f"/api/preprocess/projects?page=1&offset=1&limit=1&revision={revision}")
+                assert second["next_offset"] is None
+                mcp_first = mcp_server.local_ai_repo(action="preprocess_status", mode="all_projects", limit=1)
+                mcp_second = mcp_server.local_ai_repo(
+                    action="preprocess_status", mode="all_projects", limit=1,
+                    offset=1, expected_revision=mcp_first["inventory_revision"],
+                )
+                # Force small real HTTP pages so the desktop must follow the
+                # same revision across requests, as the MCP caller does above.
+                from urllib.parse import parse_qs, urlsplit
+
+                original_get = client.get
+                desktop_pages = []
+
+                def small_pages(path, *args, **kwargs):
+                    if path.startswith("/api/preprocess/projects?"):
+                        desktop_pages.append(parse_qs(urlsplit(path).query))
+                        path = path.replace("limit=100", "limit=1")
+                    return original_get(path, *args, **kwargs)
+
+                monkeypatch.setattr(client, "get", small_pages)
+                desktop = control.read("Projects")
+                assert [query["offset"] for query in desktop_pages] == [["0"], ["1"]]
+                assert "revision" not in desktop_pages[0]
+                assert desktop_pages[1]["revision"] == [revision]
+                expected = [str(root) for root in roots[:2]]
+                for rows in (
+                    first["projects"] + second["projects"],
+                    mcp_first["projects"] + mcp_second["projects"],
+                    desktop["projects"],
+                ):
+                    assert [row["root"] for row in rows] == expected
+                assert desktop["inventory_revision"] == revision == mcp_first["inventory_revision"]
+                assert desktop["total_projects"] == 2
+
+                # Corrupt only the private registration in this temporary database.
+                with closing(pre._connect()) as con:
+                    con.execute("UPDATE projects SET registered_at=? WHERE root=?", ("invalid", str(roots[2])))
+                    con.commit()
+                scoped = client.get("/api/preprocess/projects?page=1&offset=0&limit=100")
+                assert scoped["registered_count"] == 2 and scoped["invalid_count"] == 0
+                app.config = {key: value for key, value in config.items() if key != "security"}
+                unrestricted = client.get("/api/preprocess/projects?page=1&offset=0&limit=100")
+                mcp_all = mcp_server.local_ai_repo(action="preprocess_status", mode="all_projects", limit=1)
+                desktop_all = control.read("Projects")
+                for result in (unrestricted, mcp_all, desktop_all):
+                    assert result["total_projects"] == 2
+                    assert (result["registered_count"], result["invalid_count"]) == (3, 1)
+            finally:
+                client.close()
+                server.shutdown()
+                thread.join(timeout=3)
+    finally:
+        pre.close()

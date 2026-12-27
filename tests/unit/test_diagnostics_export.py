@@ -14,6 +14,34 @@ from local_ai_hub import diagnostics_export
 from local_ai_hub.diagnostics_export import _sanitize_laya_snapshot, create_diagnostics_archive
 
 
+def test_inventory_skips_windows_reparse_points(tmp_path, monkeypatch):
+    root = tmp_path / "hub"
+    (root / "src" / "local_ai_hub").mkdir(parents=True)
+    visible = root / "docs" / "visible.md"
+    visible.parent.mkdir()
+    visible.write_text("public", encoding="utf-8")
+    linked = root / "docs" / "junction"
+    linked.mkdir()
+    (linked / "private.md").write_text("private", encoding="utf-8")
+    state = tmp_path / "state"
+    state.mkdir()
+    state_link = state / "junction"
+    state_link.mkdir()
+    (state_link / "private.log").write_text("private", encoding="utf-8")
+    original_lstat = Path.lstat
+
+    def lstat(path, *args, **kwargs):
+        result = original_lstat(path, *args, **kwargs)
+        if path in {linked, state_link}:
+            return SimpleNamespace(st_mode=result.st_mode, st_file_attributes=0x400)
+        return result
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    _, sources = diagnostics_export._source_files(root)
+    assert [name for _, name in sources] == ["hub/docs/visible.md"]
+    assert diagnostics_export._state_inventory(state) == ([], [])
+
+
 def test_candidate_aggregate_does_not_export_arbitrary_labels(tmp_path):
     database = tmp_path / "candidates.sqlite"
     with closing(sqlite3.connect(database)) as con:
@@ -74,6 +102,28 @@ def test_source_export_excludes_runtime_configuration(tmp_path):
             assert "hub/src/local_ai_hub/app.py" in names
             assert not names.intersection({"hub/config.runtime.toml", "hub/docs/config.local.toml"})
             assert json.loads(archive.read("manifest.json"))["private_source_files_excluded"] == 2
+
+
+@pytest.mark.parametrize("outside", [False, True])
+def test_opened_source_rejects_replaced_path(tmp_path, monkeypatch, outside):
+    root = tmp_path / "hub"
+    root.mkdir()
+    expected = root / "app.py"
+    expected.write_bytes(b"public")
+    replacement = (tmp_path if outside else root) / "private.txt"
+    replacement.write_bytes(b"private")
+    original_open = Path.open
+    opened = []
+
+    def swapped_open(path, *args, **kwargs):
+        handle = original_open(replacement if path == expected else path, *args, **kwargs)
+        opened.append(handle)
+        return handle
+
+    monkeypatch.setattr(Path, "open", swapped_open)
+    with pytest.raises(ValueError, match="opened diagnostics source escapes approved root"):
+        diagnostics_export._open_approved_source(expected, root)
+    assert opened and all(handle.closed for handle in opened)
 
 
 def test_source_export_rechecks_private_keys_during_copy(tmp_path, monkeypatch):
@@ -284,6 +334,20 @@ def test_support_archive_streams_global_state_source_and_redacted_config(tmp_pat
 )
 def test_effective_config_redacts_secret_shaped_url_query_parameters(config_value, expected):
     assert diagnostics_export._redact_config({"provider_url": config_value})["provider_url"] == expected
+
+
+@pytest.mark.parametrize(("url", "expected"), [
+    ("https://example.invalid/cb#access_token=secret-value&state=ok",
+     "https://example.invalid/cb#access_token=[REDACTED]&state=ok"),
+    ("https://example.invalid/file?X-Amz-Signature=secret-value&part=1",
+     "https://example.invalid/file?X-Amz-Signature=[REDACTED]&part=1"),
+    ("https://example.invalid/file?sig=secret-value#section",
+     "https://example.invalid/file?sig=[REDACTED]#section"),
+    ("https://example.invalid/cb?token=secret-value#access_token=other-secret",
+     "https://example.invalid/cb?token=[REDACTED]#access_token=[REDACTED]"),
+])
+def test_effective_config_redacts_url_fragments_and_signatures(url, expected):
+    assert diagnostics_export._redact_config(url) == expected
 
 
 def test_support_archive_includes_installed_package_without_checkout(tmp_path, monkeypatch):

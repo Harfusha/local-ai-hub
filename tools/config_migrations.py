@@ -200,6 +200,40 @@ def _remove_retired_dashboard_settings(text: str, data: dict[str, Any], path: Pa
     return migrated
 
 
+def _migrate_v1_single_basalt_route(text: str, data: dict[str, Any], path: Path) -> str:
+    """Convert the retired single-route shape during update, preserving its settings."""
+    basalt = data.get("basalt")
+    if not isinstance(basalt, dict) or "model" not in basalt:
+        return text
+    models = basalt.get("models")
+    if models is not None and not isinstance(models, dict):
+        raise ConfigMigrationError(f"config migration requires basalt.models to be a table at {path}")
+    model = basalt["model"]
+    if not isinstance(model, str) or not model.strip() or model != model.strip() or "\x00" in model:
+        raise ConfigMigrationError(f"config migration cannot identify the legacy Basalt model at {path}")
+    if models and (model not in models or not isinstance(models[model], dict)):
+        raise ConfigMigrationError(f"conflicting legacy Basalt model at {path}; config unchanged")
+    if models and "prefill_chunk_tokens" in basalt:
+        raise ConfigMigrationError(f"ambiguous legacy Basalt prefill setting at {path}; config unchanged")
+    lines = text.splitlines(keepends=True)
+    _remove_table_key(lines, "basalt", "model")
+    expected_basalt = dict(basalt)
+    del expected_basalt["model"]
+    if not models:
+        route = {}
+        if "prefill_chunk_tokens" in expected_basalt:
+            route["prefill_chunk_tokens"] = expected_basalt.pop("prefill_chunk_tokens")
+            _remove_table_key(lines, "basalt", "prefill_chunk_tokens")
+        _remove_tables(lines, {"basalt.models"})
+        _set_table_value(lines, "basalt", "models", {model: route})
+        expected_basalt["models"] = {model: route}
+    migrated = "".join(lines)
+    expected = {**data, "basalt": expected_basalt}
+    if _parse(migrated, path) != expected:
+        raise ConfigMigrationError(f"config migration could not preserve the Basalt route at {path}")
+    return migrated
+
+
 def _migrate_embedding_provenance(text: str, data: dict[str, Any], path: Path) -> str:
     models = data.get("models")
     if not isinstance(models, dict):
@@ -273,6 +307,9 @@ def _prepare_config_file(path: Path) -> _ConfigRewrite | None:
         migrated = _remove_retired_dashboard_settings(text, data, path) if has_retired_dashboard else text
     else:
         migrated = _migrate_v0_to_v1(text, data, path)
+    migrated = _migrate_v1_single_basalt_route(
+        migrated, data if migrated == text else _parse(migrated, path), path,
+    )
     migrated = _migrate_embedding_provenance(
         migrated, data if migrated == text else _parse(migrated, path), path,
     )

@@ -1,4 +1,6 @@
 const CATALOG: &[(&str, &str)] = &[
+    ("The saved retry time is invalid. Inspect project diagnostics before resuming to recheck inventory.", "Uložený čas opakování je neplatný. Před obnovením zkontrolujte diagnostiku projektu; inventář se znovu ověří."),
+    ("The project checkpoint cannot be read. Inspect Hub state storage before resuming.", "Kontrolní bod projektu nelze přečíst. Před obnovením zkontrolujte úložiště stavu Hubu."),
     ("Indexing was interrupted. Inspect the checkpoint before resuming.", "Indexování bylo přerušeno. Před obnovením zkontrolujte poslední uložený stav."),
     ("Index write outcome is unconfirmed. Inspect project diagnostics before resuming.", "Výsledek zápisu indexu není potvrzen. Před obnovením zkontrolujte diagnostiku projektu."),
     ("Index storage is full. Free space on the Hub state volume before retrying.", "Úložiště indexu je plné. Před dalším pokusem uvolněte místo na svazku dat Hubu."),
@@ -16,6 +18,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Checkpoint report: {ready} linked · {empty} reported empty · {aliases} metadata only · current source/card coverage not measured", "Kontrolní stav: {ready} s odkazy · {empty} hlášené prázdné · {aliases} pouze metadata · aktuální pokrytí zdrojů a karet neměřeno"),
     ("Loaded coverage: {checkout}/{loaded} checkout candidates · {complete} phases complete", "Načtené složky: {checkout}/{loaded} s pracovní kopií · dokončené fáze: {complete}"),
     ("{registered} registrations reported by Hub", "Hub hlásí registrace: {registered}"),
+    ("Invalid registrations: {invalid}", "Neplatné registrace: {invalid}"),
     ("Inventory: {nonempty} nonempty · {empty} known empty · {unknown} unknown", "Inventář: {nonempty} neprázdných · {empty} ověřeně prázdných · {unknown} neznámých"),
     ("Known inventories: {files} files", "Známé inventáře: {files} souborů"),
     ("Excluded: {metadata} metadata only · {missing} missing · {uninspectable} uninspectable", "Mimo pokrytí: {metadata} pouze metadata · {missing} chybí · {uninspectable} nelze zkontrolovat"),
@@ -27,6 +30,8 @@ const CATALOG: &[(&str, &str)] = &[
     ("Metadata-only registration", "Registrace pouze s metadaty"),
     ("Folder inspection unavailable", "Složku nelze zkontrolovat"),
     ("Phases complete", "Fáze dokončeny"),
+    ("No valid project registrations", "Žádné platné registrace projektů"),
+    ("Hub reported invalid registrations. Review Hub diagnostics before retrying.", "Hub hlásí neplatné registrace. Před dalším pokusem zkontrolujte diagnostiku Hubu."),
     ("No projects loaded on this page", "Na této stránce nejsou načtené projekty"),
     ("Reload projects to return to the registered inventory.", "Znovu načtěte projekty a vraťte se k registracím."),
     ("Project knowledge", "Znalosti projektu"),

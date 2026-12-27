@@ -1,0 +1,20 @@
+{
+  "schema": "business_evidence_labels.v1",
+  "annotation_status": "agent_draft_requires_human_review",
+  "annotation_basis": "Direct source reading of task-binding validation; no extractor output used. Raw SHA-256 binds this checkout's line endings.",
+  "files": [
+    {
+      "path": "src/local_ai_hub/agent_task_binding.py",
+      "sha256": "090f7f9dc3ec13302f605b3d7034e50a24ad820b755c5e94bd86139a94a6e8ec",
+      "complete": false,
+      "positive": [[33, 34], [35, 36], [37, 38]],
+      "negative": [[20, 29]]
+    }
+  ],
+  "review_notes": [
+    "33-34: An omitted expected binding does not require comparison.",
+    "35-36: A supplied binding must be a lowercase SHA-256 digest.",
+    "37-38: A changed binding rejects the task update.",
+    "20-29: Digest construction is implementation detail, not a workflow decision."
+  ]
+}

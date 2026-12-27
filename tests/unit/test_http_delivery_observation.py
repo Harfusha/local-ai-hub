@@ -32,7 +32,7 @@ def test_unresolved_success_is_not_a_latency_sample():
 def test_latency_estimate_excludes_queue_failures_and_unclassified_history(tmp_path):
     path = tmp_path / "events.sqlite"
     with closing(sqlite3.connect(path)) as con, con:
-        con.execute("CREATE TABLE events (id INTEGER PRIMARY KEY, created_at REAL DEFAULT 0, event_type TEXT, action TEXT, stage TEXT, success INTEGER, success_measured INTEGER DEFAULT 0, status_code INTEGER, duration_ms REAL, cache_hit INTEGER DEFAULT 0, coalesced INTEGER DEFAULT 0, fallback_used INTEGER DEFAULT 0, degraded INTEGER DEFAULT 0)")
+        con.execute("CREATE TABLE events (id INTEGER PRIMARY KEY, created_at REAL DEFAULT 0, event_type TEXT, action TEXT, stage TEXT, success INTEGER, success_measured INTEGER DEFAULT 0, status_code INTEGER, duration_ms REAL, duration_measured INTEGER DEFAULT 1, cache_hit INTEGER DEFAULT 0, coalesced INTEGER DEFAULT 0, fallback_used INTEGER DEFAULT 0, degraded INTEGER DEFAULT 0)")
         con.executemany("INSERT INTO events (id, event_type, action, stage, success, status_code, duration_ms) VALUES (?, 'http', '/api/review/diff', ?, ?, ?, ?)", [
             (1, "sync_completed", 1, 200, 1200),
             (2, "async_accepted", 1, 200, 2),
@@ -144,7 +144,7 @@ def test_latency_estimate_reports_truncated_endpoint_window(tmp_path):
         con.execute("""CREATE TABLE events (
             id INTEGER PRIMARY KEY, created_at REAL, event_type TEXT, action TEXT, stage TEXT,
             success INTEGER, success_measured INTEGER DEFAULT 0, status_code INTEGER, cache_hit INTEGER, coalesced INTEGER,
-            fallback_used INTEGER, degraded INTEGER, duration_ms REAL
+            fallback_used INTEGER, degraded INTEGER, duration_ms REAL, duration_measured INTEGER DEFAULT 0
         )""")
         con.execute("CREATE INDEX idx_events_action_created ON events(action, created_at)")
         con.execute("INSERT INTO events (id, created_at, event_type, action, stage, success, success_measured, status_code, cache_hit, coalesced, fallback_used, degraded, duration_ms) VALUES (1, 1, 'http', '/api/review', 'sync_completed', 1, 1, 200, 0, 0, 0, 0, 1000)")

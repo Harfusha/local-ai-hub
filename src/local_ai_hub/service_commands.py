@@ -165,6 +165,10 @@ class ServiceCommandMixin:
                 "retryable": False,
             }
         action = raw_action
+        from .features import feature_allowed
+        if (action not in {"stats", "classify", "discover", "daemon_status", "cancel", "stop_daemon"}
+                and not feature_allowed(self.config, "commands")):
+            return {"success": False, "error": "command tool disabled", "terminal": True, "retryable": False}
         if bool(args.get("rollback_on_failure", False)) and (action != "run" or bool(args.get("auto_fix", False))):
             return {
                 "success": False,

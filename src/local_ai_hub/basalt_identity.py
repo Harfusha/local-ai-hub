@@ -226,6 +226,7 @@ def valid_minicpm_identity_proof(cfg: Any, proof: Any) -> bool:
 
 def prepare_basalt_identity_receipt(pack: Path | str, executable: Path | str, *, runtime_version: str,
                                     pack_receipt: Any = None, engine_receipt: Any = None,
+                                    renderer_receipts: Any = None,
                                     expected_pack_sha256: str | None = None, deadline: float | None = None,
                                     should_stop: Callable[[],bool] | None = None,
                                     native_profile: str = "stable") -> dict[str, Any]:
@@ -248,13 +249,20 @@ def prepare_basalt_identity_receipt(pack: Path | str, executable: Path | str, *,
     if metadata["file_identity"]!=pack_receipt["file_identity"]:
         raise ValueError("Basalt pack changed between hash and section read")
     renderer=[]
+    def renderer_receipt(path: Path, index: int) -> dict[str, Any]:
+        prior = (renderer_receipts[index] if isinstance(renderer_receipts, list)
+                 and index < len(renderer_receipts) else None)
+        if valid_basalt_file_receipt(path, prior):
+            return prior
+        return verify_basalt_file(path, deadline=deadline, should_stop=should_stop)
+
     if native_profile == MINICPM_PROFILE:
         if (engine_receipt["sha256"] != MINICPM_ENGINE_SHA or metadata["quantization"] != MINICPM_QUANTIZATION
                 or metadata["architecture"] != "minicpm5" or metadata["chat_protocol"] != "minicpm5"):
             raise ValueError("Exact MiniCPM native pack/engine required")
         root = Path(executable).resolve().parent.parent
         names = _mini_renderer_names(root)
-        renderer = [verify_basalt_file(root / name, deadline=deadline, should_stop=should_stop) for name in names]
+        renderer = [renderer_receipt(root / name, index) for index, name in enumerate(names)]
         if _mini_renderer_names(root) != names or not all(valid_basalt_file_receipt(root / name,r) for name,r in zip(names,renderer,strict=True)):
             raise ValueError("MiniCPM fork renderer changed during qualification")
         template_digest = _mini_renderer_digest(names, renderer, metadata["embedded_template_digest"])
@@ -262,11 +270,14 @@ def prepare_basalt_identity_receipt(pack: Path | str, executable: Path | str, *,
     elif metadata["chat_protocol"]=="qwen4":
         # Qwen4's v0.11 dialect ignores the embedded template; actual Python encoder is the template.
         runtime_root=Path(executable).resolve().parent.parent
-        for name in _QWEN4_ENCODER_FILES:
+        for index, name in enumerate(_QWEN4_ENCODER_FILES):
             path=runtime_root/name
             if path.stat().st_size>8<<20:
                 raise ValueError("Basalt encoder source exceeds bounded read")
-            renderer.append(verify_basalt_file(path,deadline=deadline,should_stop=should_stop))
+            renderer.append(renderer_receipt(path, index))
+        if not all(valid_basalt_file_receipt(runtime_root / name, receipt)
+                   for name, receipt in zip(_QWEN4_ENCODER_FILES, renderer, strict=True)):
+            raise ValueError("Basalt encoder changed during qualification")
         template_digest=_hash({name:receipt["sha256"] for name,receipt in zip(_QWEN4_ENCODER_FILES,renderer,strict=True)})
         template_source="native_qwen4_encoder_source_bundle"
     elif (metadata["embedded_template_digest"] and metadata["architecture"] not in {"deepseek41", "mistral5", "ernie55"}

@@ -1018,24 +1018,14 @@ def test_async_job_retry_rejects_unknown_unsafe_and_cross_root(tmp_path):
         ({"available": True, "pressure_level": "nominal", "context_budget_factor": 1.1}, "resource_telemetry_invalid"),
     ],
 )
-def test_async_submit_rejects_unavailable_or_malformed_resource_telemetry(tmp_path, resource, reason):
+def test_async_submit_defers_resource_telemetry_to_dispatch(tmp_path, resource, reason):
     manager, scheduler = _manager(tmp_path)
     scheduler.resource_status = lambda: resource
     try:
         submitted = manager.submit("reason", {"task": "fail closed"}, dispatch_delay_seconds=30)
 
-        if reason == "resource_telemetry_unavailable":
-            assert submitted["success"] is True
-            assert submitted["admission"]["state"] == "degraded"
-            assert submitted["admission"]["retryable"] is False
-            assert scheduler.calls == []
-            return
-        assert submitted["success"] is False
-        assert submitted["state"] == "rejected"
-        assert submitted["admission"]["state"] == "rejected"
-        assert submitted["admission"]["reason"] == reason
-        assert submitted["retryable"] is True
-        assert submitted.get("job_id") is None
+        assert submitted["success"] is True
+        assert submitted["admission"]["reason"] == "model_capacity_checked_at_dispatch"
         assert scheduler.calls == []
     finally:
         manager.close()
@@ -2442,7 +2432,7 @@ def test_expired_failed_rag_job_retains_only_bounded_sqlite_detail(tmp_path):
         manager.close()
 
 
-def test_invalid_throttle_flag_is_not_coerced_in_resource_sample(tmp_path):
+def test_queue_does_not_sample_throttle_flags(tmp_path):
     manager, scheduler = _manager(tmp_path)
     scheduler.resource_status = lambda: {
         "available": True,
@@ -2453,9 +2443,9 @@ def test_invalid_throttle_flag_is_not_coerced_in_resource_sample(tmp_path):
     try:
         result = manager._resource_admission()
 
-        assert result["state"] == "rejected"
-        assert result["reason"] == "resource_telemetry_invalid"
-        assert result["resource_sample"]["throttle_background"] is None
+        assert result["state"] == "accepted"
+        assert result["reason"] == "model_capacity_checked_at_dispatch"
+        assert "resource_sample" not in result
     finally:
         manager.close()
 

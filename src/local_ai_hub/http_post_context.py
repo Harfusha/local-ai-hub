@@ -387,7 +387,7 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
         context_retrieval_started = clock()
         from .agent_context import ContextRequest
         result = services_module.APP.services.fast_context(
-            ContextRequest(task_id=query_text, root=root, token_budget=max_tokens, phase="fast")
+            ContextRequest(task_id=payload.get("task_id", ""), query=query_text, root=root, token_budget=max_tokens, phase="fast")
         )
         context_retrieval_ms = round(
             (clock() - context_retrieval_started) * 1000.0, 1,

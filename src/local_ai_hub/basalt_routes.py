@@ -19,9 +19,6 @@ def configured_basalt_routes(config: Mapping[str, Any]) -> dict[str, dict[str, A
         return {}
     entries = settings.get("models")
     common = {key: value for key, value in settings.items() if key != "models"}
-    if entries is None or entries == {}:
-        logical = settings.get("model")
-        entries = {logical: {}} if isinstance(logical, str) else {}
     if not isinstance(entries, Mapping):
         return {}
     if settings.get("models") and "prefill_chunk_tokens" in common:

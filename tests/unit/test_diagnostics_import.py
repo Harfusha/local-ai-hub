@@ -23,6 +23,47 @@ def test_import_cleanup_preserves_foreign_files_and_replacements(tmp_path):
     assert root.exists()
 
 
+def test_import_rejects_replaced_parent_after_open(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "hub.log").write_text("synthetic event", encoding="utf-8")
+    destination = tmp_path / "imported"
+    original_open = Path.open
+    replaced = False
+
+    def replace_parent_then_open(path, mode="r", *args, **kwargs):
+        nonlocal replaced
+        if mode == "xb" and destination in path.parents and not replaced:
+            replaced = True
+            path.parent.rename(tmp_path / "original-parent")
+            path.parent.mkdir(parents=True)
+        return original_open(path, mode, *args, **kwargs)
+
+    with create_diagnostics_archive(state, source_root=tmp_path / "missing") as export:
+        monkeypatch.setattr(Path, "open", replace_parent_then_open)
+        with pytest.raises(ValueError, match="Import directory changed"):
+            inspect_archive(export.path, export.password, destination=destination)
+    assert replaced
+    assert all(path.stat().st_size == 0 for path in destination.rglob("*") if path.is_file())
+
+
+def test_import_rejects_redirected_open_handle_before_writing(tmp_path, monkeypatch):
+    import local_ai_hub.diagnostics_import as diagnostics_import
+
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "hub.log").write_text("synthetic event", encoding="utf-8")
+    destination = tmp_path / "imported"
+    monkeypatch.setattr(diagnostics_import, "_opened_file_path", lambda _stream: tmp_path / "outside")
+    with create_diagnostics_archive(state, source_root=tmp_path / "missing") as export:
+        with pytest.raises(ValueError, match="Import file changed after opening"):
+            inspect_archive(export.path, export.password, destination=destination)
+    # An unconfirmed output is never written or claimed by cleanup.
+    assert all(path.stat().st_size == 0 for path in destination.rglob("*") if path.is_file())
+
+
 def test_import_does_not_claim_a_replaced_output_path(tmp_path, monkeypatch):
     import local_ai_hub.diagnostics_import as diagnostics_import
 

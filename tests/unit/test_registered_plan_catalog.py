@@ -12,6 +12,39 @@ from local_ai_hub import registered_plan_catalog as catalog
 from local_ai_hub.repo_plan.storage import RepoPlanStorage
 
 
+def test_registered_root_snapshot_counts_in_one_statement(tmp_path):
+    statements = []
+
+    def connect(**_kwargs):
+        con = sqlite3.connect(":memory:")
+        con.execute("CREATE TABLE projects(root TEXT PRIMARY KEY, registered_at REAL)")
+        con.executemany("INSERT INTO projects VALUES (?,?)", [(str(tmp_path / "a"), 1), ("relative", 2)])
+        con.set_trace_callback(statements.append)
+        return con
+
+    snapshot = registered_project_roots(SimpleNamespace(_read_connection=connect), deadline=time.monotonic() + 2, count_partial=False)
+    assert snapshot.complete and snapshot.registered_count == 2 and snapshot.invalid_count == 1
+    assert len(snapshot.rows) == 1
+    assert statements == ["SELECT root,registered_at FROM projects ORDER BY root"]
+
+
+@pytest.mark.parametrize("count_partial", [True, False])
+def test_registered_root_snapshot_preserves_partial_count_contract(tmp_path, monkeypatch, count_partial):
+    from local_ai_hub import registered_project_snapshot as snapshot_module
+
+    def connect(**_kwargs):
+        con = sqlite3.connect(":memory:")
+        con.execute("CREATE TABLE projects(root TEXT PRIMARY KEY, registered_at REAL)")
+        con.executemany("INSERT INTO projects VALUES (?,?)", [(str(tmp_path / "a"), 1), (str(tmp_path / "b"), 2)])
+        return con
+
+    clock = iter((0, 0, 2))
+    monkeypatch.setattr(snapshot_module, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    result = registered_project_roots(SimpleNamespace(_read_connection=connect), deadline=1, count_partial=count_partial)
+    assert not result.complete and result.revision is None and len(result.rows) == 1
+    assert result.registered_count == (2 if count_partial else None)
+
+
 def test_registered_root_snapshot_is_metadata_only_and_epoch_bound(tmp_path):
     roots = [str((tmp_path / name).resolve()) for name in ("b", "a")]
     def make(epoch):

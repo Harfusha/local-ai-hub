@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from contextlib import closing
 import os
 from pathlib import Path
@@ -415,7 +414,7 @@ class RAGWorkspaceMixin:
             not provenance_changed or unavailable_same_document
         )
         stored_file_identity = stable_hash({"content_hash": document_content_hash,
-                                           "language": document_language, "route_id": stored_route_id}) if unavailable_same_document else None
+                                           "language": document_language, "route_id": stored_route_id})
 
         raw_chunks = self._embedding_safe_chunks(
             self._text_chunks(indexed_text, size=1000, overlap=100), embedding_route,
@@ -543,6 +542,30 @@ class RAGWorkspaceMixin:
                 r["embedding"] = ""
 
         preserved_existing_vectors = False
+        preserved_index_complete = False
+
+        def complete_existing_vectors(con: Any) -> bool:
+            return con.execute("""
+                SELECT 1 FROM files f JOIN rag_documents d
+                  ON d.workspace=f.workspace AND d.path=f.path
+                JOIN chunks c ON c.workspace=f.workspace AND c.path=f.path
+                WHERE f.workspace=? AND f.path=? AND d.language IS ? AND d.route_id IS ? AND d.content_hash IS ?
+                  AND f.language IS ? AND f.route_id IS ? AND f.source_hash=? AND f.content_hash=? AND f.size=?
+                  AND typeof(f.chunk_count)='integer' AND f.chunk_count>0
+                GROUP BY f.workspace,f.path,f.chunk_count
+                HAVING COUNT(*)=f.chunk_count AND COUNT(DISTINCT c.chunk_no)=f.chunk_count
+                  AND MIN(c.chunk_no)=0 AND MAX(c.chunk_no)=f.chunk_count-1
+                  AND COUNT(DISTINCT c.embedding_space)=1
+                  AND SUM(CASE WHEN typeof(c.chunk_no)<>'integer'
+                                  OR typeof(c.embedding) NOT IN ('text','blob') OR length(c.embedding)=0
+                                  OR (typeof(c.embedding)='text' AND trim(c.embedding)='[]')
+                                  OR (typeof(c.embedding)='blob' AND c.embedding=X'5B5D')
+                                  OR typeof(c.embedding_space)<>'text' OR trim(c.embedding_space)=''
+                               THEN 1 ELSE 0 END)=0
+                LIMIT 1""",
+                (clean_ws, doc_path, *expected_provenance, document_language, stored_route_id,
+                 document_content_hash, stored_file_identity, indexed_bytes),
+            ).fetchone() is not None
 
         def matching_existing_vectors(con: Any) -> bool:
             if not preserve_matching_vectors:
@@ -551,31 +574,7 @@ class RAGWorkspaceMixin:
             # document provenance predicate. No stale pre-embedding observation
             # can claim the vectors of a concurrently replaced document.
             if unavailable_same_document:
-                # Unlike the existing same-route fast path, an absent route must
-                # establish a recorded complete prior publication, not infer one
-                # from a lone chunk or an unbound/unknown file row. Aggregate this
-                # one document once, not a correlated scan for every chunk.
-                return con.execute("""
-                    SELECT 1 FROM files f JOIN rag_documents d
-                      ON d.workspace=f.workspace AND d.path=f.path
-                    JOIN chunks c ON c.workspace=f.workspace AND c.path=f.path
-                    WHERE f.workspace=? AND f.path=? AND d.language IS ? AND d.route_id IS ? AND d.content_hash IS ?
-                      AND f.language IS ? AND f.route_id IS ? AND f.source_hash=? AND f.content_hash=? AND f.size=?
-                      AND typeof(f.chunk_count)='integer' AND f.chunk_count>0
-                    GROUP BY f.workspace,f.path,f.chunk_count
-                    HAVING COUNT(*)=f.chunk_count AND COUNT(DISTINCT c.chunk_no)=f.chunk_count
-                      AND MIN(c.chunk_no)=0 AND MAX(c.chunk_no)=f.chunk_count-1
-                      AND COUNT(DISTINCT c.embedding_space)=1
-                      AND SUM(CASE WHEN typeof(c.chunk_no)<>'integer'
-                                      OR typeof(c.embedding) NOT IN ('text','blob') OR length(c.embedding)=0
-                                      OR (typeof(c.embedding)='text' AND trim(c.embedding)='[]')
-                                      OR (typeof(c.embedding)='blob' AND c.embedding=X'5B5D')
-                                      OR typeof(c.embedding_space)<>'text' OR trim(c.embedding_space)=''
-                                   THEN 1 ELSE 0 END)=0
-                    LIMIT 1""",
-                    (clean_ws, doc_path, *expected_provenance, document_language, stored_route_id,
-                     document_content_hash, stored_file_identity, indexed_bytes),
-                ).fetchone() is not None
+                return complete_existing_vectors(con)
             return con.execute("""SELECT 1 FROM chunks c WHERE c.workspace=? AND c.path=?
                        AND c.embedding IS NOT NULL AND length(c.embedding)>0
                        AND NOT (typeof(c.embedding)='text' AND trim(c.embedding)='[]')
@@ -586,12 +585,15 @@ class RAGWorkspaceMixin:
             ).fetchone() is not None
 
         def publish_document() -> None:
-            nonlocal preserved_existing_vectors
+            nonlocal preserved_existing_vectors, preserved_index_complete
             with self._get_workspace_lock(clean_ws):
                 self._publish_ingest_workspace_binding(_root_path, clean_ws)
                 if lexical_only and preserve_matching_vectors:
                     with closing(self._connect()) as check_con:
+                        check_con.execute("BEGIN")
                         preserves_current = matching_existing_vectors(check_con)
+                        if preserves_current:
+                            preserved_index_complete = complete_existing_vectors(check_con)
                     if preserves_current:
                         preserved_existing_vectors = True
                         return
@@ -610,6 +612,7 @@ class RAGWorkspaceMixin:
                     if current_provenance != expected_provenance:
                         raise _RAGDocumentProvenanceChanged("document language provenance changed before publish")
                     if lexical_only and matching_existing_vectors(con):
+                        preserved_index_complete = complete_existing_vectors(con)
                         preserved_existing_vectors = True
                         return
                     if (self._stored_workspace_chunker_version(con, clean_ws) is None
@@ -689,8 +692,9 @@ class RAGWorkspaceMixin:
                 "success": False, "workspace": clean_ws, "document_title": doc_title,
                 "error_code": "embedding_retrieval_unavailable_index_preserved",
                 "error": "configured embedding route is unavailable; existing document vectors were preserved",
-                "index_preserved": True, "request_not_sent": True,
-                "retryable": False, "degraded": True,
+                "index_preserved": True, "index_complete": preserved_index_complete,
+                **({} if preserved_index_complete else {"recovery_action": "retry_document_ingestion"}),
+                "request_not_sent": True, "retryable": False, "degraded": True,
                 "fallback": "embedding_route_unavailable",
             }
 

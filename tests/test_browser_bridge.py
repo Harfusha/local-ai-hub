@@ -156,6 +156,38 @@ def test_capture_capability_is_single_use_and_tab_bound() -> None:
     assert wrong_tab["error_code"] == "tab_mismatch"
 
 
+@pytest.mark.parametrize("enabled", [False, "false", "true", 1, None])
+def test_capture_capability_requires_boolean_enable(enabled):
+    settings = config()
+    settings["browser_bridge"]["enabled"] = enabled
+    with pytest.raises(CaptureProtocolError) as error:
+        issue_capture_capability(settings, origin="chrome-extension://fixture", tab_id=7, window_id=3)
+    assert error.value.status == 501
+    assert not origin_allowed(settings, "chrome-extension://fixture")
+
+
+def test_disabled_bridge_rejects_previously_issued_capture():
+    settings = config()
+    token = issue_capture_capability(settings, origin="chrome-extension://fixture", tab_id=7, window_id=3)
+    settings["browser_bridge"]["enabled"] = False
+    payload = {**capture_payload(), "request_id": "fixture-disabled"}
+    staged = browser_bridge_module.stage_capture(token, payload, config=settings)
+    committed = browser_bridge_module.commit_staged_capture(token, payload, artifacts=None, config=settings)
+    assert staged["error_code"] == committed["error_code"] == "unsupported"
+    assert staged["status_code"] == committed["status_code"] == 501
+
+
+@pytest.mark.parametrize("section", [None, "false", 1, []])
+def test_malformed_bridge_section_cannot_reuse_capture(section):
+    settings = config()
+    token = issue_capture_capability(settings, origin="chrome-extension://fixture", tab_id=7, window_id=3)
+    settings["browser_bridge"] = section
+    payload = {**capture_payload(), "request_id": "fixture-malformed"}
+    assert not origin_allowed(settings, "chrome-extension://fixture")
+    assert browser_bridge_module.stage_capture(token, payload, config=settings)["error_code"] == "unsupported"
+    assert browser_bridge_module.commit_staged_capture(token, payload, artifacts=None, config=settings)["error_code"] == "unsupported"
+
+
 def test_capability_requires_explicit_tab_id_at_issue_and_validation() -> None:
     with pytest.raises(CaptureProtocolError, match="tab_id"):
         issue_capture_capability(config(), origin="chrome-extension://fixture")

@@ -114,10 +114,11 @@ def affected_tests(
     )
     graph_complete = False
     graph_tests: list[str] = []
+    verified_test_candidates: list[str] = []
     graph_missing_candidates = 0
     try:
         impact = (
-            services.code_index.impact(root, changed_for_graph, max_dependents=100)
+            services.code_index.impact(root, changed_for_graph, max_dependents=100, verify_freshness=True)
             if services.code_index is not None and changed_for_graph
             else None
         )
@@ -148,6 +149,12 @@ def affected_tests(
                 and isinstance(suggested_tests, list)
                 and len(suggested_tests) < 20
             )
+            if (isinstance(freshness, dict) and freshness.get("status") == "verified_current_candidates"
+                    and isinstance(suggested_tests, list)):
+                verified_test_candidates = list(dict.fromkeys(
+                    item["path"].replace("\\", "/") for item in suggested_tests
+                    if isinstance(item, dict) and isinstance(item.get("path"), str)
+                ))
             if graph_complete:
                 for item in suggested_tests:
                     candidate = item.get("path") if isinstance(item, dict) else None
@@ -232,6 +239,10 @@ def affected_tests(
     framework = canonical_runner(result.get("framework", "unknown"))
     allowed_tests, incompatible_tests = compatible_tests(allowed_tests, framework)
     result["test_files"] = allowed_tests
+    if verified_test_candidates:
+        result["indexed_test_candidates"] = [
+            path for path in verified_test_candidates if path in allowed_tests
+        ][:20]
     result["excluded_incompatible_tests"] = list(dict.fromkeys(
         [*result.get("excluded_incompatible_tests", []), *incompatible_tests]
     ))

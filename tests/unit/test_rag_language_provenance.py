@@ -752,6 +752,53 @@ def test_incremental_publish_rejects_concurrent_language_provenance_change(tmp_p
         assert con.execute("SELECT language FROM files WHERE workspace='ws' AND path='a.txt'").fetchone()[0] == "cs"
 
 
+def test_invalidated_directory_reappearing_as_file_preserves_index(tmp_path, monkeypatch):
+    store, _embedder = _store(tmp_path, monkeypatch)
+    root = tmp_path / "repo"
+    root.mkdir()
+    source = root / "a.txt"
+    source.write_text("original", encoding="utf-8")
+    assert store.index_paths_step(str(root), workspace="ws", paths=["a.txt"],
+                                  document_languages={"a.txt": "en"})["success"]
+    source.unlink()
+    source.mkdir()
+    original_retry = maintenance_module.retry_busy
+
+    def race_before_publish(fn, **kwargs):
+        source.rmdir()
+        source.write_text("replacement", encoding="utf-8")
+        return original_retry(fn, **kwargs)
+
+    monkeypatch.setattr(maintenance_module, "retry_busy", race_before_publish)
+    result = store.index_paths_step(str(root), workspace="ws", paths=[],
+                                    _invalidated_sources={"a.txt": "directory"})
+    assert result["error_code"] == "deleted_path_changed_before_publish"
+    with closing(store._connect()) as con:
+        assert con.execute("SELECT 1 FROM files WHERE workspace='ws' AND path='a.txt'").fetchone()
+        assert con.execute("SELECT 1 FROM chunks WHERE workspace='ws' AND path='a.txt'").fetchone()
+
+    monkeypatch.setattr(maintenance_module, "retry_busy", original_retry)
+    source.unlink()
+    source.mkdir()
+    with closing(store._connect()) as con:
+        con.execute("INSERT INTO project_file_owners(workspace,root,path) VALUES(?,?,?)",
+                    ("ws", str(tmp_path / "other"), "a.txt"))
+        con.commit()
+    result = store.index_paths_step(str(root), workspace="ws", paths=[],
+                                    _invalidated_sources={"a.txt": "directory"})
+    assert result["error_code"] == "rag_path_ownership_conflict"
+    with closing(store._connect()) as con:
+        assert con.execute("SELECT 1 FROM files WHERE workspace='ws' AND path='a.txt'").fetchone()
+        con.execute("DELETE FROM project_file_owners WHERE workspace=? AND root=? AND path=?",
+                    ("ws", str(tmp_path / "other"), "a.txt"))
+        con.commit()
+    result = store.index_paths_step(str(root), workspace="ws", paths=[],
+                                    _invalidated_sources={"a.txt": "directory"})
+    assert result["success"], result
+    with closing(store._connect()) as con:
+        assert not con.execute("SELECT 1 FROM files WHERE workspace='ws' AND path='a.txt'").fetchone()
+
+
 def test_policy_delete_rejects_concurrent_provenance_change(tmp_path, monkeypatch):
     store, _embedder = _store(tmp_path, monkeypatch)
     store.config["rag"]["extensions"] = [".bin"]
@@ -1313,6 +1360,35 @@ def test_document_embedding_failure_publishes_lexical_replacement_without_stale_
     assert all(row[3] in (None, "", b"") and row[4] in (None, "") for row in new_rows)
     assert new_hash != old_hash
     assert new_rows != old_rows
+
+
+def test_incomplete_document_vectors_are_reported_after_embedding_failure(tmp_path, monkeypatch):
+    store, _embedder = _store(tmp_path, monkeypatch)
+    root = tmp_path / "repo"
+    root.mkdir()
+    content = "A sufficiently long document. " * 120
+    arguments = dict(root=str(root), workspace="ws", title="guide", content=content, metadata={"language": "en"})
+    assert store.ingest_document(**arguments)["success"]
+    with closing(store._connect()) as con:
+        count = con.execute("SELECT COUNT(*) FROM chunks WHERE workspace='ws' AND path='doc:guide'").fetchone()[0]
+        assert count > 1
+        con.execute("DELETE FROM chunks WHERE workspace='ws' AND path='doc:guide' AND chunk_no=1")
+        con.commit()
+
+    def fail_embed(*_args, **_kwargs):
+        raise RuntimeError("unavailable")
+
+    monkeypatch.setattr(store.services, "embed", fail_embed)
+    result = store.ingest_document(**arguments)
+    assert result["index_preserved"] and result["degraded"]
+    assert result["index_complete"] is False
+    assert result["recovery_action"] == "retry_document_ingestion"
+    with closing(store._connect()) as con:
+        rows = con.execute(
+            "SELECT embedding,embedding_space FROM chunks WHERE workspace='ws' AND path='doc:guide'"
+        ).fetchall()
+    assert len(rows) == count - 1
+    assert all(row[0] and row[1] for row in rows)
 
 
 def test_document_route_without_service_publishes_lexically(tmp_path, monkeypatch):

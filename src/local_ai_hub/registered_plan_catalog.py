@@ -273,6 +273,20 @@ def _root_catalog(root: str, *, deadline: float, limit: int, plan_offset: int = 
                 # No raw file paths, parse messages, task bodies or content in
                 # a global summary. Scoped selection performs full validation.
                 invalid += 1
+        # A page may span several reads. Do not publish a mixture of
+        # directory generations, including on the first or final page.
+        try:
+            _, current_partial, current_revision = workspace.storage.catalog_plan_snapshot(
+                relative, deadline=deadline, scan_limit=None,
+            )
+        except FileNotFoundError as exc:
+            raise CatalogChanged("Plan directory changed during page read") from exc
+        except OSError as exc:
+            raise CatalogUnavailable("Plan directory recheck is unavailable") from exc
+        if current_partial or not current_revision:
+            raise CatalogUnavailable("Plan directory recheck is incomplete")
+        if current_revision != directory_revision:
+            raise CatalogChanged("Plan directory changed during page read")
         has_more = scan_partial or plan_offset + reads < len(names)
         row.update(plans=list(selected.values()), state="loaded", partial=has_more or invalid > 0 or unreadable > 0,
                    invalid_plan_count=invalid, unreadable_plan_count=unreadable, has_more_plans=has_more,

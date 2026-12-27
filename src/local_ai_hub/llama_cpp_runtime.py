@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .managed_routes import managed_model_names, managed_cuda_admission
+from .managed_routes import managed_model_names, managed_cuda_admission, valid_managed_alias
 
 import hashlib
 import json
@@ -745,9 +745,12 @@ class LlamaCppManagedRuntime:
                 url = urlsplit(str(entry.get("url", "")))
                 if url.hostname in {"localhost", "127.0.0.1", "::1"}:
                     port = int(url.port or (443 if url.scheme == "https" else 80))
-                alias = str(entry.get("served_model", logical)).strip()
-                if alias and alias not in {item[0] for item in rows}:
-                    rows.append((alias, str(logical)))
+                alias = entry.get("served_model", logical)
+                if not valid_managed_alias(alias):
+                    raise ValueError(f"Invalid managed llama.cpp served alias for {logical}")
+                if alias in {item[0] for item in rows}:
+                    raise ValueError(f"Duplicate managed llama.cpp served alias: {alias}")
+                rows.append((alias, str(logical)))
         return port, rows
 
     def _uses_global_model_file(self) -> bool:
@@ -897,6 +900,7 @@ class LlamaCppManagedRuntime:
         } if isinstance(configured, dict) else set()
         recoveries: dict[str, dict[str, Any]] = {}
         alias_contexts: dict[str, int] = {}
+        reserved_aliases = {alias for alias, _logical in aliases}
         for alias, logical in aliases:
             entry = configured.get(logical, {}) if isinstance(configured, dict) else {}
             if not isinstance(entry, dict):
@@ -1112,6 +1116,9 @@ class LlamaCppManagedRuntime:
             fallback = None if alias in vision_aliases else recovery_route(logical, entry)
             if fallback is not None:
                 fallback_alias = fallback["served_model"]
+                if fallback_alias in reserved_aliases:
+                    raise ValueError(f"Managed llama.cpp recovery alias conflicts with a configured route: {fallback_alias}")
+                reserved_aliases.add(fallback_alias)
                 sections.extend([f"[{fallback_alias}]", f"model = {path_value}", "load-on-startup = false"])
                 if gpu_layers is not None:
                     sections.append(f"n-gpu-layers = {gpu_layers}")

@@ -139,7 +139,43 @@ def ps_response(runtime: Any, *, timeout_seconds: float = 2.0) -> tuple[int, dic
     installed: dict[str, str | None] | None = None
     # An empty resident inventory needs no installed-identity comparison.
     # Avoid probing unrelated providers for a cold, non-loading status read.
-    if callable(listing_reader) and rows:
+    native_reader = getattr(runtime, "native_ollama_metadata", None)
+    native_tags: dict[str | None, dict[str, str | None]] = {}
+
+    def native_digest(name: str, tier: str | None) -> str | None:
+        if tier not in (None, "fast", "smart") or time.monotonic() >= deadline:
+            return None
+        if tier not in native_tags:
+            native_tags[tier] = {}
+            try:
+                with deadline_scope(MonotonicDeadline.from_deadline(deadline)):
+                    snapshot = native_reader(
+                        name, "/api/tags", timeout=max(0.001, deadline - time.monotonic()),
+                        deadline=deadline, **({"tier": tier} if tier is not None else {}),
+                    )
+                tags = snapshot.get("models") if isinstance(snapshot, Mapping) else None
+                if (isinstance(tags, list) and not snapshot.get("error") and snapshot.get("success") is not False
+                        and snapshot.get("complete") is not False and time.monotonic() < deadline):
+                    for item in tags:
+                        if not isinstance(item, Mapping) or not isinstance(item.get("name"), str):
+                            native_tags[tier].clear()
+                            break
+                        key = item["name"].strip().casefold()
+                        if not key:
+                            native_tags[tier].clear()
+                            break
+                        native_tags[tier][key] = None if key in native_tags[tier] else _reported_digest(item)
+            except Exception:
+                native_tags[tier].clear()
+        key = name.strip().casefold()
+        if key not in native_tags[tier] and ":" not in key.rsplit("/", 1)[-1]:
+            key += ":latest"
+        return native_tags[tier].get(key)
+
+    if callable(listing_reader) and any(
+        not isinstance(row, Mapping) or row.get("backend") != "ollama" or not callable(native_reader)
+        for row in rows
+    ):
         installed = {}
         if time.monotonic() < deadline:
             try:
@@ -194,7 +230,11 @@ def ps_response(runtime: Any, *, timeout_seconds: float = 2.0) -> tuple[int, dic
                         digest = _reported_digest({"digest": identity.get("model_digest")})
                 except Exception:
                     pass
-        if installed is not None:
+        if row.get("backend") == "ollama" and callable(native_reader):
+            # A managed provider may publish the same name with a different
+            # digest. Only the resident endpoint's native tags can verify it.
+            current_digest = native_digest(name, row.get("tier"))
+        elif installed is not None:
             key = name.strip().casefold()
             if key not in installed and ":" not in key.rsplit("/", 1)[-1]:
                 key += ":latest"

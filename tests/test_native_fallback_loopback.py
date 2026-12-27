@@ -58,3 +58,40 @@ def test_lost_response_does_not_authorize_replay():
     assert result.get("outcome_unknown") is True
     assert result.get("request_not_sent") is not True
     assert result.get("retryable") is False
+
+
+def test_desktop_projects_real_refused_listener_uses_scoped_registry(tmp_path, monkeypatch):
+    from contextlib import closing
+    import sqlite3
+
+    from tools.desktop import HubControl
+
+    allowed = tmp_path / "allowed"
+    denied = tmp_path / "denied"
+    state = tmp_path / "state"
+    for directory in (allowed, denied, state):
+        directory.mkdir()
+    with closing(sqlite3.connect(state / "preprocess.sqlite3")) as con:
+        con.execute("CREATE TABLE projects(root TEXT PRIMARY KEY, status TEXT, phase TEXT, paused INTEGER, "
+                    "retry_after REAL, next_check_at REAL, updated_at REAL, last_error TEXT)")
+        con.executemany("INSERT INTO projects VALUES (?,?,?,?,?,?,?,?)", [
+            (str(allowed.resolve()), "paused", "inventory", 1, 0, 0, 123, "waiting"),
+            (str(denied.resolve()), "running", "index", 0, 0, 0, 123, "private"),
+        ])
+        con.commit()
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        client = _client_at(reserved.getsockname()[1])
+        monkeypatch.setattr("local_ai_hub.config.load_config", lambda *a, **k: {
+            "server": {"state_dir": str(state)}, "security": {"allowed_roots": [str(allowed)]},
+        })
+        control = HubControl()
+        monkeypatch.setattr(control, "_client", lambda: client)
+        result = control.read("Projects")
+    assert result["snapshot_stale"] is True
+    assert result["desktop_read_source"] == "local_registry_hub_unavailable"
+    assert result["excluded_count"] == 1
+    assert [row["root"] for row in result["projects"]] == [str(allowed.resolve())]
+    assert result["projects"][0]["paused"] is True
+    assert result["projects"][0]["status"] == "unavailable"
+    assert result["projects"][0]["recorded_phase"] == "inventory"

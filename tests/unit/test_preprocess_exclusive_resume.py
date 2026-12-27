@@ -78,8 +78,9 @@ def test_regular_resume_does_not_reindex_completed_projects(tmp_path):
         assert con.execute("SELECT status, phase FROM projects").fetchone() == ("complete", "complete")
 
 
-def test_global_pause_resume_preserves_completed_inventory(tmp_path):
+def test_global_pause_resume_rechecks_paused_inventory_with_watcher(tmp_path):
     registry = Registry(tmp_path / "queue.sqlite")
+    registry._watcher_active = True
     registry._db_maintenance_lock = threading.RLock()
     with closing(sqlite3.connect(registry.path)) as con, con:
         con.execute("""CREATE TABLE projects (
@@ -93,8 +94,9 @@ def test_global_pause_resume_preserves_completed_inventory(tmp_path):
     with closing(sqlite3.connect(registry.path)) as con:
         rows = con.execute("SELECT root,paused,status,phase,retry_after,next_check_at,inventory_request_generation,force_refresh FROM projects ORDER BY root").fetchall()
     assert rows[0][:5] == ("active", 0, "queued", "inventory", 0)
-    assert rows[0][-2:] == (1, 0)
-    assert rows[1] == ("done", 0, "complete", "complete", 7, 123, 0, 0)
+    assert rows[0][-2:] == (1, 1)
+    assert rows[1][:5] == ("done", 0, "queued", "inventory", 0)
+    assert rows[1][-2:] == (1, 1)
     with closing(sqlite3.connect(registry.path)) as con, con:
         con.execute("UPDATE projects SET status='error',retry_after=999,next_check_at=999 WHERE root='active'")
     assert registry.resume()["success"]
@@ -126,8 +128,8 @@ def test_scoped_resume_leaves_unpaused_complete_project_unchanged(tmp_path):
         assert con.execute("SELECT paused,status,phase FROM projects").fetchone() == (1, "complete", "complete")
     assert registry.resume("done")["success"]
     with closing(sqlite3.connect(registry.path)) as con:
-        assert con.execute("SELECT paused,status,phase,retry_after,next_check_at,inventory_request_generation FROM projects").fetchone() == (0, "complete", "complete", 7, 123, 4)
-    assert registry.rebalances == 0
+        assert con.execute("SELECT paused,status,phase,retry_after,inventory_request_generation FROM projects").fetchone() == (0, "queued", "inventory", 0, 5)
+    assert registry.rebalances == 1
 
 
 def test_scoped_controls_reject_missing_and_cleanup_pending_projects(tmp_path):

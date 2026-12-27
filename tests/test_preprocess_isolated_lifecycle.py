@@ -1,7 +1,10 @@
 from contextlib import closing
+import os
 import threading
 import time
 from types import SimpleNamespace
+
+import pytest
 
 from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.rag import RAGStore
@@ -190,5 +193,132 @@ def test_project_lifecycle_with_lexical_fallback(tmp_path):
             new_ref = con.execute("SELECT content_hash,rag_hash FROM file_refs WHERE root=? AND path='example.py'",
                                   (str(root.resolve()),)).fetchone()
         assert new_ref[0] == new_ref[1] and new_ref[0] != refreshed[0]
+    finally:
+        prep.close()
+
+
+@pytest.mark.parametrize("scope", ["project", "global", "global_watcher", "global_after_scoped"])
+def test_paused_checkout_move_preserves_index_until_explicit_resume(tmp_path, scope):
+    root, moved = tmp_path / "project", tmp_path / "moved"
+    root.mkdir()
+    (root / "example.py").write_text("value = 1\n", encoding="utf-8")
+    config = {
+        "server": {"state_dir": str(tmp_path / "state"), "auto_start_ollama": False},
+        "preprocessing": {"enabled": False, "reject_temp_projects": False, "fs_watcher_enabled": False,
+                          "disable_llm_card_synthesis": True, "hot_queries_enabled": False,
+                          "idle_diagnostics_enabled": False},
+    }
+    tools = RepositoryTools(config)
+    rag = RAGStore(config)
+    rag._embedding_retrieval_route = lambda *args, **kwargs: None
+    services = SimpleNamespace(repo_profile=lambda _root: {}, repo_map=tools.repo_map)
+    scheduler = SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False)
+    prep = ProjectPreprocessor(config, services, rag, scheduler, None, tools)
+    key = str(root.resolve())
+    try:
+        prep.enabled = True
+        prep._yield = lambda: False
+        prep._background_work_allowed = lambda: True
+        assert prep.register(key)["success"]
+
+        def finish():
+            for _ in range(100):
+                row = prep._project_row(key)
+                if row["status"] == "complete":
+                    return row
+                prep._step(dict(row))
+            raise AssertionError("project did not finish")
+
+        def content_hash():
+            with closing(prep._connect()) as con:
+                return con.execute("SELECT content_hash FROM file_refs WHERE root=? AND path='example.py'",
+                                   (key,)).fetchone()[0]
+
+        finish()
+        original_hash = content_hash()
+        assert prep.pause(key if scope in {"project", "global_after_scoped"} else None)["success"]
+        paused = prep._project_row(key)
+        root.rename(moved)
+        with prep._db_maintenance_lock:
+            result = prep._cleanup_deleted_projects_locked(prune_missing=False)
+        assert result["pruned_count"] == 0
+        assert prep._project_row(key)["paused"] == 1
+        assert content_hash() == original_hash
+
+        file = moved / "example.py"
+        before = file.stat()
+        file.write_text("value = 2\n", encoding="utf-8")
+        os.utime(file, ns=(before.st_atime_ns, before.st_mtime_ns))
+        moved.rename(root)
+        with prep._db_maintenance_lock:
+            prep._cleanup_deleted_projects_locked(prune_missing=False)
+        restored = prep._project_row(key)
+        assert restored["paused"] == 1
+        assert restored["inventory_request_generation"] == paused["inventory_request_generation"]
+        assert content_hash() == original_hash
+
+        prep._watcher_active = scope in {"global_watcher", "global_after_scoped"}
+        try:
+            assert prep.resume(key if scope == "project" else None)["success"]
+        finally:
+            prep._watcher_active = False
+        finish()
+        assert content_hash() != original_hash
+    finally:
+        prep.close()
+
+
+def test_startup_keeps_detached_roots_recoverable_without_replaying_unknown_work(tmp_path):
+    roots = [tmp_path / name for name in ("active", "paused", "running", "registered")]
+    for root in roots:
+        root.mkdir()
+    config = {
+        "server": {"state_dir": str(tmp_path / "state"), "auto_start_ollama": False},
+        "preprocessing": {"enabled": False, "reject_temp_projects": False, "fs_watcher_enabled": False},
+    }
+    tools = RepositoryTools(config)
+    rag = RAGStore(config)
+    scheduler = SimpleNamespace(background_allowed=lambda: False)
+    prep = ProjectPreprocessor(config, None, rag, scheduler, None, tools)
+    try:
+        prep.enabled = True
+        for root in roots:
+            assert prep.register(str(root))["success"]
+        assert prep.pause(str(roots[1]))["success"]
+        for root in roots:
+            root.rename(root.with_name(root.name + "-moved"))
+    finally:
+        prep.close()
+
+    # Simulate a crash after a running checkpoint, bypassing graceful close's
+    # deliberate transition of running rows back to queued.
+    import sqlite3
+    with closing(sqlite3.connect(tmp_path / "state" / "preprocess.sqlite3")) as con, con:
+        con.execute("UPDATE projects SET status='running' WHERE root=?", (str(roots[2]),))
+
+    prep = ProjectPreprocessor(config, None, rag, scheduler, None, tools)
+    try:
+        prep.enabled = True
+        active, paused, running, registered = [prep._project_row(str(root)) for root in roots]
+        assert (active["status"], active["paused"], active["last_error"]) == ("waiting", 0, "project_root_missing")
+        assert paused["paused"] == 1
+        assert (running["status"], running["paused"], running["last_error"]) == ("error", 1, "checkpoint_outcome_unknown")
+        for root in (roots[0], roots[1], roots[3]):
+            root.with_name(root.name + "-moved").rename(root)
+        # Explicit registration should not wait for the missing-root cooldown.
+        with closing(prep._connect()) as con, con:
+            con.execute("UPDATE projects SET retry_after=9999999999,next_check_at=9999999999,force_refresh=0 WHERE root=?",
+                        (str(roots[3]),))
+        assert prep.register(str(roots[1]))["success"]
+        assert prep._project_row(str(roots[1]))["paused"] == 1
+        assert prep.register(str(roots[3]))["success"]
+        registered = prep._project_row(str(roots[3]))
+        assert (registered["status"], registered["phase"], registered["last_error"], registered["force_refresh"]) == ("queued", "inventory", None, 1)
+        with prep._db_maintenance_lock:
+            prep._cleanup_deleted_projects_locked(prune_missing=False)
+        active, paused, running, registered = [prep._project_row(str(root)) for root in roots]
+        assert (active["status"], active["phase"], active["paused"]) == ("queued", "inventory", 0)
+        assert paused["paused"] == 1
+        assert running["last_error"] == "checkpoint_outcome_unknown"
     finally:
         prep.close()

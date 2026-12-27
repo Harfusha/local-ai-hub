@@ -18,6 +18,7 @@ from .telemetry_contracts import normalize_laya_decision_metadata
 
 
 _LIVE_MEASURED_VALUE_FIELDS = {
+    "duration_ms": "duration_measured",
     "cache_hit": "cache_hit_measured",
     "coalesced": "coalesced_measured",
     "cache_read_tokens": "cache_read_tokens_measured",
@@ -44,6 +45,7 @@ class TelemetryEventMixin:
             created = received_at
         queue_wait_ms, queue_wait_measured = _telemetry._phase_timing(event, "queue_wait_ms")
         service_ms, service_measured = _telemetry._phase_timing(event, "service_ms")
+        duration_ms, duration_measured = _telemetry._phase_timing(event, "duration_ms")
         load_duration_ms, load_duration_measured = _telemetry._phase_timing(event, "load_duration_ms")
         event_type = _telemetry._safe_metadata(event.get("event_type", "inference"), 40)
         db_wait_ms, db_wait_measured = _telemetry._phase_timing(event, "db_wait_ms")
@@ -93,7 +95,8 @@ class TelemetryEventMixin:
                                               and 0 <= event["cache_read_tokens"] <= 2 ** 31 - 1),
             "output_tokens": _telemetry._telemetry_counter(event.get("output_tokens")),
             "avoided_cloud_tokens": _telemetry._telemetry_counter(event.get("avoided_cloud_tokens")),
-            "duration_ms": _telemetry._bounded_number(event.get("duration_ms", 0)),
+            "duration_ms": duration_ms,
+            "duration_measured": duration_measured,
             "queue_wait_ms": queue_wait_ms,
             "queue_age_ms": _telemetry._bounded_number(event.get("queue_age_ms", queue_wait_ms)),
             "wait_count": _telemetry._telemetry_counter(event.get("wait_count")),
@@ -158,7 +161,7 @@ class TelemetryEventMixin:
             "action", "stage", "task_type", "complexity", "route", "model",
             "cache_hit", "coalesced", "cache_hit_measured", "coalesced_measured",
             "cache_read_tokens", "cache_read_tokens_measured", "success_measured", "cache_layer",
-            "duration_ms", "queue_wait_ms", "wait_count", "wait_duration_ms",
+            "duration_ms", "duration_measured", "queue_wait_ms", "wait_count", "wait_duration_ms",
             "service_ms", "load_duration_ms", "load_duration_measured", "success", "status_code", "degraded",
             "retry_count", "retry_count_measured", "fallback_used", "bypass_reason", "queue_age_ms", "terminal", "retryable", "receipt_count",
             "error_type", "error_fingerprint",

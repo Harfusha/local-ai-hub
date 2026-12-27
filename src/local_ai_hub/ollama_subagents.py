@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from .features import SUBAGENT_PROFILE_NAMES, available_subagent_profile_names, feature_allowed, valid_subagent_profile_name
 from .managed_routes import managed_model_names
+from .model_fallback_policy import configured_model_fallback_limit
 
 from dataclasses import dataclass, replace
 from typing import Any
@@ -149,15 +150,18 @@ class OllamaSubagentCatalog:
                 resilience = resilience if isinstance(resilience, dict) else {}
                 mappings = resilience.get("model_fallbacks", {})
                 candidates = mappings.get(requested_model, []) if isinstance(mappings, dict) else []
-                limit = resilience.get("max_model_fallbacks", 2)
-                limit = max(0, min(limit, 16)) if type(limit) is int else 0
+                limit = configured_model_fallback_limit(self.config)
                 fallback = None
-                if resilience.get("model_fallback_enabled", True) is True and isinstance(candidates, list):
-                    for candidate in candidates[:limit]:
+                if limit and isinstance(candidates, list):
+                    seen = set()
+                    for candidate in candidates:
                         if (not isinstance(candidate, str) or not candidate or candidate != candidate.strip()
                                 or "\x00" in candidate or candidate == requested_model
-                                or is_retired_model_on_host(candidate)):
+                                or candidate in seen or is_retired_model_on_host(candidate)):
                             continue
+                        if len(seen) >= limit:
+                            break
+                        seen.add(candidate)
                         fallback = (candidate if self.is_managed_model(candidate) else
                                     _installed_model_name(candidate, available_models, ollama_alias=ollama_alias,
                                                           reserved_models=reserved_models))

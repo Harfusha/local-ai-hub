@@ -239,10 +239,10 @@ class TelemetryAggregateMixin:
             "retry_count_observed_events": history.get("retry_count_observed_events"),
             "retry_count_unknown_events": history.get("retry_count_unknown_events"),
             "failures": int(history.get("failures", 0) or 0),
-            "failure_rate": float(history.get("failure_rate", 0.0) or 0.0),
-            "p50_duration_ms": float(history.get("p50_duration_ms", 0.0) or 0.0),
-            "p95_duration_ms": float(history.get("p95_duration_ms", 0.0) or 0.0),
-            "p99_duration_ms": float(history.get("p99_duration_ms", 0.0) or 0.0),
+            "failure_rate": history.get("failure_rate"),
+            "p50_duration_ms": history.get("p50_duration_ms"),
+            "p95_duration_ms": history.get("p95_duration_ms"),
+            "p99_duration_ms": history.get("p99_duration_ms"),
             "aggregate_duration_scope": str(history.get("aggregate_duration_scope", "") or ""),
             "cohorts": history.get("cohorts", {}),
             "avg_queue_wait_ms": history.get("avg_queue_wait_ms"),
@@ -363,7 +363,8 @@ class TelemetryAggregateMixin:
                 cohort["retry_count"] += int(row[4])
             cohort["fallback_count"] += int(row[5])
             cohort["degraded_count"] += int(row[6])
-            cohort["durations"].append(float(row[2]))
+            if row[2] is not None:
+                cohort["durations"].append(float(row[2]))
         result: dict[str, dict[str, Any]] = {}
         for name, values in cohorts.items():
             events = int(values["events"])
@@ -377,9 +378,11 @@ class TelemetryAggregateMixin:
                     round(values["failures"] / values["outcomes_observed"], 4)
                     if values["outcomes_observed"] else None
                 ),
-                "p50_duration_ms": _percentile(durations, 0.50),
-                "p95_duration_ms": _percentile(durations, 0.95),
-                "p99_duration_ms": _percentile(durations, 0.99),
+                "p50_duration_ms": _percentile(durations, 0.50) if durations else None,
+                "p95_duration_ms": _percentile(durations, 0.95) if durations else None,
+                "p99_duration_ms": _percentile(durations, 0.99) if durations else None,
+                "duration_observed_events": len(durations),
+                "duration_unknown_events": events - len(durations),
                 "retry_count": int(values["retry_count"]) if values["retry_count_observed_events"] else None,
                 "retry_count_observed_events": int(values["retry_count_observed_events"]),
                 "retry_count_unknown_events": events - int(values["retry_count_observed_events"]),
@@ -572,7 +575,7 @@ class TelemetryAggregateMixin:
             row = con.execute(
                 """SELECT COUNT(*), COALESCE(SUM(cache_hit),0), COALESCE(SUM(coalesced),0),
                           COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
-                          COALESCE(SUM(avoided_cloud_tokens),0), COALESCE(AVG(duration_ms),0),
+                          COALESCE(SUM(avoided_cloud_tokens),0), AVG(CASE WHEN duration_measured=1 THEN duration_ms END),
                           COALESCE(SUM(CASE WHEN success_measured=1 AND success=0 THEN 1 ELSE 0 END),0),
                           COALESCE(SUM(CASE WHEN success_measured=1 THEN 1 ELSE 0 END),0),
                           COALESCE(SUM(CASE WHEN success_measured=0 THEN 1 ELSE 0 END),0),
@@ -595,7 +598,7 @@ class TelemetryAggregateMixin:
                 (cutoff,),
             ).fetchone()
             by_action = con.execute(
-                """SELECT action,COUNT(*),COALESCE(SUM(avoided_cloud_tokens),0),COALESCE(AVG(duration_ms),0)
+                """SELECT action,COUNT(*),COALESCE(SUM(avoided_cloud_tokens),0),AVG(CASE WHEN duration_measured=1 THEN duration_ms END)
                    FROM events WHERE created_at>=? AND event_type='inference' GROUP BY action ORDER BY COUNT(*) DESC LIMIT 20""",
                 (cutoff,),
             ).fetchall()
@@ -637,10 +640,10 @@ class TelemetryAggregateMixin:
                 (cutoff, _REPORT_GROUP_LIMIT),
             ).fetchall()
             durations = [float(r[0]) for r in con.execute(
-                "SELECT duration_ms FROM events WHERE created_at>=? AND event_type='inference' ORDER BY id DESC LIMIT 10000", (cutoff,)
+                "SELECT duration_ms FROM events WHERE created_at>=? AND event_type='inference' AND duration_measured=1 ORDER BY id DESC LIMIT 10000", (cutoff,)
             )]
             cohort_rows = con.execute(
-                """SELECT event_type,error_type,duration_ms,success,retry_count,fallback_used,degraded,success_measured,retry_count_measured
+                """SELECT event_type,error_type,CASE WHEN duration_measured=1 THEN duration_ms END,success,retry_count,fallback_used,degraded,success_measured,retry_count_measured
                    FROM events WHERE created_at>=? AND event_type IN ('inference','http')""",
                 (cutoff,),
             )
@@ -648,7 +651,7 @@ class TelemetryAggregateMixin:
             http = con.execute(
                 """SELECT COUNT(*),COALESCE(SUM(CASE WHEN success_measured=1 AND success=0 THEN 1 ELSE 0 END),0),
                           COALESCE(SUM(CASE WHEN success_measured=1 THEN 1 ELSE 0 END),0),
-                          COALESCE(AVG(duration_ms),0)
+                          AVG(CASE WHEN duration_measured=1 THEN duration_ms END)
                    FROM events WHERE created_at>=? AND event_type='http'""",
                 (cutoff,),
             ).fetchone()
@@ -1034,8 +1037,10 @@ class TelemetryAggregateMixin:
             "estimated_output_savings_usd": estimated_output_savings_usd,
             "estimated_savings_pricing_mode": pricing_mode,
             "estimated_savings_usd": estimated_savings_usd,
-            "avg_duration_ms": round(float(row[6]), 1), "p50_duration_ms": _percentile(durations, 0.50),
-            "p95_duration_ms": _percentile(durations, 0.95), "p99_duration_ms": _percentile(durations, 0.99),
+            "avg_duration_ms": round(float(row[6]), 1) if row[6] is not None else None,
+            "p50_duration_ms": _percentile(durations, 0.50) if durations else None,
+            "p95_duration_ms": _percentile(durations, 0.95) if durations else None,
+            "p99_duration_ms": _percentile(durations, 0.99) if durations else None,
             "aggregate_duration_scope": "inference_only", "cohorts": cohorts,
             "failures": int(row[7]),
             "failure_rate": round(int(row[7]) / int(row[8]), 4) if int(row[8]) else None,
@@ -1053,7 +1058,7 @@ class TelemetryAggregateMixin:
             "ollama_calls_avoided_est": None,
             "cache_layers": {str(r[0]): int(r[1]) for r in by_cache},
             "by_action": [
-                {"action": r[0], "calls": int(r[1]), "context_tokens_avoided_est": int(r[2]), "avg_ms": round(float(r[3]), 1)}
+                {"action": r[0], "calls": int(r[1]), "context_tokens_avoided_est": int(r[2]), "avg_ms": round(float(r[3]), 1) if r[3] is not None else None}
                 for r in by_action
             ],
             "http": {
@@ -1061,7 +1066,7 @@ class TelemetryAggregateMixin:
                 "failure_rate": round(int(http[1]) / int(http[2]), 4) if int(http[2]) else None,
                 "outcomes_observed": int(http[2]),
                 "outcomes_unknown": max(0, http_total - int(http[2])),
-                "avg_ms": round(float(http[3]), 1),
+                "avg_ms": round(float(http[3]), 1) if http[3] is not None else None,
             },
             "tool_adoption": {
                 "http_calls": int(tool_http[0]), "agents": int(tool_http[1]),
@@ -1201,7 +1206,7 @@ class TelemetryAggregateMixin:
             by_agent = con.execute(
                 """SELECT CASE WHEN agent='' THEN 'unknown' ELSE agent END,
                           COALESCE(SUM(CASE WHEN event_type='http' THEN 1 ELSE 0 END),0),
-                          COALESCE(AVG(CASE WHEN event_type='http' THEN duration_ms END),0),
+                          AVG(CASE WHEN event_type='http' AND duration_measured=1 THEN duration_ms END),
                           COALESCE(SUM(CASE WHEN event_type='http' AND success_measured=1 AND success=0 THEN 1 ELSE 0 END),0),
                           COALESCE(SUM(CASE WHEN event_type='inference' THEN avoided_cloud_tokens ELSE 0 END),0),
                           COALESCE(SUM(CASE WHEN event_type='inference' THEN 1 ELSE 0 END),0),
@@ -1216,7 +1221,7 @@ class TelemetryAggregateMixin:
             ).fetchall()
             by_model = con.execute(
                 """WITH inference AS (
-                       SELECT model,COUNT(*) AS calls,COALESCE(AVG(duration_ms),0) AS avg_ms,
+                       SELECT model,COUNT(*) AS calls,AVG(CASE WHEN duration_measured=1 THEN duration_ms END) AS avg_ms,
                               AVG(CASE WHEN load_duration_measured=1 THEN load_duration_ms END) AS avg_load_ms,
                               COALESCE(SUM(CASE WHEN success_measured=1 AND success=0 THEN 1 ELSE 0 END),0) AS failures,
                               MAX(created_at) AS last_used_at,
@@ -1240,7 +1245,7 @@ class TelemetryAggregateMixin:
                        UNION
                        SELECT model FROM attempts
                    )
-                   SELECT models.model,COALESCE(inference.calls,0),COALESCE(inference.avg_ms,0),
+                   SELECT models.model,COALESCE(inference.calls,0),inference.avg_ms,
                           inference.avg_load_ms,COALESCE(inference.failures,0),inference.last_used_at,
                           COALESCE(attempts.inference_attempts,0),
                           ranked_attempts.created_at,ranked_attempts.success,ranked_attempts.error_type,
@@ -1323,7 +1328,7 @@ class TelemetryAggregateMixin:
                 (*safe_routes, *safe_routes, cutoff, cutoff),
             ).fetchall()
             actions = con.execute(
-                """SELECT action,event_type,COUNT(*),COALESCE(AVG(duration_ms),0),
+                """SELECT action,event_type,COUNT(*),AVG(CASE WHEN duration_measured=1 THEN duration_ms END),
                           AVG(CASE WHEN queue_wait_measured=1 THEN queue_wait_ms END),
                           COALESCE(SUM(CASE WHEN (success_measured=1 AND success=0)
                                                 OR (event_type='tool_accounting' AND stage='mcp_result_failed')
@@ -1354,7 +1359,7 @@ class TelemetryAggregateMixin:
                 (cutoff,),
             ).fetchall()
             routes = con.execute(
-                """SELECT route,task_type,complexity,COUNT(*),COALESCE(AVG(duration_ms),0),
+                """SELECT route,task_type,complexity,COUNT(*),AVG(CASE WHEN duration_measured=1 THEN duration_ms END),
                           COALESCE(SUM(CASE WHEN success_measured=1 AND success=0 THEN 1 ELSE 0 END),0),
                           COALESCE(SUM(CASE WHEN success_measured=1 THEN 1 ELSE 0 END),0),
                           COALESCE(SUM(CASE WHEN success_measured=0 THEN 1 ELSE 0 END),0)
@@ -1454,8 +1459,9 @@ class TelemetryAggregateMixin:
             http_tail_sample = con.execute(
                 """SELECT action, CASE WHEN cache_layer='' THEN 'uncategorized' ELSE cache_layer END,
                           CASE WHEN agent='' THEN 'unknown' ELSE agent END,
-                          duration_ms, CASE WHEN queue_wait_measured=1 THEN queue_wait_ms END,
-                          CASE WHEN service_measured=1 THEN service_ms END, success
+                          CASE WHEN duration_measured=1 THEN duration_ms END, CASE WHEN queue_wait_measured=1 THEN queue_wait_ms END,
+                          CASE WHEN service_measured=1 THEN service_ms END,
+                          CASE WHEN success_measured=1 THEN success END
                    FROM events WHERE created_at>=? AND event_type='http'
                    ORDER BY id DESC LIMIT 10000""",
                 (cutoff,),
@@ -1554,7 +1560,7 @@ class TelemetryAggregateMixin:
             },
             "by_agent": [
                 {
-                    "agent": r[0], "requests": int(r[1]), "avg_ms": round(float(r[2]), 1), "failures": int(r[3]),
+                    "agent": r[0], "requests": int(r[1]), "avg_ms": round(float(r[2]), 1) if r[2] is not None else None, "failures": int(r[3]),
                     "net_cloud_token_delta_est": int(r[6]),
                     "gross_cloud_tokens_avoided_est": int(r[7]),
                     "agent_protocol_tokens_est": int(r[8]),
@@ -1565,7 +1571,7 @@ class TelemetryAggregateMixin:
             ],
             "by_model": [
                 {
-                    "model": r[0], "calls": int(r[1]), "avg_ms": round(float(r[2]), 1),
+                    "model": r[0], "calls": int(r[1]), "avg_ms": round(float(r[2]), 1) if r[2] is not None else None,
                     "avg_load_ms": round(float(r[3]), 1) if r[3] is not None else None, "failures": int(r[4]),
                     "outcomes_observed": int(r[11]),
                     "outcomes_unknown": max(0, int(r[1]) - int(r[11])),
@@ -1615,7 +1621,7 @@ class TelemetryAggregateMixin:
                 for r in provider_usage
             ],
             "by_operation": [
-                {"action": r[0], "event_type": r[1], "calls": int(r[2]), "avg_ms": round(float(r[3]), 1), "avg_queue_wait_ms": round(float(r[4]), 1) if r[4] is not None else None, "failures": int(r[5]), "cache_hits": int(r[6]), "fallbacks": int(r[7]), "retries": int(r[8]),
+                {"action": r[0], "event_type": r[1], "calls": int(r[2]), "avg_ms": round(float(r[3]), 1) if r[3] is not None else None, "avg_queue_wait_ms": round(float(r[4]), 1) if r[4] is not None else None, "failures": int(r[5]), "cache_hits": int(r[6]), "fallbacks": int(r[7]), "retries": int(r[8]),
                  **({"outcomes": {"used": int(r[9]), "fallback_used": int(r[10]),
                                   "failed": int(r[11]), "blocked": int(r[12]),
                                   "in_progress": int(r[13]),
@@ -1633,7 +1639,7 @@ class TelemetryAggregateMixin:
             ],
             "execution_routes": [
                 {"route": r[0], "task_type": r[1], "complexity": r[2], "calls": int(r[3]),
-                 "avg_ms": round(float(r[4]), 1), "failures": int(r[5]),
+                 "avg_ms": round(float(r[4]), 1) if r[4] is not None else None, "failures": int(r[5]),
                  "outcomes_observed": int(r[6]), "outcomes_unknown": int(r[7])}
                 for r in routes
             ],

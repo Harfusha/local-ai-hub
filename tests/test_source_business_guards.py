@@ -4,6 +4,23 @@ import json
 import pytest
 
 
+def test_bare_return_and_explicit_none_are_equivalent_guards(tmp_path):
+    source = tmp_path / "policy.py"
+    source.write_text(
+        "def validate(expected):\n"
+        "    if expected is None:\n"
+        "        return\n"
+        "    if not valid(expected):\n"
+        "        return None\n",
+        encoding="utf-8",
+    )
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    rules = python_guard_evidence(source, digest)
+    assert len(rules) == 2
+    assert all("returns None" in rule["value"] for rule in rules)
+    assert [rule["line_start"] for rule in rules] == [2, 4]
+
+
 def test_python_match_keeps_enclosing_conditions_and_omits_unrepresented_graphs(tmp_path):
     from local_ai_hub.source_business_guards import python_match_decision_evidence, source_state_transition_processes
 

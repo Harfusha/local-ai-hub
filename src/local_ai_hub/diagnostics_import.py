@@ -11,7 +11,7 @@ import stat
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .diagnostics_export import DEFAULT_MAX_ARCHIVE_BYTES, DEFAULT_MAX_SOURCE_BYTES
+from .diagnostics_export import DEFAULT_MAX_ARCHIVE_BYTES, DEFAULT_MAX_SOURCE_BYTES, _opened_file_path
 
 MAX_ARCHIVE_MEMBERS = 100_000
 
@@ -60,6 +60,9 @@ def inspect_archive(archive_path: Path, password: str, *, destination: Path | No
     """Verify every member. Optional import requires a new directory."""
     import pyzipper
 
+    # Freeze the requested pathname without following links.
+    if destination is not None:
+        destination = Path(os.path.abspath(destination))
     owned: dict[Path, tuple[int, int]] = {}
     try:
         with ExitStack() as stack:
@@ -144,7 +147,20 @@ def inspect_archive(archive_path: Path, password: str, *, destination: Path | No
                             # The pathname may have been replaced after open().
                             opened = os.fstat(output.fileno())
                             opened_identity = (opened.st_dev, opened.st_ino)
-                            if not stat.S_ISREG(opened.st_mode) or _identity(target) != opened_identity:
+                            # The pathname can still be redirected after the
+                            # parent check. Verify the actual opened handle
+                            # before writing any archive bytes or claiming it.
+                            actual = _opened_file_path(output)
+                            parent = target.parent
+                            while True:
+                                if _identity(parent) != owned[parent]:
+                                    raise ValueError("Import directory changed")
+                                if parent == destination:
+                                    break
+                                parent = parent.parent
+                            if (not stat.S_ISREG(opened.st_mode) or not actual.is_absolute()
+                                    or os.path.normcase(os.path.normpath(str(actual))) != os.path.normcase(os.path.normpath(str(target)))
+                                    or _identity(target) != opened_identity):
                                 raise ValueError("Import file changed after opening")
                             owned[target] = opened_identity
                         while chunk := source.read(64 * 1024):

@@ -8,6 +8,40 @@ from local_ai_hub import basalt_provision
 from local_ai_hub.basalt_identity import valid_basalt_file_receipt, verify_basalt_file
 
 
+def test_qualification_reuses_unchanged_renderer_and_rehashes_only_replacement(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from local_ai_hub import basalt_identity as identity
+    from test_basalt_identity import pack
+
+    weights = pack(tmp_path / "model.basalt", protocol="qwen4", template=False)
+    engine = tmp_path / "bin" / "basalt.exe"
+    engine.parent.mkdir()
+    engine.write_bytes(b"engine")
+    for name in identity._QWEN4_ENCODER_FILES:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(name.encode())
+    first = identity.prepare_basalt_identity_receipt(weights, engine, runtime_version="0.11.0")
+    calls = []
+    original = identity.verify_basalt_file
+
+    def observed(path, **kwargs):
+        calls.append(Path(path))
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(identity, "verify_basalt_file", observed)
+    kwargs = {"runtime_version": "0.11.0", "pack_receipt": first["pack"],
+              "engine_receipt": first["engine"], "renderer_receipts": first["renderer"]}
+    second = identity.prepare_basalt_identity_receipt(weights, engine, **kwargs)
+    assert second == first and not calls
+    changed = tmp_path / identity._QWEN4_ENCODER_FILES[0]
+    changed.write_bytes(b"replacement encoder")
+    third = identity.prepare_basalt_identity_receipt(weights, engine, **kwargs)
+    assert calls == [changed]
+    assert third["template_digest"] != first["template_digest"]
+
+
 def test_same_size_rewrite_with_restored_mtime_invalidates_receipt(tmp_path):
     pack = tmp_path / "pack.bin"
     pack.write_bytes(b"first-data")

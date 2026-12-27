@@ -137,8 +137,13 @@ class AppStatusMixin:
     def realtime_status(self, *, light: bool = False, scope: str = "process") -> dict[str, Any]:
         if type(scope) is not str or scope not in {"process", "window"}:
             raise ValueError("scope must be 'process' or 'window'")
+        import hashlib
+        from copy import deepcopy
         now = time.monotonic()
-        cache_key = f"{'light' if light else 'full'}:{scope}"
+        scope_config = {"security": deepcopy(self.config.get("security", {}))}
+        scope_identity = hashlib.sha256(repr(scope_config["security"]).encode("utf-8")).hexdigest()
+        cache_key = f"{'light' if light else 'full'}:{scope}:{scope_identity}"
+        probe_scope = f"{scope}:{scope_identity}"
         cache_ttl = 5.0 if light else 1.5
 
         def cached_snapshot(cached: tuple[float, dict[str, Any]], now: float, *, stale: bool = False) -> dict[str, Any]:
@@ -198,7 +203,7 @@ class AppStatusMixin:
                 handle = _schedule_status_dependency(
                     callback,
                     fallback,
-                    key=_status_probe_key("live", scope, key),
+                    key=_status_probe_key("live", probe_scope if key == "preprocessing.status" else scope, key),
                     completed_cache=getattr(self, "_status_metadata_cache", None),
                     lock=self._status_dependency_lock,
                     inflight=self._status_dependency_inflight,
@@ -218,7 +223,7 @@ class AppStatusMixin:
                     value, healthy = _status_dependency(
                         callback,
                         fallback,
-                        key=_status_probe_key("live", scope, key),
+                        key=_status_probe_key("live", probe_scope if key == "preprocessing.status" else scope, key),
                         completed_cache=getattr(self, "_status_metadata_cache", None),
                         lock=self._status_dependency_lock,
                         inflight=self._status_dependency_inflight,
@@ -243,6 +248,8 @@ class AppStatusMixin:
             model_policy = getattr(getattr(self, "services", None), "model_policy", None)
             vram_balancer_obj = getattr(self, "vram_balancer", None)
             benchmark_obj = getattr(self, "benchmark_runner", None)
+            from .preprocess_project_page import has_repository_scope
+            scoped_preprocessing = has_repository_scope(scope_config)
             # Light polling uses only the existing process-local counters,
             # never full SQLite summary counts that it does not display.
             if light:
@@ -253,11 +260,19 @@ class AppStatusMixin:
             # The live endpoint is polled by the native desktop and MCP clients. Start
             # its health-critical probes together so one slow store cannot make
             # the whole snapshot stale before runtime readiness is reported.
+            if scoped_preprocessing:
+                prep_stats_reader = lambda: {}
+
+            def public_preprocessing_status():
+                from .preprocess_project_page import scope_live_preprocessing
+                return scope_live_preprocessing(self.preprocessor.status(), scope_config,
+                                                deadline=time.monotonic() + 1.0)
+
             core_probes = [
                 ("headless", self._headless_status, {}),
                 ("scheduler", self.scheduler.status, {}),
                 ("preprocessing.stats", prep_stats_reader, {}),
-                ("preprocessing.status", self.preprocessor.status, {"success": False, "projects": []}),
+                ("preprocessing.status", public_preprocessing_status, {"success": False, "projects": []}),
             ]
             recovery_obj = getattr(self, "recovery", None)
             if recovery_obj is not None:
@@ -299,8 +314,8 @@ class AppStatusMixin:
             ollama_status = _online_probe_status(ollama, runtime_healthy)
             scheduler, scheduler_healthy = read("scheduler", self.scheduler.status, {})
             prep_stats, prep_stats_healthy = read("preprocessing.stats", prep_stats_reader, {})
-            prep_status, prep_status_healthy = read("preprocessing.status", self.preprocessor.status, {"success": False, "projects": []})
-            prep_live_counters = _preprocessing_live_counters(prep_stats) if light else None
+            prep_status, prep_status_healthy = read("preprocessing.status", public_preprocessing_status, {"success": False, "projects": []})
+            prep_live_counters = _preprocessing_live_counters(prep_stats) if light and not scoped_preprocessing else None
             # Keep optional reporting probes off the scarce worker slots until
             # runtime, scheduler, and preprocessing readiness have resolved.
             for key, callback, fallback in optional_probes:
@@ -333,7 +348,7 @@ class AppStatusMixin:
                         "unknown_file_card_enrichment", "terminal_file_card_enrichment",
                         "file_card_failure_reasons",
                         "lexical_files", "deterministic_files", "module_cards", "project_cards",
-                        "content_state", "content_ready",
+                        "content_state", "content_ready", "content_coverage",
                     ):
                         if key in item:
                             row[key] = item[key]
@@ -482,7 +497,7 @@ class AppStatusMixin:
                         "enabled": bool(prep_status.get("enabled", True)),
                         "max_preprocessing_projects": prep_status.get("max_preprocessing_projects"),
                         **{key: prep_status[key] for key in (
-                            "phases", "status_counts", "snapshot_at", "activity_snapshot", "queue_summary", "storage_maintenance",
+                            "phases", "status_counts", "snapshot_at", "activity_snapshot", "queue_summary", "storage_maintenance", "scope_complete", "registered_content_summary",
                         ) if key in prep_status},
                     } if light and isinstance(prep_status, dict) else (prep_status if isinstance(prep_status, dict) else {})),
                     **({} if light else prep_stats),
@@ -669,6 +684,9 @@ class AppStatusMixin:
             loaded = [row["name"] for row in loaded_details]
             # Every full-snapshot probe shares the deadline created at entry.
             # Runtime availability cannot silently grant later probes a fresh budget.
+            from .preprocess_project_page import has_repository_scope
+            preprocessing_stats = ((lambda: {"scope": "authorized_registered", "available": False})
+                                   if has_repository_scope(self.config) else self.preprocessor.stats)
             status_probes = {
                 "accelerators": (lambda: accelerator_status(self.config), _accelerator_status_fallback(self.config)),
                 "telemetry.summary": (lambda: self.telemetry.summary(scope=scope, _flush=False, session_limit=5), {}),
@@ -682,7 +700,7 @@ class AppStatusMixin:
                 "repo_snapshots": (self.repo_tools.snapshot_stats, {}),
                 "lossless_router": (self.token_router.stats, {}),
                 "pipeline": (self.pipeline.stats, {}),
-                "preprocessing": (self.preprocessor.stats, {}),
+                "preprocessing": (preprocessing_stats, {}),
                 "tool_agent": (self.tool_agent.stats, {}),
                 "code_index": (self.code_index.status, {}),
                 "deterministic": (self.deterministic.status, {}),
@@ -732,7 +750,7 @@ class AppStatusMixin:
             repo_snapshots = read("repo_snapshots", self.repo_tools.snapshot_stats, {})
             lossless_router = read("lossless_router", self.token_router.stats, {})
             pipeline = read("pipeline", self.pipeline.stats, {})
-            preprocessing = read("preprocessing", self.preprocessor.stats, {})
+            preprocessing = read("preprocessing", preprocessing_stats, {})
             tool_agent = read("tool_agent", self.tool_agent.stats, {})
             code_index = read("code_index", self.code_index.status, {})
             deterministic = read("deterministic", self.deterministic.status, {})

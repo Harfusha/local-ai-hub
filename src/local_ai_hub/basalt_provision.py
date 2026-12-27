@@ -300,7 +300,8 @@ def provision_basalt_reference(hardware: dict[str, Any], *, requested: bool, all
         # pack download. An existing exact pack is verified/reused in place.
         pack_receipt = _verified_artifact(model, pack, prior_identity.get("pack"), allow_download=allow_download, reserve=disk_reserve_bytes)
         proof = prepare_basalt_identity_receipt(model, engine, runtime_version=runtime["version"],
-            pack_receipt=pack_receipt, engine_receipt=engine_receipt, expected_pack_sha256=pack["sha256"])
+            pack_receipt=pack_receipt, engine_receipt=engine_receipt,
+            renderer_receipts=prior_identity.get("renderer"), expected_pack_sha256=pack["sha256"])
         atomic_write_file(identity_path, json.dumps(proof, indent=2))
         report = {"schema": "hub-basalt-provision/1", "status": "provisioned_not_qualified", "provisioned": True,
                   "physically_qualified": False, "auto_activate": False, "archive": archive_receipt,

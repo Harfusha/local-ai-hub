@@ -200,6 +200,18 @@ def publish_file_card_candidate(
         return "unavailable"
 
 
+@lru_cache(maxsize=2)
+def _first_rule_lines(source: str, digest: str) -> dict[tuple[str, str], int]:
+    """Find legacy ID locations once per source generation, across pages."""
+    first: dict[tuple[str, str], int] = {}
+    for rule in _source_publication_items(source, digest)[0]:
+        value, quote, line = rule.get("value"), rule.get("quote"), rule.get("line_start")
+        if isinstance(value, str) and isinstance(quote, str) and type(line) is int:
+            key = (value.strip(), quote)
+            first[key] = min(first.get(key, line), line)
+    return first
+
+
 def business_rule_candidate_from_file_card(
     store: RepoKnowledgeStore, path: str, source_digest: str,
     card: Mapping[str, Any], model: str,
@@ -241,16 +253,23 @@ def business_rule_candidate_from_file_card(
         return []
     manifest, _ = store.manifest()
     records: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
+    # Preserve the original ID for the first occurrence across publication pages.
+    first_lines = _first_rule_lines(str(source), source_digest) if model == "source-ast-guard" else {}
+    seen: set[tuple[str, str, int, int]] = set()
     for (statement, _quote, _line), match in zip(candidates, located["matches"]):
-        identity = (statement, _quote)
-        if match is None or identity in seen:
+        if match is None:
+            continue
+        identity = (statement, _quote, match["start_line"], match["end_line"])
+        if identity in seen:
             continue
         seen.add(identity)
+        id_parts = [_BUSINESS_RULE_GENERATOR, path, _quote, statement]
+        if model == "source-ast-guard" and match["start_line"] != first_lines.get((statement, _quote)):
+            id_parts.append(match["start_line"])
         record: dict[str, Any] = {
             "schema_version": 1, "project_id": manifest["project_id"],
             "kind": "business_rule",
-            "id": "auto-rule-" + _digest_value([_BUSINESS_RULE_GENERATOR, path, _quote, statement])[:24],
+            "id": "auto-rule-" + _digest_value(id_parts)[:24],
             "payload": {
                 "title": "Business rule candidate from source",
                 "statement": "Unreviewed business-rule interpretation; verify against behavior: " + statement,
@@ -394,7 +413,7 @@ def _source_publication_items(source_path: str, source_digest: str) -> tuple[lis
     sequences = source_call_sequence_processes(source, source_digest, limit=None)
     if source.suffix.lower() == ".py" and transitions and sequences:
         sequence_quotes = {
-            evidence.get("quote")
+            (evidence.get("line_start"), evidence.get("quote"))
             for card in sequences
             for evidence in card.get("evidence", [])
             if isinstance(evidence, dict) and isinstance(evidence.get("quote"), str)
@@ -403,7 +422,8 @@ def _source_publication_items(source_path: str, source_digest: str) -> tuple[lis
             transitions = [
                 card for card in transitions
                 if not any(
-                    isinstance(evidence, dict) and evidence.get("quote") in sequence_quotes
+                    isinstance(evidence, dict)
+                    and (evidence.get("line_start"), evidence.get("quote")) in sequence_quotes
                     for evidence in card.get("evidence", [])
                 )
             ]

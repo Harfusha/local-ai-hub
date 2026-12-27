@@ -14,8 +14,8 @@ def service_case(tmp_path, *, qualified=True, explicit_saving=False, cpu=False):
     service, runtime, scheduler = _service(tmp_path)
     cfg = service.config
     cfg["models"] = {"fast_code": MODEL, "reasoning": MODEL, "general": MODEL, "heavy_code": MODEL}
-    cfg["basalt"] = {"enabled": True, "model": MODEL, "pack": "fixture.basalt", "alias": "Fixture",
-                     "executable": "fixture.exe", "python": "fixture-python.exe", "context_tokens": 262144}
+    cfg["basalt"] = {"enabled": True, "models": {MODEL: {"pack": "fixture.basalt", "alias": "Fixture",
+                     "executable": "fixture.exe", "python": "fixture-python.exe", "context_tokens": 262144}}}
     cfg["_hardware"]["profile"] = "high"
     cfg["_explicit_execution_budget_limits"] = []
     cfg["_explicit_token_saving_limits"] = ["max_local_input_tokens"] if explicit_saving else []
@@ -110,7 +110,7 @@ def test_explicit_saving_ceiling_includes_fixed_system_input(tmp_path):
 def test_qualified_primary_receipt_does_not_widen_unqualified_fallback(tmp_path):
     service,runtime,scheduler,observations=service_case(tmp_path)
     fallback="basalt:unqualified-fixture"
-    service.config["basalt"]["models"]={MODEL:{},fallback:{"pack":"other.basalt","alias":"Other","executable":"fixture.exe","python":"fixture-python.exe","context_tokens":262144}}
+    service.config["basalt"]["models"]={MODEL:dict(service.config["basalt"]["models"][MODEL]),fallback:{"pack":"other.basalt","alias":"Other","executable":"fixture.exe","python":"fixture-python.exe","context_tokens":262144}}
     service.config["models"]["general"]=fallback
     service.model_policy=ModelExecutionPolicy(service.config)
     service._fallback_models=lambda model:[fallback]

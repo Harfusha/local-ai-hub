@@ -9,19 +9,27 @@ import pyzipper
 import pytest
 
 from local_ai_hub import http_server
-from local_ai_hub.diagnostics_export import create_diagnostics_archive
+from local_ai_hub.diagnostics_export import _archive_identity, create_diagnostics_archive
 from local_ai_hub.diagnostics_import import inspect_archive
 from local_ai_hub.http_admin import HTTPAdminMixin
 from tools import desktop
 
 
-@pytest.mark.parametrize("archive_exists", [False, True])
+@pytest.mark.parametrize("archive_exists", [False, True, "replaced"])
 def test_unavailable_or_changed_archive_does_not_send_password(tmp_path, monkeypatch, archive_exists):
     closed = []
     archive_path = tmp_path / "missing.zip"
-    if archive_exists:
+    identity = None
+    if archive_exists == "replaced":
+        archive_path.write_bytes(b"0123456789")
+        identity = _archive_identity(archive_path.stat())
+        replacement = tmp_path / "replacement.zip"
+        replacement.write_bytes(b"abcdefghij")
+        replacement.replace(archive_path)
+    elif archive_exists:
         archive_path.write_bytes(b"changed")
-    export = SimpleNamespace(path=archive_path, password="private", size=10,
+        identity = _archive_identity(archive_path.stat())
+    export = SimpleNamespace(path=archive_path, password="private", size=10, file_identity=identity,
                              manifest={"included_files": 1}, close=lambda: closed.append(True))
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(
         logger=logging.getLogger(__name__), export_diagnostics=lambda **_kwargs: export,

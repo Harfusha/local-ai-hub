@@ -298,6 +298,19 @@ def test_repository_context_does_not_fake_a_semantic_user_intent():
     assert route["semantic_required"] is False
 
 
+def test_override_rejects_retired_or_malformed_configured_model(monkeypatch):
+    from local_ai_hub.router import ModelRouter
+
+    monkeypatch.setenv("COMPUTERNAME", "AdamPC")
+    router = ModelRouter({"models": {"fast_code": "valid", "heavy_code": "qwen2.5-coder:3b",
+                                     "general": 123, "reasoning": " invalid "}})
+    route = router.classify("small helper", task_type="code")
+    for model in ("qwen2.5-coder:3b", "123", "invalid"):
+        with pytest.raises(ValueError, match="configured text model"):
+            router.apply_model_override(route, model)
+    assert router.apply_model_override(route, "valid")["model"] == "valid"
+
+
 def test_low_and_cpu_profiles_require_explicit_foreground_models():
     from local_ai_hub.hardware import PROFILE_OVERRIDES
 

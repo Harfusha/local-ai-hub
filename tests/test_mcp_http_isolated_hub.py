@@ -9,6 +9,7 @@ import sys
 
 
 def _exercise_isolated_hub(directory: Path) -> None:
+    import hashlib
     import socket
     import threading
     import time
@@ -27,10 +28,18 @@ def _exercise_isolated_hub(directory: Path) -> None:
 
         hub_http = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
         config = directory / "config.toml"
+        fixture_root = directory / "fixture"
+        fixture_root.mkdir()
+        fixture_bytes = b"answer = 42\n"
+        (fixture_root / "example.py").write_bytes(fixture_bytes)
+        (fixture_root / ".env").write_text("TOKEN=synthetic-only\n", encoding="utf-8")
         config.write_text(
             "[local_ai_hub]\nconfig_schema_version = 1\n[server]\nauto_start_ollama = false\n"
             f"port = {hub_http.server_address[1]}\nstate_dir = {json.dumps((directory / 'state').as_posix())}\n"
-            "[ollama]\nenabled = false\n[prewarm]\nenabled = false\n", encoding="utf-8",
+            "[ollama]\nenabled = false\n[prewarm]\nenabled = false\n"
+            "[preprocessing]\nenabled = false\nfs_watcher_enabled = false\n"
+            "[resilience]\nwatchdog_enabled = false\n[code_intelligence]\nenabled = false\n"
+            f"[security]\nallowed_roots = [{json.dumps(fixture_root.as_posix())}]\n", encoding="utf-8",
         )
         os.environ["LOCAL_AI_CONFIG"] = str(config)
         from local_ai_hub.app import LocalAIApp
@@ -74,6 +83,86 @@ def _exercise_isolated_hub(directory: Path) -> None:
             response.raise_for_status()
             status = response.json()["result"]["structuredContent"]
             assert status.get("hub_online") is True, status
+            response = client.post(url, headers=headers, json={
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {"name": "local_ai_artifact", "arguments": {
+                    "action": "source", "root": str(fixture_root), "path": "example.py",
+                    "line_start": 1, "line_end": 1,
+                }},
+            })
+            response.raise_for_status()
+            source = response.json()["result"]["structuredContent"]
+            assert source.get("success") is True, source
+            assert source["text"].strip() == "answer = 42"
+            assert source["file_sha256"] == hashlib.sha256(fixture_bytes).hexdigest()
+            response = client.post(url, headers=headers, json={
+                "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": {"name": "local_ai_artifact", "arguments": {
+                    "action": "source", "root": str(fixture_root), "path": "../config.toml",
+                    "line_start": 1, "line_end": 1,
+                }},
+            })
+            response.raise_for_status()
+            denied = response.json()["result"]["structuredContent"]
+            assert denied.get("success") is False, denied
+            assert "text" not in denied
+            response = client.post(url, headers=headers, json={
+                "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                "params": {"name": "local_ai_artifact", "arguments": {
+                    "action": "source", "root": str(directory), "path": "config.toml",
+                    "line_start": 1, "line_end": 1,
+                }},
+            })
+            response.raise_for_status()
+            denied_root = response.json()["result"]["structuredContent"]
+            assert denied_root.get("error_code") == "root_not_allowed", denied_root
+            assert "text" not in denied_root
+            response = client.post(url, headers=headers, json={
+                "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+                "params": {"name": "local_ai_repo", "arguments": {
+                    "action": "source", "root": str(directory), "path": "config.toml",
+                    "line_start": 1, "line_end": 1,
+                }},
+            })
+            response.raise_for_status()
+            denied_repo = response.json()["result"]["structuredContent"]
+            assert denied_repo.get("error_code") == "root_not_allowed", denied_repo
+            assert "text" not in denied_repo
+            response = client.post(url, headers=headers, json={
+                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": {"name": "local_ai_repo", "arguments": {
+                    "action": "source", "root": str(fixture_root), "path": "example.py",
+                    "line_start": 1, "line_end": 1,
+                }},
+            })
+            response.raise_for_status()
+            repo_source = response.json()["result"]["structuredContent"]
+            assert repo_source.get("success") is True, repo_source
+            assert repo_source["text"].strip() == "answer = 42"
+            assert repo_source["file_sha256"] == hashlib.sha256(fixture_bytes).hexdigest()
+            for request_id, tool in enumerate(("local_ai_artifact", "local_ai_repo"), start=8):
+                response = client.post(url, headers=headers, json={
+                    "jsonrpc": "2.0", "id": request_id, "method": "tools/call",
+                    "params": {"name": tool, "arguments": {
+                        "action": "source", "root": str(fixture_root), "path": ".env",
+                        "line_start": 1, "line_end": 1,
+                    }},
+                })
+                response.raise_for_status()
+                denied_secret = response.json()["result"]["structuredContent"]
+                assert denied_secret.get("success") is False, denied_secret
+                assert "synthetic-only" not in json.dumps(denied_secret)
+            http_root = f"http://127.0.0.1:{hub_http.server_address[1]}"
+            response = client.post(http_root + "/api/repo/file_info", json={
+                "root": str(fixture_root), "path": "example.py",
+            })
+            response.raise_for_status()
+            assert response.json()["exists"] is True
+            response = client.post(http_root + "/api/repo/file_info", json={
+                "root": str(directory), "path": "config.toml",
+            })
+            assert response.status_code == 403
+            assert response.json()["error_code"] == "root_not_allowed"
     finally:
         if runner is not None:
             runner.should_exit = True
@@ -89,7 +178,9 @@ def _exercise_isolated_hub(directory: Path) -> None:
                 assert not hub_thread.is_alive()
             hub_http.server_close()
         if app is not None:
-            assert app.close()
+            closing_ok = app.close()
+            if sys.exc_info()[0] is None:
+                assert closing_ok
 
 
 def test_mcp_http_status_with_isolated_hub(tmp_path: Path) -> None:

@@ -732,7 +732,8 @@ def test_search_reports_degraded_when_index_has_no_matching_embedding_space(tmp_
     assert result["results"] == []
     assert result["degraded"] is True
     assert result["fallback"] == "embedding_space_mismatch"
-    assert result["reindex_scheduled"] is True
+    assert result["reindex_requested"] is True
+    assert result["reindex_scheduled"] is False
     with closing(store._connect()) as con:
         assert store._stored_workspace_embedding_space(con, workspace) == "space-old"
         assert store._stored_workspace_reindex_target(con, workspace) == "space-current"
@@ -862,7 +863,8 @@ def test_search_reports_pending_rebuild_for_partial_embedding_space(tmp_path, mo
     with closing(store._connect()) as con:
         assert store._stored_workspace_embedding_space(con, workspace) == "space-old"
         assert store._stored_workspace_reindex_target(con, workspace) == "space-current"
-    assert result["reindex_scheduled"] is True
+    assert result["reindex_requested"] is True
+    assert result["reindex_scheduled"] is False
 
     original_connect = store._connect
     statements = []
@@ -876,7 +878,8 @@ def test_search_reports_pending_rebuild_for_partial_embedding_space(tmp_path, mo
     repeated = store.search(
         "query", workspace=workspace, top_k=2, use_reranker=False, language="en"
     )
-    assert repeated["reindex_scheduled"] is True
+    assert repeated["reindex_requested"] is True
+    assert repeated["reindex_scheduled"] is False
     assert "BEGIN IMMEDIATE" not in statements
 
 

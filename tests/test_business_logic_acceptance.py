@@ -26,6 +26,24 @@ def fixture():
     return candidate, gold, mapping, policy
 
 
+def bind_fixture_sources(root, candidate, gold, mapping):
+    import hashlib
+
+    manifest = {}
+    for case in candidate["cases"]:
+        content = case["source"]
+        path = case["case_id"] + ".txt"
+        (root / path).write_bytes(content.encode("utf-8"))
+        hashes = {path: hashlib.sha256(content.encode("utf-8")).hexdigest()}
+        manifest[case["case_id"]] = hashes
+        case["source_sha256"] = hashes
+        case["source"] = f"--- {path} (sha256 {hashes[path]}, {len(content)} characters) ---\n{content}"
+    candidate["revision"] = digest({"cases": manifest})
+    gold["packet_sha256"] = digest(blind_packet(candidate))
+    mapping["candidate_sha256"] = digest(candidate)
+    mapping["gold_sha256"] = digest(gold)
+
+
 def write_reviewer_config(tmp_path, public_keys):
     path = tmp_path / "reviewers.toml"
     lines = ["[local_ai_hub]", "config_schema_version = 1", "", "[agent_state.problem_reviewers]"]
@@ -41,7 +59,7 @@ def test_blind_review_binds_candidate_sources_and_policy():
     result = assess(candidate, gold, mapping, policy, digest(policy))
     assert result["status"] == "unverified"
     assert result["metric_status"] == "passed"
-    assert result["acceptance_reasons"] == ["reviewer_authentication_unverified"]
+    assert result["acceptance_reasons"] == ["reviewer_authentication_unverified", "current_source_binding_unverified"]
     assert result["score"]["overall"]["precision"] == 1
     assert not result["reviewer_authentication_verified"] and not result["promotion_authorized"]
     changed = copy.deepcopy(candidate)
@@ -97,6 +115,7 @@ def test_configured_reviewer_signatures_authenticate_exact_blind_reviews(tmp_pat
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
     candidate, gold, mapping, policy = fixture()
+    bind_fixture_sources(tmp_path, candidate, gold, mapping)
     keys = {kind: Ed25519PrivateKey.generate() for kind in ("labeler", "mapper")}
     public_keys = {
         reviewer: base64.b64encode(key.public_key().public_bytes(
@@ -111,9 +130,11 @@ def test_configured_reviewer_signatures_authenticate_exact_blind_reviews(tmp_pat
             keys["mapper"].sign(payloads["mapping"].encode("utf-8"))).decode("ascii")},
     }
     config_path = write_reviewer_config(tmp_path, public_keys)
-    result = assess(candidate, gold, mapping, policy, digest(policy), signatures, config_path)
+    result = assess(candidate, gold, mapping, policy, digest(policy), signatures, config_path, tmp_path)
     assert result["status"] == "passed"
-    assert result["reviewer_authentication_verified"]
+    assert result["reviewer_authentication_verified"] and result["current_source_binding_verified"]
+    unbound = assess(candidate, gold, mapping, policy, digest(policy), signatures, config_path)
+    assert unbound["status"] == "unverified" and not unbound["current_source_binding_verified"]
     assert result["authenticated_reviewers"]["gold"]["payload_sha256"]
     assert not result["promotion_authorized"]
     assert result["promotion_reason"] == "offline_evaluator_does_not_authorize_promotion"
@@ -159,6 +180,7 @@ def test_authenticated_cli_uses_configured_reviewer_keys(tmp_path):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
     candidate, gold, mapping, policy = fixture()
+    bind_fixture_sources(tmp_path, candidate, gold, mapping)
     keys = {kind: Ed25519PrivateKey.generate() for kind in ("labeler", "mapper")}
     public_keys = {
         reviewer: base64.b64encode(key.public_key().public_bytes(
@@ -178,7 +200,7 @@ def test_authenticated_cli_uses_configured_reviewer_keys(tmp_path):
     env["PYTHONPATH"] = source_root + os.pathsep + env.get("PYTHONPATH", "")
     completed = subprocess.run(
         [sys.executable, "-B", "-m", "local_ai_hub.business_logic_acceptance", "assess",
-         "--policy-sha256", digest(policy), "--config", config_path],
+         "--policy-sha256", digest(policy), "--config", config_path, "--source-root", str(tmp_path)],
         input=json.dumps({"candidate": candidate, "gold": gold, "mapping": mapping,
                           "policy": policy, "review_signatures": signatures}),
         text=True, capture_output=True, check=False, env=env,
@@ -236,6 +258,47 @@ def test_extract_requires_current_citations_and_preserves_claim_identity():
         extract_candidate(bundle)
 
 
+def test_current_source_binding_rejects_changed_files_and_revision(tmp_path):
+    from local_ai_hub.business_logic_acceptance import verify_candidate_sources
+
+    candidate, gold, mapping, _policy = fixture()
+    bind_fixture_sources(tmp_path, candidate, gold, mapping)
+    assert verify_candidate_sources(candidate, tmp_path)
+    (tmp_path / "paid.txt").write_text("Changed source", encoding="utf-8")
+    with pytest.raises(ValueError, match="source digest mismatch"):
+        verify_candidate_sources(candidate, tmp_path)
+    candidate, gold, mapping, _policy = fixture()
+    bind_fixture_sources(tmp_path, candidate, gold, mapping)
+    candidate["revision"] = "0" * 64
+    with pytest.raises(ValueError, match="revision mismatch"):
+        verify_candidate_sources(candidate, tmp_path)
+
+
+def test_git_revision_binding_checks_head_and_worktree(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from local_ai_hub.business_logic_acceptance import verify_candidate_sources
+
+    candidate, gold, mapping, _policy = fixture()
+    bind_fixture_sources(tmp_path, candidate, gold, mapping)
+    candidate["revision"] = "a" * 40
+    calls = []
+
+    def git_head(args, **kwargs):
+        calls.append(args)
+        return SimpleNamespace(stdout="a" * 40 + "\n")
+
+    monkeypatch.setattr("local_ai_hub.business_logic_acceptance.subprocess.run", git_head)
+    assert verify_candidate_sources(candidate, tmp_path)
+    assert calls == [["git", "-C", str(tmp_path), "rev-parse", "--verify", "HEAD"]]
+    monkeypatch.setattr("local_ai_hub.business_logic_acceptance.subprocess.run",
+                        lambda *args, **kwargs: SimpleNamespace(stdout="b" * 40))
+    with pytest.raises(ValueError, match="Git revision mismatch"):
+        verify_candidate_sources(candidate, tmp_path)
+    (tmp_path / "paid.txt").write_text("Changed source", encoding="utf-8")
+    with pytest.raises(ValueError, match="source digest mismatch"):
+        verify_candidate_sources(candidate, tmp_path)
+
+
 def test_collect_sources_uses_only_explicit_files_and_preserves_bytes(tmp_path):
     (tmp_path / "orders.py").write_bytes(b"if paid:\r\n    ship()\r\n")
     (tmp_path / "other.py").write_text("unselected", encoding="utf-8")
@@ -252,6 +315,31 @@ def test_collect_sources_uses_only_explicit_files_and_preserves_bytes(tmp_path):
     (tmp_path / "large.py").write_bytes(b"x" * (2 * 1024 * 1024 + 1))
     with pytest.raises(ValueError, match="size limit"):
         collect_sources(bundle, tmp_path)
+
+
+def test_collect_sources_rejects_redirected_open_and_credentials(tmp_path, monkeypatch):
+    from local_ai_hub import source_slice
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    target = root / "orders.py"
+    target.write_bytes(b"safe")
+    outside = tmp_path / "outside.py"
+    outside.write_bytes(b"leak")
+    original_open = source_slice.os.open
+
+    def redirect(path, flags, *args, **kwargs):
+        return original_open(outside if path == target else path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(source_slice.os, "open", redirect)
+    bundle = {"drafts": [{"case_id": "orders", "source_paths": ["orders.py"]}]}
+    with pytest.raises(ValueError, match="unavailable"):
+        collect_sources(bundle, root)
+    monkeypatch.setattr(source_slice.os, "open", original_open)
+    (root / ".env").write_text("TOKEN=secret", encoding="utf-8")
+    bundle["drafts"][0]["source_paths"] = [".env"]
+    with pytest.raises(ValueError, match="unavailable"):
+        collect_sources(bundle, root)
 
 
 def test_offline_cli_review_roundtrip(tmp_path):

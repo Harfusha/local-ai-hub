@@ -539,10 +539,18 @@ def _allowed_origins(config: Any) -> list[str]:
 
 
 def _enabled(config: Any) -> bool:
-    return bool(_setting(config, "enabled") if "enabled" in _bridge_config(config) else True)
+    if not isinstance(config, Mapping) and not hasattr(config, "__dict__"):
+        return False
+    if isinstance(config, Mapping) and "browser_bridge" in config:
+        section = config["browser_bridge"]
+        if not isinstance(section, Mapping) and not hasattr(section, "__dict__"):
+            return False
+    return (_setting(config, "enabled") if "enabled" in _bridge_config(config) else True) is True
 
 
 def _origin_allowed(origin: str, config: Any) -> bool:
+    if not _enabled(config):
+        return False
     allowed = _allowed_origins(config)
     if not allowed:
         return False
@@ -759,6 +767,8 @@ def validate_capture_request(
 
 def stage_capture(capability: str, payload: Mapping[str, Any], *, config: Any) -> dict[str, Any]:
     """Validate and hold a bounded capture until an explicit commit request."""
+    if not _enabled(config):
+        return _result_error("unsupported", "current-tab browser bridge is disabled", status=501)
     retired = _retired_tenant_field(payload)
     if retired:
         return _result_error("invalid_request", f"retired capture field: {retired}")
@@ -817,6 +827,8 @@ def commit_staged_capture(
     config: Any,
 ) -> dict[str, Any]:
     """Commit one staged capture with cancellation and terminal idempotence."""
+    if not _enabled(config):
+        return _result_error("unsupported", "current-tab browser bridge is disabled", status=501)
     retired = _retired_tenant_field(request)
     if retired:
         return _result_error("invalid_request", f"retired capture field: {retired}")
@@ -967,6 +979,8 @@ def _screenshot_bytes(value: Any, *, max_bytes: int) -> tuple[bytes, str]:
 
 def validate_capture_payload(payload: Mapping[str, Any], *, config: Any | None = None) -> dict[str, Any]:
     """Validate an extension payload without redacting DOM semantics."""
+    if config is not None and not _enabled(config):
+        return _result_error("unsupported", "current-tab browser bridge is disabled", status=501)
     if not isinstance(payload, Mapping):
         return _result_error("invalid_capture_payload", "capture payload must be an object")
     retired = _retired_tenant_field(payload)

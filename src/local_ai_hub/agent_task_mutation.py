@@ -124,7 +124,14 @@ class TaskMutationMixin:
                 if re.fullmatch(r"[0-9a-f]{64}", expected_revision) is None:
                     raise ValueError("expected_revision must be a lowercase SHA-256 checkpoint digest")
                 if _checkpoint_revision(current.checkpoint) != expected_revision:
-                    raise ConcurrentTaskUpdateError("task checkpoint changed; reload and retry")
+                    # An acknowledged event can be replayed after its response
+                    # was lost. The commit transaction still compares actor,
+                    # kind and payload before returning the current projection.
+                    replay = self.state_store.event_by_idempotency_key(
+                        f"task:{task_id}", idempotency_key
+                    ) if idempotency_key else None
+                    if replay is None:
+                        raise ConcurrentTaskUpdateError("task checkpoint changed; reload and retry")
                 persist_revision = current.updated_at
             elif (
                 isinstance(expected_revision, bool)
@@ -485,6 +492,21 @@ class TaskMutationMixin:
             idempotency_key=idempotency_key or f"chk_{task_id}_{time.time_ns()}",
             actor=actor,
         )
+        from .execution_progress import PROGRESS_STATE_KEY
+
+        if idempotency_key and PROGRESS_STATE_KEY in checkpoint.state_data:
+            previous = self.state_store.event_by_idempotency_key(event.stream_id, idempotency_key)
+            if previous is not None and previous.kind == event.kind and previous.actor == event.actor:
+                # Progress is server-generated and may include later checkpoints.
+                # Compare the caller's remaining payload strictly in the commit path.
+                payload = dict(event.payload)
+                state_data = dict(payload["state_data"])
+                prior_data = previous.payload.get("state_data", {})
+                if PROGRESS_STATE_KEY in prior_data:
+                    state_data[PROGRESS_STATE_KEY] = prior_data[PROGRESS_STATE_KEY]
+                else:
+                    state_data.pop(PROGRESS_STATE_KEY, None)
+                event = replace(event, payload={**payload, "state_data": state_data})
         committed = self._commit_update(
             current,
             updated,
@@ -503,7 +525,9 @@ class TaskMutationMixin:
             source_event = self.state_store.event_by_idempotency_key(
                 event.stream_id, event.idempotency_key
             )
-            if source_event is None:
+            # A replay returns the latest projection, which may be newer than
+            # the original event. Never attribute that projection to the old event.
+            if source_event is None or source_event.event_id != event.event_id:
                 return committed
             shadow_result = record_agent_task_checkpoint_shadow(
                 committed, source_event, self.state_store
@@ -758,7 +782,7 @@ class TaskMutationMixin:
         validate_task_binding_revision(current, expected_binding_revision)
         _validate_expected_task_binding(current, actor, expected_binding, expected_root, expected_criteria)
         resume_key = idempotency_key or f"resume_{task_id}_{int(time.time())}"
-        if current.status == TaskStatus.ACTIVE and idempotency_key and expected_binding is None and expected_binding_revision is None:
+        if current.status == TaskStatus.ACTIVE and idempotency_key:
             return self._replay_same_status_transition(
                 task_id,
                 TaskStatus.ACTIVE,
@@ -769,6 +793,7 @@ class TaskMutationMixin:
                 expected_binding=expected_binding,
                 expected_root=expected_root,
                 expected_criteria=expected_criteria,
+                expected_binding_revision=expected_binding_revision,
             )
         state_data = dict(current.checkpoint.state_data)
         previous_audit = state_data.pop("memory_audit", None)

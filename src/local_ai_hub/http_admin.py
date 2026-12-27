@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import os
-import time
 import math
 from functools import lru_cache
 from pathlib import Path
@@ -519,11 +517,12 @@ class HTTPAdminMixin:
                 continue
             events = max(0, int(item.get("events", 0) or 0))
             failures = max(0, int(item.get("failures", 0) or 0))
-            rate = float(item.get("failure_rate", failures / events if events else 0.0) or 0.0)
+            observed = max(0, int(item.get("outcomes_observed", events) or 0))
+            rate = float(item.get("failure_rate", failures / observed if observed else 0.0) or 0.0)
             confidence = "high" if events >= 20 else "medium" if events >= 5 else "low"
             route = str(item.get("action", "unknown"))
-            if failures:
-                priority = "P1" if (events >= 3 and rate >= 0.8) or (events >= 5 and rate >= 0.5) else ("P2" if events >= 5 and rate >= 0.1 else "P3")
+            if failures and observed:
+                priority = "P1" if (observed >= 3 and rate >= 0.8) or (observed >= 5 and rate >= 0.5) else ("P2" if observed >= 5 and rate >= 0.1 else "P3")
                 add_priority(priority, "endpoint_error_rate", route,
                              {key: item.get(key) for key in ("events", "failures", "failure_rate")},
                              "Investigate recent endpoint failures.", {"P1": 75, "P2": 50, "P3": 25}[priority] + min(24, int(rate * 20) + events // 10), confidence)
@@ -645,15 +644,19 @@ class HTTPAdminMixin:
                     offset, limit = query.get("offset", ["0"])[0], query.get("limit", ["4"])[0]
                     if not offset.isascii() or not offset.isdecimal() or not limit.isascii() or not limit.isdecimal():
                         raise ValueError
-                    status, result = preprocessing_projects_page(app.preprocessor, offset=int(offset), limit=int(limit),
+                    status, result = preprocessing_projects_page(app.preprocessor, config=app.config, offset=int(offset), limit=int(limit),
                                                                revision=query.get("revision", [None])[0])
                 except ValueError:
                     status, result = 400, {"success": False, "error_code": "invalid_inventory_page"}
                 self._send(status, result)
             else:
-                self._send(200, app.preprocessor.status())
+                from .preprocess_project_page import public_preprocess_status
+                status, result = public_preprocess_status(app.preprocessor, app.config)
+                self._send(status, result)
         elif path in {"/api/preprocess", "/api/preprocess/status"}:
-            self._send(200, app.preprocessor.status((query.get("root") or [None])[0]))
+            from .preprocess_project_page import public_preprocess_status
+            status, result = public_preprocess_status(app.preprocessor, app.config, (query.get("root") or [None])[0])
+            self._send(status, result)
         else:
             return False
         return True
@@ -865,9 +868,9 @@ class HTTPAdminMixin:
                     "diagnostics_export_files": export.manifest["included_files"],
                 },
             )
-            with export.path.open("rb") as archive_stream:
-                if os.fstat(archive_stream.fileno()).st_size != export.size:
-                    raise OSError("diagnostic archive size changed before download")
+            from .diagnostics_export import open_diagnostic_download
+
+            with open_diagnostic_download(export) as archive_stream:
                 self.send_response(200)
                 self.send_header("Content-Type", "application/zip")
                 self._common_headers()

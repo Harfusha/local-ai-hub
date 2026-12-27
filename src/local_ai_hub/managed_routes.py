@@ -2,7 +2,33 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import re
 from typing import Any
+from urllib.parse import urlsplit
+
+
+def loopback_url(value: Any) -> str:
+    """Return a usable local provider URL, or an empty string."""
+    if not isinstance(value, str):
+        return ""
+    url = value.strip().rstrip("/")
+    if not url or any(ord(char) < 33 or ord(char) == 127 for char in url):
+        return ""
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+        if (parsed.scheme not in {"http", "https"} or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
+                or parsed.username or parsed.password or parsed.query or parsed.fragment
+                or parsed.path not in {"", "/"} or port == 0):
+            return ""
+    except ValueError:
+        return ""
+    return url
+
+
+def valid_managed_alias(value: Any) -> bool:
+    """Names are written into both INI section headers and quoted values."""
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/+\-]{0,255}", value) is not None
 
 
 def managed_model_names(settings: Any) -> tuple[str, ...]:

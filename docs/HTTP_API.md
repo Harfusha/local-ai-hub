@@ -123,6 +123,12 @@ registered root when available.
 
 `POST /api/route` uses the canonical string fields `query` and `text`; `task` and `context` are rejected rather than treated as aliases. The MCP `local_ai_task(action="route")` adapter translates its canonical `task` and `context` fields to `query` and `text` at the HTTP boundary. `POST /api/reason` uses `problem` and optional `context`; `task` is rejected as an alias. `POST /api/review` uses `code` and optional `instructions`; `context` is rejected as an alias. The corresponding `local_ai_task` adapters translate `task` and `context` at the HTTP boundary.
 
+For `local_ai_task` semantic actions and asynchronous submissions, `task_id`
+identifies the tracked task. Set `include_task_context=true` with a task ID
+when the model needs compiled Agent OS and repository context. Without it,
+the supplied context is used directly. Async submissions compile requested
+context inside the worker's request budget.
+
 ## Debugging and operational status
 
 Local debug endpoints expose bounded execution history to trusted loopback HTTP clients and the native desktop:
@@ -315,6 +321,8 @@ lexical candidates ahead of semantic neighbors.
 `local_ai_repo(action="context")` and `POST /api/context/pack` accept `adaptive` and `fast` context modes. For non-trivial work, pass the actual `task_id` or a canonical `phase` to select guarded context. Explicit `guarded: true` additionally requires a nonempty `task_id` at the MCP boundary; HTTP can request a taskless guard directly. Task/phase fields select the guarded handler even with `mode="fast"`; use a plain fast request when the intended operation is bounded deterministic retrieval without task context. Omitted mode selects `adaptive`; unknown modes reject before retrieval. The HTTP handler also accepts `path_hints`, `directory_hints`, `exclude_paths` and `force_include_paths` lists in adaptive mode only. It resolves `project_config_digest` itself and rejects a caller-supplied digest. See [project configuration](PROJECT_CONFIGURATION.md) for the separate search-hint and context-path-control contracts.
 
 Guarded request fields are `guarded`, `task_id`, `phase`, `focus`, `preload_profile`, `changed_paths`, `base`, `staged`, `since_hash`, `approval`, `override_reason`, and `token_budget`. Supported phases are `start`, `plan`, `discover`, `scope`, `edit`, `implementation`, `review`, `test`, `checkpoint`, `handoff`, `resume`, `acceptance`, `commit`, and `complete`; retired aliases reject. The same canonical phase contract drives MCP schema validation and GCI context injection. The response includes a bounded `adaptive_context_pack`/`context_pack`, `context_id`, `repo_revision`, `stale`, `evidence_ids`, `warnings`, `model_warnings`, and (when supplied) `delta_from`/`since_hash` metadata. A matching revision/hash may be reused as an unchanged delta pack; callers should keep the prior useful pack and avoid duplicate discovery.
+
+Adaptive context runs deterministic retrieval by default. `workflow.context_model_relevance` enables the optional relevance pass. `workflow.context_semantic_critic` separately enables the semantic critic in review-phase packs. Configuring a critic model alone does not dispatch it. The relevance route uses the dedicated model or the configured primary model.
 
 Every guarded warning is a concise JSON object: `severity`, `code`, `message`, `evidence_ids`, `affected_paths`, `recommended_action`, and `requires_approval`. Context-compiler fallback warnings may be smaller and contain `code`, `message`, plus relevant path/error details. Use `info`, `warning`, `boundary`, and `high-risk` as severity levels. Local file writes and Git changes are allowed by default for personal development. Network access, secret access, system configuration, and privilege changes can still require explicit approval. Decisions are persisted only when Agent OS is enabled.
 

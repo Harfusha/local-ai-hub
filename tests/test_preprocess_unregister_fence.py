@@ -1,11 +1,55 @@
 """Unregister must not race a step publishing derived project data."""
 import threading
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
 
 from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.repo_tools import RepositoryTools
+
+
+@pytest.mark.parametrize("cleanup", [True, False])
+def test_step_recovery_cannot_clear_a_new_checkpoint(tmp_path, monkeypatch, cleanup):
+    config = {
+        "server": {"state_dir": str(tmp_path / "state"), "auto_start_ollama": False},
+        "preprocessing": {"enabled": False, "reject_temp_projects": False,
+                          "require_project_markers": False, "fs_watcher_enabled": False},
+        "features": {"rag": False}, "ollama": {"enabled": False},
+    }
+    root = tmp_path / "project"
+    root.mkdir()
+    prep = ProjectPreprocessor(config, SimpleNamespace(), SimpleNamespace(workspace_id=str),
+                               SimpleNamespace(background_allowed=lambda: False), SimpleNamespace(),
+                               RepositoryTools(config))
+    prep.enabled = True
+    try:
+        assert prep.register(str(root))["success"]
+        prep._set_project(str(root), status="error", last_error="temporary", retry_after=10)
+        read_row = prep._project_row
+
+        def concurrent_cleanup(path):
+            previous = read_row(path)
+            with closing(prep._connect()) as con:
+                if cleanup:
+                    con.execute("UPDATE projects SET paused=1,status='error',last_error='project_cleanup_pending' WHERE root=?",
+                                (str(root),))
+                else:
+                    con.execute("UPDATE projects SET inventory_request_generation=inventory_request_generation+1 WHERE root=?",
+                                (str(root),))
+                con.commit()
+            return previous
+
+        monkeypatch.setattr(prep, "_project_row", concurrent_cleanup)
+        prep._mark_step_recovered(str(root))
+        row = read_row(str(root))
+        if cleanup:
+            assert (row["paused"], row["status"], row["last_error"]) == (1, "error", "project_cleanup_pending")
+        else:
+            assert row["last_error"] == "temporary"
+            assert row["inventory_request_generation"] == 1
+    finally:
+        prep.close()
 
 
 def test_interrupted_purge_remains_fenced_until_explicit_retry(tmp_path, monkeypatch):

@@ -1067,7 +1067,7 @@ class ServiceGenerationMixin:
                                 "model failed to load before generation started" in str(response["error"]).lower()
                                 and not any(response.get(key) for key in (
                                     "outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response",
-                                    "cancelled", "preempted", "timed_out",
+                                    "cancelled", "preempted", "timed_out", "request_sent", "generation_dispatched", "partial",
                                 ))
                             ),
                             "error_code": response.get("error_code") or (
@@ -1076,6 +1076,11 @@ class ServiceGenerationMixin:
                             ),
                             **({"request_not_sent": True} if response.get("request_not_sent") is True else {}),
                             **({"operation_not_started": True} if response.get("operation_not_started") is True else {}),
+                            # Preserve contradictory dispatch evidence for the later
+                            # pre-dispatch admission check after error projection.
+                            **{key: True for key in ("request_sent", "generation_dispatched", "partial", "incomplete",
+                                                     "cancelled", "preempted", "timed_out", "in_progress")
+                               if response.get(key) is True},
                             **({"admission": response["admission"]} if isinstance(response.get("admission"), dict) else {}),
                             "_lah_retry_count": int(response.get("_lah_retry_count", 0) or 0),
                             "_lah_partial_response": bool(response.get("_lah_partial_response")) and not completed_repetition(response),
@@ -1290,8 +1295,17 @@ class ServiceGenerationMixin:
                     if isinstance(exc, QueueFullError):
                         result["operation_not_started"] = True
                 # Preparation can fail in the scheduler before run() is called.
-                if _missing_basalt_before_dispatch(result):
+                from .basalt_profiles import UNAVAILABLE_BASALT_FILES
+                missing_pack = _missing_basalt_before_dispatch(result)
+                if missing_pack:
                     result["_lah_model_load_failed"] = True
+                elif isinstance(result.get("error_code"), str) and result["error_code"] in UNAVAILABLE_BASALT_FILES:
+                    # An unverified or contradictory admission cannot authorize
+                    # another physical dispatch, even if marked retryable.
+                    if probe_generation is not None:
+                        self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
+                    return {**result, "success": False, "outcome_unknown": True,
+                            "terminal": False, "retryable": False, "_cacheable": False}
                 if mode_pause_result is not None:
                     if probe_generation is not None:
                         self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
@@ -1423,6 +1437,7 @@ class ServiceGenerationMixin:
                     "error_type": str(result.get("error_type", "")),
                     "error_code": str(result.get("error_code", "")),
                     "retryable": bool(result.get("retryable", True)),
+                    "_lah_model_load_failed": result.get("_lah_model_load_failed") is True,
                     "_lah_backend_completed": result.get("_lah_backend_completed") is True,
                     "_lah_repetition_loop_detected": repetition_loop,
                     **{key: result[key] for key in (
@@ -1487,6 +1502,8 @@ class ServiceGenerationMixin:
                 for key in ("_lah_backend_completed", "_lah_repetition_loop_detected"):
                     if last_failure.get(key) is True:
                         failure[key] = True
+                if len(attempt_failures) == 1 and last_failure.get("_lah_model_load_failed") is True:
+                    failure["_lah_model_load_failed"] = True
                 for key in (
                     "preempted", "timed_out", "outcome_unknown", "cleanup_unconfirmed", "in_progress",
                     "_lah_partial_response", "terminal",
@@ -1631,11 +1648,13 @@ class ServiceGenerationMixin:
             # Shared work owns only the primary attempt. Each subscriber must
             # admit any fallback against its own budget and cancellation scope.
             if (isinstance(raw, dict) and raw.get("success") is False
-                    and raw.get("retryable") is True and allow_model_fallback and not explicit_model
+                    and (raw.get("retryable") is True or raw.get("_lah_model_load_failed") is True)
+                    and (not raw.get("operation_not_started") or raw.get("_lah_model_load_failed") is True)
+                    and allow_model_fallback and not explicit_model
                     and self._fallback_models(requested_model)
                     and not any(raw.get(key) for key in (
                         "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out",
-                        "preempted", "cancel_requested", "_lah_partial_response", "operation_not_started",
+                        "preempted", "cancel_requested", "_lah_partial_response",
                     ))
                     and raw.get("error_code") not in {
                         "execution_budget_exceeded", "execution_contract_mismatch", "execution_scope_missing",

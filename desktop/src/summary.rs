@@ -2791,6 +2791,15 @@ fn project_display_name(root: &str) -> &str {
         .unwrap_or(root)
 }
 
+const PROJECT_PROGRESS_PAGE_SIZE: usize = 100;
+
+fn project_progress_page(total: usize, requested: usize) -> (usize, usize, std::ops::Range<usize>) {
+    let pages = total.saturating_sub(1) / PROJECT_PROGRESS_PAGE_SIZE + 1;
+    let page = requested.min(pages - 1);
+    let start = page * PROJECT_PROGRESS_PAGE_SIZE;
+    (page, pages, start..start.saturating_add(PROJECT_PROGRESS_PAGE_SIZE).min(total))
+}
+
 fn render_projects(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Locale) {
     if snapshot["desktop_read_source"] == "local_registry_hub_unavailable" {
         ui.weak(match locale {
@@ -2816,7 +2825,27 @@ fn render_projects(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings:
                 if projects.is_empty() {
                     ui.weak(translations::text(locale, "No projects returned"));
                 }
-                for project in projects.iter().take(100) {
+                let page_id = ui.scope_id().with("project_progress_page");
+                let stored = ui.ctx().data(|data| data.get_temp::<usize>(page_id)).unwrap_or(0);
+                let (mut page, pages, _) = project_progress_page(projects.len(), stored);
+                if pages > 1 {
+                    ui.horizontal(|ui| {
+                        let (previous, next) = match locale {
+                            crate::settings::Locale::Czech => ("Předchozí", "Další"),
+                            _ => ("Previous", "Next"),
+                        };
+                        if ui.add_enabled(page > 0, egui::Button::new(previous)).clicked() {
+                            page = page.saturating_sub(1);
+                        }
+                        ui.label(format!("{} / {}", page + 1, pages));
+                        if ui.add_enabled(page + 1 < pages, egui::Button::new(next)).clicked() {
+                            page += 1;
+                        }
+                    });
+                    ui.ctx().data_mut(|data| data.insert_temp(page_id, page));
+                }
+                let (_, _, range) = project_progress_page(projects.len(), page);
+                for project in &projects[range] {
                     let root = project["root"]
                         .as_str()
                         .unwrap_or(translations::text(locale, "Unknown project"));
@@ -2869,12 +2898,6 @@ fn render_projects(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings:
                         }
                     });
                     ui.add_space(10.0);
-                }
-                if projects.len() > 100 {
-                    ui.small(translations::text(
-                        locale,
-                        "Progress preview limited to 100 projects",
-                    ));
                 }
             },
         );
@@ -3510,6 +3533,57 @@ mod tests {
             chart_rect.height() <= 70.0,
             "count bar should follow its label row at natural height, got {chart_rect:?}"
         );
+    }
+
+    #[test]
+    fn project_progress_next_button_renders_later_projects() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        let screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO, egui::vec2(1200.0, 900.0),
+        ));
+        let snapshot = json!({
+            "projects": (0..101).map(|i| json!({"root": format!("/projects/p{i:03}")}))
+                .collect::<Vec<_>>()
+        });
+        let mut frame = |input| crate::run_ui_frame(&ctx, input, |root_ui| {
+            egui::CentralPanel::default().show(root_ui, |ui| {
+                render_projects(ui, &snapshot, crate::settings::Locale::English);
+            });
+        });
+        let initial = frame(egui::RawInput { screen_rect, ..Default::default() });
+        let nodes = initial.platform_output.accesskit_update.unwrap().nodes;
+        let has_name = |nodes: &[(egui::accesskit::NodeId, egui::accesskit::Node)], name: &str| {
+            nodes.iter().any(|(_, node)| node.label() == Some(name) || node.value() == Some(name))
+        };
+        assert!(has_name(&nodes, "p000"));
+        assert!(!has_name(&nodes, "p100"));
+        let bounds = nodes.iter().find_map(|(_, node)| {
+            (node.role() == egui::accesskit::Role::Button && node.label() == Some("Next"))
+                .then(|| node.bounds()).flatten()
+        }).expect("next page button");
+        let pos = egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32,
+                             ((bounds.y0 + bounds.y1) / 2.0) as f32);
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+        };
+        let _ = frame(egui::RawInput {
+            screen_rect, events: vec![egui::Event::PointerMoved(pos), pointer(true)], ..Default::default()
+        });
+        let next = frame(egui::RawInput {
+            screen_rect, events: vec![egui::Event::PointerMoved(pos), pointer(false)], ..Default::default()
+        });
+        assert!(has_name(&next.platform_output.accesskit_update.unwrap().nodes, "p100"));
+    }
+
+    #[test]
+    fn project_progress_pages_cover_every_project_and_clamp_after_refresh() {
+        assert_eq!(project_progress_page(0, 9), (0, 1, 0..0));
+        assert_eq!(project_progress_page(100, 1), (0, 1, 0..100));
+        assert_eq!(project_progress_page(201, 1), (1, 3, 100..200));
+        assert_eq!(project_progress_page(201, 99), (2, 3, 200..201));
+        assert_eq!(project_progress_page(42, 2), (0, 1, 0..42));
     }
 
     #[test]

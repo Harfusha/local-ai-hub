@@ -563,6 +563,7 @@ class RAGSearchMixin:
                 result["reindex_required"] = not latest_chunker_index_current
                 result.pop("embedding_space_id", None)
                 result.pop("reindex_scheduled", None)
+                result.pop("reindex_requested", None)
                 result.pop("reindex_schedule_error", None)
                 if managed and result.get("results"):
                     result.update({"success": False, "results": [], "fully_indexed": False,
@@ -573,12 +574,16 @@ class RAGSearchMixin:
             or "embedding_space_rebuild_pending" in (result.get("fallbacks") or ())
         ):
             target_space = result.get("embedding_space_id")
+            result["reindex_requested"] = False
             if managed:
                 result["reindex_scheduled"] = False
             elif isinstance(target_space, str) and target_space:
                 try:
                     self._request_workspace_reindex(workspace, target_space)
-                    result["reindex_scheduled"] = True
+                    # This persists a target for maintenance to consume. No
+                    # worker or job handle is created by the request itself.
+                    result["reindex_requested"] = True
+                    result["reindex_scheduled"] = False
                 except Exception as exc:
                     result["reindex_scheduled"] = False
                     result["reindex_schedule_error"] = str(exc)

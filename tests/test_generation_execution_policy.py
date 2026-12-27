@@ -1598,8 +1598,9 @@ def test_resident_preprocessing_uses_available_role_context_or_proves_no_send(tm
     from local_ai_hub.scheduler import AffinityScheduler
     service, runtime, scheduler = _service(tmp_path)
     model = "basalt:fixture"
-    service.config["basalt"] = {"enabled": True, "model": model, "pack": "fixture.basalt", "alias": "fixture",
-                                "executable": "fixture.exe", "python": "fixture.py", "context_tokens": 32768}
+    service.config["basalt"] = {"enabled": True, "models": {model: {
+        "pack": "fixture.basalt", "alias": "fixture", "executable": "fixture.exe",
+        "python": "fixture.py", "context_tokens": 32768}}}
     service.config["model_execution"]["background"] = {"context_tokens": 8192, "background_context_tokens": 8192,
         "large_context_tokens": 16384, "max_context_tokens": 16384, "max_prompt_tokens": 12000,
         "context_reserve_tokens": 2048}
@@ -1634,8 +1635,9 @@ def test_opt_in_relevance_uses_only_exact_bounded_resident_lane(tmp_path, mode):
     service, runtime, scheduler = _service(tmp_path)
     model = "basalt:fixture"
     service.config["models"]["context_relevance_model"] = model
-    service.config["basalt"] = {"enabled": True, "model": model, "pack": "fixture", "alias": "fixture",
-                                "executable": "fixture", "python": "fixture", "context_tokens": 32768}
+    service.config["basalt"] = {"enabled": True, "models": {model: {
+        "pack": "fixture", "alias": "fixture", "executable": "fixture",
+        "python": "fixture", "context_tokens": 32768}}}
     scheduler.resident_basalt_context_hint = lambda selected: None if mode == "cold" else 32768
     scheduler._resident_basalt_unstarted = AffinityScheduler._resident_basalt_unstarted
     deadline = MonotonicDeadline(3)

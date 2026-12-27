@@ -3,6 +3,30 @@ from tests.test_http_route_operation_acceptance import running_http_hub
 from tools.desktop import HubControl
 
 
+def test_desktop_unobserved_routes_are_not_reported_as_available(request, tmp_path, monkeypatch):
+    from local_ai_hub import telemetry_modes
+
+    monkeypatch.setattr(telemetry_modes, "telemetry_mode_settings", lambda _config: ("full", True, True))
+    base_url, app = request.getfixturevalue("running_http_hub")
+    assert app.telemetry.record(event_type="http", action="fixture", success=True, duration_ms=12)
+    assert app.telemetry.record(event_type="inference", model="fixture-model", success=True, duration_ms=10)
+    assert app.telemetry.flush(2)
+
+    def client_for_fixture(_self):
+        client = HubClient(config_path=str(tmp_path / "config.toml"), auto_start=False)
+        client._http_port = int(base_url.rsplit(":", 1)[1])
+        client.base_url = base_url
+        return client
+
+    monkeypatch.setattr(HubControl, "_client", client_for_fixture)
+    monkeypatch.setattr(HubControl, "_reachable", staticmethod(lambda _client: True))
+    result = HubControl().read("Execution routes", period="process")["observability"]
+    assert result["execution_routes"] == []
+    assert result["data_available"] is False
+    assert result["reason"] == "execution_route_not_observed"
+    assert HubControl().read("Model statistics", period="process")["observability"]["data_available"] is True
+
+
 def test_desktop_execution_routes_from_real_telemetry(request, tmp_path, monkeypatch):
     from local_ai_hub import telemetry_modes
 

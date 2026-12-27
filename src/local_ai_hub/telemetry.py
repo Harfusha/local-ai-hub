@@ -350,31 +350,38 @@ def _percentile(values: list[float], pct: float) -> float:
 
 def _tail_latency(rows: list[tuple[Any, ...]], key_name: str) -> list[dict[str, Any]]:
     """Aggregate HTTP latencies with explicit per-phase measurement coverage."""
-    groups: dict[str, list[tuple[float, float | None, float | None, int]]] = {}
+    groups: dict[str, list[tuple[float | None, float | None, float | None, int | None]]] = {}
     for key, duration_ms, queue_wait_ms, service_ms, success in rows:
         group = str(key or "uncategorized")[:160]
         groups.setdefault(group, []).append((
-            float(duration_ms or 0), queue_wait_ms, service_ms, int(success or 0),
+            float(duration_ms) if duration_ms is not None else None, queue_wait_ms, service_ms,
+            int(success) if success is not None else None,
         ))
     result: list[dict[str, Any]] = []
     for key, items in groups.items():
-        durations = [item[0] for item in items]
+        durations = [item[0] for item in items if item[0] is not None]
         queue_waits = [item[1] for item in items if item[1] is not None]
         services = [item[2] for item in items if item[2] is not None]
+        outcomes = [item[3] for item in items if item[3] is not None]
+        failures = sum(1 for outcome in outcomes if not outcome)
         queue_complete = len(queue_waits) == len(items)
         service_complete = len(services) == len(items)
         result.append({
-            key_name: key, "events": len(items), "failures": sum(1 for item in items if not item[3]),
-            "failure_rate": round(sum(1 for item in items if not item[3]) / len(items), 4) if items else 0.0,
-            "p50_duration_ms": _percentile(durations, 0.50),
-            "p95_duration_ms": _percentile(durations, 0.95),
-            "p99_duration_ms": _percentile(durations, 0.99),
+            key_name: key, "events": len(items), "failures": failures,
+            "outcomes_observed": len(outcomes), "outcomes_unknown": len(items) - len(outcomes),
+            "failure_rate": round(failures / len(outcomes), 4) if outcomes else None,
+            "p50_duration_ms": _percentile(durations, 0.50) if len(durations) == len(items) else None,
+            "p95_duration_ms": _percentile(durations, 0.95) if len(durations) == len(items) else None,
+            "p99_duration_ms": _percentile(durations, 0.99) if len(durations) == len(items) else None,
+            "duration_measurement_complete": len(durations) == len(items),
             "p95_queue_wait_ms": _percentile(queue_waits, 0.95) if queue_complete else None,
             "p95_service_ms": _percentile(services, 0.95) if service_complete else None,
             "queue_wait_measurement_complete": queue_complete,
             "service_measurement_complete": service_complete,
         })
-    return sorted(result, key=lambda item: (-float(item["p99_duration_ms"]), -int(item["events"]), str(item[key_name])))
+    return sorted(result, key=lambda item: (item["p99_duration_ms"] is None,
+                                            -float(item["p99_duration_ms"] or 0),
+                                            -int(item["events"]), str(item[key_name])))
 
 
 def _safe_error_message(value: Any, *, error_type_override: str = "") -> str:
@@ -1022,7 +1029,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
         "created_at", "event_type", "agent", "request_id", "trace_id",
         "action", "stage", "task_type", "complexity", "route", "model",
         "cache_hit", "coalesced", "cache_hit_measured", "coalesced_measured", "cache_layer", "input_tokens", "cache_read_tokens", "cache_read_tokens_measured", "output_tokens",
-        "avoided_cloud_tokens", "duration_ms", "queue_wait_ms", "wait_count", "wait_duration_ms", "service_ms",
+        "avoided_cloud_tokens", "duration_ms", "duration_measured", "queue_wait_ms", "wait_count", "wait_duration_ms", "service_ms",
         "load_duration_ms", "load_duration_measured", "success", "success_measured", "status_code", "degraded", "retry_count", "retry_count_measured",
         "fallback_used", "bypass_reason", "queue_age_ms", "terminal", "retryable", "receipt_count",
         "error_type", "error_fingerprint", "tool_calls",
@@ -1325,7 +1332,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                     actual = {str(row[1]) for row in con.execute(f"PRAGMA table_info({table})")}
                     if not expected.issubset(actual):
                         prior_error_columns = (expected - {"request_id_exact"} if table == "errors" else
-                                           expected - {"cache_hit_measured", "coalesced_measured", "success_measured", "retry_count_measured", "load_duration_measured", "cache_read_tokens_measured"} if table == "events" else
+                                           expected - {"cache_hit_measured", "coalesced_measured", "success_measured", "retry_count_measured", "load_duration_measured", "cache_read_tokens_measured", "duration_measured"} if table == "events" else
                                            expected - {"outcomes_observed", "outcomes_unknown", "failures_observed"} if table == "daily_rollups" else set())
                         if not prior_error_columns or not prior_error_columns.issubset(actual):
                             return False
@@ -1354,6 +1361,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                     output_tokens INTEGER NOT NULL DEFAULT 0,
                     avoided_cloud_tokens INTEGER NOT NULL DEFAULT 0,
                     duration_ms REAL NOT NULL DEFAULT 0,
+                    duration_measured INTEGER NOT NULL DEFAULT 0 CHECK(duration_measured IN (0,1)),
                     success INTEGER NOT NULL DEFAULT 1,
                     success_measured INTEGER NOT NULL DEFAULT 0 CHECK(success_measured IN (0,1)),
                     cache_layer TEXT NOT NULL DEFAULT '',
@@ -1491,13 +1499,16 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                 """
             )
             event_columns = {str(row[1]) for row in con.execute("PRAGMA table_info(events)")}
-            for name in ("cache_hit_measured", "coalesced_measured", "success_measured", "retry_count_measured", "load_duration_measured"):
+            for name in ("cache_hit_measured", "coalesced_measured", "success_measured", "retry_count_measured", "load_duration_measured", "duration_measured"):
                 if name not in event_columns:
                     con.execute(f"ALTER TABLE events ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0 CHECK({name} IN (0,1))")
                     if name == "success_measured":
                         # Historical success=1 is definitive: prior writers stored
                         # missing/None outcomes as 0. Historical zero is ambiguous.
                         con.execute("UPDATE events SET success_measured=1 WHERE success=1")
+                    if name == "duration_measured":
+                        # Historical zero also represented a missing duration.
+                        con.execute("UPDATE events SET duration_measured=1 WHERE duration_ms>0")
             if "cache_read_tokens_measured" not in event_columns:
                 con.execute("ALTER TABLE events ADD COLUMN cache_read_tokens_measured INTEGER NOT NULL DEFAULT 0 CHECK(cache_read_tokens_measured IN (0,1))")
                 con.execute("UPDATE events SET cache_read_tokens_measured=1 WHERE cache_read_tokens>0")
