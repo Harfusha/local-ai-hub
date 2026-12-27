@@ -223,6 +223,25 @@ def test_prewarm_failure_is_not_reported_as_recovered(monkeypatch, tmp_path) -> 
         app.close()
 
 
+def test_malformed_prewarm_enable_does_not_start_worker(tmp_path):
+    from local_ai_hub.app import LocalAIApp
+
+    config = tmp_path / "config.toml"
+    state = (tmp_path / "state").as_posix()
+    config.write_text(
+        f'[local_ai_hub]\nconfig_schema_version=1\n[server]\nstate_dir="{state}"\n'
+        '[hardware]\nprofile="cpu"\nauto_tune=false\n'
+        '[prewarm]\nenabled="false"\n[preprocessing]\nenabled=false\n'
+        '[resilience]\nwatchdog_enabled=false\n[code_intelligence]\nenabled=false\n',
+        encoding="utf-8",
+    )
+    app = LocalAIApp(str(config))
+    try:
+        assert app._prewarm_thread is None
+    finally:
+        app.close()
+
+
 def test_prewarm_scheduler_respects_explicit_model_optout_before_inventory(tmp_path):
     from types import SimpleNamespace
     from local_ai_hub.scheduler import AffinityScheduler

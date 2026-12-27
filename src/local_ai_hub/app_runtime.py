@@ -315,7 +315,7 @@ class AppRuntimeMixin:
         self.recovery = RecoveryJournal(state_dir, stale_seconds=int(self.config.get("resilience", {}).get("journal_stale_seconds", 900)))
         self._start_resilience_watchdog()
         prewarm = self.config.get("prewarm", {})
-        if bool(prewarm.get("enabled", False)):
+        if prewarm.get("enabled", False) is True:
             def warm() -> None:
                 if self._shutdown.wait(max(0.0, float(prewarm.get("delay_seconds", 1.5)))):
                     return
