@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextvars import ContextVar
 import math
 import threading
 from typing import Any
@@ -138,6 +139,11 @@ def _response_budget(task_kind: str, options: dict[str, Any]) -> tuple[int, str,
 # Reuse is optional. Exact selection metadata is kept in memory only, with
 # a small cap; oversized or non-JSON-shaped requests simply receive full results.
 _REUSE_LOCK = threading.Lock()
+# An SDK call's context baseline is only eligible after the final wire budget
+# and public projection succeed. This is not a network/client-read ACK.
+_PENDING_WIRE_CONTEXT_REUSE: ContextVar[list[dict[str, Any] | None] | None] = ContextVar(
+    "pending_wire_context_reuse", default=None,
+)
 _REUSE_SELECTION_ITEMS = 512
 _REUSE_SELECTION_CHARS = 8192
 _REUSE_SELECTION_DEPTH = 8
@@ -223,12 +229,27 @@ def _reuse_scope_key(services_module: Any, key: str, task_kind: str) -> tuple[An
     return (owner, context, selection, raw_key)
 
 
+def _store_reuse_snapshot(services_module: Any, scoped_key: tuple[Any, ...], digest: str, snapshot: Any) -> None:
+    """Store and bound a pair under the caller's reuse lock."""
+    services_module._REUSE_DIGESTS[scoped_key] = digest
+    services_module._REUSE_VALUES[scoped_key] = snapshot
+    services_module._REUSE_DIGESTS.move_to_end(scoped_key)
+    services_module._REUSE_VALUES.move_to_end(scoped_key)
+    while len(services_module._REUSE_DIGESTS) > services_module.RESPONSE_REUSE_LIMIT:
+        services_module._REUSE_DIGESTS.popitem(last=False)
+    while len(services_module._REUSE_VALUES) > services_module.RESPONSE_REUSE_LIMIT:
+        services_module._REUSE_VALUES.popitem(last=False)
+
+
 def _reuse_state(key: str, value: Any, *, task_kind: str = "") -> tuple[bool, Any]:
     if not key:
         return False, None
     services_module = get_mcp_server_module()
+    pending = _PENDING_WIRE_CONTEXT_REUSE.get() if task_kind == "context" else None
     scoped_key = _reuse_scope_key(services_module, key, task_kind)
     if scoped_key is None:
+        if pending is not None:
+            pending.append(None)
         return False, None
     # Transport correlation changes for each request, even when its answer does
     # not. Retain the current identity in the response and stored snapshot.
@@ -245,26 +266,82 @@ def _reuse_state(key: str, value: Any, *, task_kind: str = "") -> tuple[bool, An
     with _REUSE_LOCK:
         previous = services_module._REUSE_DIGESTS.get(scoped_key)
         previous_value = services_module._REUSE_VALUES.get(scoped_key) if previous is not None else None
-        services_module._REUSE_DIGESTS[scoped_key] = digest
-        services_module._REUSE_VALUES[scoped_key] = snapshot
-        services_module._REUSE_DIGESTS.move_to_end(scoped_key)
-        services_module._REUSE_VALUES.move_to_end(scoped_key)
-        while len(services_module._REUSE_DIGESTS) > services_module.RESPONSE_REUSE_LIMIT:
-            services_module._REUSE_DIGESTS.popitem(last=False)
-        while len(services_module._REUSE_VALUES) > services_module.RESPONSE_REUSE_LIMIT:
-            services_module._REUSE_VALUES.popitem(last=False)
+        if pending is None:
+            _store_reuse_snapshot(services_module, scoped_key, digest, snapshot)
+        else:
+            # Never let a concurrent or later request reuse a context before
+            # the final MCP response even knows whether it can deliver it.
+            pending.append({"key": scoped_key, "digest": digest, "snapshot": snapshot,
+                            "previous_digest": previous, "previous_snapshot": previous_value,
+                            "delta": None, "unchanged": False})
         return previous == digest and previous_value is not None, previous_value
+
+
+def _remember_wire_context_delta(expected: dict[str, Any], *, unchanged: bool) -> None:
+    """Retain the already detached, exact expected delta for final comparison."""
+    pending = _PENDING_WIRE_CONTEXT_REUSE.get()
+    if pending and pending[-1] is not None:
+        pending[-1]["delta"] = expected
+        pending[-1]["unchanged"] = unchanged
+
+
+def _finish_wire_context_reuse(pending: list[dict[str, Any] | None], value: Any, *,
+                               services_module: Any, same_value: Callable[[Any, Any], bool]) -> None:
+    """Publish only a complete visible context or exact delta from this call."""
+    records = [receipt for receipt in pending if receipt is not None]
+    if not records:
+        return
+    # A compound result has no single proof that every nested context was sent.
+    valid = len(records) == 1 and isinstance(value, dict) and value.get("success") is True
+    if valid:
+        budget = value.get("response_budget")
+        valid = not (value.get("complete") is False or value.get("coverage_complete") is False
+                     or any(value.get(field) is True for field in ("partial", "truncated", "budget_limited", "response_truncated", "projection_incomplete", "context_truncated", "has_more"))
+                     or (isinstance(budget, dict) and budget.get("truncated") is True))
+    for receipt in records:
+        full = receipt["snapshot"]
+        expected_delta = receipt["delta"]
+        if expected_delta is not None:
+            delivered = (valid and receipt["previous_snapshot"] is not None and "delta" in value
+                         and same_value(value["delta"], expected_delta)
+                         and (not receipt["unchanged"] or value.get("unchanged") is True))
+        else:
+            # Only protocol diagnostics can be legitimately omitted from
+            # the final public envelope. Every semantic field must survive.
+            delivered = (valid and isinstance(full, dict)
+                         and any(name in full for name in ("context", "context_pack", "adaptive_context_pack", "task_context", "task_context_artifact_id", "artifact_id")) and all(
+                name in value and same_value(value[name], field)
+                for name, field in full.items()
+                if name not in {"response_budget", "token_efficiency", "_token_accounting", "request_id"}
+            ))
+        # Compare potentially large result values outside the cache lock.
+        # Only the small identity check and the paired LRU mutation are atomic.
+        with _REUSE_LOCK:
+            key = receipt["key"]
+            previous = services_module._REUSE_DIGESTS.get(key)
+            previous_snapshot = services_module._REUSE_VALUES.get(key) if previous is not None else None
+            if previous != receipt["previous_digest"] or previous_snapshot is not receipt["previous_snapshot"]:
+                continue  # Concurrent newer ownership: never erase or replace it.
+            if delivered:
+                _store_reuse_snapshot(services_module, key, receipt["digest"], full)
+            else:
+                # Failure/truncation does not establish a new baseline. A
+                # subsequent larger retry must send full context, not delta.
+                services_module._REUSE_DIGESTS.pop(key, None)
+                services_module._REUSE_VALUES.pop(key, None)
 
 
 def _context_delta_budget_error(value: Any, requested: int, reuse_key: str) -> dict[str, Any]:
     # A rejected delta was never delivered. Forget only its scoped snapshot so
     # a later call cannot claim it already has the new context.
     services_module = get_mcp_server_module()
-    scoped_key = _reuse_scope_key(services_module, reuse_key, "context")
-    if scoped_key is not None:
-        with _REUSE_LOCK:
-            services_module._REUSE_DIGESTS.pop(scoped_key, None)
-            services_module._REUSE_VALUES.pop(scoped_key, None)
+    if _PENDING_WIRE_CONTEXT_REUSE.get() is None:
+        scoped_key = _reuse_scope_key(services_module, reuse_key, "context")
+        if scoped_key is not None:
+            with _REUSE_LOCK:
+                services_module._REUSE_DIGESTS.pop(scoped_key, None)
+                services_module._REUSE_VALUES.pop(scoped_key, None)
+    # A wire call invalidates only its exact prior receipt at finalization.
     result = {"success": False, "status_code": 413, "terminal": True, "retryable": False,
               "error": services_module._CONTEXT_DELTA_BUDGET_ERROR}
     if isinstance(value, dict):

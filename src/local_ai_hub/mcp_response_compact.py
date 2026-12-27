@@ -429,6 +429,8 @@ def _compact(
                     compacted = services_module.delta_response(previous, compacted, result_id=services_module.result_id(compacted))
             if task_kind == "context" and isinstance(compacted, dict) and isinstance(compacted.get("delta"), dict):
                 expected_context_delta = services_module.copy.deepcopy(compacted["delta"])
+                from .mcp_response_budget import _remember_wire_context_delta
+                _remember_wire_context_delta(expected_context_delta, unchanged=compacted.get("unchanged") is True)
         if task_kind == "coord" and isinstance(raw_value, dict) and isinstance(compacted, dict):
             if "checkpoint_sync" in raw_value:
                 compacted["checkpoint_sync"] = raw_value["checkpoint_sync"]

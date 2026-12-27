@@ -6,6 +6,7 @@ import time
 from typing import Any
 import uuid
 
+from .mcp_response_budget import _PENDING_WIRE_CONTEXT_REUSE, _finish_wire_context_reuse
 from .operation_contracts import operation_parameters_schema
 
 
@@ -2868,6 +2869,9 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
     # dropping fields or stripping source text changes the authorized operation.
     pending_accounting: list[dict[str, Any]] = []
     pending_token = services_module._PENDING_MCP_ACCOUNTING.set(pending_accounting)
+    pending_context_reuse: list[dict[str, Any] | None] | None = [] if arguments.get("reuse_key") else None
+    context_reuse_token = (_PENDING_WIRE_CONTEXT_REUSE.set(pending_context_reuse)
+                           if pending_context_reuse is not None else None)
     call_token = services_module._CURRENT_MCP_CALL_ARGUMENTS.set((name, dict(arguments)))
     session_token = services_module._CURRENT_OPENCODE_SESSION_ID.set(_current_opencode_session_id())
     instance_token = services_module._CURRENT_OPENCODE_CLIENT_INSTANCE_ID.set(_current_opencode_client_instance_id())
@@ -3037,6 +3041,9 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
                 call_success=(None if outcome in {"in_progress", "outcome_unknown"}
                               else outcome in {"used", "fallback_used"}),
             )
+        if pending_context_reuse:
+            _finish_wire_context_reuse(pending_context_reuse, candidate_value,
+                                       services_module=services_module, same_value=_same_wire_value)
         return result
 
     try:
@@ -3150,3 +3157,5 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
         services_module._CURRENT_OPENCODE_SESSION_ID.reset(session_token)
         services_module._CURRENT_MCP_CALL_ARGUMENTS.reset(call_token)
         services_module._PENDING_MCP_ACCOUNTING.reset(pending_token)
+        if context_reuse_token is not None:
+            _PENDING_WIRE_CONTEXT_REUSE.reset(context_reuse_token)
