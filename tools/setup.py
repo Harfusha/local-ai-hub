@@ -354,8 +354,9 @@ def verify_service_ready(install_dir: Path) -> None:
 
 
 def verify_source_revision(expected_revision: str, *, source_root: Path = SOURCE_ROOT,
-                           install_root: Path | None = None) -> str:
-    """Require an exact, clean source checkout before copying files into the install."""
+                           install_root: Path | None = None,
+                           allow_dirty_source: bool = False) -> str:
+    """Verify source HEAD, requiring a clean checkout unless dev mode opts in."""
     if not re.fullmatch(r"[0-9a-fA-F]{40}", expected_revision or ""):
         raise ValueError("--expected-revision must be a 40-character commit SHA")
     resolved = run(
@@ -375,7 +376,8 @@ def verify_source_revision(expected_revision: str, *, source_root: Path = SOURCE
     )
     if status.returncode != 0:
         raise RuntimeError(f"Could not inspect source checkout status at {source_root}")
-    if (status.stdout or "").strip():
+    source_status = (status.stdout or "").strip()
+    if source_status and not allow_dirty_source:
         raise RuntimeError(f"source checkout is dirty; refusing install from {source_root}")
     # A fresh temporary index removes assume-unchanged and skip-worktree flags.
     # Never modify the operator's index while checking the physical checkout.
@@ -390,8 +392,9 @@ def verify_source_revision(expected_revision: str, *, source_root: Path = SOURCE
         compared = run([*git, "diff", "--no-ext-diff", "--no-textconv", "--quiet", actual_revision, "--"],
                        check=False, timeout=120, capture=True, env=env)
         if compared.returncode == 1:
-            raise RuntimeError(f"source checkout has hidden changes; refusing install from {source_root}")
-        if compared.returncode != 0:
+            if not allow_dirty_source:
+                raise RuntimeError(f"source checkout has hidden changes; refusing install from {source_root}")
+        elif compared.returncode != 0:
             raise RuntimeError(f"Could not verify physical source checkout at {source_root}")
     final = run(["git", "-C", str(source_root), "rev-parse", "--verify", "HEAD"],
                 check=False, timeout=15, capture=True)
@@ -401,7 +404,7 @@ def verify_source_revision(expected_revision: str, *, source_root: Path = SOURCE
         ["git", "-C", str(source_root), "status", "--porcelain=v1", "--untracked-files=all"],
         check=False, timeout=15, capture=True,
     )
-    if final_status.returncode != 0 or (final_status.stdout or "").strip():
+    if final_status.returncode != 0 or (final_status.stdout or "").strip() != source_status:
         raise RuntimeError("source checkout changed during verification; refusing install")
     # Git status omits ignored files, but payload directory copies include them
     # unless the copy's own ignore patterns exclude them.
@@ -6086,6 +6089,11 @@ def main() -> int:
         ),
     )
     parser.add_argument("--expected-revision", help="Exact verified 40-character source commit required for install/update.")
+    parser.add_argument(
+        "--allow-dirty-source",
+        action="store_true",
+        help="Development only: install current working-tree files while still pinning HEAD to --expected-revision.",
+    )
     parser.add_argument("--setup-choices", type=Path, help="Explicit setup choices JSON for non-interactive runs")
     parser.add_argument("--progress-events", action="store_true", help="Emit installation phase events for a setup front end")
     parser.add_argument("--expected-install-config", help="Reviewed configuration revision to match before changing the install")
@@ -6162,12 +6170,20 @@ def main() -> int:
     if not args.generate_only and args.expected_revision:
         try:
             _, _, install_root = select_config_source(args.config)
-            verified_revision = verify_source_revision(args.expected_revision, install_root=install_root)
+            if args.allow_dirty_source:
+                verified_revision = verify_source_revision(
+                    args.expected_revision,
+                    install_root=install_root,
+                    allow_dirty_source=True,
+                )
+            else:
+                verified_revision = verify_source_revision(args.expected_revision, install_root=install_root)
             VERIFIED_INSTALL_ROOT = install_root
             VERIFIED_SOURCE_REVISION = verified_revision
         except (ValueError, RuntimeError) as exc:
             parser.error(str(exc))
-        log(f"Verified clean source commit: {verified_revision}")
+        source_label = "development source commit (dirty files allowed)" if args.allow_dirty_source else "clean source commit"
+        log(f"Verified {source_label}: {verified_revision}")
         args.expected_revision = verified_revision
 
     try:

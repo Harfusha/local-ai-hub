@@ -16,7 +16,7 @@ SPEC.loader.exec_module(setup)
 REVISION = "a" * 40
 
 
-def _mock_git(monkeypatch, *, revision: str = REVISION, dirty: str = "") -> None:
+def _mock_git(monkeypatch, *, revision: str = REVISION, dirty: str = "", diff_returncode: int = 0) -> None:
     def fake_run(command, **kwargs):
         assert kwargs["capture"] is True
         if command[-3:-1] == ["rev-parse", "--verify"]:
@@ -25,9 +25,12 @@ def _mock_git(monkeypatch, *, revision: str = REVISION, dirty: str = "") -> None
             return subprocess.CompletedProcess(command, 0, stdout=dirty)
         if "ls-files" in command:
             return subprocess.CompletedProcess(command, 0, stdout="")
-        if "read-tree" in command or "diff" in command:
+        if "read-tree" in command:
             assert "GIT_INDEX_FILE" in kwargs["env"]
             return subprocess.CompletedProcess(command, 0, stdout="")
+        if "diff" in command:
+            assert "GIT_INDEX_FILE" in kwargs["env"]
+            return subprocess.CompletedProcess(command, diff_returncode, stdout="")
         raise AssertionError(f"unexpected git command: {command}")
 
     monkeypatch.setattr(setup, "run", fake_run)
@@ -56,6 +59,28 @@ def test_revision_preflight_rejects_dirty_checkout(tmp_path: Path, monkeypatch) 
 
     with pytest.raises(RuntimeError, match="source checkout is dirty"):
         setup.verify_source_revision(REVISION, source_root=tmp_path)
+
+
+def test_dev_revision_preflight_accepts_dirty_checkout_only_with_explicit_opt_in(tmp_path: Path, monkeypatch) -> None:
+    _mock_git(
+        monkeypatch,
+        dirty=" M src/local_ai_hub/app.py\n?? src/local_ai_hub/new_dev_module.py\n",
+        diff_returncode=1,
+    )
+
+    with pytest.raises(RuntimeError, match="source checkout is dirty"):
+        setup.verify_source_revision(REVISION, source_root=tmp_path)
+
+    assert setup.verify_source_revision(
+        REVISION, source_root=tmp_path, allow_dirty_source=True
+    ) == REVISION
+
+
+def test_dev_revision_preflight_still_rejects_a_different_base_commit(tmp_path: Path, monkeypatch) -> None:
+    _mock_git(monkeypatch, revision="b" * 40, dirty=" M src/local_ai_hub/app.py\n")
+
+    with pytest.raises(RuntimeError, match="does not match expected verified commit"):
+        setup.verify_source_revision(REVISION, source_root=tmp_path, allow_dirty_source=True)
 
 
 @pytest.mark.parametrize("filename", ["tracked.txt", "late-untracked.txt"])

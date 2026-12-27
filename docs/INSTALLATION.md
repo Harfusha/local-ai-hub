@@ -62,6 +62,26 @@ interactive or desktop modes, missing configuration/choice files and malformed
 revision values fail immediately. Quote paths containing spaces; each path is
 forwarded as one argument.
 
+## Development install from a dirty working tree
+
+Use `install-dev.ps1` when you intentionally need to install current development
+files before committing them. It checks the exact base `HEAD` revision, then
+passes an explicit dev-only dirty-source opt-in to `tools/setup.py`. The normal
+`install.ps1` and `install.sh` remain clean-source only.
+
+```powershell
+.\install-dev.ps1 -Profile auto -WithDesktop -DryRun
+.\install-dev.ps1 -Profile auto -WithDesktop
+```
+
+The dev wrapper uses the configured install directory and normal update
+transaction, preserving the existing config and state unless you explicitly
+provide `-Config`. It never requests a full reinstall. Model pulls and local NLP
+preloads are skipped by default; `-AllowModelDownloads` opts into them. The
+installer still verifies that `HEAD` matches `-ExpectedRevision` when supplied.
+Dirty source changes are intentionally installed, so review the printed dirty
+entry count and use this only for a development installation.
+
 ## What setup creates
 
 By default, setup writes a managed installation at `~/.local-ai-hub` with its own `.venv`, configuration, generated integrations and `setup-report.json`. `server.state_dir` defaults to `~/.local-ai-hub/state`; `setup.install_dir` can change the installation directory. The source checkout and the managed installation have different roles.
