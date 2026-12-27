@@ -770,14 +770,11 @@ class HttpGetMixin:
                     "query_truncated": page["incomplete"],
                 }
                 if include_counts:
-                    global_total_count, global_active_count = (
-                        services_module.APP.agent_tasks.count_summary()
-                    )
+                    # Counts belong to this already authorized repository
+                    # snapshot. Do not query or expose other repositories.
                     response.update({
                         "total_count": page["total_count"],
                         "active_count": page["active_count"],
-                        "global_total_count": global_total_count,
-                        "global_active_count": global_active_count,
                         "count_scope": "repository",
                     })
                 # Recheck authorization and project identity immediately before sending.

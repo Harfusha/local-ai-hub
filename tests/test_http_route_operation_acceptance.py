@@ -1355,32 +1355,37 @@ def test_http_get_agent_state_tasks_forwards_filters_and_serializes(running_http
     assert result["tasks"] == [{"task_id": "task-77", "status": "active", "summary": "T08 task"}]
 
 
-def test_http_get_agent_state_tasks_can_skip_count_queries(running_http_hub, monkeypatch, tmp_path):
+@pytest.mark.parametrize("include_counts", [False, True])
+def test_http_get_agent_state_tasks_reads_only_requested_repository_counts(
+    running_http_hub, monkeypatch, tmp_path, include_counts
+):
     base_url, app = running_http_hub
     calls = []
 
     def list_tasks(*, include_counts=True, **_kwargs):
         calls.append(include_counts)
-        return TaskPage()
+        return TaskPage(total_count=2, active_count=1) if include_counts else TaskPage()
 
     monkeypatch.setattr(app.agent_tasks, "list_tasks", list_tasks)
     monkeypatch.setattr(
         app.agent_tasks, "count_summary",
-        lambda: pytest.fail("count_summary must be skipped when include_counts=false"),
+        lambda: pytest.fail("scoped task page must not query global counts"),
     )
     root = str(tmp_path.resolve())
     with urllib_request.urlopen(
-        f"{base_url}/api/agent-state/tasks?root={quote(root)}&history=true&include_counts=false",
+        f"{base_url}/api/agent-state/tasks?root={quote(root)}&history=true&include_counts={str(include_counts).lower()}",
         timeout=15,
     ) as response:
         result = json.load(response)
 
     assert result["success"] is True
-    assert calls == [False]
-    assert not (
-        {"total_count", "active_count", "global_total_count", "global_active_count"}
-        & result.keys()
-    )
+    assert calls == [include_counts]
+    assert not ({"global_total_count", "global_active_count"} & result.keys())
+    if include_counts:
+        assert result["total_count"] == 2 and result["active_count"] == 1
+        assert result["count_scope"] == "repository"
+    else:
+        assert not ({"total_count", "active_count", "count_scope"} & result.keys())
 
 
 @pytest.mark.parametrize("root_changes", [False, True])

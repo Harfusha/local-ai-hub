@@ -449,7 +449,8 @@ def test_current_surface_has_no_missing_or_stale_audit_disposition():
 
     root = Path(__file__).resolve().parents[1]
     fields = collect_surface(root)["GET /api/agent-state/tasks"]["literal_response_fields"]
-    assert {"total_count", "global_total_count", "count_scope"} <= set(fields)
+    assert {"total_count", "active_count", "count_scope"} <= set(fields)
+    assert not ({"global_total_count", "global_active_count"} & set(fields))
     assert check_audit(root) == []
 
 

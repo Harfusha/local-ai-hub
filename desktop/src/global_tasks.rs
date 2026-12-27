@@ -3523,7 +3523,7 @@ mod tests {
     fn task_page(root: &str, id: &str, offset: i64, more: bool, partial: bool) -> Value {
         json!({"success":true,"root":root,"offset":offset,"limit":PAGE,
             "next_offset":offset+1,"has_more":more,"query_truncated":partial,"count_scope":"repository",
-            "total_count":2,"active_count":1,"global_total_count":999,
+            "total_count":2,"active_count":1,
             "tasks":[{"repo_root":root,"task_id":id,"status":"active","contract":{"goal":"work"}}]})
     }
 

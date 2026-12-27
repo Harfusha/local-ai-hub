@@ -111,7 +111,7 @@ def test_gaming_mode_keeps_read_only_agent_task_route_available(monkeypatch, tmp
             return http_server.TaskPage(total_count=0, active_count=0)
 
         def count_summary(self):
-            return 0, 0
+            raise AssertionError("scoped task page must not read global counts")
 
     _install_mode_api(monkeypatch, "gaming")
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(
@@ -130,7 +130,7 @@ def test_gaming_mode_keeps_read_only_agent_task_route_available(monkeypatch, tmp
 
     assert handler.responses == [(200, {
         "success": True, "tasks": [], "total_count": 0, "active_count": 0,
-        "global_total_count": 0, "global_active_count": 0, "count_scope": "repository",
+        "count_scope": "repository",
         "root": str(tmp_path),
         "offset": 0, "limit": 20, "next_offset": 0, "has_more": False,
         "query_truncated": False,

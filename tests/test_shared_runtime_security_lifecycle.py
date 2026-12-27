@@ -1691,11 +1691,10 @@ def test_task_list_accepts_loopback_and_explicit_root(tmp_path, monkeypatch):
         "observed_scope": TaskScopeSnapshot.capture(canonical_root, require_current_snapshot=False),
         "scope_root": canonical_root, "require_current_snapshot": False,
     }]
-    assert count_summary_calls == [True]
+    assert count_summary_calls == []
     assert responses[0][1]["total_count"] == 0
     assert responses[0][1]["active_count"] == 0
-    assert responses[0][1]["global_total_count"] == 0
-    assert responses[0][1]["global_active_count"] == 0
+    assert not ({"global_total_count", "global_active_count"} & responses[0][1].keys())
     assert responses[0][1]["count_scope"] == "repository"
     assert responses[0][1]["root"] == canonical_root
     assert responses[0][1]["offset"] == 3

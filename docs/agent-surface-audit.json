@@ -311,8 +311,8 @@
     "GET /api/agent-state/tasks": {
       "decision": "retain",
       "role": "agent",
-      "reason": "Task listing applies repository scope before pagination. Counts default on; the desktop can opt out of count scans while retaining paged results. The optional Stop decision checks one opted-in active task for the requested session and repository.",
-      "response_policy": "Preserve task results, errors, identities, evidence, and pagination. Report incomplete scans, omit count fields when include_counts=false, and return separate opaque binding_revision and checkpoint_revision on single-task readback. The read-only Stop query requires one root and one stop_session_id. It filters by active status and exact session before the limit of two and returns only success and a fixed continuation enum. Return null for an ambiguous, stale, out-of-scope, or non-opt-in task, or when the checkpoint has blockers. The resolve_blocking_problem enum represents an open verification problem. Task contract and model prompt content stay private.",
+      "reason": "Task listing applies repository scope before pagination. Repository counts default on; the desktop can opt out of count scans while retaining paged results. A scoped page neither queries nor returns global task counts. The optional Stop decision checks one opted-in active task for the requested session and repository.",
+      "response_policy": "Preserve task results, errors, identities, evidence, and pagination. Report incomplete scans, return only repository counts when requested, omit count fields when include_counts=false, and return separate opaque binding_revision and checkpoint_revision on single-task readback. The read-only Stop query requires one root and one stop_session_id. It filters by active status and exact session before the limit of two and returns only success and a fixed continuation enum. Return null for an ambiguous, stale, out-of-scope, or non-opt-in task, or when the checkpoint has blockers. The resolve_blocking_problem enum represents an open verification problem. Task contract and model prompt content stay private.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "do_GET",
@@ -324,8 +324,6 @@
           "count_scope",
           "error",
           "error_code",
-          "global_active_count",
-          "global_total_count",
           "has_more",
           "limit",
           "next_offset",
@@ -344,6 +342,7 @@
           "evaluate_project_completion",
           "grouped_task_page",
           "local:allow",
+          "local:preview",
           "local:response",
           "local:scope_error",
           "page_scoped_tasks",
