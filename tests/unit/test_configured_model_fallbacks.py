@@ -64,6 +64,16 @@ def test_config_rejects_non_boolean_fallback_switch(value):
         })
 
 
+@pytest.mark.parametrize("value", ["false", 0, 1, None, []])
+@pytest.mark.parametrize("section,key", [("ollama", "enabled"), ("llama_cpp", "fallback_to_ollama")])
+def test_config_rejects_non_boolean_provider_route_switches(section, key, value):
+    with pytest.raises(ConfigError, match=f"{section}.{key} must be a boolean"):
+        validate_config({
+            "local_ai_hub": {"config_schema_version": 1},
+            section: {key: value},
+        })
+
+
 @pytest.mark.parametrize("value", [-1, 16, True, 1.5, "2", None])
 def test_config_rejects_invalid_fallback_count(value):
     with pytest.raises(ConfigError, match="max_model_fallbacks must be an integer"):

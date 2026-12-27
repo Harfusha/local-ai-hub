@@ -313,9 +313,10 @@ def test_cpu_preprocessing_fallback_requires_boolean_true(tmp_path, monkeypatch)
     monkeypatch.setattr(module, "OllamaRuntime", lambda *_a, **_kw: SimpleNamespace())
     cfg = {"server": {"state_dir": str(tmp_path)},
            "preprocessing": {"model": "local-prep"},
-           "background_gpu": {"enabled": False, "cpu_fallback_enabled": "false"}}
+           "background_gpu": {"enabled": "false", "cpu_fallback_enabled": "false"}}
     worker = module.IdleGPUWorker(cfg, SimpleNamespace(foreground_idle_seconds=lambda: 0.0))
     try:
+        assert worker.enabled is False
         assert worker.cpu_fallback_enabled is False
         assert worker.status()["cpu_fallback"]["enabled"] is False
         assert not worker._acquire_cpu_session()

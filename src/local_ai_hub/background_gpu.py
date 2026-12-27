@@ -270,7 +270,7 @@ class IdleGPUWorker:
         self.config = config
         self.scheduler = foreground_scheduler
         self.cfg = config.get("background_gpu", {})
-        self.enabled = bool(self.cfg.get("enabled", True))
+        self.enabled = self.cfg.get("enabled", True) is True
         prep_cfg = config.get("preprocessing", {})
         prep_cfg = prep_cfg if isinstance(prep_cfg, dict) else {}
         self.model = str(prep_cfg.get("model") or config.get("models", {}).get("background_code", "") or "")

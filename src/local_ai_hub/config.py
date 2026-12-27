@@ -398,6 +398,8 @@ def validate_config(data: dict[str, Any]) -> None:
     _number(resilience, "scheduler_wait_timeout_seconds", minimum=0.1, maximum=86400)
 
     ollama = data.get("ollama", {})
+    if "enabled" in ollama and type(ollama["enabled"]) is not bool:
+        raise ConfigError("ollama.enabled must be a boolean")
     _number(ollama, "startup_timeout_seconds", minimum=1, maximum=300)
 
     llama_cpp = data.get("llama_cpp", {})
@@ -449,7 +451,7 @@ def validate_config(data: dict[str, Any]) -> None:
                 raise ConfigError("llama_cpp.managed_with_ollama requires enabled Ollama, managed CUDA, and an explicit model")
             if mixed and isinstance(data.get("smart_ollama"), dict) and bool(data["smart_ollama"].get("enabled", False)):
                 raise ConfigError("llama_cpp.managed_with_ollama does not support smart_ollama")
-        for policy in ("lazy_load_models", "allow_cpu_fallback", "explicit_model_loads"):
+        for policy in ("lazy_load_models", "allow_cpu_fallback", "explicit_model_loads", "fallback_to_ollama"):
             if policy in llama_cpp and type(llama_cpp[policy]) is not bool:
                 raise ConfigError(f"llama_cpp.{policy} must be a boolean")
         if llama_cpp.get("lazy_load_models") is True:
