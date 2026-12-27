@@ -437,6 +437,7 @@ fn background_worker_summary(locale: settings::Locale, snapshot: Option<&Value>)
     let accelerator = &status["preprocessing_accelerator"];
     let cpu = &status["cpu_fallback"];
     let mut parts = Vec::new();
+    let mut verified_gpu_model = None;
     let gpu_absent = status["lease"] == false && status["server_online"] == false;
     if !gpu_absent {
         let backend = match (accelerator["reason"].as_str(), accelerator["device"].as_str()) {
@@ -454,6 +455,7 @@ fn background_worker_summary(locale: settings::Locale, snapshot: Option<&Value>)
             })
         } else { None };
         if let (Some(model), Some(device)) = (loaded, accelerator["device"].as_str()) {
+            verified_gpu_model = Some(model);
             parts.push(format!("{model} · {device} · {}", t("Last verified load")));
         } else {
             parts.push(t("GPU worker unverified").into());
@@ -474,6 +476,47 @@ fn background_worker_summary(locale: settings::Locale, snapshot: Option<&Value>)
         parts.push(t(if status["enabled"] == false && cpu["enabled"] == false { "Workers disabled" } else { "No worker loaded" }).into());
     } else if let Some(active) = active {
         parts.push(format!("{}: {active}", t("Active jobs")));
+    }
+    // A configured preference is useful even when there is no resident
+    // worker. Never present it as a loaded model or expose raw startup errors.
+    let configured = status["model"].as_str().filter(|name| {
+        !name.is_empty() && name.len() <= 256 && !name.starts_with('/') && !name.contains(":/")
+            && name.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_' | ':' | '+' | '/' | '@'))
+    });
+    let preferred = accelerator["preferred"].as_str();
+    let preference = match preferred {
+        Some("cuda") => Some(t("CUDA preferred")),
+        Some("integrated_gpu") => Some(t("Integrated GPU preferred")),
+        Some("cpu") => Some(t("CPU policy")),
+        _ => None,
+    };
+    if let (Some(configured), Some(preference)) = (configured, preference) {
+        if (status["enabled"] == true || cpu["enabled"] == true) && verified_gpu_model != Some(configured) {
+            let preference_status = if accelerator["qualified"] == false {
+                match (preferred, accelerator["reason"].as_str()) {
+                    (Some("cuda"), Some("isolated_cuda_candidate_not_running_or_unqualified")) => t("CUDA preferred; route not running or unverified"),
+                    (Some("integrated_gpu"), Some("isolated_sycl_candidate_not_running_or_unqualified")) => t("SYCL preferred; route not running or unverified"),
+                    (Some("integrated_gpu"), Some("isolated_non_vulkan_igpu_provider_unavailable")) => t("Integrated GPU preferred; route unavailable"),
+                    _ => preference,
+                }
+            } else {
+                preference
+            };
+            parts.push(format!("{}: {configured} · {preference_status}", t("Configured model")));
+            // Startup state is route-specific. A foreign model's circuit is
+            // not the configured primary's blocker. Never show a stale
+            // retry interval as a current countdown.
+            if !stale && status["enabled"] == true && status["startup_circuit_model"].as_str() == Some(configured) {
+                let retry = status["retry_after_seconds"].as_f64().filter(|seconds| seconds.is_finite() && *seconds > 0.0 && *seconds <= 86400.0);
+                if status["startup_circuit_open"] == true && status["startup_recovery_used"] == true {
+                    parts.push(t("GPU startup blocked after failures").into());
+                } else if let Some(seconds) = retry {
+                    parts.push(t("GPU startup deferred: {seconds} s").replace("{seconds}", &(seconds.ceil() as u64).to_string()));
+                } else if status["startup_circuit_open"] == true {
+                    parts.push(t("GPU startup circuit open").into());
+                }
+            }
+        }
     }
     if parts.is_empty() {
         parts.push(t("Not reported").into());

@@ -850,6 +850,73 @@ fn background_worker_summary_distinguishes_last_verified_load_cpu_and_unavailabl
 }
 
 #[test]
+fn background_worker_summary_distinguishes_configured_route_and_startup_blocker() {
+    use settings::Locale;
+    let mut sample = json!({"background_gpu": {
+        "enabled": true, "model": "qwen3.5:4b-q4_K_M", "lease": false, "server_online": false, "active": 0,
+        "preprocessing_accelerator": {"preferred": "cuda", "qualified": false,
+            "reason":"isolated_cuda_candidate_not_running_or_unqualified", "device":null},
+        "cpu_fallback":{"enabled":true,"server_online":false,"capacity_reserved":false,"cleanup_unconfirmed":false},
+        "startup_circuit_model":"qwen3.5:4b-q4_K_M", "startup_circuit_open":false,
+        "startup_recovery_used":false, "retry_after_seconds":12.1, "last_error":"private path must not display"
+    }});
+    let expected = "No worker loaded · Configured model: qwen3.5:4b-q4_K_M · CUDA preferred; route not running or unverified · GPU startup deferred: 13 s";
+    assert_eq!(background_worker_summary(Locale::English, Some(&sample)), Some((expected.into(), Some(0))));
+    let cs = background_worker_summary(Locale::Czech, Some(&sample)).unwrap().0;
+    assert!(cs.contains("Nastavený model: qwen3.5:4b-q4_K_M") && cs.contains("Start GPU odložen: 13 s"));
+    assert!(!cs.contains("private path"));
+    sample["background_gpu"]["startup_circuit_open"] = json!(true);
+    sample["background_gpu"]["startup_recovery_used"] = json!(true);
+    let blocked = background_worker_summary(Locale::English, Some(&sample)).unwrap().0;
+    assert!(blocked.contains("GPU startup blocked after failures") && !blocked.contains("deferred"));
+    sample["background_gpu"]["startup_circuit_model"] = json!("different-model");
+    assert!(!background_worker_summary(Locale::English, Some(&sample)).unwrap().0.contains("startup"));
+    sample["background_gpu"]["startup_circuit_model"] = json!("qwen3.5:4b-q4_K_M");
+    sample["snapshot_cached"] = json!(true);
+    let stale = background_worker_summary(Locale::English, Some(&sample)).unwrap();
+    assert!(stale.0.ends_with("Last reported") && !stale.0.contains("startup"));
+    assert_eq!(stale.1, None);
+    sample["snapshot_cached"] = json!(false);
+    sample["background_gpu"]["startup_circuit_open"] = json!(false);
+    sample["background_gpu"]["retry_after_seconds"] = json!(0);
+    sample["background_gpu"]["preprocessing_accelerator"] = json!({"preferred":"integrated_gpu","qualified":false,"reason":"isolated_non_vulkan_igpu_provider_unavailable"});
+    let igpu = background_worker_summary(Locale::English, Some(&sample)).unwrap().0;
+    assert!(igpu.contains("Integrated GPU preferred; route unavailable") && !igpu.contains("CUDA preferred"));
+    sample["background_gpu"]["enabled"] = json!(false);
+    sample["background_gpu"]["preprocessing_accelerator"] = json!({"preferred":"cpu","qualified":false,"reason":"cpu_preprocessing_policy"});
+    let cpu_only = background_worker_summary(Locale::English, Some(&sample)).unwrap().0;
+    assert!(cpu_only.contains("Configured model: qwen3.5:4b-q4_K_M · CPU policy") && !cpu_only.contains("startup"));
+    sample["background_gpu"]["cpu_fallback"]["enabled"] = json!(false);
+    assert_eq!(background_worker_summary(Locale::English, Some(&sample)), Some(("Workers disabled".into(), Some(0))));
+}
+
+#[test]
+fn background_worker_summary_never_labels_unverified_or_foreign_models_as_loaded() {
+    use settings::Locale;
+    let mut sample = json!({"background_gpu": {
+        "enabled":true,"model":"configured-q4", "lease":true,"server_online":true,"active":1,
+        "preprocessing_accelerator":{"preferred":"cuda","qualified":true,"reason":"verified_owned_cuda_device","device":"CUDA0"},
+        "models":[{"name":"loaded-draft","model":"loaded-draft","status":"loaded","backend":"llama.cpp-cuda"}],
+        "cpu_fallback":{"enabled":true,"server_online":false,"capacity_reserved":false,"cleanup_unconfirmed":false}
+    }});
+    let separate = background_worker_summary(Locale::English, Some(&sample)).unwrap().0;
+    assert!(separate.contains("loaded-draft · CUDA0 · Last verified load"));
+    assert!(separate.contains("Configured model: configured-q4 · CUDA preferred"));
+    sample["background_gpu"]["models"][0]["name"] = json!("configured-q4");
+    sample["background_gpu"]["models"][0]["model"] = json!("configured-q4");
+    let same = background_worker_summary(Locale::English, Some(&sample)).unwrap().0;
+    assert!(same.contains("configured-q4 · CUDA0 · Last verified load") && !same.contains("Configured model"));
+    sample["background_gpu"]["preprocessing_accelerator"]["qualified"] = json!(false);
+    sample["background_gpu"]["preprocessing_accelerator"]["reason"] = json!("isolated_cuda_candidate_not_running_or_unqualified");
+    let unverified = background_worker_summary(Locale::English, Some(&sample)).unwrap().0;
+    assert!(unverified.contains("GPU worker unverified") && !unverified.contains("Last verified load"));
+    for raw in ["private path\\model.gguf", "C:/private/model.gguf", "/private/model.gguf"] {
+        sample["background_gpu"]["model"] = json!(raw);
+        assert!(!background_worker_summary(Locale::English, Some(&sample)).unwrap().0.contains(raw));
+    }
+}
+
+#[test]
 fn overview_shows_isolated_worker_when_main_inventory_empty_without_false_idle_badge() {
     let mut snapshot = observed();
     snapshot["overview_resident_models"] = json!({"success": true, "loaded_models": []});
