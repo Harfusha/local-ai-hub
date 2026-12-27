@@ -5756,3 +5756,15 @@ with `-k 'path_hint or search'` passed **9/9** in 7.56 seconds, with 54 deselect
 This covers client request construction in fixtures. Together with LAH-566 it
 covers client serialization and HTTP forwarding in isolation. It does not
 establish that a running installed client receives the same search results.
+
+## Client SDK uncertainty and evidence fixtures (LAH-568)
+
+The remaining SDK routes initially returned **50 passes and 4 failures** in
+184.16 seconds. Three assertions expected `terminal=true` after an unknown
+backend outcome. The actual response retained `outcome_unknown=true` and
+`retryable=false` with `terminal=false`, which prevents unsafe native fallback
+while physical execution is unsettled. Updated those assertions to require
+that behavior. The fourth failure was a fixture missing the HTTP handler's
+`authorization_config` keyword for evidence lookup. Updated its signature.
+The four affected cases then passed **4/4** in 18.72 seconds. No production
+behavior changed. The full SDK selection was not rerun after these edits.
