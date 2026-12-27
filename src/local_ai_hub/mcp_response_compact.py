@@ -93,7 +93,7 @@ def _compact(
         # and structuredContent. Generic status/pointer clipping loses memory.
         _requested, profile, reuse_key, enabled = services_module._response_budget(task_kind, options)
         if enabled:
-            repeated, previous = services_module._reuse_state(reuse_key, memory_projection)
+            repeated, previous = services_module._reuse_state(reuse_key, memory_projection, task_kind=task_kind)
             if profile == "delta" and previous is not None and not repeated:
                 current = memory_projection
                 memory_projection = services_module.delta_response(previous, current, result_id=services_module.result_id(current))
@@ -404,7 +404,7 @@ def _compact(
     requested, profile, reuse_key, enabled = services_module._response_budget(task_kind, options)
     if enabled:
         expected_context_delta = None
-        repeated, previous = services_module._reuse_state(reuse_key, compacted)
+        repeated, previous = services_module._reuse_state(reuse_key, compacted, task_kind=task_kind)
         if profile == "delta" and previous is not None:
             if repeated and isinstance(compacted, dict):
                 if task_kind == "context":

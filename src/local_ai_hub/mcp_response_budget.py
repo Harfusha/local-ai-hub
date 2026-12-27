@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import math
+import threading
 from typing import Any
+import weakref
 
 from .mcp_context_guard import get_mcp_server_module
 from .token_accounting import _projection_raw_tokens
@@ -132,33 +135,136 @@ def _response_budget(task_kind: str, options: dict[str, Any]) -> tuple[int, str,
     return max(128, requested), profile, str(options.get("reuse_key") or "")[:160], (services_module.RESPONSE_BUDGET_ENABLED or explicit_budget)
 
 
-def _reuse_state(key: str, value: Any) -> tuple[bool, Any]:
-    services_module = get_mcp_server_module()
+# Reuse is optional. Exact selection metadata is kept in memory only, with
+# a small cap; oversized or non-JSON-shaped requests simply receive full results.
+_REUSE_LOCK = threading.Lock()
+_REUSE_SELECTION_ITEMS = 512
+_REUSE_SELECTION_CHARS = 8192
+_REUSE_SELECTION_DEPTH = 8
+_REUSE_RESPONSE_CONTROLS = frozenset({"reuse_key", "response_profile", "max_response_tokens"})
+
+
+def _reuse_scope_key(services_module: Any, key: str, task_kind: str) -> tuple[Any, ...] | None:
     if not key:
+        return None
+    options = services_module._CURRENT_RESPONSE_OPTIONS.get()
+    raw_key = options.get("reuse_key", key)
+    # The public response budget truncates its echoed key; never join two
+    # distinct caller keys based on that truncated prefix.
+    if type(raw_key) is not str or raw_key != key or len(raw_key) > 160:
+        return None
+    try:
+        from mcp.server.lowlevel.server import request_ctx
+        from mcp.server.session import ServerSession
+        session = request_ctx.get().session
+    except (ImportError, LookupError, AttributeError):
+        session = None
+    if session is None:
+        if services_module._SHARED_HTTP_TRANSPORT:
+            # Never substitute a process-wide namespace for a shared client.
+            return None
+        owner = None  # Standalone direct-Python callers are process-local.
+    else:
+        if (not isinstance(session, ServerSession) or type(session).__hash__ is not object.__hash__
+                or type(session).__eq__ is not object.__eq__):
+            return None
+        try:
+            owner = weakref.ref(session)
+            hash(owner)  # Keep a stable hash even after the session is collected.
+        except TypeError:
+            return None
+    # Include the exact dispatched tool arguments, not a guessed subset of
+    # roots. Only the three response-shaping controls are excluded. This also
+    # scopes path, workspace, task, query, page/offset, revision and any new
+    # action arguments automatically; no source read or extra payload hash.
+    arguments = options.get("arguments", {})
+    if not isinstance(arguments, dict):
+        return None
+    if len(arguments) > _REUSE_SELECTION_ITEMS or any(type(name) is not str for name in arguments):
+        return None
+    remaining_items = _REUSE_SELECTION_ITEMS
+    remaining_chars = _REUSE_SELECTION_CHARS
+    def freeze(value: Any, depth: int = 0) -> Any:
+        nonlocal remaining_items, remaining_chars
+        remaining_items -= 1
+        if remaining_items < 0 or depth > _REUSE_SELECTION_DEPTH:
+            raise ValueError("reuse selection limit")
+        kind = type(value)
+        if kind is str:
+            remaining_chars -= len(value)
+            if remaining_chars < 0:
+                raise ValueError("reuse selection text limit")
+            return ("str", value)
+        if kind is bool or value is None:
+            return ("bool", value) if kind is bool else ("null",)
+        if kind is int and value.bit_length() <= 128:
+            return ("int", value)
+        if kind is float and math.isfinite(value):
+            return ("float", value.hex())
+        if kind is list or kind is tuple:
+            if len(value) > remaining_items:
+                raise ValueError("reuse selection sequence limit")
+            return ("sequence", tuple(freeze(item, depth + 1) for item in value))
+        if kind is dict:
+            if len(value) > remaining_items or any(type(name) is not str for name in value):
+                raise ValueError("reuse selection mapping limit")
+            return ("mapping", tuple((freeze(name, depth + 1), freeze(value[name], depth + 1))
+                                     for name in sorted(value)))
+        raise ValueError("unsupported reuse selection")
+    try:
+        selection = freeze({name: value for name, value in arguments.items() if name not in _REUSE_RESPONSE_CONTROLS})
+        context = freeze((options.get("tool", ""), options.get("action", ""), task_kind,
+                          services_module._CURRENT_OPENCODE_SESSION_ID.get(),
+                          services_module._CURRENT_OPENCODE_CLIENT_INSTANCE_ID.get()))
+    except (TypeError, ValueError, RecursionError):
+        return None
+    # SDK object identity is an authority boundary. OpenCode's declared IDs
+    # only narrow the namespace inside that session; they are not authorizers.
+    return (owner, context, selection, raw_key)
+
+
+def _reuse_state(key: str, value: Any, *, task_kind: str = "") -> tuple[bool, Any]:
+    if not key:
+        return False, None
+    services_module = get_mcp_server_module()
+    scoped_key = _reuse_scope_key(services_module, key, task_kind)
+    if scoped_key is None:
         return False, None
     # Transport correlation changes for each request, even when its answer does
     # not. Retain the current identity in the response and stored snapshot.
     identity = {field: item for field, item in value.items() if field != "request_id"} if isinstance(value, dict) else value
-    digest = services_module.hashlib.sha256(repr(services_module._normalize_deterministic(identity)).encode("utf-8", errors="replace")).hexdigest()
-    previous = services_module._REUSE_DIGESTS.get(key)
-    previous_value = services_module._REUSE_VALUES.get(key)
-    services_module._REUSE_DIGESTS[key] = digest
-    services_module._REUSE_VALUES[key] = value
-    services_module._REUSE_DIGESTS.move_to_end(key)
-    services_module._REUSE_VALUES.move_to_end(key)
-    while len(services_module._REUSE_DIGESTS) > services_module.RESPONSE_REUSE_LIMIT:
-        services_module._REUSE_DIGESTS.popitem(last=False)
-    while len(services_module._REUSE_VALUES) > services_module.RESPONSE_REUSE_LIMIT:
-        services_module._REUSE_VALUES.popitem(last=False)
-    return previous == digest, previous_value
+    normalized = services_module._normalize_deterministic(identity)
+    digest = services_module.hashlib.sha256(repr(normalized).encode("utf-8", errors="replace")).hexdigest()
+    # Reuse the already detached normalized snapshot, preserving top-level
+    # field order and the request identity. Later projection of the current
+    # result must not mutate the cached digest's corresponding baseline.
+    snapshot = ({field: (services_module._normalize_deterministic(item) if field == "request_id" else normalized[field])
+                 for field, item in value.items()} if isinstance(value, dict) else normalized)
+    # Calls run on independent worker threads. Keep each digest and baseline
+    # paired through lookup, replacement, LRU trimming, and invalidation.
+    with _REUSE_LOCK:
+        previous = services_module._REUSE_DIGESTS.get(scoped_key)
+        previous_value = services_module._REUSE_VALUES.get(scoped_key) if previous is not None else None
+        services_module._REUSE_DIGESTS[scoped_key] = digest
+        services_module._REUSE_VALUES[scoped_key] = snapshot
+        services_module._REUSE_DIGESTS.move_to_end(scoped_key)
+        services_module._REUSE_VALUES.move_to_end(scoped_key)
+        while len(services_module._REUSE_DIGESTS) > services_module.RESPONSE_REUSE_LIMIT:
+            services_module._REUSE_DIGESTS.popitem(last=False)
+        while len(services_module._REUSE_VALUES) > services_module.RESPONSE_REUSE_LIMIT:
+            services_module._REUSE_VALUES.popitem(last=False)
+        return previous == digest and previous_value is not None, previous_value
+
 
 def _context_delta_budget_error(value: Any, requested: int, reuse_key: str) -> dict[str, Any]:
-    # A rejected delta was never delivered. Forget its snapshot so a later call
-    # cannot incorrectly tell the caller that it already has the new context.
+    # A rejected delta was never delivered. Forget only its scoped snapshot so
+    # a later call cannot claim it already has the new context.
     services_module = get_mcp_server_module()
-    if reuse_key:
-        services_module._REUSE_DIGESTS.pop(reuse_key, None)
-        services_module._REUSE_VALUES.pop(reuse_key, None)
+    scoped_key = _reuse_scope_key(services_module, reuse_key, "context")
+    if scoped_key is not None:
+        with _REUSE_LOCK:
+            services_module._REUSE_DIGESTS.pop(scoped_key, None)
+            services_module._REUSE_VALUES.pop(scoped_key, None)
     result = {"success": False, "status_code": 413, "terminal": True, "retryable": False,
               "error": services_module._CONTEXT_DELTA_BUDGET_ERROR}
     if isinstance(value, dict):
