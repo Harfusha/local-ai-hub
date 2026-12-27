@@ -33,6 +33,21 @@ def test_submit_is_available_without_benchmark_qualification():
     assert {"status", "wait", "get", "cancel"}.issubset(schema["properties"]["action"]["enum"])
 
 
+@pytest.mark.parametrize("value", ["false", 1, None])
+def test_execution_flags_do_not_enable_commands_or_work_from_malformed_values(value):
+    config = _config()
+    config["features"].update(commands=value, work_orchestrator=value)
+    features = FeatureSet(config)
+    assert not features.commands
+    assert not features.bounded_work_enabled
+    config = _config()
+    config["work_orchestrator"]["enabled"] = value
+    config["commands"] = {"enabled": value}
+    features = FeatureSet(config)
+    assert not features.commands
+    assert not features.bounded_work_enabled
+
+
 def test_current_bounded_work_route_keeps_bounded_mode_schema():
     config = _config(qualified=True)
     features = FeatureSet(config)
@@ -48,10 +63,9 @@ def test_current_bounded_work_route_keeps_bounded_mode_schema():
     assert submit["properties"]["mode"] == {"type": "string", "const": "bounded"}
 
 
-def test_bounded_work_actions_follow_hardware_profile_not_manifest():
+def test_bounded_work_actions_follow_explicit_permission_not_hardware_or_manifest():
     actions = [FeatureSet(_config(profile)).supported_work_actions() for profile in ("low", "balanced", "medium", "high", "max")]
-    assert all("submit" not in value for value in actions[:3])
-    assert all("submit" in value for value in actions[3:])
+    assert all("submit" in value for value in actions)
     assert all({"status", "wait", "get", "cancel"}.issubset(value) for value in actions)
     assert FeatureSet(_config("high", qualified=True)).supported_work_actions() == actions[-1]
 
@@ -171,7 +185,7 @@ def test_bounded_command_allowlist_does_not_need_duplicate_test_build_flags(tmp_
 
 
 @pytest.mark.parametrize("action", ["submit", "continue"])
-def test_http_work_route_requires_high_profile_not_qualification(action):
+def test_http_work_route_accepts_enabled_work_on_each_profile(action):
     from local_ai_hub.http_server import _http_hardware_capability_error
 
     config = _config("high")
@@ -179,6 +193,6 @@ def test_http_work_route_requires_high_profile_not_qualification(action):
     if action == "submit":
         request["mode"] = "bounded"
     assert _http_hardware_capability_error("/api/work-orders", request, config) is None
-    assert _http_hardware_capability_error("/api/work-orders", request, _config("low")) is not None
+    assert _http_hardware_capability_error("/api/work-orders", request, _config("low")) is None
     assert _http_hardware_capability_error("/api/work-orders", request, {**config, "hardware": {"profile": "max"}}) is None
     assert _http_hardware_capability_error("/api/work-orders", {"action": "get"}, config) is None

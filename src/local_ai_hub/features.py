@@ -128,14 +128,14 @@ class FeatureSet:
         detected_hardware = _tbl("_hardware")
 
         # Primary tool toggles
-        self.status: bool = bool(feat.get("status", True))
-        self.repo: bool = bool(feat.get("repo", True))
-        self.commands: bool = bool(feat.get("commands", True)) and bool(cmd.get("enabled", True))
-        self.coord: bool = bool(feat.get("coord", True))
+        self.status: bool = feat.get("status", True) is True
+        self.repo: bool = feat.get("repo", True) is True
+        self.commands: bool = feat.get("commands", True) is True and cmd.get("enabled", True) is True
+        self.coord: bool = feat.get("coord", True) is True
         self.artifacts: bool = (
-            bool(feat.get("artifacts", True)) and bool(art.get("enabled", True))
+            feat.get("artifacts", True) is True and art.get("enabled", True) is True
         )
-        self.rag: bool = bool(feat.get("rag", True))
+        self.rag: bool = feat.get("rag", True) is True
         self.async_jobs: bool = _tbl("async_jobs").get("enabled", True) is True
         # Startup ownership and permission to use an existing backend are
         # independent: an externally managed Ollama may already be online.
@@ -240,7 +240,8 @@ class FeatureSet:
         self.agent_os: bool = self.coord and bool(feat.get("agent_os", True))
         # Existing work orders remain inspectable and cancellable when new
         # model or command execution is disabled.
-        self.work_orchestrator: bool = bool(feat.get("work_orchestrator", True)) and bool(work.get("enabled", True))
+        self.work_orchestrator: bool = (feat.get("work_orchestrator", True) is True
+                                        and work.get("enabled", True) is True)
         laya_cfg = _tbl("laya")
         self.laya_enabled: bool = bool(laya_cfg.get("enabled", True))
         self.laya: bool = self.laya_enabled
