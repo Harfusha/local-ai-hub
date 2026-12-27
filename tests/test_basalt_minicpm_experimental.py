@@ -202,6 +202,20 @@ def test_mini_native_readiness_exact_and_effective_identity(pinned_mini, monkeyp
     assert observed['provider_settings']['placement_mode']=='automatic'
     assert observed['provider_settings']['thinking_mode']=='boolean'
     assert observed['provider_settings']['suffix_draft']==0
+    # Native context affects its actual startup reserve; the identity must use
+    # precisely the same policy as the executable entry and preserve its hash.
+    for context, reserve in ((32768, 2560), (65536, 3072), (131072, 3072)):
+        current_cfg = replace(cfg, context=context)
+        current_ready = SimpleNamespace(**{
+            **vars(ready), 'context': context,
+            'model': {**ready.model, 'context_length': context},
+            'plan': {**ready.plan, 'memory': {**ready.plan['memory'], 'context': context}},
+        })
+        current = ident.observe_basalt_identity(BasaltRoute(MINICPM_MODEL, current_cfg), current_ready, proof)
+        assert current and current['identity_verified']
+        assert current['provider_settings']['native_vram_reserve_mib'] == BasaltRuntime(current_cfg)._entry()['vram-reserve-mib'] == reserve
+        assert current['provider_settings_hash'] == ident._hash(current['provider_settings'])
+        assert (current['provider_settings_hash'] == observed['provider_settings_hash']) is (context == cfg.context)
     assert ident.observe_basalt_identity(BasaltRoute(MINICPM_MODEL,replace(cfg,native_profile='stable')),ready,proof) is None
     ready.model['reasoning']['supported_efforts'] = ['low','high']
     assert ident.observe_basalt_identity(route,ready,proof) is None

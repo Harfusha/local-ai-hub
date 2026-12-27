@@ -21,7 +21,7 @@ from typing import Any, Callable
 
 from .basalt_profiles import (MINICPM_PROFILE, MINICPM_REVISION, MINICPM_PACK_SHA, MINICPM_ENGINE_SHA,
                               MINICPM_META_SHA, MINICPM_TEMPLATE_SHA, MINICPM_RENDERER_SHA,
-                              MINICPM_RENDERER_COUNT, MINICPM_QUANTIZATION, mini_native_ready)
+                              MINICPM_RENDERER_COUNT, MINICPM_QUANTIZATION, mini_native_ready, mini_native_reserve_mib)
 
 _HEADER_BYTES = 64 << 10
 _ALIGN = 2 << 20
@@ -354,7 +354,7 @@ def observe_basalt_identity(route: Any, ready: Any, proof: Any) -> dict[str, Any
         if native_profile == MINICPM_PROFILE:
             if not mini_native_ready(health, model): return None
             settings.update(native_profile=native_profile, placement_mode="automatic", suffix_draft=0,
-                            native_vram_reserve_mib=2560, thinking_mode="boolean")
+                            native_vram_reserve_mib=mini_native_reserve_mib(cfg.context), thinking_mode="boolean")
         return {"model":route.logical_model,"model_digest":proof["pack"]["sha256"],"provider":"basalt-cuda",
                 "quantization":metadata["quantization"],"tokenizer_digest":metadata["tokenizer_digest"],
                 "template_digest":proof["template_digest"],"template_source":proof["template_source"],
