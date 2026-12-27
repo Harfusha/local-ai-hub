@@ -163,8 +163,9 @@ def test_complete_http_preserves_uncertain_backend_failure(live_client, monkeypa
 
     assert result["success"] is False
     assert result.get("error_code") == "backend_timeout", result
-    for key in ("timed_out", "outcome_unknown", "cleanup_unconfirmed", "partial", "terminal"):
+    for key in ("timed_out", "outcome_unknown", "cleanup_unconfirmed", "partial"):
         assert result.get(key) is True, result
+    assert result["terminal"] is False
     assert result["retryable"] is False
     assert "completion" not in result
 
@@ -209,7 +210,7 @@ def test_complete_http_reports_repetition_with_unknown_gpu_outcome(
     assert result.get("error_code") == expected_error_code, result
     assert result["repetition_loop_detected"] is True
     assert result["outcome_unknown"] is True
-    assert result["terminal"] is True and result["retryable"] is False
+    assert result["terminal"] is False and result["retryable"] is False
     assert "completion" not in result
 
 
