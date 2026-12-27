@@ -8,6 +8,23 @@
 /plugins/antigravity/local-ai-hub/rules/AGENTS.md text eol=lf
 /plugins/codex/local-ai-hub/AGENTS.md text eol=lf
 /plugins/gemini/local-ai-hub/GEMINI.md text eol=lf
+
+# Runtime assets are bound by exact byte digests in portable provider markers.
+# Prevent core.autocrlf from invalidating them between Windows and POSIX checkouts.
+/plugins/*/local-ai-hub/plugin.json text eol=lf
+/plugins/*/local-ai-hub/hooks.json text eol=lf
+/plugins/*/local-ai-hub/mcp.json text eol=lf
+/plugins/*/local-ai-hub/hooks/hooks.json text eol=lf
+/plugins/*/local-ai-hub/scripts/run_hub.py text eol=lf
+/plugins/antigravity/local-ai-hub/mcp_config.json text eol=lf
+/plugins/claude/local-ai-hub/.claude-plugin/plugin.json text eol=lf
+/plugins/claude/local-ai-hub/.mcp.json text eol=lf
+/plugins/codex/local-ai-hub/hooks/codex_hook.py text eol=lf
+/plugins/copilot/local-ai-hub/com.github.copilot/hooks/hooks.json text eol=lf
+/plugins/cursor/local-ai-hub/.cursor-plugin/plugin.json text eol=lf
+/plugins/cursor/local-ai-hub/rules/local-ai-hub.mdc text eol=lf
+/plugins/gemini/local-ai-hub/gemini-extension.json text eol=lf
+/plugins/gemini/local-ai-hub/policies/local-ai-hub.toml text eol=lf
 # Digest-pinned review evidence must retain the exact bytes stored in Git.
 /benchmarks/fixtures/git_change_evaluation/** text eol=lf
 # Canonical project identity and knowledge retain their byte revisions across checkouts.
