@@ -831,6 +831,9 @@ class RAGIndexMixin:
                                 "RAG indexed paths changed during policy synchronization", retryable=True,
                             )
                         con.execute(
+                            f"DELETE FROM rag_file_chunker_versions WHERE workspace=? AND path IN ({current_marks})", params,
+                        )
+                        con.execute(
                             f"DELETE FROM project_file_owners WHERE workspace=? AND root=? AND path IN ({current_marks})",
                             (workspace, owner_root, *current_paths),
                         )
