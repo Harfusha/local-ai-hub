@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import functools
+from contextvars import ContextVar
+from dataclasses import dataclass
 import inspect
 import re
 import sys
+import threading
 import time
 from typing import Any
 import uuid
@@ -23,6 +26,101 @@ def _get_services_module() -> Any:
     from . import mcp_server
     return mcp_server
 
+
+
+@dataclass(frozen=True, slots=True)
+class _WireAdoptionItem:
+    tool: str
+    arguments: dict[str, Any]
+    duration_ms: float
+    event_id: str
+    attempts: int
+    retries: int
+    recommended: bool
+    predispatch: bool
+    predispatch_reason: str | None
+    exception_reason: str | None
+
+
+class _PendingWireAdoption:
+    """One SDK call's pending adoption, safe across its worker cancellation."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._items: list[_WireAdoptionItem] = []
+        self._closed = False
+
+    def offer(self, item: _WireAdoptionItem) -> bool:
+        with self._lock:
+            if self._closed:
+                return False
+            self._items.append(item)
+            return True
+
+    def close(self) -> tuple[_WireAdoptionItem, ...]:
+        with self._lock:
+            self._closed = True
+            items = tuple(self._items)
+            self._items.clear()
+            return items
+
+
+_CURRENT_WIRE_ADOPTION: ContextVar[_PendingWireAdoption | None] = ContextVar(
+    "local_ai_mcp_pending_adoption", default=None,
+)
+
+
+def _exception_adoption_reason(exc: Any) -> str:
+    return ("timeout" if isinstance(exc, TimeoutError)
+            else "unavailable" if isinstance(exc, ConnectionError)
+            else "policy" if isinstance(exc, PermissionError) else "other")
+
+
+def _record_wire_adoption_item(services_module: Any, item: _WireAdoptionItem,
+                               result: Any, *, duration_ms: float | None = None,
+                               abandoned: bool = False) -> None:
+    if abandoned:
+        # A cancelled/failed wire cannot establish a usable result. Do not
+        # claim a mutation failed; its outcome may be unknown to the caller.
+        result = ({"success": False, "operation_not_started": True}
+                  if item.predispatch else {"success": False, "outcome_unknown": True})
+    outcome = services_module._operation_outcome(result)
+    reason = (item.exception_reason if outcome == "failed" else
+              item.predispatch_reason if outcome == "blocked" else None)
+    routing = result.get("routing") if isinstance(result, dict) else None
+    recommended = bool(not abandoned and item.recommended and isinstance(result, dict) and (
+        isinstance(result.get("local_handoff"), dict)
+        or isinstance(routing, dict) and isinstance(routing.get("semantic_handoff"), dict)
+    ))
+    services_module._record_adoption(
+        item.tool, item.arguments, result,
+        item.duration_ms if duration_ms is None else duration_ms,
+        recommended=recommended, event_id=item.event_id, attempts=item.attempts,
+        retries=item.retries, **({"failure_reason": reason} if reason is not None else {}),
+    )
+
+
+def _record_or_defer_adoption(services_module: Any, tool: str, arguments: dict[str, Any],
+                              result: Any, duration_ms: float, *, failed: bool = False,
+                              recommended: bool = False, event_id: str = "", attempts: int = 0,
+                              retries: int = 0) -> None:
+    pending = _CURRENT_WIRE_ADOPTION.get()
+    if pending is None:
+        services_module._record_adoption(tool, arguments, result, duration_ms, failed=failed,
+                                         recommended=recommended, event_id=event_id,
+                                         attempts=attempts, retries=retries)
+        return
+    predispatch = isinstance(result, dict) and result.get("operation_not_started") is True
+    item = _WireAdoptionItem(
+        tool, {key: arguments[key] for key in ("action", "root", "adoption_signal", "target_tool", "target_action")
+               if key in arguments}, duration_ms, event_id, attempts, retries, recommended,
+        predispatch, services_module._adoption_reason(result.get("error")) if predispatch else None,
+        _exception_adoption_reason(result) if failed else None,
+    )
+    if not pending.offer(item):
+        # asyncio.to_thread may finish after the SDK task was cancelled. The
+        # current receipt owns the close/add race; record exactly one unknown.
+        _record_wire_adoption_item(services_module, item, None, abandoned=True)
 
 def _sanitize_telemetry_payload(value: Any, *, field: str = "", context: str = "") -> Any:
     """Preserve metrics and known labels while removing untrusted diagnostic text."""
@@ -721,8 +819,8 @@ def _instrumented_tool(services_module: Any = None):
                 # without changing the caller's response or forwarding arguments.
                 payload = {**payload, "operation_not_started": True, "outcome_unknown": False}
                 output = services_module._agent_output(payload, fn.__name__, arguments)
-                services_module._record_adoption(
-                    fn.__name__, arguments, {"operation_not_started": True, "error": payload.get("error")},
+                _record_or_defer_adoption(
+                    services_module, fn.__name__, arguments, {"operation_not_started": True, "error": payload.get("error")},
                     (time.monotonic() - started) * 1000, event_id=uuid.uuid4().hex,
                 )
                 return output
@@ -835,7 +933,7 @@ def _instrumented_tool(services_module: Any = None):
                           "error_code": "invalid_root", "terminal": True, "retryable": False}
             except Exception as exc:
                 duration_ms = (time.monotonic() - started) * 1000
-                services_module._record_adoption(fn.__name__, arguments, exc, duration_ms, failed=True, event_id=call_event_id, **transport_counts())
+                _record_or_defer_adoption(services_module, fn.__name__, arguments, exc, duration_ms, failed=True, event_id=call_event_id, **transport_counts())
                 pending = services_module._PENDING_MCP_ACCOUNTING.get()
                 if pending is None:
                     services_module._record_tool_accounting(tool_name=fn.__name__, arguments=arguments, response={"success": False},
@@ -962,7 +1060,7 @@ def _instrumented_tool(services_module: Any = None):
             outcome = _operation_outcome(clean)
             call_success = (None if outcome in {"in_progress", "outcome_unknown"}
                             else outcome in {"used", "fallback_used"})
-            services_module._record_adoption(fn.__name__, arguments, clean, duration_ms, recommended=handoff_added, event_id=call_event_id, **transport_counts())
+            _record_or_defer_adoption(services_module, fn.__name__, arguments, clean, duration_ms, recommended=handoff_added, event_id=call_event_id, **transport_counts())
             # Start-of-call detail is only eligibility. Recheck a real
             # request ID when accounting is finalized and check legacy logging
             # after its writer lock, rather than re-reading full config here.

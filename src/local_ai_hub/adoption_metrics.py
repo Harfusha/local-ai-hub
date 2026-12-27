@@ -15,7 +15,7 @@ import time
 from numbers import Rational, Real
 from typing import Any, Callable
 
-from .operation_contracts import HARDWARE_PROFILE_ORDER
+from .operation_contracts import HARDWARE_PROFILE_ORDER, operation_contract
 from .sqlite_support import connect_sqlite, is_busy_error
 
 
@@ -183,7 +183,16 @@ class AdoptionMetricsStore:
         if unsafe:
             raise ValueError("telemetry fields must be safe normalized identifiers; prompts, source, content, secrets, and paths are rejected")
         tool = _identifier(tool, "tool")
-        action = _identifier(action, "action")
+        # A reserved payload-field word may also be an authored public action
+        # name (currently repo/artifact "source"). Only that exact registered
+        # tool/action pair is safe; arbitrary labels and raw fields stay denied.
+        action_label = action.strip().lower() if type(action) is str else ""
+        contract = operation_contract(tool) if action_label in _FORBIDDEN else None
+        if (action_label in _FORBIDDEN and contract is not None
+                and action_label in contract.get("actions", {})):
+            action = action_label
+        else:
+            action = _identifier(action, "action")
         intent = _identifier(intent, "intent")
         outcome = _identifier(outcome, "outcome")
         if outcome not in _OUTCOMES:

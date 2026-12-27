@@ -7,6 +7,7 @@ from typing import Any
 import uuid
 
 from .mcp_response_budget import _PENDING_WIRE_CONTEXT_REUSE, _finish_wire_context_reuse
+from .mcp_instrumentation import _CURRENT_WIRE_ADOPTION, _PendingWireAdoption, _record_wire_adoption_item
 from .operation_contracts import operation_parameters_schema
 
 
@@ -2869,6 +2870,8 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
     # dropping fields or stripping source text changes the authorized operation.
     pending_accounting: list[dict[str, Any]] = []
     pending_token = services_module._PENDING_MCP_ACCOUNTING.set(pending_accounting)
+    pending_adoption = _PendingWireAdoption()
+    adoption_token = _CURRENT_WIRE_ADOPTION.set(pending_adoption)
     pending_context_reuse: list[dict[str, Any] | None] | None = [] if arguments.get("reuse_key") else None
     context_reuse_token = (_PENDING_WIRE_CONTEXT_REUSE.set(pending_context_reuse)
                            if pending_context_reuse is not None else None)
@@ -3002,6 +3005,12 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
                 "structuredContent": candidate_value, "isError": False,
             }
             emitted_tokens = services_module.json_tokens(emitted_response)
+        adoption_items = pending_adoption.close()
+        wire_duration_ms = (services_module.time.monotonic() - call_started) * 1000
+        outcome = services_module._operation_outcome(candidate_value)
+        wire_success = None if outcome in {"in_progress", "outcome_unknown"} else outcome in {"used", "fallback_used"}
+        for item in adoption_items:
+            _record_wire_adoption_item(services_module, item, candidate_value, duration_ms=wire_duration_ms)
         for item in pending_accounting:
             measured = dict(item["measured"])
             raw_tokens = max(0, int(measured.get("raw_response_tokens_est", 0) or 0))
@@ -3024,22 +3033,25 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
             services_module._record_tool_accounting(
                 tool_name=item["tool_name"], arguments=item["arguments"], response=emitted_response,
                 measured=measured, metadata=metadata,
-                event_id=item.get("event_id", ""), duration_ms=item.get("duration_ms", 0.0),
-                call_success=item.get("call_success"),
+                event_id=item.get("event_id", ""), duration_ms=wire_duration_ms,
+                call_success=wire_success,
                 include_request_id=item.get("include_request_id", False),
                 record_agent_diagnostics=item.get("record_agent_diagnostics", False),
                 attribution_request_id=item.get("attribution_request_id", ""),
                 result_id_value=item_response["result_id"] if isinstance(item_response, dict) and "result_id" in item_response else "",
             )
         if not pending_accounting:
-            outcome = services_module._operation_outcome(candidate_value)
+            # Early instrumented rejection already owns an event ID. A wire
+            # validation rejection before the wrapper gets one ID here. Never
+            # count the same failed external call twice in endpoint statistics.
+            event_id = adoption_items[0].event_id if adoption_items else services_module.uuid.uuid4().hex
+            if not adoption_items and name in services_module._ADOPTION_TOOLS:
+                services_module._record_adoption(name, arguments, candidate_value, wire_duration_ms,
+                                                 event_id=event_id)
             services_module._record_tool_accounting(
                 tool_name=name, arguments=arguments, response=emitted_response, measured={},
                 metadata={"protocol_tokens_est": services_module.tool_request_tokens(name, arguments) + emitted_tokens},
-                event_id=services_module.uuid.uuid4().hex,
-                duration_ms=(services_module.time.monotonic() - call_started) * 1000,
-                call_success=(None if outcome in {"in_progress", "outcome_unknown"}
-                              else outcome in {"used", "fallback_used"}),
+                event_id=event_id, duration_ms=wire_duration_ms, call_success=wire_success,
             )
         if pending_context_reuse:
             _finish_wire_context_reuse(pending_context_reuse, candidate_value,
@@ -3153,6 +3165,9 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
             "retryable": False, "error": "MCP tool returned unsupported result type",
         }), account_unwrapped_error=True)
     finally:
+        for item in pending_adoption.close():
+            _record_wire_adoption_item(services_module, item, None, abandoned=True)
+        _CURRENT_WIRE_ADOPTION.reset(adoption_token)
         services_module._CURRENT_OPENCODE_CLIENT_INSTANCE_ID.reset(instance_token)
         services_module._CURRENT_OPENCODE_SESSION_ID.reset(session_token)
         services_module._CURRENT_MCP_CALL_ARGUMENTS.reset(call_token)

@@ -1127,7 +1127,7 @@ def _adoption_client_identity() -> str:
     return adapter
 
 
-def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration_ms: float, *, failed: bool = False, recommended: bool = False, event_id: str = "", attempts: int = 0, retries: int = 0) -> None:
+def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration_ms: float, *, failed: bool = False, recommended: bool = False, event_id: str = "", attempts: int = 0, retries: int = 0, failure_reason: str | None = None) -> None:
     """Best-effort aggregate telemetry; never retain request/response values."""
     try:
         if not detailed_diagnostics_enabled(CFG):
@@ -1154,6 +1154,8 @@ def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration
                 else "policy" if isinstance(result, PermissionError)
                 else "other"
             )
+        elif outcome in {"failed", "blocked"} and failure_reason in {"timeout", "unsupported", "policy", "validation", "unavailable", "other"}:
+            reason = failure_reason
         else:
             reason = None if outcome in {"used", "outcome_unknown", "in_progress"} else _adoption_reason(payload.get("error"))
         # Do not serialize payloads merely to measure them: they can contain source,
