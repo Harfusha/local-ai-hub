@@ -894,6 +894,45 @@ struct Running {
     receiver: mpsc::Receiver<Result<Value, String>>,
 }
 
+// Coverage belongs to the exact authorized, assembled registry receipt, not
+// to the visible/available row count or a retained local snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RegistryCoverage {
+    registered: u64,
+    invalid: u64,
+}
+
+fn registry_coverage(value: &Value) -> Option<RegistryCoverage> {
+    if value["success"] != true || value["scope"] != "all_projects"
+        || value["summary_scope"] != "assembled"
+        || value["revision_scope"] != "authorized_registered_roots"
+        || value["offset"].as_u64() != Some(0) || !value.get("next_offset")?.is_null()
+        || records::preprocessing_status_stale(value) || value["stale"] == true
+        || value["desktop_read_source"] == "local_registry_hub_unavailable"
+    {
+        return None;
+    }
+    let revision = value["inventory_revision"].as_str()?;
+    if revision.len() != 64 || !revision.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    let total = value["total_projects"].as_u64()?;
+    let registered = value["registered_count"].as_u64()?;
+    let invalid = value["invalid_count"].as_u64()?;
+    (total == value["projects"].as_array()?.len() as u64
+        && total.checked_add(invalid) == Some(registered))
+        .then_some(RegistryCoverage { registered, invalid })
+}
+
+fn empty_registry_label(coverage: Option<RegistryCoverage>) -> &'static str {
+    match coverage {
+        Some(RegistryCoverage { registered: 0, .. }) => "No registered projects.",
+        Some(RegistryCoverage { registered, invalid }) if registered == invalid =>
+            "No valid project registrations.",
+        _ => "No project rows loaded.",
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     key: Option<Key>,
@@ -909,6 +948,7 @@ pub(super) struct State {
     running: Option<Running>,
     attempted: bool,
     inventory_loaded: bool,
+    registry_coverage: Option<RegistryCoverage>,
     inventory_error: Option<String>,
     cancelled: bool,
 }
@@ -1071,6 +1111,7 @@ impl State {
         self.excluded.clear();
         self.attempted = false;
         self.inventory_loaded = false;
+        self.registry_coverage = None;
         self.inventory_error = None;
         self.cancelled = false;
     }
@@ -1079,11 +1120,21 @@ impl State {
         self.running.is_some() || !self.queue.is_empty()
     }
 
+    fn current_registry_coverage(&self, service_online: bool) -> Option<RegistryCoverage> {
+        if !self.inventory_loaded || !service_online || self.inventory_error.is_some() {
+            return None;
+        }
+        self.registry_coverage
+    }
+
     fn start(&mut self) {
         if self.key.is_none() || self.busy() {
             return;
         }
         self.inventory_error = None;
+        // A refresh retains rows until the new inventory arrives, but their
+        // previous registration count cannot prove current registry coverage.
+        self.registry_coverage = None;
         self.cancelled = false;
         self.attempted = true;
         self.requested_query = self.query.trim().to_owned();
@@ -1104,8 +1155,12 @@ impl State {
         match job {
             Job::CheckoutInventory => {
                 if self.cancelled { return; }
-                match result.and_then(|value| checkout_inventory(&value).map_err(str::to_owned)) {
-                    Ok((projects, excluded)) => {
+                match result.and_then(|value| {
+                    let coverage = registry_coverage(&value);
+                    checkout_inventory(&value).map(|(projects, excluded)| (projects, excluded, coverage)).map_err(str::to_owned)
+                }) {
+                    Ok((projects, excluded, coverage)) => {
+                        self.registry_coverage = coverage;
                         self.applied_query.clone_from(&self.requested_query);
                         self.applied_status.clone_from(&self.requested_status);
                         self.projects = projects;
@@ -1118,8 +1173,12 @@ impl State {
             }
             Job::Inventory => {
                 if self.cancelled { return; }
-                match result.and_then(|value| inventory(&value).map_err(str::to_owned)) {
-                    Ok((projects, excluded)) => {
+                match result.and_then(|value| {
+                    let coverage = registry_coverage(&value);
+                    inventory(&value).map(|(projects, excluded)| (projects, excluded, coverage)).map_err(str::to_owned)
+                }) {
+                    Ok((projects, excluded, coverage)) => {
+                        self.registry_coverage = coverage;
                         self.applied_query.clone_from(&self.requested_query);
                         self.applied_status.clone_from(&self.requested_status);
                         self.projects = projects;
@@ -1613,6 +1672,17 @@ impl Desktop {
         } else if state.busy() {
             ui.small(t("Waiting for next project"));
         }
+        let registry_coverage = state.current_registry_coverage(service_online);
+        if state.inventory_loaded {
+            match registry_coverage {
+                Some(RegistryCoverage { invalid, .. }) if invalid > 0 => {
+                    ui.small(t("Results exclude {invalid} invalid registrations.")
+                        .replace("{invalid}", &invalid.to_string()));
+                }
+                None => { ui.small(t("Current registry coverage not confirmed.")); }
+                _ => {}
+            }
+        }
         if state.inventory_loaded && worktrees {
             let stale_registry = state.projects.values().any(|project|
                 project.checkout_preview.as_ref().is_some_and(|v| v.registry_stale));
@@ -1627,7 +1697,7 @@ impl Desktop {
                 t("Checkout classification unknown"), unknown, t("Excluded"), state.excluded.len()));
             if stale_registry { ui.small(t("Registry metadata is stale or local only.")); }
             if state.projects.is_empty() && state.excluded.is_empty() {
-                ui.label(t("No registered projects."));
+                ui.label(t(empty_registry_label(registry_coverage)));
             }
         } else if state.inventory_loaded {
             let done = state
@@ -1648,7 +1718,7 @@ impl Desktop {
                 ui.label(label);
             }
             if total == 0 && state.excluded.is_empty() {
-                ui.label(t("No registered projects."));
+                ui.label(t(empty_registry_label(registry_coverage)));
             } else if total == 0 {
                 ui.label(t("No available projects. See exclusions below."));
             }
@@ -3546,6 +3616,124 @@ mod tests {
         let operation=app.operations.last().expect("explicit selected process status read");
         assert_eq!(operation.key,request_operation_key(&expected).0);
         assert!(!operation.mutating);
+    }
+
+    fn assembled_registry(projects: Vec<Value>, invalid: u64) -> Value {
+        let total = projects.len() as u64;
+        json!({"success":true,"scope":"all_projects","summary_scope":"assembled",
+            "revision_scope":"authorized_registered_roots","inventory_revision":"a".repeat(64),
+            "offset":0,"next_offset":null,"registered_count":total+invalid,
+            "invalid_count":invalid,"total_projects":total,"projects":projects})
+    }
+
+    #[test]
+    fn global_registry_coverage_distinguishes_empty_invalid_unknown_and_retained() {
+        let empty = assembled_registry(vec![], 0);
+        let invalid = assembled_registry(vec![], 3);
+        assert_eq!(registry_coverage(&empty), Some(RegistryCoverage { registered:0, invalid:0 }));
+        assert_eq!(empty_registry_label(registry_coverage(&empty)), "No registered projects.");
+        assert_eq!(registry_coverage(&invalid), Some(RegistryCoverage { registered:3, invalid:3 }));
+        assert_eq!(empty_registry_label(registry_coverage(&invalid)), "No valid project registrations.");
+        let local = json!({"success":true,"projects":[],"snapshot_stale":true,
+            "desktop_read_source":"local_registry_hub_unavailable","invalid_count":1});
+        assert_eq!(registry_coverage(&local), None);
+        assert_eq!(empty_registry_label(registry_coverage(&local)), "No project rows loaded.");
+        for (field, malformed) in [
+            ("registered_count",json!(4)), ("invalid_count",json!(true)), ("total_projects",json!(1)),
+            ("inventory_revision",json!("invalid")), ("scope",json!("repository")),
+            ("revision_scope",json!("other")), ("summary_scope",json!("page")), ("offset",json!(1)),
+            ("next_offset",json!(1)), ("snapshot_stale",json!(true)),
+            ("stale",json!(true)), ("dependency_status",json!({"preprocessing.status":{"degraded":true}})),
+        ] {
+            let mut receipt = invalid.clone();
+            receipt[field] = malformed;
+            assert_eq!(registry_coverage(&receipt), None, "{field}");
+        }
+        let root = std::env::temp_dir().join("coverage-mixed").to_string_lossy().into_owned();
+        let mixed = assembled_registry(vec![json!({"root":root,"root_available":true,
+            "content_state":"indexed","git_common_dir":root,"is_worktree":false})], 2);
+        for job in [Job::Inventory, Job::CheckoutInventory] {
+            let mut state = State::default();
+            state.sync(Some((1,1)));
+            state.start();
+            state.queue.clear();
+            state.accept(job.clone(), Ok(mixed.clone()));
+            assert_eq!(state.current_registry_coverage(true), Some(RegistryCoverage { registered:3,invalid:2 }));
+            assert_eq!(state.projects.len(),1);
+            assert!(state.excluded.is_empty());
+            assert_eq!(state.current_registry_coverage(false), None);
+            state.queue.clear();
+            state.start();
+            assert_eq!(state.current_registry_coverage(true), None);
+            state.queue.clear();
+            state.accept(job.clone(), Err("offline".into()));
+            assert_eq!(state.current_registry_coverage(true), None);
+            assert_eq!(state.projects.len(),1, "failed refresh retains historical rows");
+            state.start();
+            state.queue.clear();
+            state.accept(job.clone(), Ok(empty.clone()));
+            assert_eq!(state.current_registry_coverage(true), registry_coverage(&empty));
+            // Stopping per-project work does not erase the registry receipt.
+            state.cancel();
+            assert_eq!(state.current_registry_coverage(true), registry_coverage(&empty));
+            state.start();
+            state.cancel();
+            assert_eq!(state.current_registry_coverage(true), None);
+            // The late inventory of the cancelled refresh is never adopted.
+            state.accept(job.clone(), Ok(invalid.clone()));
+            assert_eq!(state.current_registry_coverage(true), None);
+            state.sync(Some((1,2)));
+            assert_eq!(state.current_registry_coverage(true), None);
+        }
+    }
+
+    #[test]
+    fn all_project_catalogs_render_truthful_registry_empty_states_in_both_languages() {
+        use crate::settings::Locale;
+        for (view, job) in [("Tasks",Job::Inventory), ("Incidents",Job::Inventory), ("Worktrees",Job::CheckoutInventory)] {
+            for locale in [Locale::English, Locale::Czech] {
+                for (receipt, expected, extra) in [
+                    (assembled_registry(vec![],0), "No registered projects.", None),
+                    (assembled_registry(vec![],3), "No valid project registrations.",
+                        Some("Results exclude {invalid} invalid registrations.")),
+                    (json!({"success":true,"projects":[],"snapshot_stale":true,
+                        "desktop_read_source":"local_registry_hub_unavailable"}),
+                        "No project rows loaded.", Some("Current registry coverage not confirmed.")),
+                ] {
+                    let mut app = Desktop::ready_for_test();
+                    app.repo.clear();
+                    app.service = Some(true);
+                    app.locale = locale;
+                    (app.page, app.view) = view_destination(view).unwrap();
+                    let key = app.global_tasks_key();
+                    app.global_tasks.sync(key);
+                    app.global_tasks.attempted = true;
+                    app.global_tasks.accept(job.clone(), Ok(receipt));
+                    let ctx = egui::Context::default();
+                    ctx.enable_accesskit();
+                    theme::install(&ctx);
+                    let frame = |app: &mut Desktop| {
+                        crate::run_ui_frame(&ctx, egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0,1100.0))),
+                            ..Default::default()
+                        }, |ui| app.render_global_tasks(ui,&ctx)).platform_output.accesskit_update.unwrap()
+                    };
+                    for _ in 0..3 { frame(&mut app); }
+                    let tree = frame(&mut app);
+                    let visible = |label: &str| tree.nodes.iter().any(|(_,node)|
+                        node.label().or_else(|| node.value()) == Some(label));
+                    assert!(visible(translations::text(locale,expected)), "{view}: {expected}");
+                    if expected != "No registered projects." {
+                        assert!(!visible(translations::text(locale,"No registered projects.")));
+                    }
+                    if let Some(extra) = extra {
+                        let label = translations::text(locale,extra).replace("{invalid}","3");
+                        assert!(visible(&label), "{view}: {label}");
+                    }
+                    assert!(app.operations.is_empty(), "catalog renders without an extra scoped operation");
+                }
+            }
+        }
     }
 
     #[test]
