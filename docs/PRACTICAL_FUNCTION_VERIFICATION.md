@@ -5771,3 +5771,37 @@ commit had incorporated the temporary terminal override in
 `service_code_assist.py`; the working tree now removes that override so unknown
 outcomes cannot be marked terminal by this layer. The full SDK selection was
 not rerun after these edits.
+
+## Live semantic retrieval under resource pressure (LAH-569)
+
+One bounded `local_ai_rag(action="search", top_k=2)` against the repository
+returned `success=true` with two results (`req_207e39884c25`). The query asked
+when a failed model request may safely fall back after dispatch. The returned
+snippets did not directly answer that question. The response reported
+`degraded=true`, `fully_indexed=false`, `reindex_required=true`,
+`reindex_scheduled=true`, `reranked=false`, and reranker status `gpu_reserved`.
+It also reported `source_read_uncertain` and `heuristic_rerank` fallbacks.
+This verifies a degraded live response. Retrieval relevance and qualified
+reranking remain unverified. No explicit index or model operation was issued.
+
+## Completion fails closed on unsettled execution (LAH-570)
+
+`tests/unit/test_code_completion_shared.py` now passes **12/12** in 0.94 seconds.
+The new cases inject contradictory `terminal=true` and `retryable=true` with
+unknown outcome, unconfirmed cleanup, or in-progress execution. Completion
+preserves the uncertainty and sets both flags false. This prevents a caller
+from treating an unsettled execution as eligible for fallback. The cancellation
+fixture also needed a configured model to reach generation. These are isolated
+source tests; installed completion behavior remains unverified.
+
+The RAG heuristic test passed 1/1. Its source confirms `fallback_used` refers
+to lexical fallback in this response, while reranker fallback is recorded in
+`fallbacks`, `reranked` and `component_status.reranker`.
+
+## Completion uncertainty through HTTP and SDK (LAH-571)
+
+The three `test_client_sdk_routes.py` cases selected by
+`-k 'preserves_uncertain_backend_failure or reports_repetition_with_unknown_gpu_outcome'`
+passed **3/3** in 8.87 seconds with the LAH-570 source change. These use a real
+local HTTP server and SDK client with a simulated backend. They verify the
+uncertainty flags survive serialization. No physical model was invoked.
