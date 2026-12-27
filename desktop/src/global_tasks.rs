@@ -2163,7 +2163,7 @@ mod tests {
         assert!(catalog_view("Tasks") && catalog_view("Run history"));
         assert!(catalog_view("Work Center"));
         assert!(catalog_view("Incidents"));
-        assert!(!catalog_view("Knowledge"));
+        assert!(catalog_view("Knowledge"));
     }
 
     #[test]

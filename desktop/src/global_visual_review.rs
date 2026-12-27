@@ -75,10 +75,10 @@ fn fixture(stage: usize) -> Desktop {
             "next_root_offset":null,"projects":[
                 {"root":root("atlas"),"label":"Atlas","state":"loaded","partial":false,
                  "has_more_plans":false,"invalid_plan_count":0,
-                 "plans":[{"id":"atlas-plan","title":"Release plan","lifecycle":"active","task_count":3,"file_revision":"a1"}]},
+                 "plans":[{"id":"plan_atlas","title":"Release plan","lifecycle":"active","task_count":3,"file_revision":"a".repeat(64)}]},
                 {"root":root("lumen"),"label":"Lumen","state":"loaded","partial":false,
                  "has_more_plans":false,"invalid_plan_count":0,
-                 "plans":[{"id":"lumen-plan","title":"Review plan","lifecycle":"draft","task_count":2,"file_revision":"b1"}]}
+                 "plans":[{"id":"plan_lumen","title":"Review plan","lifecycle":"draft","task_count":2,"file_revision":"b".repeat(64)}]}
             ]
         }));
     } else {
@@ -166,7 +166,7 @@ fn global_views_open_the_selected_project_item() {
                 && node.label() == Some(button) && !node.is_disabled())
             .filter_map(|(_, node)| node.bounds()).collect();
         buttons.sort_by(|a, b| a.y0.total_cmp(&b.y0));
-        assert_eq!(buttons.len(), 2);
+        assert_eq!(buttons.len(), 2, "stage {stage}, button {button}, labels {:?}", tree.nodes.iter().filter(|(_, node)| node.role() == egui::accesskit::Role::Button).filter_map(|(_, node)| node.label()).collect::<Vec<_>>());
         let b = buttons[1];
         let pos = egui::pos2((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5);
         frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
@@ -178,11 +178,11 @@ fn global_views_open_the_selected_project_item() {
         assert_eq!(app.current(), destination);
         assert_eq!(app.repo, std::env::temp_dir().join("lumen").to_string_lossy());
         let expected = if destination == "Plan execution" {
-            assert_eq!(app.plan_execution_id, "lumen-plan");
-            app.execution.request(destination, &app.repo, "lumen-plan")
+            assert_eq!(app.plan_execution_id, "plan_lumen");
+            app.execution.request(destination, &app.repo, "plan_lumen")
         } else if destination == "Plan board" {
-            assert_eq!(app.board_plan_filter, "lumen-plan");
-            request("plan_board", json!({"root":app.repo, "id":"lumen-plan", "query":app.plan_query}))
+            assert_eq!(app.board_plan_filter, "plan_lumen");
+            request("plan_board", json!({"root":app.repo, "id":"plan_lumen", "query":app.plan_query}))
         } else {
             assert_eq!(app.entity, "lumen-job");
             request("async_job", json!({"id":"lumen-job", "action":"status"}))
