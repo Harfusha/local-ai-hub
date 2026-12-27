@@ -29,6 +29,7 @@ def test_capacity_lease_released_only_for_confirmed_cleanup(result, fenced):
     scheduler._inflight_jobs = {}
     scheduler._last_foreground_activity = 0
     scheduler._active_model = "fixture"
+    scheduler._idle_owned_model = None
     events = []
     scheduler._mark_internal_gpu_uncertain_locked = lambda: events.append("fenced")
     scheduler.release_gpu_capacity_lease = lambda *args: events.append("released") or True
@@ -53,6 +54,7 @@ def test_worker_exception_retains_capacity_lease():
     scheduler._inflight_jobs = {}
     scheduler._last_foreground_activity = 0
     scheduler._active_model = "fixture"
+    scheduler._idle_owned_model = None
     events = []
     scheduler._mark_internal_gpu_uncertain_locked = lambda: events.append("fenced")
     scheduler.release_gpu_capacity_lease = lambda *args: events.append("released") or True
