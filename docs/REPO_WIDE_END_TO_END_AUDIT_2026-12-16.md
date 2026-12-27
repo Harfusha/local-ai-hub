@@ -1,5 +1,18 @@
 # Local AI Hub: repo-wide end-to-end completeness audit
 
+## All projects compact progress follow-up
+
+The MCP response budget can require a compact project row. That projection now
+preserves `index_progress_pct`, `rag_indexed_files`, `rag_chunked_files` and
+`rag_chunks` so clients can display observed indexing progress and RAG counts.
+Changes are in `src/local_ai_hub/mcp_wire.py` and
+`tests/test_mcp_preprocess_projects.py`. The complete test module passed 7/7
+in 7.02 seconds with a temporary HTTP/MCP fixture. Scoped `git diff --check`
+passed. Source SHA-256 values were
+`900c2798ff1318dcfb480c19e8666f8685d51a23b453e8534e9e008bca0ec206`
+and `55709b3992666c95f6dd1d3d11318667ee0a9f6e3ac6c1d45c03aebeb9b9dc7e`.
+Installed UI rendering and live preprocessing remain unverified.
+
 ## Current goal scope — 26 December
 
 The existing `plan_e2840d6c5f47 / task_audits` remains the authoritative
