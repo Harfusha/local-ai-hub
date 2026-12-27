@@ -116,6 +116,7 @@ from local_ai_hub.mcp_normalization import _normalize_deterministic  # noqa: F40
 from local_ai_hub.operation_contracts import (
     operation_contract,
     operation_actions,
+    mcp_accounting_labels,
     operation_enabled as operation_enabled,
     operation_parameters_schema,
     operation_tool_output_schema,
@@ -1133,9 +1134,7 @@ def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration
         if not detailed_diagnostics_enabled(CFG):
             return
         # A rejected action may contain arbitrary user input. Never persist it.
-        action = str(arguments.get("action") or "default").lower()
-        if action != "default" and action not in _ADOPTION_ACTIONS.get(tool, ()):
-            action = "invalid"
+        tool, action = mcp_accounting_labels(tool, arguments.get("action"))
         called_tool, called_action = tool, action
         target = _adoption_target(arguments)
         if target is not None:

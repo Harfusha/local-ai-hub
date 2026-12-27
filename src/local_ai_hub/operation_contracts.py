@@ -1850,6 +1850,23 @@ def operation_contract(tool: str) -> dict[str, Any] | None:
     return OPERATION_CONTRACTS.get(tool)
 
 
+def mcp_accounting_labels(tool: Any, action: Any, *, recorded_labels: bool = False) -> tuple[str, str]:
+    """Only authored MCP names and fixed accounting sentinels may be retained.
+
+    This is metadata normalization, never dispatch or capability authorization.
+    Raw request names can still be counted for token cost before this boundary.
+    """
+    contract = OPERATION_CONTRACTS.get(tool) if type(tool) is str else None
+    default = action is None or (type(action) is str and (action == "" or recorded_labels and action == "default"))
+    if contract is None:
+        return "unknown", "default" if default else "invalid"
+    if default:
+        return tool, "default"
+    if type(action) is str and action in contract.get("actions", {}):
+        return tool, action
+    return tool, "invalid"
+
+
 def operation_guide_cards(features: Any = None) -> dict[str, Any]:
     """Small, feature-aware examples derived from the same public action contracts."""
     examples: dict[str, dict[str, Any]] = {

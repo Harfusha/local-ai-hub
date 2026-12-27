@@ -226,7 +226,8 @@ def test_invalid_mcp_action_is_recorded_as_failed_attempt(monkeypatch):
     monkeypatch.setattr(mcp_server, "CONTEXT_LEDGER", type("Ledger", (), {"record": lambda self, **kwargs: None, "adaptive_profile": lambda self, profile: profile})())
     asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {"action": "not_an_action"}))
     assert len(reported) == 1
-    assert reported[0]["operation"] == "not_an_action"
+    assert reported[0]["operation"] == "invalid"
+    assert "not_an_action" not in str(reported[0])
     assert reported[0]["success"] is False
     assert reported[0]["event_id"]
 

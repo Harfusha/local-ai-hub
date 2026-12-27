@@ -13,6 +13,7 @@ import uuid
 
 from .client import CURRENT_REQUEST_ATTEMPTS
 from .telemetry_modes import telemetry_mode_settings
+from .operation_contracts import mcp_accounting_labels
 
 
 class ClientRootResolutionError(ValueError):
@@ -390,16 +391,18 @@ def _record_tool_accounting(
                            and isinstance(response.get("content"), list)
                            and isinstance(response.get("structuredContent"), dict) else response)
         outcome = _operation_outcome(outcome_payload)
+        tool_label, operation_label = mcp_accounting_labels(tool_name, arguments.get("action"))
         event = services_module.finalize_tool_accounting(
             tool_name=tool_name, arguments=arguments, response=response, measured=measured,
             schema_tokens_est=services_module._CATALOG_ACCOUNTING_ESTIMATE, metadata=metadata,
         )
-        event.update({"agent": services_module.AGENT_NAME, "created_at": services_module.time.time()})
+        # Token estimation above uses the actual submitted names/arguments;
+        # only canonical low-cardinality labels leave this accounting boundary.
+        event.update({"tool": tool_label, "agent": services_module.AGENT_NAME, "created_at": services_module.time.time()})
         if event_id:
             raw_root = arguments.get("root", "")
             root = raw_root if isinstance(raw_root, str) and (services_module.os.path.isabs(raw_root) or services_module.ntpath.isabs(raw_root)) else ""
-            operation = str(arguments.get("action") or "default").lower()
-            event.update({"event_id": event_id, "operation": operation,
+            event.update({"event_id": event_id, "operation": operation_label,
                           "operation_outcome": outcome,
                           "root": root, "duration_ms": duration_ms, "success": call_success})
             request_id = attribution_request_id if include_request_id else ""
@@ -409,8 +412,8 @@ def _record_tool_accounting(
             if request_id:
                 event["request_id"] = request_id
         services_module.CONTEXT_LEDGER.record(
-            tool=tool_name,
-            operation=str(arguments.get("action") or "default"),
+            tool=tool_label,
+            operation=operation_label,
             request_tokens=event["agent_tool_request_tokens_est"],
             response_tokens=event["agent_tool_response_tokens_est"],
             saved_tokens=event["projected_response_saved_tokens_est"],
@@ -426,8 +429,8 @@ def _record_tool_accounting(
             from .agent_telemetry import record_agent_event
             record_agent_event(
                 agent=arguments.get("agent") or services_module.AGENT_NAME or "generic",
-                tool=tool_name,
-                action=str(arguments.get("action") or "default"),
+                tool=tool_label,
+                action=operation_label,
                 profile=arguments.get("response_profile") or "compact",
                 outcome=(outcome if call_success is None else
                          "success" if call_success else "error"),
@@ -904,11 +907,12 @@ def _instrumented_tool(services_module: Any = None):
             operational_token = services_module._CURRENT_OPERATIONAL_CONTEXT.set(
                 (action_name, requires_heavy_work)
             )
+            _, activity_label = mcp_accounting_labels(fn.__name__, arguments.get("action"))
             metadata_token = services_module.set_metadata(
                 task_id=arguments.get("task_id", ""),
                 parent_task=arguments.get("parent_task_id", ""),
                 phase=arguments.get("phase", ""),
-                activity=f"{fn.__name__}:{arguments.get('action', 'default')}",
+                activity=f"{fn.__name__}:{activity_label}",
                 revision=arguments.get("repository_revision") or arguments.get("repo_revision", ""),
                 context_digest=services_module.context_digest(arguments.get("context", "")) if arguments.get("context") else "",
                 fanout_count=len(arguments.get("tasks") or []) if isinstance(arguments.get("tasks"), list) else 0,
