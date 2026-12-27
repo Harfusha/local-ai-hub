@@ -20,6 +20,61 @@ preprocessing progress, all-projects navigation, model admission/residency
 and actual accelerator placement still require the installed Windows client
 and hardware witnesses; no new native acceptance is claimed here.
 
+### Native acceptance checkpoint — 27 December 2026, 22:52 UTC
+
+These eight desktop source cohorts are published through `f0ca5638`, but
+are not installed and have not yet been compiled or run as an integrated
+native candidate. The following checks are pending. The portable counts
+are independent synthetic or source-derived controls, not Rust/egui or
+visual acceptance.
+
+| Source cohort | Portable evidence | Pending native witness |
+| --- | ---: | --- |
+| `8674eb75` preprocessing progress | 22/22 | All-projects Home and a nonselected project row show the current phase/step, reported counts, measured speed and phase ETA without opening details. Unknown values stay unknown; cached/offline receipts never become live progress. |
+| `9cf8bbb0` registry coverage | 11/11 | Rootless catalogs distinguish confirmed empty, invalid-only, partial and unavailable/stale inventories; existing authorized rows remain visible. |
+| `99d01873` architecture selection | 10/10 | A fresh confirmed roster of 2–12 eligible roots defaults to all; unknown or over-cap rosters require a deliberate subset. Manual selection survives refresh; no graph read before Analyze. |
+| `042e519e` resident model overview | 9/9 | Models & search reads resident inventory only when the light receipt lacks it; a verified partial inventory shows its confirmed rows and incomplete status, not false zero. |
+| `c24d252d` global Operations refresh | 7/7 | For Async jobs, Work orders and Agent swarms, change the fixture registry between partition reads; Refresh/First projects resets both page and registry scope. Previous/Next still use the valid selected partition. |
+| `d28a2ca7` runtime freshness | 8/8 | Disconnect/reconnect during a retained runtime report. Embedding/reranker active device, backend and context are historical while the Hub is offline; configured values stay distinct. A fresh bounded-cache sample and a current conservative fallback policy remain correctly identified. |
+| `c7b5b5a7` Requests history debounce | 9/9 | Hold the original A and B reads, return to A, retire old receipts and verify exactly one latest A result. Explicit Refresh consumes the pending draft; navigation discards old intent; terminal failure does not retry. |
+| `f0ca5638` Recovery journal action filter | 9/9 | Type and paste an exact action without requests or losing the existing page; Enter/Apply submits once; Clear returns to all actions. The synthetic 20-character case reduced 20 inventory reads/40 SQL SELECTs to 1/2 with an identical final receipt. Invalid text and in-flight conflicts cannot apply; state/time/paging retain their applied-query semantics. |
+
+**Run once in the next coordinated native slot:**
+
+1. Confirm the current main checkout, exact desktop tree and dependency
+   lockfile, available RAM/commit/disk, and absence of conflicting native
+   owners. Build the actual current candidate once with the existing
+   toolchain/cache; record the source and executable identities. Do not
+   treat an earlier built binary as this candidate.
+2. Run the existing locked native focused fixtures using a single compiled
+   test binary: `live_preprocessing_projection_respects_visible_fields_and_receipt_freshness`,
+   `nonselected_project_progress_is_visible_without_opening_preprocessing_details`,
+   `global_project_row_exposes_fresh_preprocessing_and_marks_cached_progress`,
+   `global_registry_coverage_distinguishes_empty_invalid_unknown_and_retained`,
+   `architecture_defaults_to_all_only_for_confirmed_complete_eligible_roster_within_cap`,
+   `architecture_select_all_and_clear_are_visible_local_only_controls_in_both_languages`,
+   `invalidated_global_operation_partition_refresh_recovers_from_first_project_in_both_languages`,
+   `overview_partial_main_inventory_keeps_only_confirmed_resident_rows`,
+   `offline_retained_runtime_cards_never_present_old_devices_or_policy_as_current`,
+   `request_search_aba_waits_for_exact_old_read_and_dispatches_latest_once`,
+   `explicit_history_refresh_consumes_pending_search_and_failure_does_not_retry`,
+   `request_history_search_intent_cannot_cross_view_roundtrip`,
+   `recovery_journal_typing_keeps_applied_results_and_enter_reads_once` and
+   `recovery_journal_applies_and_clears_exact_action_only_when_read_is_idle`.
+   Record actual pass/fail and separate compile/link blockers from test failures.
+3. Exercise the table above in the disposable fixture Hub, starting with
+   All projects (no preselection). Check both English and Czech, light and
+   dark, a narrow and wide viewport, keyboard/tab focus and visible
+   freshness/unknown labels. Capture representative screenshots and exact
+   request counts from the fixture only. Do not create real jobs, read
+   private tracing content, change project configuration or load real models
+   for this UI acceptance.
+4. Keep isolated startup, foreground, F5 refresh and minimize proof separate
+   from installed-product acceptance. Actual accelerator placement and
+   model qualification are separate hardware/runtime gates. Installation
+   and production changes require their own coordinated step; neither is
+   authorized by this checklist.
+
 ## Plán zjednodušení nativního desktopu (13. 12. 2026)
 
 [Přehled a požadavky](#přehled-a-požadavky) ·
