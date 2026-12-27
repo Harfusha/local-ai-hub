@@ -5487,3 +5487,15 @@ the plan records 1,149 modified and 459 untracked paths. No install or restart
 was attempted. Direct Ollama `/api/tags` success recorded above is provider
 evidence only; it does not clear this Hub deployment gate or prove installed
 Hub HTTP integration.
+
+## Source Hub tags/placement HTTP and desktop IPC cohort (LAH-544)
+
+On the current source candidates, the `/api/tags` and `/api/ps` handler uses
+the Ollama compatibility projections and returns 503 when the tag projection
+is incomplete. The isolated desktop HTTP/IPC route test
+`test_desktop_ollama_management_through_real_http_and_ipc` plus execution
+identity, compatibility projection and inventory completeness modules passed
+**89/89** in 17.11 seconds. The candidate files were unchanged from
+`HEAD c2654627` through `HEAD 1f2af01e`. This exercises source HTTP and IPC
+against local protocol fixtures; it does not clear the installed-service 404,
+render the UI, or prove live resident identity/inference.
