@@ -146,6 +146,30 @@ def test_exact_mini_native_flags_and_full_host_budget(pinned_mini):
         BasaltRuntime(replace(cfg, resident_budget_gib=3))._validate_config()
 
 
+def test_native_plan_reserve_matches_actual_entry_for_all_mini_contexts(pinned_mini):
+    cfg, _, _ = pinned_mini
+    for context, reserve in ((32768, 2560), (65536, 3072), (131072, 3072)):
+        current = replace(cfg, context=context)
+        assert BasaltRuntime(current)._entry()['vram-reserve-mib'] == reserve
+        card = {'device': 0, 'used': 11*GIB, 'free': 11*GIB+reserve*MIB}
+        plan = {'model': 'native', 'arch': 'minicpm5', 'spec': 8, 'cards': [{'visible': 0, 'smi': 0}],
+                'memory': {'verdict': 'fits', 'context': context, 'kv': 'fp16', 'cards': [card],
+                           'host': {'expert_bytes': 0, 'pinned': 500*MIB, 'pageable': 50*MIB, 'ple': 0,
+                                    'available': 20*GIB}}}
+        validate_plan(plan, current, 20*GIB)
+        card['free'] -= 1
+        with pytest.raises(RuntimeError, match='VRAM budget/reserve exceeded'):
+            validate_plan(plan, current, 20*GIB)
+        # Stable provider keeps its separately configured reserve.
+        stable = replace(current, native_profile='stable', vram_reserve_mib=2048)
+        plan['arch'] = 'gemma4'
+        card['free'] = 11*GIB+2048*MIB
+        validate_plan(plan, stable, 20*GIB)
+        card['free'] -= 1
+        with pytest.raises(RuntimeError, match='VRAM budget/reserve exceeded'):
+            validate_plan(plan, stable, 20*GIB)
+
+
 @pytest.mark.parametrize('bad',[{'format':'json'},{'response_format':{'type':'json_object'}},{'tools':[{}]},
                                 {'images':['YQ==']},{'think':'high'},{'reasoning_effort':'high'},
                                 {'thinking_budget_tokens':128},{'options':{'num_ctx':65536}}])

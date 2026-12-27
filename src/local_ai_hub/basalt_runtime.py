@@ -104,7 +104,7 @@ def validate_plan(plan: dict[str, Any], cfg: BasaltConfig, physical_available: i
             if not isinstance(supported, list) or cfg.kv not in supported:
                 raise RuntimeError('Basalt native KV mode unsupported')
         used = _nonnegative(card, 'used'); free = _nonnegative(card, 'free')
-        reserve = (mini_native_reserve_mib(cfg.context) if cfg.native_profile == MINICPM_PROFILE and cfg.context > 32768 else cfg.vram_reserve_mib)
+        reserve = (mini_native_reserve_mib(cfg.context) if cfg.native_profile == MINICPM_PROFILE else cfg.vram_reserve_mib)
         if used > cfg.vram_cap_bytes or free - used < reserve * MIB:
             raise RuntimeError('Basalt VRAM budget/reserve exceeded')
         # expert_bytes is full complement, not actual resident RAM; cap only that term.
