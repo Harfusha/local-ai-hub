@@ -496,7 +496,7 @@ HTTP_MODE_ACTION_POST_PATHS = frozenset({
     "/api/work-orders",
     "/api/recovery-journal",
     "/api/speculative-lint",
-    "/api/generate_tests",
+    "/api/generate_tests", "/api/review/diff",
 })
 
 
@@ -713,6 +713,9 @@ def _http_mode_policy(method: str, path: str, payload: Mapping[str, Any] | None 
     if path == "/api/generate_tests":
         data = payload or {}
         return "gaming_read" if data.get("template_only") is True or data.get("deterministic") is True else "blocked"
+    if path == "/api/review/diff":
+        data = payload or {}
+        return "gaming_read" if data.get("mode") == "ast" and data.get("delivery", "sync") == "sync" else "blocked"
     if path == "/api/preprocess":
         # Ordinary status is cached and does not scan stored vector payloads.
         # Explicit coverage and every mutation remain outside restricted mode.
@@ -855,6 +858,21 @@ def _http_hardware_capability_error(
     elif capability == ("local_ai_repo", "generate_tests"):
         template = isinstance(payload, Mapping) and (payload.get("template_only") is True or payload.get("deterministic") is True)
         enabled = feature_set.repo and (template or feature_set.operation_enabled(*capability))
+    elif capability == ("local_ai_repo", "review_diff"):
+        from .operation_contracts import review_diff_mode_argument_error
+
+        data = payload or {}
+        mode = data.get("mode", "adaptive")
+        mode_error = review_diff_mode_argument_error(mode, data.get("instructions"))
+        if mode_error:
+            return {"success": False, "status_code": 400, "error": mode_error,
+                    "terminal": True, "retryable": False, "operation_not_started": True}
+        enabled = feature_set.repo and (mode == "ast" or feature_set.complex_text_enabled)
+        if feature_set.repo and not enabled:
+            return {"success": False, "unsupported": True, "status_code": 403,
+                    "error_code": "capability_feature_disabled",
+                    "error": "Model-backed review_diff is disabled for this profile; use mode='ast' or native review",
+                    "terminal": True, "retryable": False, "operation_not_started": True}
     elif capability == ("local_ai_task", "speculative_lint"):
         enabled = feature_set.operation_enabled(*capability)
     elif capability == ("local_ai_task", "rag_index"):
@@ -945,6 +963,8 @@ def _http_mode_gate_error(
     result.setdefault("action", action)
     result["retryable"] = True
     result["terminal"] = False
+    result["operation_not_started"] = True
+    result["outcome_unknown"] = False
     result.setdefault("retry_after_seconds", 5)
     return result
 

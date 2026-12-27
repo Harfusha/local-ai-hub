@@ -15,11 +15,15 @@ ALLOWED_MODULES = {
 }
 
 
+class HubInstallResolutionError(RuntimeError):
+    """An explicitly selected Hub install/configuration is not coherent."""
+
+
 def resolve_hub_install() -> Path | None:
-    """Find an explicit or standard Hub install without guessing sibling apps."""
+    """Find the explicitly selected install, or an unconfigured standard one."""
     def valid_install(path: Path) -> Path | None:
         try:
-            root = path.resolve(strict=True)
+            root = path.expanduser().resolve(strict=True)
         except (OSError, RuntimeError, ValueError):
             return None
         if (root / "config.toml").is_file() and (
@@ -31,14 +35,16 @@ def resolve_hub_install() -> Path | None:
     candidates: list[Path] = []
     configured = os.environ.get("LOCAL_AI_HUB_DIR", "").strip()
     if configured:
-        explicit = valid_install(Path(configured).expanduser())
-        if explicit is not None:
-            return explicit
+        explicit = valid_install(Path(configured))
+        if explicit is None:
+            raise HubInstallResolutionError("LOCAL_AI_HUB_DIR does not identify a usable Hub installation.")
+        return explicit
 
     # Host hooks run outside the MCP server process, so they do not inherit its
     # environment. Setup writes the canonical install path into the adjacent
     # plugin MCP config; use it for hooks and MCP launches alike.
     plugin_root = Path(__file__).resolve().parent.parent
+    manifest_roots: list[Path] = []
     for config_name in ("mcp_config.json", "mcp.json", ".mcp.json", "gemini-extension.json"):
         try:
             config = json.loads((plugin_root / config_name).read_text(encoding="utf-8"))
@@ -47,12 +53,22 @@ def resolve_hub_install() -> Path | None:
         servers = config.get("mcpServers") if isinstance(config, dict) else None
         server = servers.get("local-ai") if isinstance(servers, dict) else None
         env = server.get("env") if isinstance(server, dict) else None
-        install_dir = env.get("LOCAL_AI_HUB_DIR") if isinstance(env, dict) else None
-        if isinstance(install_dir, str) and install_dir.strip():
-            configured_install = valid_install(Path(install_dir).expanduser())
-            if configured_install is not None:
-                return configured_install
+        if isinstance(env, dict) and "LOCAL_AI_HUB_DIR" in env:
+            install_dir = env["LOCAL_AI_HUB_DIR"]
+            if not isinstance(install_dir, str) or not install_dir.strip():
+                raise HubInstallResolutionError("The plugin manifest has an invalid Hub installation path.")
+            configured_install = valid_install(Path(install_dir.strip()))
+            if configured_install is None:
+                raise HubInstallResolutionError("The plugin manifest points to an unavailable Hub installation.")
+            manifest_roots.append(configured_install)
+    if manifest_roots:
+        first = manifest_roots[0]
+        if any(os.path.normcase(str(root)) != os.path.normcase(str(first)) for root in manifest_roots):
+            raise HubInstallResolutionError("The plugin manifests point to different Hub installations.")
+        return first
 
+    # Only an unconfigured direct plugin may discover the standard/source
+    # installation. Never silently replace a stale explicit owner.
     candidates.append(Path.home() / ".local-ai-hub")
     candidates.append(Path.cwd())
     user_home = Path(os.environ.get("USERPROFILE") or os.environ.get("HOME") or str(Path.home()))
@@ -170,7 +186,11 @@ def main(argv: list[str] | None = None) -> int:
         print("Local AI Hub plugin: unsupported module", file=sys.stderr)
         return 2
     module, *module_args = args
-    root = resolve_hub_install()
+    try:
+        root = resolve_hub_install()
+    except HubInstallResolutionError as exc:
+        print(f"Local AI Hub plugin: {exc}", file=sys.stderr)
+        return 2
     if root is None:
         print(
             "Local AI Hub plugin: set LOCAL_AI_HUB_DIR or install Hub at ~/.local-ai-hub",
@@ -184,7 +204,21 @@ def main(argv: list[str] | None = None) -> int:
     if not python.is_file():
         python = Path(sys.executable)
     env = os.environ.copy()
-    env.setdefault("LOCAL_AI_CONFIG", str(root / "config.toml"))
+    selected_config = root / "config.toml"
+    inherited_config = env.get("LOCAL_AI_CONFIG", "").strip()
+    if inherited_config:
+        try:
+            inherited_path = Path(inherited_config).expanduser().resolve(strict=True)
+            selected_path = selected_config.resolve(strict=True)
+            matches = os.path.normcase(str(inherited_path)) == os.path.normcase(str(selected_path))
+        except (OSError, RuntimeError, ValueError):
+            matches = False
+        if not matches:
+            print("Local AI Hub plugin: LOCAL_AI_CONFIG conflicts with the selected installation.", file=sys.stderr)
+            return 2
+    # Source, interpreter and configuration now refer to one exact install.
+    env["LOCAL_AI_HUB_DIR"] = str(root)
+    env["LOCAL_AI_CONFIG"] = str(selected_config)
     provider = "generic_mcp"
     explicit_host = None
     if module == "host_hooks" and "--host" in module_args:

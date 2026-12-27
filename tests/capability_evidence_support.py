@@ -122,3 +122,18 @@ def execution_manifest_for_task_actions(actions):
 def run_vision_scheduler_inline(scheduler):
     """Execute scheduled vision work inline in service contract tests."""
     scheduler.submit.side_effect = lambda _model, *, execute, **_kwargs: execute()
+
+
+def configured_complex_text_features():
+    """Configured balanced dispatch fixture; no model evaluation or readiness claim."""
+    from local_ai_hub.features import FeatureSet
+
+    features = FeatureSet({
+        "features": {"tasks": True, "local_models": True},
+        "hardware": {"profile": "balanced"},
+        "_hardware": {"profile": "balanced", "inventory_deferred": True},
+        "ollama": {"enabled": True},
+        "models": {"fast_code": "fixture:3b", "general": "fixture:3b"},
+    })
+    assert features.tasks and features.complex_text_enabled
+    return features

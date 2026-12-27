@@ -61,7 +61,8 @@ def test_current_cross_project_actions_reach_the_matching_fake_http_routes(monke
 
     monkeypatch.setattr(mcp_server, "CLIENT", FakeClient())
     for action in _CURRENT_ACTIONS:
-        mcp_server.local_ai_repo(action=action, root=str(tmp_path), query="Symbol")
+        args = {} if action == "cross_project_graph" else {"query": "Symbol"}
+        mcp_server.local_ai_repo(action=action, root=str(tmp_path), **args)
 
     assert [path for path, _payload in calls] == [
         "/api/cross_project_graph",
@@ -71,7 +72,8 @@ def test_current_cross_project_actions_reach_the_matching_fake_http_routes(monke
     calls.clear()
     roots = [str(tmp_path), str(tmp_path / "second")]
     for action in _CURRENT_ACTIONS:
-        result = mcp_server.local_ai_repo(action=action, root=roots[0], project_roots=roots, query="Symbol")
+        args = {} if action == "cross_project_graph" else {"query": "Symbol"}
+        result = mcp_server.local_ai_repo(action=action, root=roots[0], project_roots=roots, **args)
         assert result["success"] is True
     assert len(calls) == 3
     assert all(payload["roots"] == roots for _, payload in calls)

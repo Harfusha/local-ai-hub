@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import os
 import re
 import stat
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -16,8 +16,113 @@ SOURCE_SLICE_FIELDS = (
     "requested_line_start", "requested_line_end", "total_lines", "query_match", "text", "truncated", "complete", "offset", "next_offset",
 )
 
+_LINE_BREAK = re.compile(r"\r\n|[\r\n]")
 
-def read_source_document(workspace: str, path: str, expected_file_sha256: str = "") -> dict[str, Any]:
+
+def _line_break_count(content: str, start: int, end: int) -> int:
+    """Count CR/LF/CRLF endings whose end position is in (start, end]."""
+    if end <= start:
+        return 0
+    lf_count = content.count("\n", start, end)
+    cr_count = content.count("\r", start, end)
+    if not cr_count:
+        return lf_count
+    count = lf_count + cr_count - content.count("\r\n", start, end)
+    if end < len(content) and content[end - 1] == "\r" and content[end] == "\n":
+        count -= 1
+    return count
+
+
+def source_page_prefix(page: dict[str, Any], length: int) -> dict[str, Any]:
+    """Project a verified page's prefix using its original physical line origin.
+
+    Only CR/LF/CRLF end source lines. The final returned character belongs to
+    its line, including a split CRLF. An unchanged page retains its original
+    terminal cursor (which may be null even when its offset is nonzero).
+    """
+    text = page["text"]
+    if type(length) is not int or not 0 <= length <= len(text) or (text and not length):
+        raise ValueError("invalid source page prefix")
+    result = {key: page[key] for key in SOURCE_SLICE_FIELDS if key in page}
+    if length < len(text):
+        result.update(
+            text=text[:length],
+            line_end=page["line_start"] + _line_break_count(text, 0, length - 1),
+            next_offset=page["offset"] + length,
+            truncated=True,
+            complete=False,
+        )
+    return result
+
+
+def _after_line_breaks(content: str, count: int, *, start: int = 0) -> int:
+    """Locate a bounded line window without copying the complete source text."""
+    if count <= 0:
+        return start
+    if count <= MAX_SOURCE_LINES:
+        for index, match in enumerate(_LINE_BREAK.finditer(content, start), 1):
+            if index == count:
+                return match.end()
+        return len(content)
+    # For a deep page in a newline-dense file, use C-level counts instead of
+    # constructing one match or line per preceding newline. Clamp at EOF.
+    low, high = start, len(content)
+    completed = 0
+    while low + 1 < high:
+        middle = (low + high) // 2
+        observed = completed + _line_break_count(content, low, middle)
+        if observed < count:
+            low, completed = middle, observed
+        else:
+            high = middle
+    return high
+
+
+@dataclass(frozen=True, slots=True)
+class AuthorizedSourceRoot:
+    """One local MCP source read's authorized path and physical directory."""
+    path: Path
+    identity: tuple[int, int]
+
+
+def _bound_source_root_current(binding: AuthorizedSourceRoot) -> bool:
+    from .api_spec_extraction import _directory_identity, _linked_stat
+
+    try:
+        info = binding.path.lstat()
+        return (stat.S_ISDIR(info.st_mode) and not _linked_stat(info)
+                and _directory_identity(info) == binding.identity
+                and binding.path.resolve(strict=True) == binding.path)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def authorize_source_root(config: dict[str, Any], raw: Any) -> AuthorizedSourceRoot:
+    """Apply the existing server root policy before any local source access."""
+    from .repository_scope import RepositoryScopeError, authorized_repository_root
+    from .api_spec_extraction import _directory_identity
+
+    if (not isinstance(raw, str) or not raw.strip() or "\x00" in raw
+            or len(raw.strip()) > 4096 or not Path(raw.strip()).is_absolute()):
+        raise RepositoryScopeError("source requires an explicit absolute repository root", "invalid_root")
+    root = Path(authorized_repository_root(config, raw))
+    try:
+        identity = _directory_identity(root.lstat())
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise RepositoryScopeError("source repository identity is unavailable", "invalid_root") from exc
+    binding = AuthorizedSourceRoot(root, identity)
+    if identity[1] <= 0 or not _bound_source_root_current(binding):
+        raise RepositoryScopeError("source repository identity changed or is unavailable", "invalid_root")
+    return binding
+
+
+def source_scope_error(exc: Any) -> dict[str, Any]:
+    return {"success": False, "action": "source", "status_code": exc.status_code,
+            "error_code": exc.code, "error": str(exc), "terminal": True, "retryable": False,
+            "operation_not_started": True}
+
+
+def read_source_document(workspace: str | Path | AuthorizedSourceRoot, path: str, expected_file_sha256: str = "") -> dict[str, Any]:
     """Read one bounded, stable source revision for internal source checks."""
     def failure(message: str) -> dict[str, Any]:
         return {"success": False, "action": "source", "error": message,
@@ -27,8 +132,22 @@ def read_source_document(workspace: str, path: str, expected_file_sha256: str = 
         return failure("path must be a non-empty bounded source path")
     if not isinstance(expected_file_sha256, str):
         return failure("expected_file_sha256 must be a string")
+    def identity(value: os.stat_result) -> tuple[int, int, int, int, int]:
+        return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
+
+    def same_file_identity(value: os.stat_result) -> tuple[int, int, int, int]:
+        return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns)
+
+    binding = workspace if isinstance(workspace, AuthorizedSourceRoot) else None
+    if binding is not None:
+        from .api_spec_extraction import _api_source_stat, _open_api_source, _linked_stat
     try:
-        root = Path(workspace).resolve(strict=True)
+        if binding is not None:
+            if not _bound_source_root_current(binding):
+                return failure("authorized source repository changed; source not read")
+            root = binding.path
+        else:
+            root = Path(workspace).resolve(strict=True)
         if not root.is_dir():
             return failure("workspace root must be a directory")
         candidate = Path(path).expanduser()
@@ -49,15 +168,40 @@ def read_source_document(workspace: str, path: str, expected_file_sha256: str = 
                 "source path must be within the workspace; if the source belongs to "
                 "a different authorized workspace, provide that workspace's absolute path as root"
             )
-        if not target.is_file():
+        if binding is None and not target.is_file():
             return failure("source path must name a regular file")
-        path_before = target.stat()
-        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
-        descriptor = os.open(target, flags)
+        # Source excerpts leave the process. Keep local credentials out of
+        # those excerpts even when the repository root is authorized.
+        name = target.name.casefold()
+        env_template = name.endswith((".example", ".sample", ".template"))
+        if ((name == ".env" or name.startswith(".env.")) and not env_template
+                or name in {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"}):
+            return failure("source path names a sensitive credential file")
+        if binding is not None:
+            path_before = _api_source_stat(root, binding.identity, target)
+            if not 0 <= path_before.st_size <= MAX_SOURCE_BYTES:
+                return failure("source file exceeds the 4 MiB read bound")
+            if not _bound_source_root_current(binding):
+                return failure("authorized source repository changed; source not read")
+            descriptor = _open_api_source(root, binding.identity, target)
+        else:
+            path_before = target.stat()
+            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+            descriptor = os.open(target, flags)
         with os.fdopen(descriptor, "rb") as source:
             before = os.fstat(source.fileno())
             if not stat.S_ISREG(before.st_mode):
                 return failure("source path must name a regular file")
+            # Never read from a substituted descriptor, even when the path's
+            # later identity check would detect it. Windows handle and path
+            # change times differ; compare stable identity across them.
+            if same_file_identity(path_before) != same_file_identity(before):
+                return failure("source changed before reading; slice not returned")
+            if binding is not None:
+                checked = _api_source_stat(root, binding.identity, target)
+                if (_linked_stat(before) or identity(checked) != identity(path_before)
+                        or not _bound_source_root_current(binding)):
+                    return failure("authorized source changed before reading; slice not returned")
             if before.st_size > MAX_SOURCE_BYTES:
                 return failure("source file exceeds the 4 MiB read bound")
             # Avoid allocating the full source limit for every small file.
@@ -71,13 +215,12 @@ def read_source_document(workspace: str, path: str, expected_file_sha256: str = 
             current_target.relative_to(root)
         except ValueError:
             return failure("source path must remain within the workspace")
-        current = current_target.stat()
-
-        def identity(value: os.stat_result) -> tuple[int, int, int, int, int]:
-            return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
-
-        def same_file_identity(value: os.stat_result) -> tuple[int, int, int, int]:
-            return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns)
+        if binding is not None:
+            current = _api_source_stat(root, binding.identity, current_target)
+            if not _bound_source_root_current(binding):
+                return failure("authorized source repository changed; slice not returned")
+        else:
+            current = current_target.stat()
 
         if (
             current_target != target
@@ -89,16 +232,22 @@ def read_source_document(workspace: str, path: str, expected_file_sha256: str = 
             return failure("source changed while reading; slice not returned")
         if b"\x00" in data:
             return failure("source is binary or uses an unsupported encoding")
+        if re.search(rb"(?m)^-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----\r?$", data):
+            return failure("source contains a private key")
         content = data.decode("utf-8", errors="strict")
     except FileNotFoundError:
         return failure("source file not found")
     except (OSError, ValueError, RuntimeError) as exc:
+        if binding is not None:
+            return failure("authorized source is unavailable or changed; slice not returned")
         return failure(f"source read rejected: {type(exc).__name__}")
 
     digest = hashlib.sha256(data).hexdigest()
     if expected_file_sha256 and expected_file_sha256 != digest:
         return failure("source revision changed; restart pagination")
-    total_lines = sum(1 for _ in io.StringIO(content, newline=""))
+    total_lines = _line_break_count(content, 0, len(content))
+    if content and content[-1] not in "\r\n":
+        total_lines += 1
     return {
         "success": True, "action": "source", "path": str(target),
         "relative_path": relative.as_posix(), "file_sha256": digest,
@@ -126,24 +275,62 @@ def locate_source_quotes(
     if document.get("success") is not True:
         return document
     content = document.pop("_content")
-    matches = []
-    lines = content.splitlines(keepends=True) if line_starts is not None else []
+    total_lines = document["total_lines"]
+    # Reuse preceding hint offsets rather than allocating all source lines.
+    hint_offsets: dict[int, int] = {}
+    previous_hint, previous_offset = 1, 0
+    for hint in sorted({
+        value for value in (line_starts or ())
+        if value is not None and value <= total_lines
+    }):
+        previous_offset = _after_line_breaks(
+            content, hint - previous_hint, start=previous_offset
+        )
+        hint_offsets[hint] = previous_offset
+        previous_hint = hint
+
+    locations: list[tuple[int, int] | None] = []
     for index, quote in enumerate(quotes):
         hint = line_starts[index] if line_starts is not None else None
-        search = ("".join(lines[hint - 1:hint + quote.count("\n")]) if hint is not None else content)
-        offset = search.find(quote)
-        if offset < 0 or search.find(quote, offset + 1) >= 0:
-            matches.append(None)
+        if hint is None:
+            search_start, search_end = 0, len(content)
+        elif hint in hint_offsets:
+            search_start = hint_offsets[hint]
+            # Keep the existing hinted window (quote line breaks plus one
+            # line), but use the same CR/LF/CRLF semantics as source paging.
+            quote_breaks = _line_break_count(quote, 0, len(quote))
+            search_end = _after_line_breaks(content, quote_breaks + 1, start=search_start)
+        else:
+            locations.append(None)
             continue
-        start = (hint if hint is not None else 1) + search[:offset].count("\n")
-        end = start + quote.rstrip("\r\n").count("\n")
-        matches.append({"start_line": start, "end_line": end})
-    document["matches"] = matches
+        offset = content.find(quote, search_start, search_end)
+        if offset < 0 or content.find(quote, offset + 1, search_end) >= 0:
+            locations.append(None)
+            continue
+        locations.append((offset, offset + len(quote) - 1))
+
+    # Resolve all matched start/final-character positions in one ordered
+    # pass over non-overlapping prefixes. A trailing newline belongs to
+    # its actual physical line, including CR-only and empty CRLF lines.
+    line_numbers: dict[int, int] = {}
+    previous_position, line_number = 0, 1
+    for position in sorted({
+        position for location in locations if location is not None for position in location
+    }):
+        line_number += _line_break_count(content, previous_position, position)
+        line_numbers[position] = line_number
+        previous_position = position
+    document["matches"] = [
+        None if location is None else {
+            "start_line": line_numbers[location[0]], "end_line": line_numbers[location[1]],
+        }
+        for location in locations
+    ]
     return document
 
 
 def read_source_slice(
-    workspace: str, path: str, *, line_start: int = 1,
+    workspace: str | Path | AuthorizedSourceRoot, path: str, *, line_start: int = 1,
     line_end: int = 0, max_chars: int = 4000, offset: int = 0,
     expected_file_sha256: str = "",
 ) -> dict[str, Any]:
@@ -174,7 +361,7 @@ def read_source_slice(
                                  max_chars=max_chars, offset=offset)
 
 
-def read_source_query_slice(workspace: str, path: str, *, query: str, max_chars: int = 4000,
+def read_source_query_slice(workspace: str | Path | AuthorizedSourceRoot, path: str, *, query: str, max_chars: int = 4000,
                             expected_file_sha256: str = "") -> dict[str, Any]:
     """Select an exact source window around a literal query when available."""
     document = read_source_document(workspace, path, expected_file_sha256)
@@ -226,33 +413,22 @@ def slice_source_document(document: dict[str, Any], *, line_start: int, requeste
     digest = document["file_sha256"]
     content = document["_content"]
     total_lines = document["total_lines"]
-    selected_parts: list[str] = []
-    selected_chars = 0
-    # A newline-dense file must not allocate millions of tiny line strings.
-    with io.StringIO(content, newline="") as stream:
-        for current_line, line in enumerate(stream, 1):
-            if current_line > requested_end:
-                break
-            if line_start <= current_line <= requested_end:
-                selected_chars += len(line)
-                selected_parts.append(line)
     if line_start > total_lines and not (total_lines == 0 and line_start == 1):
         return failure("line_start exceeds the source line count")
-    selected = "".join(selected_parts)
+    range_start = _after_line_breaks(content, line_start - 1)
+    range_end = _after_line_breaks(content, requested_end - line_start + 1, start=range_start)
+    selected_chars = range_end - range_start
     if offset > selected_chars:
         return failure("offset exceeds the selected source range")
-    text = selected[offset:offset + max_chars]
+    start_position = range_start + offset
+    text = content[start_position:min(range_end, start_position + max_chars)]
     next_offset = offset + len(text) if offset + len(text) < selected_chars else None
     truncated = offset != 0 or next_offset is not None
     # Match StringIO(newline=""): only CR, LF and CRLF end source lines.
     # A newline containing the final returned character belongs to that line.
-    end_position = offset + len(text)
-    start_breaks = end_breaks = 0
-    for match in re.compile(r"\r\n|[\r\n]").finditer(selected):
-        if match.end() > end_position:
-            break
-        start_breaks += match.end() <= offset
-        end_breaks += match.end() < end_position
+    end_position = start_position + len(text)
+    start_breaks = _line_break_count(content, range_start, start_position)
+    end_breaks = _line_break_count(content, range_start, end_position - 1) if text else 0
     returned_start = line_start + start_breaks
     returned_end = line_start + end_breaks if text else returned_start - 1
     return {

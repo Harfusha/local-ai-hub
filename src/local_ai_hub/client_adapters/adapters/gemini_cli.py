@@ -12,8 +12,8 @@ class GeminiCliAdapter(BaseClientAdapter):
     capabilities = ClientCapabilities(
         client_id="gemini_cli",
         display_name="Gemini CLI (Google)",
-        hook_support=HookSupport.SESSION_TOOL,
-        hook_events=("SessionStart", "BeforeAgent", "BeforeTool", "AfterTool"),
+        hook_support=HookSupport.SESSION_START,
+        hook_events=("SessionStart",),
         instruction_targets=(InstructionTarget.GEMINI_MD, InstructionTarget.AGENTS_MD),
         has_token_tracking=False,
         has_reasoning_tokens=False,

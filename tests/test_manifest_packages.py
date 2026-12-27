@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from collections import Counter
 from types import SimpleNamespace
@@ -41,12 +42,13 @@ def test_engine_keeps_snapshot_and_blob_cache_around_package_parser(tmp_path):
     path = tmp_path / "package.json"
     path.write_text('{"dependencies":{"runtime":"^1"}}', encoding="utf-8")
     engine = object.__new__(DeterministicEngine)
-    snapshots: list[str] = []
+    snapshots: list[tuple[str, int]] = []
     cached: list[tuple[object, ...]] = []
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
     engine.max_manifest_bytes = 1024
     engine.repo_tools = SimpleNamespace(
-        _read_snapshot=lambda snapshot_path: (
-            snapshots.append(str(snapshot_path)) or "digest",
+        _read_snapshot=lambda snapshot_path, *, max_bytes: (
+            snapshots.append((str(snapshot_path), max_bytes)) or digest,
             path.read_text(encoding="utf-8").splitlines(),
         )
     )
@@ -55,9 +57,11 @@ def test_engine_keeps_snapshot_and_blob_cache_around_package_parser(tmp_path):
     engine._stats = Counter()
     engine._purpose = lambda name: f"purpose:{name}"
 
-    assert engine._parse_manifest(path, "package.json", "content-hash") == (
+    assert engine._parse_manifest(path, "package.json", digest) == (
         [("runtime", "^1", "dependencies")],
         [],
     )
-    assert snapshots == [str(path)]
-    assert cached == [("content-hash", "package.json", [("runtime", "^1", "dependencies")], [])]
+    assert snapshots == [(str(path), 1024)]
+    assert cached == [(digest, "package.json", [("runtime", "^1", "dependencies")], [])]
+    assert engine._parse_manifest(path, "package.json", "0" * 64) is None
+    assert len(cached) == 1

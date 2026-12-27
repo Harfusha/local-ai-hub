@@ -3,6 +3,19 @@ from __future__ import annotations
 from typing import Any
 
 
+GRAPH_QUERY_INTENTS = frozenset({"symbols", "callers", "references", "tests", "implementation", "general"})
+
+
+def deterministic_query_cache_identity(query: str, intent: str, terms: list[str], limit: int) -> dict[str, Any]:
+    """Use exactly the query shape consumed by the deterministic resolver."""
+    identity = {"query_shape_version": 2, "intent": intent, "terms": list(terms), "limit": limit}
+    if intent in GRAPH_QUERY_INTENTS:
+        # CodeIndex selects exact identifiers and other ranking modes from the
+        # original query; caller resolution also uses the original text.
+        identity["query"] = query
+    return identity
+
+
 def classify_deterministic_intent(query: str) -> dict[str, Any]:
     low = query.lower()
     rules = [

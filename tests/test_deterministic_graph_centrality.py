@@ -18,11 +18,8 @@ def test_deterministic_engine_computes_in_degree_centrality(tmp_path: Path):
     (Path(root) / "c.py").write_text("from core import CoreEngine\n", encoding="utf-8")
     (Path(root) / "leaf.py").write_text("x = 1\n", encoding="utf-8")
 
-    engine.update_file(root, "core.py", "hash-core")
-    engine.update_file(root, "a.py", "hash-a")
-    engine.update_file(root, "b.py", "hash-b")
-    engine.update_file(root, "c.py", "hash-c")
-    engine.update_file(root, "leaf.py", "hash-leaf")
+    for path in ("core.py", "a.py", "b.py", "c.py", "leaf.py"):
+        assert engine.update_file(root, path)["success"]
 
     ranks = engine.get_centrality_ranks(root)
     assert "core.py" in ranks

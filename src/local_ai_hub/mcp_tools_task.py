@@ -80,6 +80,7 @@ def local_ai_task(
     root: str = "",
     workspace: str = "",
     task_id: str = "",
+    include_task_context: bool = False,
     phase: str = "",
     focus: list[str] | None = None,
     preload_profile: str = "",
@@ -287,7 +288,7 @@ def local_ai_task(
         requires_heavy_work=action not in deterministic_actions,
     )
     if mode_rejection is not None:
-        return mode_rejection
+        return {**mode_rejection, "operation_not_started": True, "outcome_unknown": False}
     if action == "automation":
         if delivery != "sync" or conversation:
             return {"success": False, "error": "automation sessions require synchronous delivery without conversations", "terminal": True, "retryable": False}
@@ -418,22 +419,48 @@ def local_ai_task(
             "delegate", extra_fields=["complete", "task_kind", "purpose", "result", "model", "advisory_only", "executed_tools",
                 "last_admission_vram_budget_bytes", "last_admission_vram_available_bytes", "last_admission_vram_required_bytes"],
         )
-    if profile and not services_module.PROFILE_CATALOG.enabled:
-        return {"success": False, "unsupported": True, "error": "Ollama subagent profiles disabled"}
     if profile:
+        server_static = services_module._validated_static_surface_active()
+        profiles_enabled = (services_module.FEATURES.subagents if server_static
+                            else services_module.PROFILE_CATALOG.enabled)
+        if not profiles_enabled:
+            return {"success": False, "unsupported": True, "error": "Ollama subagent profiles disabled"}
         if not root or not services_module.is_rooted_path(root):
             return {"success": False, "unsupported": True,
                     "error": "Named Ollama profiles require an explicit absolute repository root"}
         if action not in {"delegate", "explore", "reason", "review", "second_opinion", "submit"}:
             return {"success": False, "unsupported": True, "error": "Ollama profiles support delegate, explore, reason, review, second_opinion and submit only"}
         try:
-            services_module.PROFILE_CATALOG.resolve(profile, model_override=model)
+            if server_static:
+                # The verified same-config static receipt knows the actual
+                # profile surface but intentionally carries no model names.
+                # Preserve known profile identity and caller model validity;
+                # the backend resolves its configured model and runtime route.
+                allowed = services_module.FEATURES.subagent_profiles
+                if profile.strip().lower() not in allowed:
+                    raise ValueError(f"unknown or disabled Ollama subagent profile; valid profiles: {', '.join(allowed)}")
+                if model:
+                    from .model_retirement import is_retired_model_on_host
+                    if (not isinstance(model, str) or model != model.strip() or "\x00" in model
+                            or is_retired_model_on_host(model)):
+                        raise ValueError("Ollama subagent model is invalid or retired on this host")
+            else:
+                services_module.PROFILE_CATALOG.resolve(profile, model_override=model)
         except ValueError as exc:
             return {"success": False, "unsupported": True, "error": str(exc)}
     # Async task context must be compiled by the server worker after it binds
     # the durable request budget. Do not spend untracked preprocessing time in
     # the submitting MCP process.
+    if type(include_task_context) is not bool or (include_task_context and not task_id.strip()):
+        return {"success": False, "terminal": True, "retryable": False,
+                "error": "include_task_context requires a task_id"}
+    contextual_actions = {"delegate", "explore", "continue", "reason", "review", "second_opinion"}
     if action == "submit":
+        contextual_actions.add("review_diff")
+    if include_task_context and (job_action if action == "submit" else action) not in contextual_actions:
+        return {"success": False, "terminal": True, "retryable": False,
+                "error": "This action does not accept compiled task context"}
+    if action == "submit" or not include_task_context:
         task_context_meta: dict[str, Any] = {}
     else:
         context, task_context_meta = services_module._load_task_context(
@@ -447,7 +474,7 @@ def local_ai_task(
             repository_revision=repository_revision,
             token_budget=max_tokens,
         )
-        if task_id.strip() and not task_context_meta.get("success", False):
+        if not task_context_meta.get("success", False):
             return task_context_meta
     context_evidence_ids = list(task_context_meta.get("evidence_ids") or [])
     if action == "submit":
@@ -457,6 +484,7 @@ def local_ai_task(
             **({"model": model} if model else {}),
             "max_tokens": max_tokens, "tasks": tasks or [], "profile": profile, "root": root, "workspace": workspace,
             "task_id": task_id, "phase": phase, "focus": list(focus or []),
+            "include_task_context": include_task_context,
             "preload_profile": preload_profile, "changed_paths": list(changed_paths or []),
             "repository_revision": repository_revision,
         }
@@ -492,6 +520,7 @@ def local_ai_task(
             "code": code, "problem": problem, "question": question, "text": text,
             "model": model, "profile": profile, "root": root, "workspace": workspace,
             "phase": phase, "focus": focus, "preload_profile": preload_profile,
+            "include_task_context": include_task_context,
             "changed_paths": changed_paths, "repository_revision": repository_revision,
             "max_tokens": max_tokens, "format": format, "json_schema": json_schema,
             "conversation": conversation, "conversation_id": conversation_id,

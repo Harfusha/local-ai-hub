@@ -257,12 +257,63 @@ class ProjectConfigResolution:
     config_digest: str
 
 
-def _config_file_signature(path: Path) -> tuple[int, int] | None:
+_ConfigFileSignature = tuple[Any, ...]
+_MISSING_CONFIG_SIGNATURE = ("missing",)
+
+
+def _config_file_change_time(path: Path, info: os.stat_result) -> int | None:
+    if os.name == "nt" and stat.S_ISREG(info.st_mode):
+        # Windows st_ctime_ns is birth time, not the last metadata change.
+        from .repo_tools_search_backend import RepoToolsSearchBackendMixin
+
+        observed = RepoToolsSearchBackendMixin._windows_change_time(path)
+        return observed if type(observed) is int and observed > 0 else None
+    return info.st_ctime_ns
+
+
+def _config_file_signature(path: Path) -> _ConfigFileSignature | None:
+    """Cheap identity of the observed file; None means freshness is unknown."""
+    def identity(info: os.stat_result) -> tuple[int, ...]:
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+                info.st_mtime_ns, info.st_ctime_ns,
+                getattr(info, "st_file_attributes", 0))
+
     try:
-        info = path.stat()
-        return (info.st_mtime_ns, info.st_size)
+        link = path.lstat()
+    except FileNotFoundError:
+        return _MISSING_CONFIG_SIGNATURE
     except (OSError, RuntimeError):
         return None
+    try:
+        redirected = stat.S_ISLNK(link.st_mode) or bool(
+            getattr(link, "st_file_attributes", 0)
+            & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        )
+        info = path.stat() if redirected else link
+        if not link.st_ino or not info.st_ino:
+            return None
+        change_time = _config_file_change_time(path, info)
+        if change_time is None:
+            return None
+        link_identity = identity(link)
+        observed = identity(info) if redirected else link_identity
+        if os.name == "nt" and stat.S_ISREG(info.st_mode):
+            # Bind the native path observation to the same stat identity.
+            if identity(path.stat() if redirected else path.lstat()) != observed:
+                return None
+        if redirected and identity(path.lstat()) != link_identity:
+            return None
+        return ("present", link_identity, observed, change_time)
+    except (OSError, RuntimeError):
+        # A dangling/unreadable redirect is not a confirmed missing layer.
+        return None
+
+
+_ConfigSnapshot = tuple[tuple[Path, _ConfigFileSignature | None], ...]
+
+
+def _known_config_snapshot(snapshot: _ConfigSnapshot) -> bool:
+    return bool(snapshot) and all(signature is not None for _, signature in snapshot)
 
 
 @dataclass(frozen=True)
@@ -273,12 +324,10 @@ class ProjectContext:
     resolution: ProjectConfigResolution
     _hint_store: ProjectPathHintStore = field(repr=False, compare=False)
     _coordination_ready: bool = field(default=True, repr=False)
-    _config_snapshot: tuple[tuple[Path, tuple[int, int] | None], ...] = field(
-        default=(), repr=False, compare=False
-    )
+    _config_snapshot: _ConfigSnapshot = field(default=(), repr=False, compare=False)
 
     def config_is_current(self) -> bool:
-        return all(
+        return _known_config_snapshot(self._config_snapshot) and all(
             _config_file_signature(path) == signature for path, signature in self._config_snapshot
         )
 
@@ -1462,8 +1511,12 @@ def _resolve_project_config(
                 combined = _merge(combined, _canonicalize_path_override_keys(layer))
                 active_sources.append(source)
                 continue
-            if not path.exists():
+            try:
+                path.lstat()
+            except FileNotFoundError:
                 continue
+            except (OSError, RuntimeError):
+                raise ProjectConfigError("unsafe_config_path") from None
             safe_path = _safe_config_file(path, containment_root)
             if safe_path is None:
                 raise ProjectConfigError("unsafe_config_path")
@@ -1527,6 +1580,7 @@ def resolve_project_context(
     if cached is not None and cached.config_is_current():
         return cached
 
+    git_signature = _config_file_signature(git_marker)
     common_dir = _git_common_dir(project_root)
     primary_root = _git_primary_worktree_root(project_root, common_dir)
     config_paths = [project_root / _PROJECT_CONFIG, project_root / _WORKTREE_OVERRIDE, git_marker]
@@ -1535,27 +1589,36 @@ def resolve_project_context(
     if common_dir is not None:
         config_paths.append(common_dir / "info" / "local-ai.toml")
     config_snapshot = tuple((path, _config_file_signature(path)) for path in config_paths)
+    git_stable = git_signature == config_snapshot[2][1]
+    known_snapshot = git_stable and _known_config_snapshot(config_snapshot)
 
     with _PROJECT_CONTEXT_CACHE_LOCK:
         cached = _PROJECT_CONTEXT_CACHE.get(cache_key)
-        if cached is not None and cached._config_snapshot == config_snapshot:
+        if known_snapshot and cached is not None and cached._config_snapshot == config_snapshot:
             return cached
 
     resolution = _resolve_project_config(project_root, common_dir)
+    after_snapshot = tuple((path, _config_file_signature(path)) for path in config_paths)
+    unchanged = git_stable and after_snapshot == config_snapshot
+    if not unchanged:
+        # Do not publish a resolution that mixed two observed policy revisions.
+        settings = ProjectSettings()
+        resolution = ProjectConfigResolution(settings, ("defaults",), ("config_changed",), _digest(settings))
+    verified = known_snapshot and unchanged
     hint_store = ProjectPathHintStore(
         state_dir,
         project_root,
         shared_namespace=resolution.settings.shared_namespace,
         git_common_dir=common_dir,
     )
-    coordination_ready = common_dir is not None or not (git_marker.exists() or git_marker.is_symlink())
+    coordination_ready = common_dir is not None or git_signature == _MISSING_CONFIG_SIGNATURE
     context = ProjectContext(
         project_root, resolution, hint_store,
-        _coordination_ready=coordination_ready, _config_snapshot=config_snapshot,
+        _coordination_ready=coordination_ready, _config_snapshot=config_snapshot if verified else (),
     )
 
-    # A Git probe can fail temporarily. Avoid persisting a path-local namespace for its checkout.
-    if coordination_ready:
+    # A failed Git probe or unknown change identity can't authorize cache reuse.
+    if coordination_ready and verified:
         with _PROJECT_CONTEXT_CACHE_LOCK:
             _PROJECT_CONTEXT_CACHE[cache_key] = context
 

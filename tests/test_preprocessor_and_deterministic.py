@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -59,7 +60,7 @@ def test_deterministic_batch_replaces_legacy_fts_rows_through_path_index(tmp_pat
 
     monkeypatch.setattr(engine, "_connect", traced_connect)
     try:
-        result = engine.update_files_batch(str(root), [("target.py", "new-hash")])
+        result = engine.update_files_batch(str(root), [("target.py", hashlib.sha256(target.read_bytes()).hexdigest())])
         assert result["updated"] == 1
         assert any("FACT_FTS_PATH_ROWS" in sql.upper() for sql in statements)
         assert not any(
@@ -403,8 +404,9 @@ def test_battery_preprocess_pause_resumes_only_when_battery_policy_owns_pause(tm
 
 
 @pytest.mark.parametrize("inaccessible_root", [False, True])
-def test_idle_maintenance_prunes_missing_roots_before_full_interval(
-    tmp_path: Path, monkeypatch, inaccessible_root: bool,
+@pytest.mark.parametrize("paused_missing", [False, True])
+def test_idle_maintenance_preserves_missing_roots_before_full_interval(
+    tmp_path: Path, monkeypatch, inaccessible_root: bool, paused_missing: bool,
 ):
     cfg = _cfg(tmp_path)
     repo_tools = RepositoryTools(cfg)
@@ -419,11 +421,15 @@ def test_idle_maintenance_prunes_missing_roots_before_full_interval(
         with pre._db_lock, closing(pre._connect()) as con:
             con.executemany(
                 "INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at,paused) "
-                "VALUES(?,?,?,?,?,?,1)",
+                "VALUES(?,?,?,?,?,?,?)",
                 [
-                    (str(retained), "retained-workspace", "complete", "complete", now, now),
-                    (str(removed), "removed-workspace", "error", "inventory", now, now),
+                    (str(retained), "retained-workspace", "complete", "complete", now, now, 1),
+                    (str(removed), "removed-workspace", "error", "inventory", now, now, int(paused_missing)),
                 ],
+            )
+            con.execute(
+                "INSERT INTO file_refs(root,path,content_hash,size,generation,updated_at) "
+                "VALUES(?,'kept.py','known-hash',1,1,?)", (str(removed), now),
             )
             con.commit()
         pre._last_db_maintenance = now
@@ -437,10 +443,21 @@ def test_idle_maintenance_prunes_missing_roots_before_full_interval(
 
             monkeypatch.setattr(Path, "stat", stat)
 
-        assert pre._run_idle_database_maintenance() is True
+        # A detached checkout is recoverable, not proof of deletion. An
+        # operator-paused row must not be changed by background maintenance.
+        assert pre._run_idle_database_maintenance() is (not paused_missing)
         with closing(pre._connect()) as con:
-            assert con.execute("SELECT 1 FROM projects WHERE root=?", (str(removed),)).fetchone() is None
-            assert con.execute("SELECT 1 FROM projects WHERE root=?", (str(retained),)).fetchone() is not None
+            missing = con.execute(
+                "SELECT status,last_error,paused,next_check_at FROM projects WHERE root=?", (str(removed),),
+            ).fetchone()
+            assert missing["paused"] == int(paused_missing)
+            if paused_missing:
+                assert missing["status"] == "error" and missing["last_error"] is None
+            else:
+                assert missing["status"] == "waiting" and missing["last_error"] == "project_root_missing"
+                assert missing["next_check_at"] > now
+            assert con.execute("SELECT content_hash FROM file_refs WHERE root=? AND path='kept.py'", (str(removed),)).fetchone()[0] == "known-hash"
+            assert con.execute("SELECT status,paused FROM projects WHERE root=?", (str(retained),)).fetchone()[:]==("complete",1)
     finally:
         pre.close()
 
@@ -990,7 +1007,8 @@ def test_external_state_is_preserved_across_restart(tmp_path: Path):
         reopened.close()
 
 
-def test_missing_project_root_is_unregistered_from_any_preprocessing_phase(tmp_path: Path):
+@pytest.mark.parametrize("phase", ["inventory", "rag", "deterministic"])
+def test_missing_project_root_waits_without_purging_from_any_preprocessing_phase(tmp_path: Path, monkeypatch, phase: str):
     cfg = _cfg(tmp_path)
     repo = tmp_path / "deleted-repo"
     tools = RepositoryTools(cfg)
@@ -998,13 +1016,21 @@ def test_missing_project_root_is_unregistered_from_any_preprocessing_phase(tmp_p
     try:
         purged = []
         pre.rag.remove_project = lambda *args, **kwargs: purged.append(args[0])
+        monkeypatch.setattr(pre, "_background_work_allowed", lambda: True)
+        now = time.time()
         with closing(pre._connect()) as con:
             con.execute("INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at) VALUES(?,?,?,?,?,?)",
-                        (str(repo), "test", "queued", "rag", 0, 0))
+                        (str(repo), "test", "queued", phase, now, now))
+            con.execute("INSERT INTO file_refs(root,path,content_hash,size,generation,updated_at) VALUES(?,'kept.py','known-hash',1,1,?)",
+                        (str(repo), now))
             con.commit()
-        assert pre._step({"root": str(repo), "workspace": "test", "phase": "rag"}) is True
-        assert pre._project_row(str(repo)) is None
-        assert purged == [str(repo)]
+        assert pre._step({"root": str(repo), "workspace": "test", "phase": phase}) is False
+        row = pre._project_row(str(repo))
+        assert row["status"] == "waiting" and row["last_error"] == "project_root_missing"
+        assert row["phase"] == phase and row["next_check_at"] > now
+        with closing(pre._connect()) as con:
+            assert con.execute("SELECT content_hash FROM file_refs WHERE root=? AND path='kept.py'", (str(repo),)).fetchone()[0] == "known-hash"
+        assert purged == []
     finally:
         pre.close()
 

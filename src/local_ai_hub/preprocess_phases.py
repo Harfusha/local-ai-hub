@@ -2,25 +2,98 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+import stat
 from typing import Any
 
 
 class PreprocessPhaseMixin:
+    def _invalidate_stale_source_refs(self, root: str, stale_paths: list[str],
+                                      pending_hashes: dict[str, str]) -> list[str]:
+        """Rehash only still-matching refs and remove their obsolete source rows."""
+        from . import preprocess as services_module
+        accepted: list[str] = []
+        write_batch_size = services_module._MISSING_REF_WRITE_BATCH_SIZE
+        for offset in range(0, len(stale_paths), write_batch_size):
+            stale_batch = stale_paths[offset:offset + write_batch_size]
+            with self._db_lock, services_module.closing(self._connect()) as con:
+                tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                has_fts = "source_fts" in tables
+                has_index = "source_index" in tables
+                with services_module.write_transaction(con, max_duration_seconds=5.0, rollback_label="preprocessor stale unwatched refs"):
+                    stale_fts_paths: list[str] = []
+                    for rel in stale_batch:
+                        expected_hash = pending_hashes[rel]
+                        changed = con.execute(
+                            "UPDATE file_refs SET needs_hash=1, rag_hash=NULL "
+                            "WHERE root=? AND path=? AND content_hash=? AND needs_hash=0",
+                            (root, rel, expected_hash),
+                        ).rowcount
+                        # A newer source generation is never invalidated by an
+                        # older index batch, including the FTS view of that path.
+                        if changed:
+                            accepted.append(rel)
+                            if has_index:
+                                con.execute(
+                                    "DELETE FROM source_index WHERE root=? AND path=? AND content_hash=?",
+                                    (root, rel, expected_hash),
+                                )
+                            if has_fts:
+                                stale_fts_paths.append(rel)
+                    if stale_fts_paths:
+                        placeholders = ",".join("?" for _ in stale_fts_paths)
+                        delete_filter = f"root=? AND path IN ({placeholders})"
+                        if has_index:
+                            delete_filter += (
+                                " AND NOT EXISTS (SELECT 1 FROM source_index s "
+                                "WHERE s.root=published.root AND s.path=published.path)"
+                            )
+                        self._delete_fts_rows(con, delete_filter, (root, *stale_fts_paths))
+
+        return accepted
+
     def _step_hash(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module
         root = str(row["root"])
         limit = max(1, int(self.cfg.get("hash_files_per_step", 256)))
-        hash_key = (root, int(row.get("generation", 0) or 0))
         with self._db_lock, services_module.closing(self._connect()) as con:
-            pending = con.execute(
-                "SELECT path,content_hash,rag_hash FROM file_refs WHERE root=? AND needs_hash=1 ORDER BY path LIMIT ?",
+            selected = con.execute(
+                """SELECT f.path,f.content_hash,f.size,f.mtime_ns,f.rag_hash,f.card_key,
+                          f.generation,f.updated_at,p.registered_at,p.workspace,
+                          p.generation AS project_generation,p.phase AS project_phase,
+                          p.inventory_request_generation,p.inventory_completed_generation
+                   FROM projects p LEFT JOIN file_refs f ON f.root=p.root AND f.needs_hash=1
+                   WHERE p.root=? ORDER BY f.path LIMIT ?""",
                 (root, limit),
             ).fetchall()
+        if not selected:
+            return False
+        project = selected[0]
+        if (row.get("registered_at") is not None and row["registered_at"] != project["registered_at"]
+                or row.get("phase") == "hash" and project["project_phase"] != "hash"
+                or project["inventory_request_generation"] > project["inventory_completed_generation"]):
+            return False
+        project_guard = (
+            "root=? AND registered_at=? AND workspace=? AND generation=? AND phase=? "
+            "AND inventory_request_generation=? AND inventory_completed_generation=?"
+        )
+        project_identity = (root, project["registered_at"], project["workspace"],
+                            project["project_generation"], project["project_phase"],
+                            project["inventory_request_generation"], project["inventory_completed_generation"])
+        hash_key = (root, int(project["project_generation"]))
+        pending = selected if project["path"] is not None else []
         if not pending:
-            with self._hash_git_maps_lock:
-                self._hash_git_maps.pop(hash_key, None)
-            self._set_project(root, phase="code_index")
-            return True
+            # The last hash checkpoint cannot advance a newer registration or
+            # skip work queued by an editor between selection and publication.
+            advanced = self._write_retry(lambda con: con.execute(
+                "UPDATE projects SET phase='code_index',updated_at=? WHERE " + project_guard
+                + " AND NOT EXISTS (SELECT 1 FROM file_refs WHERE root=? AND needs_hash=1)",
+                (services_module.time.time(), *project_identity, root),
+            ).rowcount)
+            if advanced:
+                with self._hash_git_maps_lock:
+                    self._hash_git_maps.pop(hash_key, None)
+                self._invalidate_status_cache()
+            return bool(advanced)
         base = services_module.Path(root)
         def _hash_one(item: sqlite3.Row) -> tuple[str, str, bool]:
             rel = str(item["path"])
@@ -53,21 +126,28 @@ class PreprocessPhaseMixin:
             hashed_results = list(map(_hash_one, pending))
         else:
             hashed_results = list(self._hash_pool().map(_hash_one, pending))
-        if hasattr(self, "ingest_cache") and self.ingest_cache is not None:
-            for rel, digest, same in hashed_results:
-                if not same:
-                    self.ingest_cache.invalidate(rel, root=root)
-                    inv = getattr(self.repo_tools, "invalidate_snapshot", None)
-                    if callable(inv):
-                        inv((base / rel).resolve(strict=False))
-
         now = services_module.time.time()
+        accepted = []
         with self._db_lock, services_module.closing(self._connect()) as con:
-            con.executemany(
-                "UPDATE file_refs SET content_hash=?,needs_hash=0,card_key=CASE WHEN ? THEN card_key ELSE NULL END,updated_at=? WHERE root=? AND path=?",
-                [(digest, int(same), now, root, rel) for rel, digest, same in hashed_results],
-            )
-            batch_paths = [rel for rel, digest, _ in hashed_results if digest]
+            for item, result in zip(pending, hashed_results, strict=True):
+                rel, digest, same = result
+                # The editor fast path can publish a newer ref and lexical row
+                # while this worker is hashing. Match the exact observed ref
+                # and root registration/generation in the same writer turn.
+                updated = con.execute(
+                    """UPDATE file_refs SET content_hash=?,needs_hash=0,
+                           card_key=CASE WHEN ? THEN card_key ELSE NULL END,updated_at=?
+                       WHERE root=? AND path=? AND needs_hash=1 AND content_hash=?
+                         AND size=? AND mtime_ns=? AND generation=? AND updated_at=?
+                         AND rag_hash IS ? AND card_key IS ?
+                         AND EXISTS (SELECT 1 FROM projects WHERE """ + project_guard + ")",
+                    (digest, int(same), now, root, rel, item["content_hash"],
+                     item["size"], item["mtime_ns"], item["generation"], item["updated_at"],
+                     item["rag_hash"], item["card_key"], *project_identity),
+                ).rowcount
+                if updated:
+                    accepted.append(result)
+            batch_paths = [rel for rel, digest, _ in accepted if digest]
             if batch_paths:
                 for batch in services_module.sqlite_batches(batch_paths):
                     placeholders = ",".join("?" for _ in batch)
@@ -97,10 +177,18 @@ class PreprocessPhaseMixin:
             # separate path namespace, so it still needs its own chunk rows. The
             # RAG step reuses global content-hash embeddings without re-embedding.
             con.commit()
-        with self._stats_lock:
-            self._stats["hashed_files"] = self._stats.get("hashed_files", 0) + len(hashed_results)
-        self._record_progress(root, len(hashed_results))
-        return True
+        if hasattr(self, "ingest_cache") and self.ingest_cache is not None:
+            for rel, digest, same in accepted:
+                if not same:
+                    self.ingest_cache.invalidate(rel, root=root)
+                    inv = getattr(self.repo_tools, "invalidate_snapshot", None)
+                    if callable(inv):
+                        inv((base / rel).resolve(strict=False))
+        if accepted:
+            with self._stats_lock:
+                self._stats["hashed_files"] = self._stats.get("hashed_files", 0) + len(accepted)
+            self._record_progress(root, len(accepted))
+        return bool(accepted)
 
     def _step_lexical(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module
@@ -147,11 +235,15 @@ class PreprocessPhaseMixin:
                 # cleanup. Drop that ref and let the rest of this batch proceed.
                 return None
             text_origin = "source"
-            if self.deterministic is not None and bool(self.cfg.get("compact_lexical_for_deterministic_declarative", True)):
+            if (file_hash == str(item["content_hash"]) and self.deterministic is not None
+                    and bool(self.cfg.get("compact_lexical_for_deterministic_declarative", True))):
                 try:
-                    compact = self.deterministic.lexical_projection(
-                        root, rel, int(self.cfg.get("deterministic_lexical_max_chars", 12000))
-                    )
+                    from .deterministic import DeterministicEngine
+                    max_chars = int(self.cfg.get("deterministic_lexical_max_chars", 12000))
+                    if type(self.deterministic) is DeterministicEngine:
+                        compact = self.deterministic.lexical_projection(root, rel, max_chars, expected_hash=file_hash)
+                    else:
+                        compact = self.deterministic.lexical_projection(root, rel, max_chars)
                     if compact is not None:
                         text = compact
                         text_origin = "projection"
@@ -238,6 +330,55 @@ class PreprocessPhaseMixin:
         self._record_progress(root, indexed_count)
         return True
 
+    def _deterministic_pending_readonly(self, root: str, limit: int) -> list[tuple[str, str]] | None:
+        """Select only the pending page from the exact two owned databases.
+
+        Custom stores and uncertain file identities retain the normal separate
+        reads. No cross-database writes or retained snapshot are permitted.
+        """
+        from . import preprocess as services_module
+        from .deterministic import DeterministicEngine
+
+        if type(self.deterministic) is not DeterministicEngine:
+            return None
+        try:
+            state = self.state_dir.resolve(strict=True)
+
+            def owned_identity(path: Any, name: str) -> tuple[Any, tuple[int, int]]:
+                canonical = path.resolve(strict=True)
+                observed = path.stat(follow_symlinks=False)
+                if (canonical != state / name or not stat.S_ISREG(observed.st_mode)
+                        or getattr(observed, "st_file_attributes", 0) & 0x400
+                        or not observed.st_ino or observed.st_nlink != 1):
+                    raise ValueError("unverified deterministic selection database")
+                return canonical, (int(observed.st_dev), int(observed.st_ino))
+
+            source_path, source_identity = owned_identity(self.db_path, "preprocess.sqlite3")
+            target_path, target_identity = owned_identity(self.deterministic.db_path, "deterministic.sqlite3")
+            if source_identity == target_identity:
+                return None
+            with services_module.closing(services_module.connect_sqlite(
+                source_path, read_only=True, wal=False,
+                timeout_seconds=min(5.0, self._sqlite_busy_seconds),
+            )) as con:
+                if con.execute("PRAGMA query_only").fetchone()[0] != 1:
+                    return None
+                con.execute("ATTACH DATABASE ? AS det", (target_path.as_uri() + "?mode=ro",))
+                pending = con.execute(
+                    """SELECT f.path,f.content_hash FROM main.file_refs f
+                       LEFT JOIN det.files d ON d.root=f.root AND d.path=f.path
+                       WHERE f.root=? AND f.needs_hash=0 AND f.content_hash<>''
+                         AND d.content_hash IS NOT f.content_hash
+                       ORDER BY f.path LIMIT ?""",
+                    (root, limit),
+                ).fetchall()
+            if (owned_identity(self.db_path, "preprocess.sqlite3") != (source_path, source_identity)
+                    or owned_identity(self.deterministic.db_path, "deterministic.sqlite3") != (target_path, target_identity)):
+                return None
+            return [(str(path), str(content_hash)) for path, content_hash in pending]
+        except (OSError, RuntimeError, TypeError, ValueError, AttributeError, sqlite3.Error):
+            return None
+
     def _step_deterministic(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module
         root = str(row["root"])
@@ -251,25 +392,40 @@ class PreprocessPhaseMixin:
             self._prune_missing_file_refs(root)
             self._missing_refs_checked_generations.add(inventory_key)
             self._missing_refs_checked_generations = self._bound_generation_set(self._missing_refs_checked_generations)
-        with self._db_lock, services_module.closing(self._connect()) as con:
-            refs = [(str(r["path"]), str(r["content_hash"])) for r in con.execute(
-                "SELECT path,content_hash FROM file_refs WHERE root=? AND needs_hash=0 AND content_hash<>'' ORDER BY path", (root,)
-            ).fetchall()]
+        def eligible_refs() -> list[tuple[str, str]]:
+            with self._db_lock, services_module.closing(self._connect()) as con:
+                return [(str(r["path"]), str(r["content_hash"])) for r in con.execute(
+                    "SELECT path,content_hash FROM file_refs WHERE root=? AND needs_hash=0 AND content_hash<>'' ORDER BY path", (root,)
+                ).fetchall()]
+
+        refs = None
         generation_key = inventory_key
         pruned_generations = getattr(self, "_deterministic_pruned_generations", set())
         if generation_key not in pruned_generations:
+            refs = eligible_refs()
             self.deterministic.prune(root, [p for p, _ in refs])
             pruned_generations.add(generation_key)
             self._deterministic_pruned_generations = self._bound_generation_set(pruned_generations)
-        try:
-            with services_module.closing(self.deterministic._connect()) as det_con:
-                existing = dict(det_con.execute("SELECT path, content_hash FROM files WHERE root=?", (root,)).fetchall())
-        except Exception:
-            existing = {}
-        pending = [(p, h) for p, h in refs if existing.get(p) != h][:limit]
+        pending = self._deterministic_pending_readonly(root, limit)
+        if pending is None:
+            # Keep the existing behavior for injected/unsupported stores or
+            # an unavailable exact readonly view, including its retry semantics.
+            if refs is None:
+                refs = eligible_refs()
+            try:
+                with services_module.closing(self.deterministic._connect()) as det_con:
+                    existing = dict(det_con.execute("SELECT path, content_hash FROM files WHERE root=?", (root,)).fetchall())
+            except Exception:
+                existing = {}
+            pending = [(p, h) for p, h in refs if existing.get(p) != h][:limit]
         if not pending:
             try:
-                self.deterministic.refresh_manifests(root)
+                manifest_result = self.deterministic.refresh_manifests(root)
+                if isinstance(manifest_result, dict) and manifest_result.get("success") is False:
+                    reason = manifest_result.get("reason")
+                    if reason not in ("manifest_source_unverified", "manifest_state_changed"):
+                        reason = "manifest_refresh_incomplete"
+                    services_module.logger.warning("Deterministic manifest refresh incomplete (%s)", reason)
             except Exception as index_exc:
                 services_module.logger.warning("Deterministic manifest refresh failed (%s)", type(index_exc).__name__)
             try:
@@ -301,6 +457,19 @@ class PreprocessPhaseMixin:
             return True
 
         update_batch = getattr(self.deterministic, "update_files_batch", None)
+        pending_hashes = dict(pending)
+        stale_paths: set[str] = set()
+
+        def requeue_stale() -> bool:
+            if not stale_paths:
+                return False
+            accepted = self._invalidate_stale_source_refs(root, sorted(stale_paths), pending_hashes)
+            if not accepted:
+                return False
+            self._set_project(root, phase="hash", status="queued", next_check_at=0,
+                              last_error=None, retry_after=0)
+            return True
+
         if callable(update_batch):
             progressed = 0
             failed_count = 0
@@ -317,7 +486,15 @@ class PreprocessPhaseMixin:
                         batches.extend((batch[midpoint:], batch[:midpoint]))
                     else:
                         progressed += int(result.get("updated", 0)) + int(result.get("cached", 0))
-                        failed_count += int(result.get("failed", 0))
+                        failed = int(result.get("failed", 0))
+                        mismatches = result.get("source_digest_mismatch_paths", [])
+                        batch_paths = {path for path, _ in batch}
+                        if (not isinstance(mismatches, list)
+                                or any(type(path) is not str or path not in batch_paths for path in mismatches)
+                                or len(set(mismatches)) != len(mismatches) or len(mismatches) > failed):
+                            raise RuntimeError("deterministic batch returned invalid source mismatch receipt")
+                        stale_paths.update(mismatches)
+                        failed_count += failed - len(mismatches)
             except Exception as batch_exc:
                 services_module.logger.warning(
                     "Deterministic batch update failed root=%s pending=%d progressed=%d (%s)",
@@ -327,6 +504,8 @@ class PreprocessPhaseMixin:
                     with self._stats_lock:
                         self._stats["deterministic_files"] += progressed
                     self._record_progress(root, progressed)
+                if requeue_stale():
+                    return True
                 retry_at = services_module.time.time() + 60.0
                 self._set_project(
                     root, phase="deterministic", status="waiting",
@@ -339,9 +518,13 @@ class PreprocessPhaseMixin:
             failed_update = False
             for p, digest in pending:
                 try:
-                    updated = bool(self.deterministic.update_file(root, p, digest).get("success"))
+                    result = self.deterministic.update_file(root, p, digest)
+                    updated = bool(result.get("success"))
                     progressed += int(updated)
-                    failed_update |= not updated
+                    if not updated and result.get("error_code") == "source_digest_mismatch":
+                        stale_paths.add(p)
+                    else:
+                        failed_update |= not updated
                 except Exception as index_exc:
                     services_module.logger.warning("Deterministic file update failed (%s)", type(index_exc).__name__)
                     failed_update = True
@@ -350,6 +533,8 @@ class PreprocessPhaseMixin:
                     with self._stats_lock:
                         self._stats["deterministic_files"] += progressed
                 self._record_progress(root, progressed)
+                if requeue_stale():
+                    return True
                 retry_at = services_module.time.time() + 60.0
                 self._set_project(
                     root, phase="deterministic", status="waiting",
@@ -359,7 +544,10 @@ class PreprocessPhaseMixin:
                 return True
         with self._stats_lock:
             self._stats["deterministic_files"] += progressed
-        self._record_progress(root, progressed)
+        if progressed:
+            self._record_progress(root, progressed)
+        if requeue_stale():
+            return True
         if callable(update_batch) and failed_count:
             # A directory can move after inventory but before this batch reads
             # it. Retrying the same missing paths cannot make progress.

@@ -14,12 +14,11 @@ from tests.test_http_route_operation_acceptance import running_http_hub
 
 
 def test_ast_mode_is_scoped_to_diff_review():
-    assert validate_operation_arguments("local_ai_repo", "review_diff", {"action": "review_diff", "mode": "ast"}) is None
+    assert validate_operation_arguments("local_ai_repo", "review_diff", {"action": "review_diff", "mode": "ast", "diff": "-x\n+y"}) is None
     assert "review_diff" in validate_operation_arguments("local_ai_repo", "search", {"action": "search", "mode": "ast"})
 
 
-@pytest.mark.parametrize("selection", [{"task": "ast"}, {"mode": "ast"}])
-def test_ast_review_supplied_diff_over_mcp_and_http(running_http_hub, tmp_path, monkeypatch, selection):
+def test_ast_review_supplied_diff_over_mcp_and_http(running_http_hub, tmp_path, monkeypatch):
     base_url, app = running_http_hub
     client = HubClient(config_path=str(tmp_path / "config.toml"), auto_start=False)
     client._http_port = int(base_url.rsplit(":", 1)[1])
@@ -30,7 +29,7 @@ def test_ast_review_supplied_diff_over_mcp_and_http(running_http_hub, tmp_path, 
 
     async def call():
         request = mcp_types.CallToolRequest(method="tools/call", params=mcp_types.CallToolRequestParams(
-            name="local_ai_repo", arguments={"action": "review_diff", "diff": diff, **selection}))
+            name="local_ai_repo", arguments={"action": "review_diff", "diff": diff, "mode": "ast"}))
         return (await mcp_server.mcp._mcp_server.request_handlers[mcp_types.CallToolRequest](request)).root
 
     try:

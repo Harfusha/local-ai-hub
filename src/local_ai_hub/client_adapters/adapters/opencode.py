@@ -23,7 +23,9 @@ class OpenCodeAdapter(BaseClientAdapter):
         client_id="opencode",
         display_name="OpenCode",
         hook_support=HookSupport.JS_PLUGIN,
-        hook_events=("context", "execute.after", "permission.evaluate"),
+        # Implemented plugin events, not proof of registration in the current host.
+        # execute.before is non-managed only; http.request is Hub-provider configuration only.
+        hook_events=("context", "execute.before", "http.request"),
         instruction_targets=(InstructionTarget.SYSTEM_PROMPT,),
         has_token_tracking=False,
         has_reasoning_tokens=False,

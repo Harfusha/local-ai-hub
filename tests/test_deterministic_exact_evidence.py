@@ -8,9 +8,12 @@ class _Evidence:
         self.items = []
         self.provenance = []
 
-    def put_many(self, root, items):
+    def put_many(self, root, items, *, source_code=None):
         self.items = items
-        return [{"evidence_id": f"evidence-{index}"} for index, _ in enumerate(items)]
+        stored = [{"evidence_id": f"evidence-{index}"} for index, _ in enumerate(items)]
+        if source_code is not None:
+            self.provenance.extend((item["evidence_id"], root, source_code) for item in stored)
+        return stored
 
     def record_source_provenance(self, evidence_id, *, root, source_code):
         self.provenance.append((evidence_id, root, source_code))

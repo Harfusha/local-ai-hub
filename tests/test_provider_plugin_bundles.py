@@ -34,7 +34,12 @@ def test_provider_skill_snapshots_keep_active_laya_and_live_schema_authority():
             ROOT / "plugins" / provider / "local-ai-hub" / "skills"
             / "local-ai-orchestrator" / "references" / "workflows.md"
         ).read_text(encoding="utf-8")
-        assert "local inference stays bounded and advisory" in workflow
+        from local_ai_hub.features import FeatureSet
+        from local_ai_hub.generator import portable_provider_config
+        if FeatureSet(portable_provider_config(ROOT)).tasks:
+            assert "local inference stays bounded and advisory" in workflow
+        else:
+            assert "## Local semantic work" not in workflow
 
 
 def test_orchestrator_skill_discovery_description_covers_supported_providers():
@@ -181,6 +186,9 @@ def test_explicit_host_hook_identity_overrides_inherited_provider_env(tmp_path, 
     spec.loader.exec_module(module)
 
     install = tmp_path / "hub-install"
+    install.mkdir()
+    (install / "config.toml").write_text("[local_ai_hub]\n", encoding="utf-8")
+    monkeypatch.setenv("LOCAL_AI_CONFIG", str(install / "config.toml"))
     installed = {}
 
     def invoke(args, env):
@@ -315,18 +323,16 @@ def test_devin_plugin_bundles_agent_plugins_mcp_and_current_skills():
     _assert_shared_skills(plugin)
 
 
-def test_cursor_plugin_bundles_mcp_skills_rules_and_permission_hooks():
+def test_cursor_plugin_bundles_mcp_skills_and_static_rules():
     plugin = ROOT / "plugins" / "cursor" / "local-ai-hub"
     manifest = json.loads((plugin / ".cursor-plugin" / "plugin.json").read_text(encoding="utf-8-sig"))
     mcp = json.loads((plugin / "mcp.json").read_text(encoding="utf-8-sig"))
-    hooks = json.loads((plugin / "hooks" / "hooks.json").read_text(encoding="utf-8-sig"))
 
-    assert manifest["hooks"] == "./hooks/hooks.json"
     assert mcp["mcpServers"]["local-ai"]["args"] == ["${CURSOR_PLUGIN_ROOT}/scripts/run_hub.py", "mcp_server"]
     assert mcp["mcpServers"]["local-ai"]["env"]["LOCAL_AI_AGENT"] == "cursor"
-    assert hooks["hooks"]["beforeShellExecution"][0]["failClosed"] is True
-    assert "afterFileEdit" in hooks["hooks"]
-    assert (plugin / "rules" / "local-ai-hub.mdc").is_file()
+    assert "hooks" not in manifest
+    assert not (plugin / "hooks" / "hooks.json").exists()
+    assert "alwaysApply: true" in (plugin / "rules" / "local-ai-hub.mdc").read_text(encoding="utf-8")
     assert (plugin / "scripts" / "run_hub.py").is_file()
     _assert_shared_skills(plugin)
 
@@ -339,11 +345,11 @@ def test_gemini_cli_extension_bundles_mcp_skills_context_and_native_hooks():
     assert manifest["name"] == "local-ai-hub"
     assert manifest["mcpServers"]["local-ai"]["args"] == ["${extensionPath}/scripts/run_hub.py", "mcp_server"]
     assert manifest["mcpServers"]["local-ai"]["env"]["LOCAL_AI_AGENT"] == "gemini_cli"
-    assert set(hooks["hooks"]) == {"SessionStart", "BeforeAgent", "BeforeTool", "AfterTool"}
+    assert set(hooks["hooks"]) == {"SessionStart"}
     for event in hooks["hooks"].values():
         assert isinstance(event, list)
         assert all(isinstance(group, dict) and isinstance(group.get("hooks"), list) for group in event)
-    assert "${extensionPath}" in hooks["hooks"]["BeforeTool"][0]["hooks"][0]["command"]
+    assert "${extensionPath}" in hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"]
     assert (plugin / "GEMINI.md").is_file()
     _assert_shared_skills(plugin)
 

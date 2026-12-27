@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import uninstall
-from install_ownership import record_external_block, record_external_json_key, read_install_manifest, write_install_manifest
+from install_ownership import record_external_block, record_external_file, record_external_json_key, read_install_manifest, write_install_manifest
 from tools import setup as setup_script
 
 
@@ -168,41 +168,43 @@ def test_devin_hook_setup_rolls_back_only_hub_tool_entries(tmp_path: Path, monke
     assert restored == {"theme": "dark", "hooks": {"SessionStart": [{"matcher": "", "hooks": []}]}}
 
 
-def test_copilot_hook_setup_removes_only_its_new_managed_file_on_uninstall(tmp_path: Path, monkeypatch) -> None:
+def _legacy_copilot_file(install: Path, path: Path, python: Path) -> None:
+    script = install / "src" / "local_ai_hub" / "repo_plan" / "host_hooks.py"
+    command = f'"{python.resolve()}" "{script.resolve()}" --host copilot --event preToolUse'
+    value = {"version": 1, "hooks": {"preToolUse": [{"type": "command", "command": command, "timeoutSec": 5}]}}
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    record_external_file(install, path, path.read_bytes())
+
+
+def test_copilot_retired_hook_file_remains_uninstall_owned(tmp_path: Path) -> None:
     install = tmp_path / "installed-hub"
-    hook_source = install / "src" / "local_ai_hub" / "repo_plan" / "host_hooks.py"
-    hook_source.parent.mkdir(parents=True)
-    hook_source.write_text("# managed hook source\n", encoding="utf-8")
+    install.mkdir()
     write_install_manifest(install)
-    monkeypatch.setattr(setup_script, "_ACTIVE_INSTALL_ROOT", install)
     path = tmp_path / "copilot" / "hooks" / "local-ai-hub.json"
-
-    assert setup_script.sync_copilot_tool_hooks(path, install, tmp_path / "python.exe", False)
-    configured = json.loads(path.read_text(encoding="utf-8"))
-    assert set(configured["hooks"]) == {"preToolUse"}
-
+    python = tmp_path / "python.exe"
+    _legacy_copilot_file(install, path, python)
+    assert setup_script.migrate_retired_provider_hooks("copilot", path, install, python)[0]
+    assert json.loads(path.read_text(encoding="utf-8"))["hooks"] == {}
     uninstall.clean_external_configurations(read_install_manifest(install)["external_ownership"], install)
-
     assert not path.exists()
 
 
-def test_copilot_hook_uninstall_preserves_user_edited_managed_file(tmp_path: Path, monkeypatch) -> None:
+def test_copilot_retired_hook_migration_preserves_user_edited_file_on_uninstall(tmp_path: Path) -> None:
     install = tmp_path / "installed-hub"
-    hook_source = install / "src" / "local_ai_hub" / "repo_plan" / "host_hooks.py"
-    hook_source.parent.mkdir(parents=True)
-    hook_source.write_text("# managed hook source\n", encoding="utf-8")
+    install.mkdir()
     write_install_manifest(install)
-    monkeypatch.setattr(setup_script, "_ACTIVE_INSTALL_ROOT", install)
     path = tmp_path / "copilot" / "hooks" / "local-ai-hub.json"
-
-    assert setup_script.sync_copilot_tool_hooks(path, install, tmp_path / "python.exe", False)
+    python = tmp_path / "python.exe"
+    _legacy_copilot_file(install, path, python)
     configured = json.loads(path.read_text(encoding="utf-8"))
     configured["operatorNote"] = "keep this edit"
     path.write_text(json.dumps(configured), encoding="utf-8")
-
+    assert setup_script.migrate_retired_provider_hooks("copilot", path, install, python)[0]
     uninstall.clean_external_configurations(read_install_manifest(install)["external_ownership"], install)
-
-    assert json.loads(path.read_text(encoding="utf-8"))["operatorNote"] == "keep this edit"
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "version": 1, "hooks": {}, "operatorNote": "keep this edit",
+    }
 
 
 @pytest.mark.parametrize(
@@ -212,7 +214,6 @@ def test_copilot_hook_uninstall_preserves_user_edited_managed_file(tmp_path: Pat
         ("claude", "sync_claude_post_tool_hook", "repo_plan/host_hooks.py", "settings.json"),
         ("claude", "sync_claude_subagent_start_hook", "repo_plan/host_hooks.py", "settings.json"),
         ("gemini", "sync_gemini_cli_hooks", "repo_plan/host_hooks.py", "settings.json"),
-        ("cursor", "sync_cursor_after_file_edit_hook", "repo_plan/host_hooks.py", "hooks.json"),
         ("windsurf", "sync_windsurf_policy_hooks", "windsurf_hook.py", "hooks.json"),
         ("devin", "sync_devin_post_tool_hook", "repo_plan/host_hooks.py", "config.json"),
     ],
@@ -243,7 +244,6 @@ def test_provider_new_hook_file_rolls_back_with_exact_written_bytes(
         ("claude", "sync_claude_permission_request_hook", "repo_plan/host_hooks.py", "settings.json", "SessionStart"),
         ("claude", "sync_claude_post_tool_hook", "repo_plan/host_hooks.py", "settings.json", "SessionStart"),
         ("gemini", "sync_gemini_cli_hooks", "repo_plan/host_hooks.py", "settings.json", "BeforeAgent"),
-        ("cursor", "sync_cursor_after_file_edit_hook", "repo_plan/host_hooks.py", "hooks.json", "beforeSubmitPrompt"),
         ("windsurf", "sync_windsurf_policy_hooks", "windsurf_hook.py", "hooks.json", "post_mcp_tool_use"),
     ],
 )

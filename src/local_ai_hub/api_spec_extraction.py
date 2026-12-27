@@ -4,6 +4,7 @@ import ast
 import json
 import os
 import re
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -37,12 +38,111 @@ def _api_spec_framework_name(value: str | None) -> str | None:
     return name
 
 
-def _api_spec_source_frameworks(path: Path, source: str) -> set[str]:
+_API_SPEC_MAX_SOURCE_BYTES = 4 * 1024 * 1024
+API_SPEC_SOURCE_SCOPE_REVISION = 2
+
+
+class _SkippedApiSource(ValueError):
+    """One fixed, public incomplete-coverage reason; never raw path/error text."""
+
+
+def _linked_stat(info: os.stat_result) -> bool:
+    return (stat.S_ISLNK(info.st_mode)
+            or bool(getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)))
+
+
+def _directory_identity(info: os.stat_result) -> tuple[int, int]:
+    return info.st_dev, info.st_ino
+
+
+def _api_source_stat(root: Path, root_identity: tuple[int, int], path: Path) -> os.stat_result:
+    relative = path.relative_to(root)
+    if not relative.parts or ".." in relative.parts:
+        raise _SkippedApiSource("source_outside_scope")
+    info = root.lstat()
+    if _linked_stat(info) or not stat.S_ISDIR(info.st_mode) or _directory_identity(info) != root_identity:
+        raise _SkippedApiSource("repository_identity_changed")
+    current = root
+    for index, part in enumerate(relative.parts):
+        current = current / part
+        info = current.lstat()
+        if _linked_stat(info):
+            raise _SkippedApiSource("linked_source_skipped")
+        if index < len(relative.parts) - 1 and not stat.S_ISDIR(info.st_mode):
+            raise _SkippedApiSource("non_directory_source_component")
+    if not stat.S_ISREG(info.st_mode):
+        raise _SkippedApiSource("non_regular_source_skipped")
+    if info.st_ino <= 0:
+        raise _SkippedApiSource("source_identity_unavailable")
+    return info
+
+
+def _open_api_source(root: Path, root_identity: tuple[int, int], path: Path) -> int:
+    flags = (os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_NONBLOCK", 0))
+    # On platforms with openat/no-follow, bind every ancestor to an opened
+    # directory rather than following a changed pathname between checks.
+    if os.open in getattr(os, "supports_dir_fd", ()) and hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW"):
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+        directory_fd = os.open(root, directory_flags)
+        try:
+            if _directory_identity(os.fstat(directory_fd)) != root_identity:
+                raise _SkippedApiSource("repository_identity_changed")
+            parts = path.relative_to(root).parts
+            for part in parts[:-1]:
+                child_fd = os.open(part, directory_flags, dir_fd=directory_fd)
+                os.close(directory_fd)
+                directory_fd = child_fd
+            return os.open(parts[-1], flags, dir_fd=directory_fd)
+        finally:
+            os.close(directory_fd)
+    # Windows path/handle identities and reparse components are checked before
+    # any read and again afterwards, without relying on creation/change times
+    # having identical meanings through lstat and fstat.
+    return os.open(path, flags)
+
+
+def _read_api_source(root: Path, root_identity: tuple[int, int], path: Path, *, strict: bool = False) -> str:
+    """Read one bounded, confined regular-file snapshot; no content hash."""
+    before = _api_source_stat(root, root_identity, path)
+    if not 0 <= before.st_size <= _API_SPEC_MAX_SOURCE_BYTES:
+        raise _SkippedApiSource("source_byte_limit")
+    def stable_identity(info: os.stat_result) -> tuple[int, int, int, int]:
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+    def exact_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
+        return (*stable_identity(info), info.st_ctime_ns)
+    try:
+        with os.fdopen(_open_api_source(root, root_identity, path), "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            checked = _api_source_stat(root, root_identity, path)
+            if (not stat.S_ISREG(opened.st_mode) or _linked_stat(opened)
+                    or stable_identity(opened) != stable_identity(before)
+                    or exact_identity(checked) != exact_identity(before)):
+                raise _SkippedApiSource("source_identity_changed")
+            # Read only the observed size + one growth probe, not the full 4 MiB
+            # allocation for every ordinary short source file.
+            data = stream.read(before.st_size + 1)
+            finished = os.fstat(stream.fileno())
+        current = _api_source_stat(root, root_identity, path)
+    except FileNotFoundError as exc:
+        # An optional source can be absent, but not disappear after an
+        # observed identity without making coverage incomplete.
+        raise _SkippedApiSource("source_identity_changed") from exc
+    if (len(data) != before.st_size or exact_identity(opened) != exact_identity(finished)
+            or exact_identity(before) != exact_identity(current)):
+        raise _SkippedApiSource("source_identity_changed")
+    if b"\x00" in data:
+        raise _SkippedApiSource("binary_source_skipped")
+    # Match the universal-newline behavior of the former Path.read_text.
+    return data.decode("utf-8", errors="strict" if strict else "replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _api_spec_source_frameworks(path: Path, source: str, *, parsed_python: ast.AST | None = None) -> set[str]:
     suffix = path.suffix.casefold()
     frameworks: set[str] = set()
     if suffix == ".py":
         try:
-            tree = ast.parse(source)
+            tree = parsed_python if parsed_python is not None else ast.parse(source)
         except SyntaxError:
             return frameworks
         modules = []
@@ -85,7 +185,39 @@ def extract_api_spec(
             "error": str(exc),
             "supported_frameworks": list(_API_SPEC_FRAMEWORKS),
         }
-    p_root = Path(root).expanduser().resolve(strict=False)
+    try:
+        p_root = Path(root).expanduser().resolve(strict=True)
+        root_stat = p_root.lstat()
+        if not stat.S_ISDIR(root_stat.st_mode) or _linked_stat(root_stat) or root_stat.st_ino <= 0:
+            raise ValueError("root is not a regular directory")
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return {"success": False, "status_code": 404, "terminal": True, "retryable": False,
+                "error": "API specification repository root unavailable"}
+    root_identity = _directory_identity(root_stat)
+    incomplete_reasons: set[str] = set()
+    files_read = skipped_files = skipped_directories = 0
+
+    def skipped(reason: str) -> None:
+        nonlocal skipped_files
+        skipped_files += 1
+        incomplete_reasons.add(reason)
+
+    def read(path: Path, *, optional: bool = False, strict: bool = False) -> str | None:
+        nonlocal files_read
+        try:
+            text = _read_api_source(p_root, root_identity, path, strict=strict)
+        except FileNotFoundError:
+            if not optional:
+                skipped("source_unavailable")
+        except _SkippedApiSource as exc:
+            skipped(str(exc))
+        except (OSError, RuntimeError, ValueError, UnicodeError):
+            skipped("source_unavailable")
+        else:
+            files_read += 1
+            return text
+        return None
+
     skip_dirs = {
         str(name).casefold()
         for name in getattr(repo_tools, "ignore_dirs", ())
@@ -100,9 +232,9 @@ def extract_api_spec(
     # Check for static openapi.json / swagger.json in root
     for spec_name in ("openapi.json", "swagger.json", "openapi.yaml", "openapi.yml"):
         spec_file = p_root / spec_name
-        if spec_file.is_file():
+        spec_text = read(spec_file, optional=True, strict=True)
+        if spec_text is not None:
             try:
-                spec_text = spec_file.read_text(encoding="utf-8")
                 spec_data = json.loads(spec_text)
                 frameworks_by_file[spec_name] = {"openapi"}
                 paths_obj = spec_data.get("paths", {})
@@ -119,19 +251,19 @@ def extract_api_spec(
                                     "file": spec_name,
                                     "line": 1,
                                 })
-            except Exception:
-                pass
+            except (TypeError, ValueError, AttributeError):
+                skipped("static_spec_missing_or_invalid_paths")
 
     scan_patterns = ("*.py", "*.js", "*.ts", "*.mjs", "*.php", "*.ctp", "*.html", "*.htm")
     files_by_pattern: dict[str, list[Path]] = {pattern: [] for pattern in scan_patterns}
     authoritative_registry = p_root / "src" / "local_ai_hub" / "http_route_registry.py"
     registry_is_authoritative = False
-    if authoritative_registry.is_file():
+    skipped_before_registry = skipped_files
+    registry_content = read(authoritative_registry, optional=True)
+    registry_tree: ast.Module | None = None
+    if registry_content is not None:
         try:
-            registry_tree = ast.parse(
-                authoritative_registry.read_text(encoding="utf-8", errors="replace"),
-                filename=str(authoritative_registry),
-            )
+            registry_tree = ast.parse(registry_content, filename=str(authoritative_registry))
             registry_is_authoritative = any(
                 isinstance(node, ast.Assign)
                 and any(
@@ -143,8 +275,10 @@ def extract_api_spec(
                 and node.value.value is True
                 for node in registry_tree.body
             )
-        except (OSError, SyntaxError, UnicodeError):
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            skipped("source_parse_error")
             registry_is_authoritative = False
+    registry_observed = registry_content is not None or skipped_files != skipped_before_registry
 
     if registry_is_authoritative:
         # This repository's canonical route registry is the same table the
@@ -152,8 +286,27 @@ def extract_api_spec(
         # AST-parsing every test and tool file in the repository.
         files_by_pattern["*.py"].append(authoritative_registry)
     else:
-        for current_root, dirnames, filenames in os.walk(p_root, topdown=True, followlinks=False):
-            dirnames[:] = sorted(name for name in dirnames if name.casefold() not in skip_dirs)
+        def walk_error(_exc: OSError) -> None:
+            nonlocal skipped_directories
+            skipped_directories += 1
+            incomplete_reasons.add("directory_unavailable")
+
+        for current_root, dirnames, filenames in os.walk(p_root, topdown=True, followlinks=False, onerror=walk_error):
+            safe_dirs = []
+            for name in sorted(dirnames):
+                if name.casefold() in skip_dirs:
+                    continue
+                try:
+                    info = (Path(current_root) / name).lstat()
+                    if _linked_stat(info) or not stat.S_ISDIR(info.st_mode):
+                        skipped_directories += 1
+                        incomplete_reasons.add("linked_or_non_directory_skipped")
+                        continue
+                except OSError as exc:
+                    walk_error(exc)
+                    continue
+                safe_dirs.append(name)
+            dirnames[:] = safe_dirs
             for filename in sorted(filenames):
                 path = Path(current_root) / filename
                 for pattern in scan_patterns:
@@ -162,12 +315,22 @@ def extract_api_spec(
                         break
 
     for p in files_by_pattern["*.py"]:
-        try:
-            content = p.read_text(encoding="utf-8", errors="replace")
-            tree = ast.parse(content, filename=str(p))
-        except Exception:
-            continue
-        frameworks_by_file[relative_name(p)] = _api_spec_source_frameworks(p, content)
+        if p == authoritative_registry and registry_observed:
+            # The authority marker and extracted routes use the exact same
+            # bounded source snapshot and parsed tree, not a second file read.
+            if registry_content is None or registry_tree is None:
+                continue
+            content, tree = registry_content, registry_tree
+        else:
+            content = read(p)
+            if content is None:
+                continue
+            try:
+                tree = ast.parse(content, filename=str(p))
+            except (SyntaxError, ValueError, RecursionError, MemoryError):
+                skipped("source_parse_error")
+                continue
+        frameworks_by_file[relative_name(p)] = _api_spec_source_frameworks(p, content, parsed_python=tree)
 
         for declaration in tree.body:
             if isinstance(declaration, ast.Assign):
@@ -258,8 +421,10 @@ def extract_api_spec(
     express_call_pat = _API_EXPRESS_ROUTER_METHOD
     next_route_pat = _API_NEXT_ROUTE_HANDLER
     for p in files_by_pattern["*.js"] + files_by_pattern["*.ts"] + files_by_pattern["*.mjs"]:
+        text = read(p)
+        if text is None:
+            continue
         try:
-            text = p.read_text(encoding="utf-8", errors="replace")
             frameworks_by_file[relative_name(p)] = _api_spec_source_frameworks(p, text)
             scan_source = _mask_non_code(text, "typescript" if p.suffix.lower() == ".ts" else "javascript")
             for m in express_call_pat.finditer(scan_source):
@@ -303,6 +468,7 @@ def extract_api_spec(
                         "line": text[:m.start()].count("\n") + 1,
                     })
         except Exception:
+            skipped("source_parse_error")
             continue
 
     php_route_pat = _API_LARAVEL_ROUTE_METHOD
@@ -312,8 +478,10 @@ def extract_api_spec(
     cake_resource_pat = _API_PHP_RESOURCE_ROUTE
 
     for p in files_by_pattern["*.php"] + files_by_pattern["*.ctp"]:
+        text = read(p)
+        if text is None:
+            continue
         try:
-            text = p.read_text(encoding="utf-8", errors="replace")
             frameworks_by_file[relative_name(p)] = _api_spec_source_frameworks(p, text)
             php_scan_source = _mask_non_code(text, "php")
 
@@ -393,12 +561,15 @@ def extract_api_spec(
                     "line": text[:m.start()].count("\n") + 1,
                 })
         except Exception:
+            skipped("source_parse_error")
             continue
 
     form_pat = _API_HTML_FORM_ENDPOINT
     for p in files_by_pattern["*.html"] + files_by_pattern["*.htm"]:
+        text = read(p)
+        if text is None:
+            continue
         try:
-            text = p.read_text(encoding="utf-8", errors="replace")
             html_scan_source = re.sub(
                 r"<!--[\s\S]*?-->",
                 lambda match: "".join("\n" if char == "\n" else " " for char in match.group(0)),
@@ -417,6 +588,7 @@ def extract_api_spec(
                     "line": text[:m.start()].count("\n") + 1,
                 })
         except Exception:
+            skipped("source_parse_error")
             continue
 
     if framework_name:
@@ -424,4 +596,14 @@ def extract_api_spec(
             endpoint for endpoint in endpoints
             if framework_name in frameworks_by_file.get(str(endpoint.get("file") or ""), set())
         ]
-    return build_api_spec_document(p_root.name, endpoints)
+    result = build_api_spec_document(p_root.name, endpoints)
+    result["coverage_complete"] = not incomplete_reasons
+    if incomplete_reasons & {"source_identity_changed", "source_identity_unavailable", "repository_identity_changed", "source_unavailable", "directory_unavailable"}:
+        result["_cacheable"] = False
+    result["coverage"] = {
+        "scope": "authoritative_registry" if registry_is_authoritative else "supported_static_route_sources",
+        "complete": result["coverage_complete"], "files_read": files_read,
+        "skipped_files": skipped_files, "skipped_directories": skipped_directories,
+        "incomplete_reasons": sorted(incomplete_reasons),
+    }
+    return result

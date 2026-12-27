@@ -144,23 +144,42 @@ def _compact(
             if isinstance(raw_value, dict) and isinstance(raw_value.get("request_id"), str):
                 failure["request_id"] = raw_value["request_id"][:160]
             return failure
+    from .mcp_response_budget import EVIDENCE_PAGE_FIELDS, is_evidence_page
+    from .structural_page_contract import (
+        STRUCTURAL_PAGE_FIELDS, invalid_structural_page, is_structural_page, valid_structural_page,
+    )
+    if is_structural_page(raw_value, tool, action):
+        # No client-side truncation: only the scanner knows which file/match
+        # offsets correspond to every returned result.
+        if not valid_structural_page(raw_value):
+            return invalid_structural_page()
+        page = {key: raw_value[key] for key in STRUCTURAL_PAGE_FIELDS}
+        if isinstance(raw_value.get("request_id"), str):
+            page["request_id"] = raw_value["request_id"]
+        return services_module._normalize_deterministic(services_module.account_projection(raw_value, page))
+    if task_kind == "artifact" and is_evidence_page(raw_value, tool, action):
+        # The outer MCP wire fitter owns the dual-channel quota. Do not lose
+        # provenance or silently shorten individual requested slices here.
+        page = {key: raw_value[key] for key in EVIDENCE_PAGE_FIELDS if key in raw_value}
+        if isinstance(raw_value.get("request_id"), str):
+            page["request_id"] = raw_value["request_id"]
+        return services_module._normalize_deterministic(services_module.account_projection(raw_value, page))
     exact_artifact_text = None
     exact_artifact_slices = None
+    exact_source_page = None
     exact_source_text = None
     if (
         task_kind == "artifact" and isinstance(raw_value, dict)
         and raw_value.get("action") == "source" and isinstance(raw_value.get("text"), str)
     ):
+        from .source_slice import source_page_prefix
+
+        exact_source_page = raw_value
         exact_source_text = raw_value["text"]
         requested, _profile, _reuse_key, _enabled = services_module._response_budget(task_kind, options)
         page_limit = min(services_module.MAX_TEXT, max(1, requested // 4))
         if len(raw_value["text"]) > page_limit:
-            raw_value = dict(raw_value)
-            raw_value["text"] = raw_value["text"][:page_limit]
-            raw_value["next_offset"] = raw_value["offset"] + page_limit
-            raw_value["partial"] = True
-            raw_value["truncated"] = True
-            raw_value["complete"] = False
+            raw_value = {**raw_value, **source_page_prefix(exact_source_page, page_limit), "partial": True}
     artifact_page = (
         task_kind == "artifact"
         and isinstance(raw_value, dict)
@@ -652,7 +671,7 @@ def _compact(
         compacted["truncated"] = truncated
         compacted["complete"] = bool(raw_value.get("complete", not has_more)) and not truncated
         compacted["has_more"] = has_more
-    if source_slice and raw_value.get("success") is True and exact_source_text is not None:
+    if source_slice and raw_value.get("success") is True and exact_source_page is not None:
         identity_fields = tuple(
             key for key in SOURCE_SLICE_FIELDS
             if key not in {"text", "line_end", "truncated", "complete", "next_offset"}
@@ -667,60 +686,20 @@ def _compact(
             or compacted.get("success") is not True
             or any(compacted.get(key) != raw_value.get(key) for key in identity_fields)
             or not isinstance(returned_text, str)
-            or not exact_source_text.startswith(returned_text)
+            or (exact_source_text and not returned_text)
+            or not raw_value["text"].startswith(returned_text)
         ):
             requested, _profile, _reuse_key, _enabled = services_module._response_budget(task_kind, options)
-            returned_text = exact_source_text[:max(1, requested // 16)]
-            compacted = {"success": True, **{key: raw_value[key] for key in SOURCE_SLICE_FIELDS if key in raw_value}}
-            omitted_lines = len(exact_source_text.splitlines()) - len(returned_text.splitlines())
-            compacted.update(
-                text=returned_text,
-                line_end=raw_value["line_end"] - max(0, omitted_lines),
-                next_offset=(
-                    raw_value["offset"] + len(returned_text)
-                    if len(returned_text) < len(raw_value["text"])
-                    else raw_value.get("next_offset")
-                ),
-                truncated=bool(raw_value.get("truncated") or len(returned_text) < len(raw_value["text"])),
-                complete=bool(raw_value.get("complete", True)) and len(returned_text) == len(raw_value["text"]),
-            )
-            if compacted["truncated"]:
-                compacted["partial"] = True
+            returned_text = raw_value["text"][:max(1, requested // 16)]
+            compacted = {"success": True}
             if isinstance(value, dict) and isinstance(value.get("response_budget"), dict):
                 compacted["response_budget"] = value["response_budget"]
-        else:
-            compacted["text"] = returned_text
-            compacted["line_end"] = raw_value["line_start"] + max(0, len(returned_text.splitlines()) - 1)
-            shortened = len(returned_text) < len(raw_value["text"])
-            compacted["next_offset"] = (
-                raw_value["offset"] + len(returned_text)
-                if shortened else raw_value.get("next_offset")
-            )
-            compacted["truncated"] = bool(raw_value.get("truncated") or shortened)
-            compacted["complete"] = bool(raw_value.get("complete", True)) and not compacted["truncated"]
-            if compacted["truncated"]:
-                compacted["partial"] = True
-    if source_slice and raw_value.get("success") is True and isinstance(compacted, dict) and compacted.get("success") is True:
-        identity_fields = tuple(
-            key for key in SOURCE_SLICE_FIELDS
-            if key not in {"text", "line_end", "truncated", "complete", "next_offset"}
-        )
-        returned_text = compacted.get("text")
-        expected_next = (
-            raw_value["offset"] + len(returned_text)
-            if isinstance(returned_text, str) and returned_text != raw_value.get("text")
-            else raw_value.get("next_offset")
-        )
-        if (
-            not isinstance(returned_text, str)
-            or not exact_source_text.startswith(returned_text)
-            or any(compacted.get(key) != raw_value.get(key) for key in identity_fields)
-            or compacted.get("next_offset") != expected_next
-        ):
-            compacted = {
-                "success": False, "status_code": 413, "terminal": True, "retryable": False,
-                "error": "Exact source slice exceeds response budget; increase max_response_tokens or reduce the range/max_chars",
-            }
+        # Reconstruct the receipt from the original verified source snapshot,
+        # not from a clipped text or a Unicode-aware splitlines() count.
+        prefix = source_page_prefix(exact_source_page, len(returned_text))
+        compacted.update(prefix)
+        if compacted["truncated"]:
+            compacted["partial"] = True
     if (
         task_kind == "code_index"
         and isinstance(raw_value, dict)

@@ -3,7 +3,7 @@ import { realpath } from "node:fs/promises"
 import path from "node:path"
 import { createGoal, hasCurrentTaskScope, pauseGoal, requireVerifiedExecution, resumeGoal, settleGoal } from "./core.js"
 import { cancelTask, completeTask, createTask, getBoundTask, getCancelledTask, getCompletedTask, getGoalStateForSession, runProjectCommand, saveGoalState, validateTransportOptions } from "./transport.js"
-import { openManagedMcpPipe, opencodeClientInstanceID, opencodeMcpCallParams } from "../../plugins/opencode/local-ai-hub/index.js"
+import { initializeMcpClient, openManagedMcpPipe, opencodeClientInstanceID, opencodeMcpCallParams } from "../../plugins/opencode/local-ai-hub/index.js"
 
 export function resolveManagedPipeServer({ environment = process.env } = {}) {
   const { LOCAL_AI_PIPE_NAME, LOCAL_AI_PIPE_SECRET } = environment
@@ -670,12 +670,7 @@ export default {
       goalMcp = openManagedMcpPipe(pipeServer)
       settings.managedPipeName = pipeServer.environment.LOCAL_AI_PIPE_NAME
       try {
-        const initialized = await goalMcp.request("initialize", {
-          protocolVersion: "2025-03-26", capabilities: {},
-          clientInfo: { name: "local-ai-hub-goal", version: "1" },
-        })
-        if (initialized?.protocolVersion !== "2025-03-26") throw new Error("managed goal MCP protocol negotiation failed")
-        goalMcp.notify("notifications/initialized")
+        await initializeMcpClient(goalMcp, { name: "local-ai-hub-goal", version: "1" })
         const catalog = await goalMcp.request("tools/list", {})
         if (!Array.isArray(catalog?.tools) || !catalog.tools.some((tool) => tool?.name === "local_ai_goal_task")) {
           throw new Error("managed goal MCP tool is unavailable")

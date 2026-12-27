@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from .http_server_proxy import services_module
+from .operation_contracts import batch_replace_request_error, review_diff_mode_argument_error
 
 
 _RETIRED_HTTP_FIELDS = {
@@ -43,6 +44,8 @@ class HttpAuthorizationMixin:
     def _reject_retired_http_fields(path: str, fields: Any) -> None:
         retired = _RETIRED_HTTP_FIELDS.get(path, set())
         if retired.intersection(fields):
+            if path == "/api/code/batch_replace":
+                raise services_module.RequestBodyError("replacements is retired; use edits with path, old and new")
             if path == "/api/repo/split_changes":
                 names = ", ".join(sorted(retired.intersection(fields)))
                 raise services_module.RequestBodyError(f"Unsupported split_changes field(s): {names}; use changed_paths")
@@ -720,10 +723,14 @@ class HttpAuthorizationMixin:
             required_text("symbol", maximum=1024)
         elif path in {"/api/code/ast_outline", "/api/code/symbols_overview", "/api/code/diagnostics"}:
             required_text("path", maximum=4096)
+        elif path == "/api/review/diff":
+            error = review_diff_mode_argument_error(payload.get("mode", "adaptive"), payload.get("instructions"))
+            if error:
+                raise services_module.RequestBodyError(error)
         elif path == "/api/code/batch_replace":
-            edits = payload.get("edits")
-            if not isinstance(edits, list) or not edits:
-                raise services_module.RequestBodyError("edits must be a non-empty list of replacement operations")
+            error = batch_replace_request_error(payload)
+            if error:
+                raise services_module.RequestBodyError(error)
         elif path == "/api/code-intelligence/query":
             action = text(payload.get("action", "search"), "action", 80).strip().lower()
             if action not in {"search", "find_symbol", "overview", "references"}:

@@ -12,6 +12,10 @@ from .client import CURRENT_REQUEST_ATTEMPTS
 from .telemetry_modes import telemetry_mode_settings
 
 
+class ClientRootResolutionError(ValueError):
+    """An explicitly supplied adapter root could not be resolved safely."""
+
+
 def _get_services_module() -> Any:
     for mod_name, mod in list(sys.modules.items()):
         if mod_name.startswith("local_ai_hub._mcp_server_") and mod is not None:
@@ -521,8 +525,19 @@ def _agent_output(
 
     # local_ai_status already has a dedicated compact projection above. The
     # generic minimal projection drops its required readiness identity fields.
+    from .mcp_response_budget import EVIDENCE_PAGE_FIELDS, is_evidence_page
+    from .structural_page_contract import STRUCTURAL_PAGE_FIELDS, is_structural_page
+    from .api_spec_page import API_SPEC_PAGE_FIELDS, is_api_spec_page
+    api_spec_page = is_api_spec_page(value, tool, arguments.get("action"))
+    evidence_page = is_evidence_page(value, tool, arguments.get("action"))
+    structural_page = is_structural_page(value, tool, arguments.get("action"))
     source_slice = tool in {"local_ai_artifact", "local_ai_repo"} and arguments.get("action") == "source"
-    if profile == "minimal" and tool != "local_ai_status" and not source_slice and isinstance(result, dict) and result.get("success") is True:
+    relation_page = (tool == "local_ai_repo" and arguments.get("action") in {"callers", "callees", "implementations"}
+                     and isinstance(value, dict) and value.get("success") is True
+                     and isinstance(value.get(arguments["action"]), list))
+    if (profile == "minimal" and tool != "local_ai_status" and not source_slice
+            and not evidence_page and not structural_page and not relation_page and not api_spec_page
+            and isinstance(result, dict) and result.get("success") is True):
         result = _project_minimal_agent_response(result, tool=tool, action=str(arguments.get("action", "")))
 
     if isinstance(result, dict):
@@ -627,10 +642,11 @@ def _agent_output(
                 projected.setdefault("required_tokens", required)
     if (tool == "local_ai_repo" and arguments.get("action") == "search"
             and isinstance(value, dict) and value.get("success") is True and isinstance(projected, dict)):
-        # Search pagination and source identities survive every projection layer.
-        for field in ("offset", "limit", "total_matches", "has_more", "next_offset", "truncated"):
-            if field in value and (value[field] is None or type(value[field]) in (int, bool)):
-                projected[field] = value[field]
+        # Search pagination, nullable completeness and source identity are
+        # operation results, not private diagnostic observations.
+        from .mcp_response_budget import restore_search_page_metadata
+
+        restore_search_page_metadata(value, projected)
         source_rows, rows = value.get("results"), projected.get("results")
         if isinstance(source_rows, list) and isinstance(rows, list) and len(source_rows) == len(rows):
             restored = []
@@ -660,6 +676,15 @@ def _agent_output(
             projected.update({field: services_module.copy.deepcopy(value[field]) for field in fields if field in value})
         elif artifact_action == "list" and isinstance(value.get("artifacts"), list):
             projected["artifacts"] = services_module.copy.deepcopy(value["artifacts"])
+    if evidence_page and isinstance(projected, dict):
+        projected.update({key: services_module.copy.deepcopy(value[key])
+                          for key in EVIDENCE_PAGE_FIELDS if key in value})
+    if structural_page and isinstance(projected, dict):
+        projected.update({key: services_module.copy.deepcopy(value[key])
+                          for key in STRUCTURAL_PAGE_FIELDS if key in value})
+    if api_spec_page and isinstance(projected, dict):
+        projected.update({key: services_module.copy.deepcopy(value[key])
+                          for key in (*API_SPEC_PAGE_FIELDS, "paths") if key in value})
     return projected
 
 def _instrumented_tool(services_module: Any = None):
@@ -683,6 +708,7 @@ def _instrumented_tool(services_module: Any = None):
             def reject(payload: dict[str, Any]) -> Any:
                 # The dispatcher was never entered. Record one aggregate attempt
                 # without changing the caller's response or forwarding arguments.
+                payload = {**payload, "operation_not_started": True, "outcome_unknown": False}
                 output = services_module._agent_output(payload, fn.__name__, arguments)
                 services_module._record_adoption(
                     fn.__name__, arguments, {"operation_not_started": True, "error": payload.get("error")},
@@ -790,6 +816,12 @@ def _instrumented_tool(services_module: Any = None):
 
             try:
                 result = fn(*args, **kwargs)
+            except ClientRootResolutionError as exc:
+                # Explicit scope failures are terminal user errors, not an
+                # unexpected SDK/dispatcher exception. A helper may run after
+                # a successful read; do not globally claim nothing started.
+                result = {**services_module.contract_error(str(exc), status_code=400),
+                          "error_code": "invalid_root", "terminal": True, "retryable": False}
             except Exception as exc:
                 duration_ms = (time.monotonic() - started) * 1000
                 services_module._record_adoption(fn.__name__, arguments, exc, duration_ms, failed=True, event_id=call_event_id, **transport_counts())

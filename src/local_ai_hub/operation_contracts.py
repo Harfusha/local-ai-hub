@@ -92,6 +92,23 @@ def execution_budget_argument_error(tool: str, action: str, value: Any) -> str |
 
 REPO_PHASES = ("", *CONTEXT_PHASES)
 SPLIT_CHANGE_MODES = ("summary", "details", "semantic", "preflight", "pr", "release", "artifact", "delta")
+PREPROCESS_STATUS_MODES = ("adaptive", "all_projects", "vector_coverage")
+REVIEW_DIFF_MODES = ("adaptive", "ast")
+REGISTERED_OPERATION_KINDS = ("async_jobs", "work_orders", "swarms")
+PREPROCESS_LIFECYCLE_ACTIONS = (
+    "preprocess", "preprocess_refresh", "preprocess_business_logic_refresh",
+    "preprocess_pause", "preprocess_resume", "preprocess_cancel", "preprocess_unregister",
+)
+REPO_ROOT_ONLY_ACTIONS = (
+    "profile", "map", "briefing", "audit_dependencies", "topology",
+    "repo_state", "env_compat", "synthesize_rules",
+)
+REPO_RELATION_ACTIONS = ("callers", "callees", "implementations")
+REPO_CROSS_PROJECT_ACTIONS = ("cross_project_graph", "cross_project_symbols", "cross_project_impact")
+REPO_FINAL_ROOT_ACTIONS = ("dead_code", "context_budget", "reachability_dead_code", "call_graph_diff",
+                           "semantic_diff", *REPO_CROSS_PROJECT_ACTIONS)
+REPO_COHORT_ROOT_ACTIONS = (*REPO_ROOT_ONLY_ACTIONS, *REPO_RELATION_ACTIONS, "verify", "impact", "test_matrix",
+                            *REPO_FINAL_ROOT_ACTIONS)
 MAX_REPO_PIPELINE_PARALLEL_STEPS = 4
 MAX_EVENT_SEQUENCE = (1 << 63) - 1
 _INCIDENT_RECORD_SCHEMA = {
@@ -183,24 +200,53 @@ def split_changes_argument_error(arguments: dict[str, Any]) -> str | None:
     return None
 
 
+def _repo_public_argument_names(actions: Iterable[str]) -> set[str] | None:
+    """Prune only fields accepted by no positively closed, exposed action."""
+    contract = operation_contract("local_ai_repo")
+    if contract is None:
+        return None
+    names = set(_RESPONSE_BUDGET_PROPERTIES) | {"extra_fields", contract["selector_field"]}
+    scoped_fields = _ACTION_SCOPED_FIELDS.get("local_ai_repo", {})
+    for action in actions:
+        row = contract["actions"].get(action)
+        if row is None or row.get("allowed") is None:
+            return None
+        names.update(field for field in row["allowed"]
+                     if field not in scoped_fields or action in scoped_fields[field])
+    return names
+
+
 def repo_pipeline_step_schema(repo_properties: dict[str, Any], repo_actions: Any) -> dict[str, Any]:
     """Preserve registry types and bounds in closed pipeline step inputs."""
-    properties = deepcopy({key: value for key, value in repo_properties.items() if key not in {"steps", "action"}})
+    actions = [action for action in repo_actions if action != "pipeline"]
+    names = _repo_public_argument_names(actions)
+    properties = deepcopy({key: value for key, value in repo_properties.items()
+                           if key not in {"steps", "action"} and (names is None or key in names)})
     properties["id"] = {"type": "string", "maxLength": 128}
-    properties["action"] = {"type": "string", "enum": [action for action in repo_actions if action != "pipeline"]}
+    properties["action"] = {"type": "string", "enum": actions}
     return {"type": "object", "required": ["action"], "properties": properties, "additionalProperties": False,
             "description": "One independent repository request. Cost-bearing steps use their own server allowance; this client-side pipeline has no aggregate execution_budget."}
 
 
-def validate_repo_pipeline_step(step: Any, *, index: int, step_schema: dict[str, Any], features: Any = None) -> tuple[dict[str, Any] | None, str | None]:
+def validate_repo_pipeline_step(
+    step: Any, *, index: int, step_schema: dict[str, Any], features: Any = None, default_root: str | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
     if not isinstance(step, dict):
         return None, f"steps[{index}] must be an object"
     error = _validate_nested_schema(step, step_schema, f"steps[{index}]", "pipeline")
     if error:
         return None, error
-    arguments = {key: value for key, value in step.items() if key != "id"}
-    error = validate_operation_arguments("local_ai_repo", step.get("action"), arguments, features=features)
-    return (None, error) if error else (dict(step), None)
+    effective = dict(step)
+    if "root" not in effective and default_root is not None:
+        # Validate the actual root that the step will receive, not an
+        # incomplete pre-inheritance request. All-project status is rootless.
+        effective["root"] = (
+            "" if effective.get("action") == "preprocess_status" and effective.get("mode") == "all_projects"
+            else default_root
+        )
+    arguments = {key: value for key, value in effective.items() if key != "id"}
+    error = validate_operation_arguments("local_ai_repo", effective.get("action"), arguments, features=features)
+    return (None, error) if error else (effective, None)
 
 
 def _action_contracts(
@@ -332,17 +378,14 @@ _CAPABILITY_BY_OPERATION = {
 
 def capability_minimum_profile(tool: str, action: str) -> str:
     """Return the minimum effective hardware profile for an operation action."""
-    if tool == "local_ai_task":
-        # Hardware determines placement and request admission at execution.
-        # Known actions do not require a fixed machine tier for discovery.
-        if action in _TASK_ACTIONS:
-            return "cpu"
-        # Unknown/future semantic task actions require an explicit policy entry.
-        capability_id = _CAPABILITY_BY_OPERATION.get((tool, action))
-        return str(CAPABILITY_REGISTRY[capability_id]["minimum_profile"]) if capability_id else "max"
     capability_id = _CAPABILITY_BY_OPERATION.get((tool, action))
-    if capability_id is None:
-        return "cpu"
+    if capability_id is not None:
+        minimum = CAPABILITY_REGISTRY[capability_id].get("minimum_profile")
+        return minimum if isinstance(minimum, str) and minimum in _HARDWARE_PROFILE_RANK else "max"
+    # Unclassified known operations are cheap by default. Unknown task actions
+    # require an explicit policy before they can be exposed.
+    if tool == "local_ai_task" and action not in _TASK_ACTIONS:
+        return "max"
     return "cpu"
 
 
@@ -538,6 +581,7 @@ _ACTION_SCOPED_FIELDS = {
             for name in ("phase", "focus", "preload_profile", "repository_revision")
         },
         "changed_paths": frozenset({"delegate", "explore", "reason", "review", "second_opinion", "compress", "submit"}),
+        "include_task_context": frozenset({"delegate", "explore", "continue", "reason", "review", "second_opinion", "submit"}),
     },
     "local_ai_repo": {
         "execution_budget": EXECUTION_BUDGET_ACTIONS["local_ai_repo"],
@@ -565,12 +609,12 @@ _ACTION_SCOPED_FIELDS = {
         "source_offset": frozenset({"source"}),
         "expected_file_sha256": frozenset({"source"}),
         "search_mode": frozenset({"search"}),
-        "limit": frozenset({"search", "code_index", "callers", "callees", "implementations", "hotspots", "call_graph", "find_files", "git_log", "reachability_dead_code", "security_audit", "knowledge_query", "split_changes", "preprocess_status"}),
+        "limit": frozenset({"search", "code_index", "callers", "callees", "implementations", "hotspots", "call_graph", "find_files", "git_log", "reachability_dead_code", "dead_code", "security_audit", "knowledge_query", "split_changes", "preprocess_status", "api_spec"}),
         "max_results": frozenset({"structural_search"}),
-        "offset": frozenset({"search", "code_index", "callers", "callees", "implementations", "find_files", "structural_search", "split_changes", "preprocess_status"}),
+        "offset": frozenset({"search", "code_index", "callers", "callees", "implementations", "find_files", "structural_search", "split_changes", "preprocess_status", "api_spec"}),
         "match_offset": frozenset({"structural_search"}),
         "file_offset": frozenset({"structural_search"}),
-        "expected_revision": frozenset({"structural_search", "split_changes", "preprocess_status"}),
+        "expected_revision": frozenset({"structural_search", "split_changes", "preprocess_status", "api_spec"}),
         "current_observed_change_set_id": frozenset({"split_changes"}),
         "continuation_revision": frozenset({"split_changes"}),
         "continuation_token": frozenset({"split_changes"}),
@@ -579,12 +623,13 @@ _ACTION_SCOPED_FIELDS = {
         "force_include_paths": frozenset({"context"}),
         "old_symbol": frozenset({"ast_refactor"}),
         "new_symbol": frozenset({"ast_refactor"}),
+        "project_roots": frozenset(REPO_CROSS_PROJECT_ACTIONS),
         "old_code": frozenset({"semantic_diff", "patch"}),
         "new_code": frozenset({"semantic_diff", "patch"}),
         "depth": frozenset({"call_graph", "dependency_slice"}),
         "rev1": frozenset({"git_diff"}),
         "rev2": frozenset({"git_diff"}),
-        "base": frozenset({"git_diff", "context", "solve", "split_changes", "affected_tests"}),
+        "base": frozenset({"git_diff", "context", "solve", "split_changes", "affected_tests", "impact", "review_diff"}),
         "head": frozenset({"git_diff", "split_changes"}),
         "start_line": frozenset({"source"}),
         "end_line": frozenset({"source"}),
@@ -696,7 +741,13 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "explain_query": ("query",),
             "dependency_slice": ("query",),
             "structural_search": ("query",),
-            "pipeline": ("steps",),
+            "pipeline": ("root", "steps"),
+            "batch_replace": ("edits",),
+            **{action: ("root",) for action in PREPROCESS_LIFECYCLE_ACTIONS},
+            **{action: ("root",) for action in REPO_COHORT_ROOT_ACTIONS if action not in REPO_RELATION_ACTIONS},
+            **{action: ("root", "query") for action in REPO_RELATION_ACTIONS},
+            "semantic_diff": ("root", "old_code", "new_code"),
+            "cross_project_impact": ("root", "query"),
             # git_history_search allows query to be empty for full commit log
             "cross_repo_contract": ("path",),
             "route": ("path",),
@@ -724,6 +775,12 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "explain_query": ("query",),
             "dependency_slice": ("query",),
             "structural_search": ("query",),
+            "batch_replace": ("edits",),
+            "pipeline": ("root", "steps"),
+            **{action: ("root",) for action in PREPROCESS_LIFECYCLE_ACTIONS},
+            **{action: ("root",) for action in REPO_COHORT_ROOT_ACTIONS if action not in REPO_RELATION_ACTIONS},
+            **{action: ("root", "query") for action in REPO_RELATION_ACTIONS},
+            "cross_project_impact": ("root", "query"),
             "git_history_search": ("query",),
             "cross_repo_contract": ("path",),
             "route": ("path",),
@@ -746,6 +803,25 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "complexity": ("root", "path", "max_tokens", "include_tests"),
             "declaration": ("root", "query", "path"),
             "patch": ("root", "path", "old_code", "new_code"),
+            "batch_replace": ("root", "edits", "dry_run", "owner", "lease_id"),
+            "pipeline": ("root", "steps"),
+            **{action: ("root",) for action in PREPROCESS_LIFECYCLE_ACTIONS if action != "preprocess"},
+            "preprocess": ("root", "is_worktree", "parent_root"),
+            "preprocess_status": ("root", "mode", "limit", "offset", "expected_revision"),
+            **{action: ("root",) for action in REPO_ROOT_ONLY_ACTIONS},
+            "verify": ("root", "evidence"),
+            "impact": ("root", "base", "staged"),
+            "review_diff": ("root", "base", "staged", "task", "diff", "path", "mode", "max_tokens"),
+            "dead_code": ("root", "limit"),
+            "context_budget": ("root", "path", "max_tokens"),
+            "reachability_dead_code": ("root", "path", "limit"),
+            "call_graph_diff": ("root", "diff"),
+            "semantic_diff": ("root", "old_code", "new_code"),
+            "cross_project_graph": ("root", "project_roots"),
+            "test_matrix": ("root", "changed_paths"),
+            "callers": ("root", "query", "limit", "offset"),
+            "callees": ("root", "query", "limit", "offset"),
+            "implementations": ("root", "query", "path", "limit", "offset"),
             "call_graph": ("root", "query", "path", "limit", "depth"),
             "ast_refactor": ("root", "path", "old_symbol", "new_symbol", "staged"),
             "context": ("root", "query", "workspace", "mode", "max_tokens", "token_budget", "task_id", "session_id", "phase", "focus", "preload_profile", "repository_revision", "changed_paths", "base", "staged", "guarded", "since_hash", "approval", "override_reason", "clone_id", "worktree_id", "branch", "repository_id", "include_diagnostics", "path_hints", "directory_hints", "exclude_paths", "force_include_paths"),
@@ -765,11 +841,11 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "generate_tests": ("root", "query", "path", "template_only"),
             "validate_patch": ("root", "query"),
             "generate_mocks": ("root", "query", "path"),
-            "cross_project_symbols": ("root", "query"),
-            "cross_project_impact": ("root", "query"),
+            "cross_project_symbols": ("root", "query", "project_roots"),
+            "cross_project_impact": ("root", "query", "project_roots"),
             "generate_dataset": ("root", "query", "max_tokens", "relation"),
             "explain_query": ("root", "query", "path"),
-            "api_spec": ("root", "query"),
+            "api_spec": ("root", "query", "limit", "offset", "expected_revision"),
             "dependency_slice": ("root", "query", "path", "depth", "max_tokens"),
             "structural_search": ("root", "query", "path", "max_results", "offset", "match_offset", "file_offset", "expected_revision"),
             "migration_drift": ("root", "path"),
@@ -855,6 +931,9 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "steps": {"type": "array", "items": {"type": "object"}},
             "is_worktree": {"type": "boolean", "default": False},
             "parent_root": {"type": "string", "default": ""},
+            "project_roots": {"type": "array", "minItems": 1, "maxItems": 128, "uniqueItems": True,
+                              "items": {"type": "string", "minLength": 1},
+                              "description": "Explicit absolute project roots: unique, including root. Omit for only root."},
             "path_hints": {
                 "type": "array",
                 "maxItems": 64,
@@ -894,8 +973,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "approval": {"type": ["boolean", "string"], "default": ""},
             "override_reason": {"type": "string", "default": ""},
             "staged": {"type": "boolean", "default": False},
-            "mode": {"type": "string", "enum": ["adaptive", "fast", "all_projects", "ast", *SPLIT_CHANGE_MODES],
-                     "description": "Use all_projects with preprocess_status for the registered inventory. Continue with offset and expected_revision=inventory_revision."},
+            "mode": {"type": "string", "enum": ["adaptive", "fast", "all_projects", "vector_coverage", "ast", *SPLIT_CHANGE_MODES]},
             "language": {"type": "string", "default": "auto"},
             "relation": {"type": "string", "default": ""},
             "max_tokens": {"type": "integer", "default": 0},
@@ -921,7 +999,19 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "subagents": {"profile": {"type": "string", "default": ""}},
             "batch_replacement": {
                 "dry_run": {"type": "boolean", "default": False},
-                "edits": {"type": "array", "items": {"type": "object"}},
+                "edits": {
+                    "type": "array", "minItems": 1,
+                    "description": "Batch replacement operations: exact path, old, new (empty new deletes), optional expected_sha256. Only these canonical keys are accepted.",
+                    "items": {
+                        "type": "object", "required": ["path", "old", "new"], "additionalProperties": False,
+                        "properties": {
+                            "path": {"type": "string", "minLength": 1, "description": "Path inside root."},
+                            "old": {"type": "string", "minLength": 1, "description": "Unique exact existing text."},
+                            "new": {"type": "string", "description": "Replacement text; empty deletes."},
+                            "expected_sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$", "description": "Optional current file digest."},
+                        },
+                    },
+                },
                 "owner": {"type": "string"},
                 "lease_id": {"type": "string"},
             },
@@ -966,6 +1056,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
                 "job_action", "task", "context", "candidate", "complexity", "max_tokens",
                 "tasks", "profile", "model", "root", "workspace", "timeout_seconds", "request_id", "changed_paths",
                 "task_id", "phase", "focus", "preload_profile", "repository_revision",
+                "include_task_context",
             ),
             "automation": ("root", "task_id", "automation"),
             "candidate_create": ("candidate_data",),
@@ -1000,6 +1091,8 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "focus": {"type": "array", "items": {"type": "string"}},
             "preload_profile": {"type": "string", "default": ""},
             "repository_revision": {"type": "string", "default": ""},
+            "include_task_context": {"type": "boolean", "default": False,
+                                     "description": "Compile task-scoped context for this model call. Requires task_id."},
             "use_cascade": {"type": "boolean"},
             "smart_review": {"type": "boolean"},
             "verify_tests": {"type": "boolean"},
@@ -1654,20 +1747,25 @@ for _budget_tool, _budget_actions in EXECUTION_BUDGET_ACTIONS.items():
         if _budget_row.get("allowed") is not None:
             _budget_row["allowed"] = (*_budget_row["allowed"], "execution_budget")
 OPERATION_CONTRACTS["local_ai_repo"]["actions"]["pipeline"]["description"] = (
-    "Client-side sequence of independent repository requests. Each cost-bearing step "
-    "has its own bounded server allowance. An aggregate execution_budget is not accepted."
+    "Client-side sequence of independent repository requests. Parent root defaults each scoped step; "
+    "all other operation inputs belong to the individual step. Each cost-bearing step has its own "
+    "bounded server allowance. An aggregate execution_budget is not accepted."
 )
 
 
 def _assist_route_constraint(features: Any) -> dict[str, Any]:
     del features
     return {
+        "required": ["task_kind", "purpose", "text"],
         "properties": {
             "text": {"type": "string", "minLength": 1, "maxLength": 8192},
             "purpose": {"type": "string", "pattern": "^[a-z][a-z0-9_.-]{1,63}$"},
-            "language": {"type": "string", "pattern": "^(auto|\\*|[a-z]{2,8})$"},
+            "language": {"type": "string", "pattern": "^(auto|\\*|[a-z]{2,8})$", "default": "auto"},
             "model": {"type": "string", "maxLength": 128},
-            "max_tokens": {"type": "integer", "minimum": 64, "maximum": 512},
+            # A zero sentinel is resolved to the existing action default before
+            # dispatch; all explicit nonzero assist limits stay bounded.
+            "max_tokens": {"type": "integer", "default": 256,
+                           "anyOf": [{"const": 0}, {"minimum": 64, "maximum": 512}]},
         },
         "allOf": [
             {
@@ -1693,6 +1791,13 @@ def _assist_route_constraint(features: Any) -> dict[str, Any]:
             },
         ],
     }
+
+
+def _compression_output_constraint() -> dict[str, Any]:
+    # The MCP handler accepts zero for its default target (650), otherwise
+    # requires at least 128. Other actions have their own runtime ceilings.
+    return {"properties": {"max_tokens": {"type": "integer", "default": 650,
+                                        "anyOf": [{"const": 0}, {"minimum": 128}]}}}
 
 
 def _assist_argument_error(arguments: dict[str, Any], features: Any) -> str | None:
@@ -1930,6 +2035,10 @@ def operation_input_schema(tool: str, action: str, features: Any = None) -> dict
             "maximum": 32 if action == "plan_catalog" else 100,
             "default": 32 if action == "plan_catalog" else 50,
         }
+    if tool == "local_ai_coord" and action == "operations_inventory":
+        schema["properties"]["kind"] = {
+            "type": "string", "enum": list(REGISTERED_OPERATION_KINDS),
+        }
     if tool == "local_ai_coord" and action == "plan_board_view":
         schema["properties"]["limit"] = {
             "type": "integer", "minimum": 1, "maximum": 100, "default": 50,
@@ -1942,17 +2051,37 @@ def operation_input_schema(tool: str, action: str, features: Any = None) -> dict
             "type": "integer", "minimum": 1, "maximum": 8, "default": 4,
         }
         schema["properties"]["query"] = {"type": "string", "minLength": 1, "maxLength": 2000}
-    if tool == "local_ai_repo" and action == "reachability_dead_code":
+    if tool == "local_ai_repo" and action in {"dead_code", "reachability_dead_code"}:
         schema["properties"]["limit"] = {
-            "type": "integer", "minimum": 1, "maximum": 200, "default": 100,
+            "type": "integer", "minimum": 1, "maximum": 200,
+            "default": 50 if action == "dead_code" else 100,
         }
+    if tool == "local_ai_repo" and action == "api_spec":
+        merge_constraints(schema, _api_spec_page_constraint())
+    if tool == "local_ai_repo" and action == "context_budget":
+        schema["properties"]["max_tokens"] = {
+            "type": "integer", "minimum": 1, "maximum": 100000, "default": 4000,
+        }
+    if tool == "local_ai_repo" and action == "semantic_diff":
+        for name in ("old_code", "new_code"):
+            schema["properties"][name] = {
+                "type": "string", "maxLength": 1_048_576,
+            }
+    if tool == "local_ai_repo" and action == "test_matrix":
+        schema["properties"]["changed_paths"] = {
+            "type": "array", "maxItems": 40, "items": {"type": "string", "minLength": 1}}
+    if tool == "local_ai_repo" and action == "preprocess_status":
+        schema["properties"]["mode"] = {**schema["properties"]["mode"], "enum": list(PREPROCESS_STATUS_MODES)}
+        schema["properties"]["limit"] = {"type": "integer", "minimum": 1, "maximum": 100, "default": 4}
     if tool == "local_ai_repo" and action == "context":
         schema["properties"]["mode"] = {
             "type": "string", "enum": ["adaptive", "fast"], "default": "adaptive",
         }
     if tool == "local_ai_repo" and action == "review_diff":
+        complex_enabled = _complex_review_available(features)
         schema["properties"]["mode"] = {
-            "type": "string", "enum": ["adaptive", "fast", "ast"], "default": "adaptive",
+            "type": "string", "enum": list(REVIEW_DIFF_MODES) if complex_enabled else ["ast"],
+            **({"default": "adaptive"} if complex_enabled else {}),
         }
     if tool == "local_ai_repo" and action == "split_changes":
         schema["properties"]["mode"] = {
@@ -1984,6 +2113,8 @@ def operation_action_guide(tool: str, action: str, features: Any = None) -> dict
     schema["additionalProperties"] = False
 
     def example_value(spec: dict[str, Any]) -> Any:
+        if "const" in spec:
+            return deepcopy(spec["const"])
         if spec.get("enum"):
             return next((item for item in spec["enum"] if item != ""), spec["enum"][0])
         kind = spec.get("type")
@@ -1998,8 +2129,17 @@ def operation_action_guide(tool: str, action: str, features: Any = None) -> dict
             return spec.get("minimum", 0)
         return "example"
 
+    if tool == "local_ai_task" and action == "candidate_promote":
+        # The signed approval is authority, not data an example may invent.
+        return {"success": True, "tool": tool, "action": action, "input_schema": schema,
+                "example": None, "examples_execute": False,
+                "required_live_arguments": ["candidate", "approval_receipt"],
+                "validation_note": "No executable example. Supply the actual candidate ID and complete, current signed approval receipt from the authorized reviewer. Never construct or substitute a receipt from an example."}
     example_schema = deepcopy(schema)
     example = {name: example_value(example_schema["properties"][name]) for name in example_schema.get("required", [])}
+    if tool == "local_ai_repo" and action == "batch_replace":
+        example["edits"] = [{"path": "example.py", "old": "before", "new": "after"}]
+        example["dry_run"] = True
     if tool == "local_ai_task" and action == "assist":
         example.setdefault("task_kind", "classify")
         example.setdefault("purpose", "summary")
@@ -2036,6 +2176,130 @@ def operation_argument_hint(tool: str, action: str, features: Any = None) -> dic
             "required_arguments": schema.get("required", [])}
 
 
+_ACTION_ARGUMENT_RECIPES = {
+    "local_ai_repo": {
+        "preprocess_status": "preprocess_status: root for ordinary scoped status; explicit vector_coverage measures scoped vectors; all_projects omits root, uses limit 1..100 (default 4), offset+expected_revision from the returned inventory.",
+        "search": "search: query, optional single path, limit, offset, include_code; search_mode=lexical|rag|hybrid (omit for automatic selection), not mode/paths/max_results.",
+        "api_spec": "api_spec: query optionally selects framework; limit 1..200 (default 50). Continue with next_offset as offset and inventory_revision as expected_revision; no source rescan.",
+        "structural_search": "structural_search: query, optional path and max_results (not limit).",
+        "code_index": "code_index: query, limit/offset/include_code, no path.",
+        "source": "source: root and path; query with optional max_chars selects a literal-centered first page. Explicit line_start/line_end selects a range. Continue with line_start=requested_line_start, line_end=requested_line_end, source_offset=next_offset, expected_file_sha256=file_sha256; omit query.",
+        "git_status": "git_status: optional path, no limit.",
+        "git_diff": "git_diff: optional single path, staged or revision fields, not paths.",
+        "find_files": "find_files: pattern, limit/offset, not query.",
+        "batch_replace": "batch_replace: edits=[{path,old,new}], dry_run=true to preview; owner and lease_id together if applicable.",
+        "review_diff": "review_diff: root or supplied diff; mode=ast for deterministic review, adaptive model-backed review only when this profile permits.",
+        "generate_tests": "generate_tests: query and optional path; template_only=true for deterministic templates, model generation only when this profile permits.",
+        "dead_code": "dead_code: root, optional limit=1..200 (default 50); not max_tokens.",
+        "context_budget": "context_budget: root, optional path and max_tokens; omit path for the bounded default file sample.",
+        "semantic_diff": "semantic_diff: root, both old_code and new_code strings; use call_graph_diff for a repository diff.",
+        "cross_project_graph": "cross_project_graph: root, optional project_roots=[absolute roots including root].",
+        "cross_project_symbols": "cross_project_symbols: root, query, optional project_roots including root.",
+        "cross_project_impact": "cross_project_impact: root, query, optional project_roots including root.",
+    },
+    "local_ai_artifact": {
+        "source": "source: root, path, optional line_start/line_end and offset; max_chars=512..12000.",
+        "slice": "slice: artifact_id, offset, max_chars; no line_start/line_end. Use source for file lines.",
+    },
+}
+
+
+def _apply_action_field_hints(
+    tool: str, contract: dict[str, Any], actions: tuple[str, ...], properties: dict[str, Any], selector: str,
+) -> None:
+    # Codex's type renderer does not show conditional `required` clauses.
+    # Repeat the registry's action-specific requirements as field descriptions.
+    required_by_field: dict[str, list[str]] = {}
+    for action in actions:
+        for field in contract["actions"][action].get("required", ()):
+            if field in properties and field != selector:
+                required_by_field.setdefault(field, []).append(action)
+    for field, required_actions in required_by_field.items():
+        current = properties[field].get("description", "")
+        hint = "Required for actions: " + ", ".join(required_actions) + "."
+        properties[field]["description"] = f"{current} {hint}".strip()
+    for field, scoped_actions in _ACTION_SCOPED_FIELDS.get(tool, {}).items():
+        if field not in properties:
+            continue
+        exposed = sorted(set(actions) & set(scoped_actions))
+        if exposed:
+            current = properties[field].get("description", "")
+            hint = "Valid only for actions: " + ", ".join(exposed) + "."
+            properties[field]["description"] = f"{current} {hint}".strip()
+    recipes = _ACTION_ARGUMENT_RECIPES.get(tool, {})
+    notes = [recipes[action] for action in actions if action in recipes]
+    if notes and selector in properties:
+        current = properties[selector].get("description", "")
+        properties[selector]["description"] = " ".join((current, *notes)).strip()
+    if tool == "local_ai_artifact" and "source" in actions and "max_chars" in properties:
+        properties["max_chars"]["description"] = "For source use 512..12000; get/slice have their separate limits."
+
+
+def review_diff_mode_argument_error(mode: Any, instruction: Any) -> str | None:
+    if mode not in REVIEW_DIFF_MODES:
+        return "review_diff mode must be adaptive or ast"
+    if mode != "ast" and isinstance(instruction, str) and instruction.strip().lower() == "ast":
+        return "AST task/instructions selector is retired; use mode='ast'"
+    return None
+
+
+def _complex_review_available(features: Any) -> bool:
+    return features is None or bool(getattr(features, "complex_text_enabled", False))
+
+
+def _model_test_generation_available(features: Any) -> bool:
+    if features is None:
+        return True
+    checker = getattr(features, "operation_enabled", None)
+    return bool(callable(checker) and checker("local_ai_repo", "generate_tests"))
+
+
+def _review_diff_constraint(complex_enabled: bool) -> dict[str, Any]:
+    constraint = {
+        "properties": {"mode": {"enum": list(REVIEW_DIFF_MODES) if complex_enabled else ["ast"]}},
+        "anyOf": [
+            {"required": ["root"], "properties": {"root": {"minLength": 1}}},
+            {"required": ["diff"], "properties": {"diff": {"minLength": 1}}},
+        ],
+    }
+    if not complex_enabled:
+        constraint["required"] = ["mode"]
+    return constraint
+
+
+def _template_only_constraint() -> dict[str, Any]:
+    return {"required": ["template_only"], "properties": {"template_only": {"const": True}}}
+
+
+def _api_spec_page_constraint() -> dict[str, Any]:
+    return {"properties": {"limit": {"minimum": 1, "maximum": MAX_PAGE_SIZE, "default": 50}},
+            "allOf": [{"if": {"properties": {"offset": {"minimum": 1}}, "required": ["offset"]},
+                       "then": {"required": ["expected_revision"],
+                                "properties": {"expected_revision": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}}}]}
+
+
+def _preprocess_status_constraint() -> dict[str, Any]:
+    return {
+        "properties": {"mode": {"enum": list(PREPROCESS_STATUS_MODES)},
+                       "limit": {"minimum": 1, "maximum": 100, "default": 4}},
+        "if": {"properties": {"mode": {"const": "all_projects"}}, "required": ["mode"]},
+        "then": {
+            "properties": {"root": {"enum": ["", "."]}},
+            "if": {"properties": {"offset": {"minimum": 1}}, "required": ["offset"]},
+            "then": {"required": ["expected_revision"],
+                     "properties": {"expected_revision": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}},
+        },
+        "else": {"required": ["root"], "properties": {
+            "root": {"minLength": 1}, "limit": False, "offset": {"const": 0}, "expected_revision": False,
+        }},
+    }
+
+
+def _preprocess_mode_scope_constraint(selector: str) -> dict[str, Any]:
+    return {"if": {"properties": {"mode": {"enum": ["all_projects", "vector_coverage"]}}, "required": ["mode"]},
+            "then": {"properties": {selector: {"const": "preprocess_status"}}}}
+
+
 def operation_tool_input_schema(
     tool: str, features: Any = None, *, compact: bool = False,
 ) -> dict[str, Any]:
@@ -2046,15 +2310,15 @@ def operation_tool_input_schema(
 
     schema = operation_parameters_schema(tool, features)
     schema["additionalProperties"] = False
-    if tool == "local_ai_task" and "assist" in operation_actions(tool, features):
-        schema["properties"]["purpose"].update({
-            "pattern": "^[a-z][a-z0-9_.-]{1,63}$",
-            "description": "Short label describing the requested task; it is not a qualification key.",
-        })
-        schema["properties"]["text"].update({"minLength": 1, "maxLength": 8192})
-        schema["properties"]["language"].update({"pattern": "^(auto|\\*|[a-z]{2,8})$"})
-        schema["properties"]["max_tokens"].update({"minimum": 64, "maximum": 512, "default": 256})
-        schema["properties"]["model"].update({"maxLength": 128})
+    actions = operation_actions(tool, features)
+    selector = str(contract.get("selector_field", "action"))
+    properties = schema.setdefault("properties", {})
+    if tool == "local_ai_repo":
+        names = _repo_public_argument_names(actions)
+        if names is not None:
+            properties = {name: value for name, value in properties.items() if name in names}
+            schema["properties"] = properties
+    _apply_action_field_hints(tool, contract, actions, properties, selector)
     if compact:
         # Keep the bounded task-kind shape for compact clients without tying
         # the schema to a model evaluation manifest.
@@ -2065,27 +2329,89 @@ def operation_tool_input_schema(
         if budget_actions:
             constraints.append({"if": {"required": ["execution_budget"]},
                                 "then": {"properties": {"action": {"enum": budget_actions}}}})
-        if tool == "local_ai_task" and "assist" in operation_actions(tool, features):
-            constraints.append({"if": {"properties": {"action": {"const": "assist"}}, "required": ["action"]},
-                                "then": _assist_route_constraint(features)})
+        if tool == "local_ai_task":
+            if "assist" in actions:
+                constraints.append({"if": {"properties": {"action": {"const": "assist"}}, "required": ["action"]},
+                                    "then": _assist_route_constraint(features)})
+            if "compress" in actions:
+                constraints.append({"if": {"properties": {"action": {"const": "compress"}}, "required": ["action"]},
+                                    "then": _compression_output_constraint()})
         if tool == "local_ai_repo":
+            if "review_diff" in actions:
+                constraints.append({"if": {"properties": {selector: {"const": "review_diff"}}, "required": [selector]},
+                                    "then": _review_diff_constraint(_complex_review_available(features))})
+            if "generate_tests" in actions and not _model_test_generation_available(features):
+                constraints.append({"if": {"properties": {selector: {"const": "generate_tests"}}, "required": [selector]},
+                                    "then": _template_only_constraint()})
+            if "api_spec" in actions:
+                constraints.append({"if": {"properties": {selector: {"const": "api_spec"}}, "required": [selector]},
+                                    "then": _api_spec_page_constraint()})
+            if "preprocess_status" in actions:
+                constraints.append({"if": {"properties": {selector: {"const": "preprocess_status"}}, "required": [selector]},
+                                    "then": _preprocess_status_constraint()})
+                constraints.append(_preprocess_mode_scope_constraint(selector))
+            rooted = [action for action in (*PREPROCESS_LIFECYCLE_ACTIONS, *REPO_COHORT_ROOT_ACTIONS)
+                      if action in actions]
+            if rooted:
+                constraints.append({"if": {"properties": {selector: {"enum": rooted}}, "required": [selector]},
+                                    "then": {"required": ["root"], "properties": {"root": {"minLength": 1}}}})
+            relation_actions = [action for action in REPO_RELATION_ACTIONS if action in actions]
+            if relation_actions:
+                constraints.append({"if": {"properties": {selector: {"enum": relation_actions}}, "required": [selector]},
+                                    "then": {"required": ["query"], "properties": {"query": {"minLength": 1}}}})
+            if "semantic_diff" in actions:
+                constraints.append({"if": {"properties": {selector: {"const": "semantic_diff"}}, "required": [selector]},
+                                    "then": {"required": ["old_code", "new_code"],
+                                             "properties": {"old_code": {"type": "string"}, "new_code": {"type": "string"}}}})
+            if "context_budget" in actions:
+                constraints.append({"if": {"properties": {selector: {"const": "context_budget"}}, "required": [selector]},
+                                    "then": {"properties": {"max_tokens": {"minimum": 1, "maximum": 100000, "default": 4000}}}})
+            if "dead_code" in actions:
+                constraints.append({"if": {"properties": {selector: {"const": "dead_code"}}, "required": [selector]},
+                                    "then": {"properties": {"limit": {"minimum": 1, "maximum": 200, "default": 50}}}})
+            if "test_matrix" in actions:
+                constraints.append({"if": {"properties": {selector: {"const": "test_matrix"}}, "required": [selector]},
+                                    "then": {"properties": {"changed_paths": {"maxItems": 40, "items": {"minLength": 1}}}}})
             constraints.append({"if": {"properties": {"action": {"const": "search"}, "summarize_results": {"const": True}},
                                        "required": ["action", "summarize_results"]},
                                 "then": {"not": {"required": ["execution_budget"]}}})
         if tool == "local_ai_coord":
             for action, maximum, default in (("plan_catalog", 32, 32), ("operations_inventory", 100, 50)):
+                fields = {"limit": {"type": "integer", "minimum": 1,
+                                    "maximum": maximum, "default": default}}
+                if action == "operations_inventory":
+                    fields["kind"] = {"enum": list(REGISTERED_OPERATION_KINDS)}
                 constraints.append({
                     "if": {"properties": {"action": {"const": action}}, "required": ["action"]},
-                    "then": {"properties": {"limit": {"type": "integer", "minimum": 1,
-                                                     "maximum": maximum, "default": default}}},
+                    "then": {"properties": fields},
+                })
+        # Only the common primitive shapes need portable conditional checks;
+        # the complete action registry remains authoritative at dispatch.
+        focused = {
+            "local_ai_repo": ("structural_search", "batch_replace", "pipeline"),
+            "local_ai_artifact": ("source", "slice"),
+            "local_ai_coord": ("plan_task_edit", "task_checkpoint"),
+        }
+        for action in focused.get(tool, ()):
+            if action not in actions:
+                continue
+            action_contract = contract["actions"][action]
+            required = [field for field in action_contract["required"] if field in properties]
+            then = {"required": required}
+            if tool == "local_ai_artifact" and action == "source":
+                then["properties"] = {"max_chars": {"minimum": 512, "maximum": 12000}}
+            if tool == "local_ai_repo" and action == "batch_replace":
+                then["properties"] = {"staged": False}
+                then["dependentRequired"] = {"owner": ["lease_id"], "lease_id": ["owner"]}
+            if required or "properties" in then:
+                constraints.append({
+                    "if": {"properties": {selector: {"const": action}}, "required": [selector]},
+                    "then": then,
                 })
         if constraints:
             schema["if"], schema["then"] = {}, {"allOf": constraints}
         return schema
 
-    actions = operation_actions(tool, features)
-    selector = str(contract.get("selector_field", "action"))
-    properties = schema.setdefault("properties", {})
     if tool == "local_ai_coord" and "receipt" in properties:
         receipt = properties["receipt"]
         # Keep the evidence rule while exposing the nested object to renderers
@@ -2125,10 +2451,21 @@ def operation_tool_input_schema(
                 "type": "integer", "minimum": 1, "maximum": 8, "default": 4,
             }
             then["properties"]["query"] = {"type": "string", "minLength": 1, "maxLength": 2000}
-        if tool == "local_ai_repo" and action == "reachability_dead_code":
+        if tool == "local_ai_repo" and action in {"dead_code", "reachability_dead_code"}:
             then.setdefault("properties", {})["limit"] = {
-                "type": "integer", "minimum": 1, "maximum": 200, "default": 100,
+                "type": "integer", "minimum": 1, "maximum": 200,
+                "default": 50 if action == "dead_code" else 100,
             }
+        if tool == "local_ai_repo" and action == "api_spec":
+            then.update(_api_spec_page_constraint())
+        if tool == "local_ai_repo" and action == "context_budget":
+            then.setdefault("properties", {})["max_tokens"] = {
+                "type": "integer", "minimum": 1, "maximum": 100000, "default": 4000,
+            }
+        if tool == "local_ai_repo" and action == "semantic_diff":
+            then.setdefault("properties", {}).update({
+                "old_code": {"type": "string"}, "new_code": {"type": "string"},
+            })
         if tool == "local_ai_coord" and action == "task_list":
             then.setdefault("properties", {})["limit"] = {
                 "type": "integer", "minimum": 1, "maximum": MAX_PAGE_SIZE, "default": 20,
@@ -2146,12 +2483,10 @@ def operation_tool_input_schema(
                 "maximum": 32 if action == "plan_catalog" else 100,
                 "default": 32 if action == "plan_catalog" else 50,
             }
+        if tool == "local_ai_coord" and action == "operations_inventory":
+            then.setdefault("properties", {})["kind"] = {"enum": list(REGISTERED_OPERATION_KINDS)}
         if tool == "local_ai_artifact" and action == "list" and "artifact_id" in disallowed:
             then["not"] = {"required": ["artifact_id"]}
-        if tool == "local_ai_coord" and action not in {"plan_catalog", "operations_inventory", "plan_board_view"}:
-            then.setdefault("properties", {}).setdefault("offset", {})["maximum"] = MAX_PAGE_WINDOW - 1
-        if tool == "local_ai_coord" and action in {"operations_inventory", "plan_board_view"}:
-            then.setdefault("properties", {}).setdefault("offset", {})["maximum"] = MAX_REGISTRY_OFFSET
         if not then:
             continue
         conditions.append({
@@ -2161,6 +2496,22 @@ def operation_tool_input_schema(
             },
             "then": then,
         })
+    if tool == "local_ai_coord":
+        # The same action-specific maximum applied to dozens of identical
+        # conditional rules. One selector enum has exactly the same scope.
+        registry_actions = {"plan_catalog", "operations_inventory", "plan_board_view"}
+        bounded_actions = [action for action in actions if action not in registry_actions]
+        if bounded_actions:
+            conditions.append({
+                "if": {"properties": {selector: {"enum": bounded_actions}}, "required": [selector]},
+                "then": {"properties": {"offset": {"maximum": MAX_PAGE_WINDOW - 1}}},
+            })
+        explicit_registry = [action for action in actions if action in {"operations_inventory", "plan_board_view"}]
+        if explicit_registry:
+            conditions.append({
+                "if": {"properties": {selector: {"enum": explicit_registry}}, "required": [selector]},
+                "then": {"properties": {"offset": {"maximum": MAX_REGISTRY_OFFSET}}},
+            })
     if tool == "local_ai_repo" and "task" in properties:
         task_actions = [
             action for action in actions
@@ -2176,25 +2527,6 @@ def operation_tool_input_schema(
     # Duplicating every field exclusion in each MCP conditional inflated public
     # schemas by hundreds of kilobytes; keep only conditions that clients need
     # for argument construction (required fields and explicit cross-field rules).
-    # Codex's type renderer does not show conditional `required` clauses.
-    # Repeat the registry's action-specific requirements as field descriptions.
-    required_by_field: dict[str, list[str]] = {}
-    for action in actions:
-        for field in contract["actions"][action].get("required", ()):
-            if field in properties and field != selector:
-                required_by_field.setdefault(field, []).append(action)
-    for field, required_actions in required_by_field.items():
-        current = properties[field].get("description", "")
-        hint = "Required for actions: " + ", ".join(required_actions) + "."
-        properties[field]["description"] = f"{current} {hint}".strip()
-    for field, scoped_actions in _ACTION_SCOPED_FIELDS.get(tool, {}).items():
-        if field not in properties:
-            continue
-        exposed = sorted(set(actions) & set(scoped_actions))
-        if exposed:
-            current = properties[field].get("description", "")
-            hint = "Valid only for actions: " + ", ".join(exposed) + "."
-            properties[field]["description"] = f"{current} {hint}".strip()
     if tool == "local_ai_repo" and "context" in actions:
         for field in ("path_hints", "directory_hints", "exclude_paths", "force_include_paths"):
             current = properties[field].get("description", "")
@@ -2700,6 +3032,11 @@ def _schema_cache_inputs(tool: str, features: Any) -> tuple[tuple[str, ...], tup
     }
     if has_profile_gates:
         enabled.add(f"__hardware_profile__:{getattr(features, 'hardware_profile', 'cpu')}")
+    if tool == "local_ai_repo":
+        if _complex_review_available(features):
+            enabled.add("__repo_complex_review__")
+        if _model_test_generation_available(features):
+            enabled.add("__repo_model_test_generation__")
     if tool == "local_ai_task":
         checker = getattr(features, "async_job_action_enabled", None)
         for action in ASYNC_JOB_ACTIONS:
@@ -2745,6 +3082,14 @@ def _cached_operation_parameters_schema(
             properties.pop("job_action", None)
 
     if tool == "local_ai_repo":
+        if "preprocess_status" not in available_actions:
+            properties["mode"]["enum"] = [mode for mode in properties["mode"]["enum"]
+                                           if mode not in {"all_projects", "vector_coverage"}]
+        else:
+            properties["mode"]["description"] = (
+                "For preprocess_status, omit mode for scoped status, use vector_coverage explicitly or all_projects without root. "
+                "All-project continuation uses offset and expected_revision=inventory_revision."
+            )
         if "search_summaries" not in enabled_requirements:
             properties.pop("summarize_results", None)
         properties["phase"] = {"type": "string", "enum": list(REPO_PHASES), "default": ""}
@@ -2972,6 +3317,33 @@ def _cached_operation_parameters_schema(
                 },
                 "then": {"properties": {"target_scope_id": {"const": ""}}},
             })
+    if tool == "local_ai_repo" and "review_diff" in available_actions:
+        parameters.setdefault("allOf", []).append({
+            "if": {"properties": {selector_field: {"const": "review_diff"}}, "required": [selector_field]},
+            "then": _review_diff_constraint("__repo_complex_review__" in enabled_requirements),
+        })
+    if tool == "local_ai_repo" and "generate_tests" in available_actions and "__repo_model_test_generation__" not in enabled_requirements:
+        parameters.setdefault("allOf", []).append({
+            "if": {"properties": {selector_field: {"const": "generate_tests"}}, "required": [selector_field]},
+            "then": _template_only_constraint(),
+        })
+    if tool == "local_ai_repo" and "test_matrix" in available_actions:
+        parameters.setdefault("allOf", []).append({
+            "if": {"properties": {selector_field: {"const": "test_matrix"}}, "required": [selector_field]},
+            "then": {"properties": {"changed_paths": {"maxItems": 40, "items": {"minLength": 1}}}},
+        })
+    if tool == "local_ai_repo" and "preprocess_status" in available_actions:
+        parameters.setdefault("allOf", []).extend((
+            {"if": {"properties": {selector_field: {"const": "preprocess_status"}}, "required": [selector_field]},
+             "then": _preprocess_status_constraint()},
+            _preprocess_mode_scope_constraint(selector_field),
+        ))
+    if tool == "local_ai_repo" and "batch_replace" in available_actions:
+        parameters.setdefault("allOf", []).append({
+            "if": {"properties": {selector_field: {"const": "batch_replace"}}, "required": [selector_field]},
+            "then": {"properties": {"staged": False},
+                     "dependentRequired": {"owner": ["lease_id"], "lease_id": ["owner"]}},
+        })
     if tool == "local_ai_repo" and "hotspots" in available_actions:
         parameters.setdefault("allOf", []).append({
             "if": {
@@ -3117,11 +3489,34 @@ def operation_parameters_schema(tool: str, features: Any = None) -> dict[str, An
             "if": {"properties": {"mode": {"const": "ast"}}, "required": ["mode"]},
             "then": {"properties": {"action": {"const": "review_diff"}}},
         })
-    if tool == "local_ai_task" and features is not None and "assist" in available_actions:
-        schema.setdefault("allOf", []).append({
-            "if": {"properties": {"action": {"const": "assist"}}, "required": ["action"]},
-            "then": _assist_route_constraint(features),
-        })
+    if tool == "local_ai_task":
+        properties = schema["properties"]
+        limits = ["Omit or use 0 for the action default."]
+        if "compress" in available_actions:
+            limits.append("Explicit compress targets are >=128.")
+        if "assist" in available_actions:
+            limits.append("Explicit nonzero assist limits are 64..512.")
+        limits.append("Model operations use their runtime budget.")
+        properties["max_tokens"].update({"minimum": 0, "description": " ".join(limits)})
+        if "compress" in available_actions:
+            schema.setdefault("allOf", []).append({
+                "if": {"properties": {"action": {"const": "compress"}}, "required": ["action"]},
+                "then": _compression_output_constraint(),
+            })
+        if "assist" in available_actions:
+            properties["purpose"].update({
+                "pattern": "^[a-z][a-z0-9_.-]{1,63}$",
+                "description": "Short label describing the requested task; it is not a qualification key.",
+            })
+            # These inputs are shared by other actions (compression, scaffold,
+            # generation). Assist bounds apply only inside its selector branch.
+            properties["text"]["description"] = "For assist, supply 1..8192 characters."
+            properties["language"]["description"] = "For assist, use a lowercase language code, auto, or *."
+            properties["model"]["description"] = "Use an optional configured model tag; for assist, at most 128 characters."
+            schema.setdefault("allOf", []).append({
+                "if": {"properties": {"action": {"const": "assist"}}, "required": ["action"]},
+                "then": _assist_route_constraint(features),
+            })
     return schema
 
 
@@ -3151,7 +3546,15 @@ def validate_operation_call(
         arguments,
         features=features,
     )
-    return (400, error) if error is not None else None
+    if error is not None:
+        return 400, error
+    if tool == "local_ai_repo" and selector_value == "review_diff" and arguments.get("mode", "adaptive") != "ast":
+        if not _complex_review_available(features):
+            return 403, "Model-backed review_diff is disabled for this profile; use mode='ast' or native review"
+    if tool == "local_ai_repo" and selector_value == "generate_tests" and arguments.get("template_only") is not True:
+        if not _model_test_generation_available(features):
+            return 403, "Model-backed test generation is disabled; use template_only=true or native tests"
+    return None
 
 
 def _matches_json_type(value: Any, expected: Any) -> bool:
@@ -3270,6 +3673,83 @@ def _validate_nested_schema(value: Any, schema: dict[str, Any], path: str, actio
     return None
 
 
+def _explicit_repository_root(root: Any) -> bool:
+    return isinstance(root, str) and bool(root.strip()) and "\x00" not in root and (
+        Path(root).is_absolute() or PureWindowsPath(root).is_absolute())
+
+
+def _preprocess_status_argument_error(arguments: dict[str, Any]) -> str | None:
+    mode = arguments.get("mode", "adaptive")
+    root = arguments.get("root", "")
+    if mode not in PREPROCESS_STATUS_MODES:
+        return "preprocess_status mode must be adaptive, all_projects or vector_coverage"
+    if mode == "all_projects":
+        if root not in ("", "."):
+            return "all_projects does not accept a project root"
+        limit, offset = arguments.get("limit", 4), arguments.get("offset", 0)
+        revision = arguments.get("expected_revision")
+        if type(limit) is not int or not 1 <= limit <= 100:
+            return "all_projects limit must be an integer from 1 to 100"
+        if type(offset) is not int or not 0 <= offset < MAX_PAGE_WINDOW:
+            return "all_projects offset must be within the bounded MCP page window"
+        if offset and revision is None:
+            return "expected_revision=inventory_revision is required for a nonzero all_projects offset"
+        if revision is not None and (not isinstance(revision, str) or re.fullmatch(r"[0-9a-f]{64}", revision) is None):
+            return "expected_revision must be a lowercase inventory SHA-256 digest"
+    else:
+        if not _explicit_repository_root(root):
+            return "preprocess_status requires an explicit absolute project root outside all_projects mode"
+        if "limit" in arguments or arguments.get("offset", 0) != 0 or "expected_revision" in arguments:
+            return "limit, offset and expected_revision are only valid for all_projects mode"
+    return None
+
+
+def batch_replace_argument_error(edits: Any) -> str | None:
+    """Canonical edit shape, checked before any repository or HTTP work."""
+    if not isinstance(edits, list) or not edits:
+        return "edits must be a non-empty list of replacement operations"
+    canonical = {"path", "old", "new", "expected_sha256"}
+    retired = {"file", "target", "target_content", "replacement", "replacement_content",
+               "expected_sha", "old_text", "new_text"}
+    for index, edit in enumerate(edits):
+        field = f"edits[{index}]"
+        if not isinstance(edit, dict):
+            return f"{field} must be an object with path, old and new"
+        legacy = sorted(retired.intersection(edit))
+        if legacy:
+            return f"{field} uses retired fields ({', '.join(legacy)}); update to path, old, new, optional expected_sha256"
+        if set(edit) - canonical:
+            return f"{field} accepts only path, old, new and optional expected_sha256"
+        path, old, new = edit.get("path"), edit.get("old"), edit.get("new")
+        if not isinstance(path, str) or not path or "\x00" in path:
+            return f"{field}.path must be a non-empty path string"
+        if not isinstance(old, str) or not old:
+            return f"{field}.old must be non-empty exact existing text"
+        if not isinstance(new, str):
+            return f"{field}.new must be replacement text; empty string deletes"
+        if "expected_sha256" in edit:
+            digest = edit["expected_sha256"]
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+                return f"{field}.expected_sha256 must be a 64-digit hexadecimal digest"
+    return None
+
+
+def batch_replace_request_error(arguments: dict[str, Any]) -> str | None:
+    if "staged" in arguments:
+        return "staged is retired for batch_replace; use dry_run=true to preview"
+    if "dry_run" in arguments and type(arguments["dry_run"]) is not bool:
+        return "dry_run must be boolean"
+    owner, lease_id = arguments.get("owner"), arguments.get("lease_id")
+    if ("owner" in arguments) != ("lease_id" in arguments):
+        return "owner and lease_id must be supplied together"
+    if "owner" in arguments and any(
+        not isinstance(value, str) or not value or value != value.strip() or "\x00" in value
+        for value in (owner, lease_id)
+    ):
+        return "owner and lease_id must be non-empty canonical strings"
+    return batch_replace_argument_error(arguments.get("edits"))
+
+
 def validate_operation_arguments(
     tool: str,
     action: Any,
@@ -3302,6 +3782,50 @@ def validate_operation_arguments(
         if tool == "local_ai_repo" and action == "search" and arguments.get("summarize_results"):
             return "execution_budget cannot cover client-side search plus summary; request each server operation separately"
 
+    if tool == "local_ai_repo" and action == "preprocess_status":
+        error = _preprocess_status_argument_error(arguments)
+        if error:
+            return error
+    if tool == "local_ai_repo" and action in (*PREPROCESS_LIFECYCLE_ACTIONS, *REPO_COHORT_ROOT_ACTIONS, "pipeline") and not _explicit_repository_root(arguments.get("root")):
+        return f"{action} requires an explicit absolute project root"
+    if tool == "local_ai_repo" and action == "test_matrix" and "changed_paths" in arguments:
+        paths = arguments["changed_paths"]
+        if not isinstance(paths, list) or len(paths) > 40 or any(
+            not isinstance(path, str) or not path.strip() or "\x00" in path for path in paths
+        ):
+            return "test_matrix changed_paths must contain at most 40 non-empty paths"
+    if tool == "local_ai_repo" and action != "preprocess_status" and arguments.get("mode") in ("all_projects", "vector_coverage"):
+        return "all_projects and vector_coverage modes require preprocess_status"
+    if tool == "local_ai_repo" and action == "dead_code" and "max_tokens" in arguments:
+        return "dead_code max_tokens selector is retired; use limit=1..200"
+    if tool == "local_ai_repo" and action == "context_budget":
+        if "query" in arguments:
+            return "context_budget query selector is retired; use path"
+        if "max_tokens" in arguments and (
+            type(arguments["max_tokens"]) is not int or not 1 <= arguments["max_tokens"] <= 100000
+        ):
+            return "context_budget max_tokens must be an integer from 1 to 100000"
+    if tool == "local_ai_repo" and action == "semantic_diff":
+        if "diff" in arguments:
+            return "semantic_diff diff selector is retired; use call_graph_diff for a repository diff"
+        if not isinstance(arguments.get("old_code"), str) or not isinstance(arguments.get("new_code"), str):
+            return "semantic_diff requires both old_code and new_code strings"
+    if tool == "local_ai_repo" and action in REPO_CROSS_PROJECT_ACTIONS and "project_roots" in arguments:
+        roots = arguments["project_roots"]
+        if (not isinstance(roots, list) or not 1 <= len(roots) <= 128
+                or any(not _explicit_repository_root(item) for item in roots)
+                or len(set(roots)) != len(roots)):
+            return "project_roots must contain 1..128 unique absolute project paths including root"
+    if tool == "local_ai_repo" and action == "review_diff":
+        error = review_diff_mode_argument_error(arguments.get("mode", "adaptive"), arguments.get("task"))
+        if error:
+            return error
+        root, diff = arguments.get("root", ""), arguments.get("diff")
+        if not _explicit_repository_root(root) and not (
+            root in ("", ".") and isinstance(diff, str) and diff.strip()
+        ):
+            return "review_diff requires an explicit absolute project root or supplied diff"
+
     scoped_fields = _ACTION_SCOPED_FIELDS.get(tool, {})
     properties = _cached_operation_parameters_schema(
         tool, available_actions, enabled_requirements,
@@ -3315,6 +3839,10 @@ def validate_operation_arguments(
             return f"unexpected argument for {tool}: {unknown[0]}"
 
     action_contract = contract["actions"][action]
+    if tool == "local_ai_repo" and action == "batch_replace":
+        error = batch_replace_request_error(arguments)
+        if error:
+            return error
     allowed = action_contract.get("allowed")
     if allowed is not None:
         common = set(_RESPONSE_BUDGET_PROPERTIES) | {"extra_fields", contract["selector_field"]}
@@ -3456,6 +3984,12 @@ def validate_operation_arguments(
             for field in ("path_hints", "directory_hints", "exclude_paths", "force_include_paths"):
                 if field in arguments:
                     return f"{field} requires mode='adaptive' for action='context'"
+    if tool == "local_ai_repo" and action == "api_spec":
+        from .api_spec_page import api_spec_paging_error
+        error = api_spec_paging_error(arguments.get("limit", 50), arguments.get("offset", 0),
+                                      arguments.get("expected_revision"))
+        if error:
+            return error
     if tool == "local_ai_repo" and action in {"search", "code_index", "callers", "callees", "implementations"}:
         bounds_error = pagination_bounds_error(
             arguments.get("limit", properties.get("limit", {}).get("default", 24)),
@@ -3546,7 +4080,7 @@ def validate_operation_arguments(
         if revision is not None and (not isinstance(revision, str) or len(revision) != 64
                                      or any(c not in "0123456789abcdef" for c in revision)):
             return "Invalid registered operation scope revision"
-        if not isinstance(arguments.get("kind"), str) or arguments["kind"] not in {"async_jobs", "work_orders", "swarms"}:
+        if not isinstance(arguments.get("kind"), str) or arguments["kind"] not in REGISTERED_OPERATION_KINDS:
             return "Invalid registered operation kind"
         if type(offset) is not int or not 0 <= offset <= MAX_REGISTRY_OFFSET or type(limit) is not int or not 1 <= limit <= 100:
             return "Invalid registered operation pagination"

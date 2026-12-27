@@ -15,6 +15,28 @@ from local_ai_hub import source_slice
 from local_ai_hub.source_slice import MAX_SOURCE_BYTES, locate_source_quotes, read_source_slice
 
 
+@pytest.mark.parametrize("name", [".env", ".env.production", "id_ed25519"])
+def test_source_excerpts_exclude_local_credentials(tmp_path, name):
+    (tmp_path / name).write_text("synthetic credential", encoding="utf-8")
+    result = source_slice.read_source_document(str(tmp_path), name)
+    assert result["success"] is False
+    assert "text" not in result
+
+
+def test_source_excerpts_allow_environment_templates(tmp_path):
+    (tmp_path / ".env.example").write_text("TOKEN=example\n", encoding="utf-8")
+    assert source_slice.read_source_document(str(tmp_path), ".env.example")["success"] is True
+
+
+def test_source_excerpts_exclude_private_key_content(tmp_path):
+    (tmp_path / "settings.txt").write_text(
+        "-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----\n", encoding="utf-8",
+    )
+    result = source_slice.read_source_document(str(tmp_path), "settings.txt")
+    assert result["success"] is False
+    assert "_content" not in result
+
+
 @pytest.mark.parametrize("grow", [False, True])
 def test_source_read_allocates_for_observed_size_and_rejects_growth(tmp_path, monkeypatch, grow):
     target = tmp_path / "small.py"
@@ -245,10 +267,31 @@ def test_source_rejects_handle_for_different_path_identity(tmp_path, monkeypatch
         values["st_ino"] += 1
         return SimpleNamespace(**values)
 
+    reads = []
+    real_fdopen = os.fdopen
+
+    class ReadSpy:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def fileno(self):
+            return self.stream.fileno()
+
+        def read(self, size):
+            reads.append(size)
+            return self.stream.read(size)
+
+    @contextmanager
+    def observed_fdopen(*args, **kwargs):
+        with real_fdopen(*args, **kwargs) as stream:
+            yield ReadSpy(stream)
+
     monkeypatch.setattr(source_slice.os, "fstat", other_handle_stat)
+    monkeypatch.setattr(source_slice.os, "fdopen", observed_fdopen)
     result = read_source_slice(str(tmp_path), "sample.py")
     assert result["success"] is False
-    assert "changed while reading" in result["error"]
+    assert "changed before reading" in result["error"]
+    assert reads == []
 
 
 def test_source_rejects_path_identity_change_during_read(tmp_path, monkeypatch):

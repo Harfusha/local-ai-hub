@@ -329,6 +329,8 @@ def test_hub_forwarder_uses_fixed_tokenless_loopback_route():
             observed["path"] = self.path
             observed["host"] = self.headers.get("Host")
             observed["authorization"] = self.headers.get("Authorization")
+            observed["agent"] = self.headers.get("X-LocalAI-Agent")
+            observed["cancel_on_disconnect"] = self.headers.get("X-LocalAI-Cancel-On-Disconnect")
             observed["body"] = self.rfile.read(int(self.headers["Content-Length"]))
             body = b"data: [DONE]\n\n"
             self.send_response(200)
@@ -358,6 +360,8 @@ def test_hub_forwarder_uses_fixed_tokenless_loopback_route():
         "path": "/api/chat/completions",
         "host": f"127.0.0.1:{server.server_port}",
         "authorization": None,
+        "agent": "opencode",
+        "cancel_on_disconnect": "1",
         "body": body,
     }
     assert result == (200, "text/event-stream; charset=utf-8", b"data: [DONE]\n\n")
@@ -432,7 +436,7 @@ def test_pipe_listener_rearms_after_client_disconnect():
     listener = SimpleNamespace(_serve_error=None, _stop_event=threading.Event())
     calls = 0
 
-    def serve_once():
+    def serve_once(**kwargs):
         nonlocal calls
         calls += 1
         if calls == 1:
@@ -446,12 +450,248 @@ def test_pipe_listener_rearms_after_client_disconnect():
     assert listener._serve_error is None
 
 
+def _synthetic_windows_pipe_loop(mode):
+    """Drive the production serve_once/forever with fake Win32 I/O only."""
+    import ctypes
+    import http.client
+    from types import SimpleNamespace
+    from unittest.mock import Mock, patch
+
+    secret = b"s" * 32
+    body = json.dumps({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-03-26", "capabilities": {},
+                   "clientInfo": {"name": "synthetic", "version": "1"}},
+    }).encode()
+    route = "POST /mcp"
+    if mode.startswith("backend_chat"):
+        route, body = "POST /api/chat/completions", b"{}"
+    elif mode.startswith("backend_status"):
+        route, body = "GET /api/live/status?light=1", b""
+    wire = bytearray(secret + (
+        f"{route} HTTP/1.1\r\nHost: local-ai-hub\r\nContent-Type: application/json\r\n"
+        f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+    ).encode() + body)
+    listener = SimpleNamespace(
+        _serve_error=None, _stop_event=threading.Event(), _active_pipe_lock=threading.Lock(),
+        _active_pipe_handle=None, pipe_ready=threading.Event(), pipe_name="synthetic",
+        io_timeout=0.25, appcontainer_sid="S-1-15-2-123-456", windows_session_id=1,
+        secret=secret, _mcp_session_state={"initialized": False}, repository_root=None,
+        hub_port=1, hub_api_token=None,
+        mcp_status_handler=lambda args: {}, mcp_repo_status_handler=None, mcp_goal_task_handler=None,
+    )
+    listener.serve_once = lambda **kwargs: pipe_broker.WindowsOpenCodePipeListener.serve_once(listener, **kwargs)
+    accepted = []
+    waits = []
+    cancelled = []
+    response_bytes = []
+    last_error = 0
+
+    def connect(*args):
+        nonlocal last_error
+        accepted.append(1)
+        if len(accepted) > 1:
+            listener._stop_event.set()
+            return True
+        if mode in {"idle", "idle_stop", "oneshot_timeout"}:
+            last_error = 997  # ERROR_IO_PENDING
+            return False
+        if mode == "accept_disconnect":
+            last_error = 233
+            return False
+        return True
+
+    def read(_handle, buf, limit, transferred, _overlapped):
+        nonlocal last_error
+        if mode == "read_eof":
+            return True
+        if mode in {"read_disconnect", "read_disconnect_109"}:
+            last_error = 109 if mode == "read_disconnect_109" else 232
+            return False
+        if mode == "unknown_winerror":
+            last_error = 5
+            return False
+        if mode in {"read_timeout", "read_overlapped_disconnect"}:
+            last_error = 997
+            return False
+        if wire:
+            chunk = bytes(wire[:limit])
+            del wire[:limit]
+            ctypes.memmove(buf, chunk, len(chunk))
+            transferred._obj.value = len(chunk)
+            return True
+        if mode == "ack_timeout":
+            last_error = 997
+            return False
+        if mode == "ack_wrong":
+            ctypes.memmove(buf, b"\x05", 1)
+            transferred._obj.value = 1
+        return True
+
+    def write(_handle, buf, length, transferred, _overlapped):
+        if mode == "write_eof":
+            return True
+        response_bytes.append(ctypes.string_at(buf, length))
+        transferred._obj.value = length
+        return True
+
+    def cancel(*args):
+        cancelled.append(1)
+        return True
+
+    def wait(_event, timeout_ms):
+        nonlocal last_error
+        waits.append(timeout_ms)
+        if timeout_ms == 0xFFFFFFFF:
+            if mode == "idle" and len(waits) == 1:
+                listener._stop_event.set()
+            elif mode == "idle_stop" and len(waits) == 1:
+                pipe_broker.WindowsOpenCodePipeListener.stop(listener)
+                last_error = 995  # ERROR_OPERATION_ABORTED
+            return 0
+        if mode == "read_overlapped_disconnect":
+            return 0
+        return 258  # WAIT_TIMEOUT
+
+    def result(*args):
+        nonlocal last_error
+        if mode == "read_overlapped_disconnect":
+            last_error = 109
+            return False
+        return not (mode == "idle_stop" and listener._stop_event.is_set())
+
+    def winerror(code):
+        error = OSError(code, "synthetic Win32 pipe failure")
+        error.winerror = code
+        return error
+
+    kernel = SimpleNamespace(
+        CreateEventW=Mock(return_value=4), ConnectNamedPipe=Mock(side_effect=connect),
+        ReadFile=Mock(side_effect=read), WriteFile=Mock(side_effect=write),
+        GetOverlappedResult=Mock(side_effect=result), CancelIoEx=Mock(side_effect=cancel),
+        WaitForSingleObject=Mock(side_effect=wait),
+    )
+    api = SimpleNamespace(GetCurrentProcess=lambda: 1, GetCurrentThread=lambda: 2, CloseHandle=lambda handle: None)
+    security = SimpleNamespace(
+        TOKEN_QUERY=8, TokenSessionId=1, OpenProcessToken=lambda *args: 1,
+        OpenThreadToken=lambda *args: 2, GetTokenInformation=lambda *args: 1,
+        ImpersonateNamedPipeClient=lambda *args: None, RevertToSelf=lambda: None,
+    )
+    pipe = SimpleNamespace(DisconnectNamedPipe=lambda handle: None)
+    observed_sid = "S-1-15-2-999-888" if mode == "auth_wrong" else listener.appcontainer_sid
+    backend_failure = {
+        "backend_chat_refused": ConnectionRefusedError("synthetic backend refused"),
+        "backend_chat_timeout": TimeoutError("synthetic backend deadline"),
+        "backend_chat_protocol": http.client.HTTPException("synthetic upstream protocol"),
+        "backend_status_refused": ConnectionRefusedError("synthetic backend refused"),
+        "backend_status_timeout": TimeoutError("synthetic backend deadline"),
+        "backend_chat_unknown": ValueError("synthetic unexpected forwarding error"),
+    }.get(mode)
+    with patch.object(sys, "platform", "win32"), \
+         patch.dict(sys.modules, {"win32api": api, "win32pipe": pipe, "win32security": security}), \
+         patch.object(ctypes, "WinDLL", lambda *args, **kwargs: kernel, create=True), \
+         patch.object(ctypes, "get_last_error", lambda: last_error, create=True), \
+         patch.object(ctypes, "WinError", winerror, create=True), \
+         patch.object(pipe_broker, "_create_windows_opencode_pipe", return_value=3), \
+         patch.object(pipe_broker, "_token_logon_sid", return_value="S-1-5-5-1-2"), \
+         patch.object(pipe_broker, "_token_appcontainer_sid", return_value=observed_sid), \
+         patch.object(pipe_broker, "dispatch_managed_mcp_request",
+                      wraps=pipe_broker.dispatch_managed_mcp_request) as dispatch, \
+         patch.object(pipe_broker, "forward_hub_chat", side_effect=backend_failure) as chat, \
+         patch.object(pipe_broker, "forward_hub_status", side_effect=backend_failure) as status:
+        error = None
+        try:
+            if mode == "oneshot_timeout":
+                pipe_broker.WindowsOpenCodePipeListener.serve_once(listener)
+            else:
+                pipe_broker.WindowsOpenCodePipeListener.serve_forever(listener)
+        except Exception as caught:
+            error = caught
+        return {
+            "error": error, "serve_error": listener._serve_error, "accepts": len(accepted),
+            "waits": waits, "cancels": len(cancelled), "dispatches": dispatch.call_count,
+            "response_bytes": len(response_bytes), "active": listener._active_pipe_handle,
+            "chat_calls": chat.call_count, "status_calls": status.call_count,
+        }
+
+
+@pytest.mark.parametrize("mode", ["idle", "idle_stop"])
+def test_idle_pipe_wait_is_unbounded_and_stop_interrupts_accept(mode):
+    outcome = _synthetic_windows_pipe_loop(mode)
+    assert outcome["waits"] == [0xFFFFFFFF]
+    assert outcome["cancels"] == (1 if mode == "idle_stop" else 0)
+    assert outcome["error"] is outcome["serve_error"] is None
+    assert outcome["accepts"] == 1
+    assert outcome["dispatches"] == 0
+    assert outcome["active"] is None
+
+
+def test_explicit_one_shot_pipe_keeps_original_accept_timeout():
+    outcome = _synthetic_windows_pipe_loop("oneshot_timeout")
+    assert isinstance(outcome["error"], TimeoutError)
+    assert outcome["serve_error"] is None
+    assert outcome["waits"] == [250, 0xFFFFFFFF]
+    assert outcome["cancels"] == 1
+    assert outcome["accepts"] == 1
+    assert outcome["dispatches"] == 0
+    assert outcome["active"] is None
+
+
+@pytest.mark.parametrize("mode", [
+    "accept_disconnect", "read_eof", "read_disconnect", "read_disconnect_109",
+    "read_overlapped_disconnect", "read_timeout", "write_eof", "ack_eof", "ack_timeout",
+])
+def test_pipe_client_disconnect_or_timeout_rearms_without_replaying(mode):
+    outcome = _synthetic_windows_pipe_loop(mode)
+    assert outcome["error"] is outcome["serve_error"] is None
+    assert outcome["accepts"] == 2
+    assert outcome["dispatches"] == (1 if mode in {"write_eof", "ack_eof", "ack_timeout"} else 0)
+    assert outcome["active"] is None
+    if mode in {"read_timeout", "ack_timeout"}:
+        assert 0 <= outcome["waits"][0] <= 250
+        assert outcome["waits"][1] == 0xFFFFFFFF
+        assert outcome["cancels"] == 1
+
+
+@pytest.mark.parametrize("mode", [
+    "backend_chat_refused", "backend_chat_timeout", "backend_chat_protocol",
+    "backend_status_refused", "backend_status_timeout",
+])
+def test_unavailable_fixed_hub_backend_rearms_without_replaying(mode):
+    outcome = _synthetic_windows_pipe_loop(mode)
+    assert outcome["error"] is outcome["serve_error"] is None
+    assert outcome["accepts"] == 2
+    assert outcome["chat_calls"] == (1 if mode.startswith("backend_chat") else 0)
+    assert outcome["status_calls"] == (1 if mode.startswith("backend_status") else 0)
+    assert outcome["dispatches"] == outcome["response_bytes"] == 0
+    assert outcome["active"] is None
+
+
+def test_unexpected_fixed_hub_forwarding_error_is_not_hidden():
+    outcome = _synthetic_windows_pipe_loop("backend_chat_unknown")
+    assert outcome["error"] is outcome["serve_error"]
+    assert isinstance(outcome["error"], ValueError)
+    assert outcome["accepts"] == outcome["chat_calls"] == 1
+    assert outcome["response_bytes"] == 0
+    assert outcome["active"] is None
+
+
+@pytest.mark.parametrize("mode", ["unknown_winerror", "auth_wrong", "ack_wrong"])
+def test_pipe_listener_does_not_hide_unclassified_or_authority_failures(mode):
+    outcome = _synthetic_windows_pipe_loop(mode)
+    assert outcome["error"] is outcome["serve_error"]
+    assert isinstance(outcome["error"], OSError)
+    assert outcome["accepts"] == 1
+    assert outcome["dispatches"] == (1 if mode == "ack_wrong" else 0)
+    assert outcome["active"] is None
+
+
 def test_pipe_listener_stops_on_unknown_server_error():
     from types import SimpleNamespace
 
     listener = SimpleNamespace(_serve_error=None, _stop_event=threading.Event())
     error = ValueError("invalid pipe protocol")
-    listener.serve_once = lambda: (_ for _ in ()).throw(error)
+    listener.serve_once = lambda **kwargs: (_ for _ in ()).throw(error)
 
     with pytest.raises(ValueError, match="invalid pipe protocol"):
         pipe_broker.WindowsOpenCodePipeListener.serve_forever(listener)

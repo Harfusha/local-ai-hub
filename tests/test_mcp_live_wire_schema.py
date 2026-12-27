@@ -146,8 +146,19 @@ def test_stdio_handshake_publishes_all_registry_input_and_output_schemas(
 
     if agent == "opencode":
         schema = wire_tools["local_ai_coord"]["inputSchema"]
-        assert "allOf" not in schema and "then" not in schema
+        from jsonschema import Draft202012Validator
+
+        # The compact client still receives focused conditional validation,
+        # without an outer allOf that can obscure the main object schema.
+        assert "allOf" not in schema
+        assert schema.get("if") == {} and schema["then"]["allOf"]
         assert len(json.dumps(schema, separators=(",", ":"))) < 40000
+        validator = Draft202012Validator(schema)
+        assert validator.is_valid({"action": "plan_catalog", "limit": 32})
+        assert not validator.is_valid({"action": "plan_catalog", "limit": 33})
+        assert validator.is_valid({"action": "operations_inventory", "kind": "async_jobs", "limit": 100})
+        assert not validator.is_valid({"action": "operations_inventory", "kind": "not_a_kind", "limit": 100})
+        assert not validator.is_valid({"action": "operations_inventory", "kind": "async_jobs", "limit": 101})
 
     for name in enabled_tools:
         selector = OPERATION_CONTRACTS[name]["selector_field"]
@@ -243,17 +254,53 @@ runpy.run_module('local_ai_hub.mcp_server', run_name='__main__')
     assert completed.returncode == 0, completed.stderr[-2000:]
 
 
-def test_stdio_auto_profile_exposes_manual_model_field_for_semantic_actions(tmp_path: Path) -> None:
+@pytest.mark.parametrize("receipt_state", ["current", "missing", "stale"])
+def test_stdio_auto_profile_exposes_manual_model_field_for_semantic_actions(
+    tmp_path: Path, monkeypatch, receipt_state: str,
+) -> None:
+    from local_ai_hub.features import FeatureSet
+    from local_ai_hub.static_capability_surface import build_static_capability_surface
+
     root = Path(__file__).resolve().parents[1]
     env, _ = explicit_catalog_environment(tmp_path, root=root, profile="auto")
+    config_path = Path(env["LOCAL_AI_CONFIG"])
+    config_path.write_text(config_path.read_text(encoding="utf-8") +
+                           '\n[models]\nprimary="fixture:3b"\n[ollama]\nenabled=true\n', encoding="utf-8")
+    deferred = FeatureSet(load_config(config_path, probe_hardware=False, include_capability_evidence=False))
+    assert not deferred.complex_text_enabled
+    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", lambda _profile: {
+        "profile": "high", "platform": "win32", "os": "windows", "arch": "AMD64",
+        "ram": {"total_gb": 32, "available_gb": 12}, "gpus": [
+            {"vendor": "nvidia", "integrated": False, "name": "synthetic", "vram_mb": 16384},
+        ], "openvino_devices": [], "npus": [], "basalt": {"compatible": False},
+    })
+    server = load_config(config_path, include_capability_evidence=False)
+    assert FeatureSet(server).complex_text_enabled
+    status, receipt = build_static_capability_surface(server)
+    assert status == 200 and receipt["config_revision"] == server["_static_capability_config_revision"]
+    if receipt_state == "missing":
+        receipt = None
+    elif receipt_state == "stale":
+        receipt = {**receipt, "config_revision": "a" * 64}
+    # The parent builds the real static receipt from synthetic configured
+    # inventory. The child exercises its authentic stdio discovery/adoption;
+    # only the passive transport response is substituted, not its validation.
     env["PYTHONPATH"] = str(tmp_path) + os.pathsep + env["PYTHONPATH"]
     env["LOCAL_AI_AGENT"] = "codex"
+    passive_log = tmp_path / "passive-reads.log"
     (tmp_path / "sitecustomize.py").write_text(
+        "from pathlib import Path\n"
         "from local_ai_hub import hardware\n"
-        "hardware.detect_hardware = lambda profile: {'profile': 'high', 'gpus': []}\n",
+        "from local_ai_hub.client import HubClient\n"
+        "def no_probe(*args, **kwargs):\n    raise AssertionError('stdio must defer hardware discovery')\n"
+        "hardware.detect_hardware = no_probe\n"
+        "def passive(self):\n"
+        "    with Path(" + repr(str(passive_log)) + ").open('a', encoding='utf-8') as log:\n"
+        "        log.write('static\\n')\n"
+        "    return " + repr(receipt) + "\n"
+        "HubClient.read_static_capability_surface = passive\n",
         encoding="utf-8",
     )
-
     _, catalog = stdio_catalog(
         [sys.executable, "-B", "-m", "local_ai_hub.mcp_server"], cwd=root, env=env,
         initialize_params={
@@ -263,12 +310,18 @@ def test_stdio_auto_profile_exposes_manual_model_field_for_semantic_actions(tmp_
     )
 
     tools = {tool["name"]: tool for tool in catalog["tools"]}
-    actions = tools["local_ai_task"]["inputSchema"]["properties"]["action"]["enum"]
     task_schema = tools["local_ai_task"]["inputSchema"]
-    # Public semantic actions expose an optional configured model override.
-    # Model-quality receipts do not control whether these actions are advertised.
-    assert {"review", "reason", "second_opinion"}.issubset(actions)
-    assert "model" in task_schema["properties"]
+    actions = set(task_schema["properties"]["action"]["enum"])
+    expected = FeatureSet(server) if receipt_state == "current" else deferred
+    assert passive_log.read_text(encoding="utf-8").splitlines() == ["static"]
+    assert actions == set(expected.supported_task_actions())
+    semantic = {"review", "reason", "second_opinion"}
+    if receipt_state == "current":
+        assert semantic <= actions
+        assert "model" in task_schema["properties"]
+    else:
+        assert not semantic & actions
+    assert "compress" in actions and "status" in actions
 
 
 def test_mcp_adapter_leaves_cold_start_to_hub_client() -> None:

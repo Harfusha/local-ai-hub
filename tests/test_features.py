@@ -16,11 +16,30 @@ from local_ai_hub.generator import generate_global_policy
 
 class FeatureSet(_FeatureSet):
     def __init__(self, config):
-        # Policy fixtures assume configured routes unless explicitly supplied.
-        super().__init__({"models": {"fast_code": "qwen2.5-coder:3b",
-                                     "heavy_code": "qwen2.5-coder:7b",
-                                     "reasoning": "qwen2.5-coder:7b",
-                                     "background_code": "qwen2.5-coder:0.5b"}, **config})
+        # Policy fixtures assume a configured synthetic workstation unless
+        # explicitly exercising another hardware/profile/provider declaration.
+        super().__init__({"hardware": {"profile": "high"},
+                          "models": {"fast_code": "fixture-fast",
+                                     "heavy_code": "fixture-heavy",
+                                     "reasoning": "fixture-heavy",
+                                     "background_code": "fixture-background",
+                                     "vision": "fixture-vision"}, **config})
+
+
+def test_registered_profile_minima_apply_to_repo_and_task_actions(monkeypatch):
+    from local_ai_hub import operation_contracts
+
+    registry = operation_contracts.CAPABILITY_REGISTRY
+    monkeypatch.setitem(registry["repo.search_summary"], "minimum_profile", "high")
+    monkeypatch.setitem(registry["repo.diff_review"], "minimum_profile", "high")
+    low = _FeatureSet({"hardware": {"profile": "low"}, "features": {"search_summaries": True}})
+    high = _FeatureSet({"hardware": {"profile": "high"}, "features": {"search_summaries": True}})
+    assert operation_contracts.capability_minimum_profile("local_ai_repo", "search_summaries") == "high"
+    assert operation_contracts.capability_minimum_profile("local_ai_task", "review_diff") == "high"
+    assert not low.operation_enabled("local_ai_repo", "search_summaries")
+    assert high.operation_enabled("local_ai_repo", "search_summaries")
+    assert low.operation_enabled("local_ai_repo", "search")
+    assert operation_contracts.capability_minimum_profile("local_ai_task", "future_unknown") == "max"
 
 
 class TestFeatureSetDefaults:
@@ -52,10 +71,11 @@ class TestFeatureSetDefaults:
     "profile",
     ["cpu", "integrated", "low", "balanced", "medium", "high", "max"],
 )
-def test_bounded_work_submit_action_needs_no_model_qualification(profile):
+def test_bounded_work_submit_needs_complex_profile_not_model_evaluation(profile):
     fs = FeatureSet({"features": {"bounded_local_work": True}, "hardware": {"profile": profile}})
 
-    assert "submit" in fs.supported_work_actions()
+    assert ("submit" in fs.supported_work_actions()) == (profile in {"balanced", "medium", "high", "max"})
+    assert {"status", "wait", "get", "cancel"} <= set(fs.supported_work_actions())
 
 
 def test_bounded_work_defaults_to_orchestrator_setting_and_respects_opt_out():
@@ -106,7 +126,7 @@ def test_task_async_job_controls_require_known_job_id_and_use_status_for_readine
     )
 
 
-def test_advisory_local_task_actions_are_independent_of_hardware_label():
+def test_advisory_local_task_actions_respect_the_static_hardware_ceiling():
     low = FeatureSet({"hardware": {"profile": "low"}}).supported_task_actions()
     balanced = FeatureSet({"hardware": {"profile": "balanced"}}).supported_task_actions()
     high = FeatureSet({"automation": {"enabled": True}, "hardware": {"profile": "high"}}).supported_task_actions()
@@ -114,10 +134,12 @@ def test_advisory_local_task_actions_are_independent_of_hardware_label():
 
     assert "compress" in low
     actions = {"delegate", "explore", "reason", "review", "second_opinion", "continue", "batch"}
-    assert actions.issubset(low) and actions.issubset(balanced)
-    assert "vision" in low and "vision" in balanced and "vision" in high
+    assert not actions.intersection(low) and actions.issubset(balanced)
+    assert "assist" in low
+    assert "vision" not in low and "vision" in balanced and "vision" in high
     assert "automation" in high
     assert {"scaffold", "complete_code"}.issubset(balanced)
+    assert not {"scaffold", "complete_code"}.intersection(low)
     assert unknown.hardware_profile == "low"
 
 
@@ -195,24 +217,25 @@ def test_capability_status_reports_profile_ceiling_and_non_quality_gates():
     assert "qualified" not in balanced["semantic_analysis"]
     assert balanced["semantic_analysis"]["provider_readiness"] == "not_checked"
     assert balanced["semantic_analysis"]["feature_gate"] is None
-    assert balanced["semantic_analysis"]["minimum_profile"] == "cpu"
+    assert balanced["semantic_analysis"]["minimum_profile"] == "balanced"
     assert "quality_gate" not in balanced["semantic_analysis"]
     assert balanced["repository_review"]["available"] is True
     assert "qualified" not in balanced["repository_review"]
     assert "quality_gate" not in balanced["repository_review"]
-    assert bounded_work["available"] is True
-    assert bounded_work["minimum_profile"] == "cpu"
-    assert bounded_work["reason"] is None
+    assert bounded_work["available"] is False
+    assert bounded_work["minimum_profile"] == "balanced"
+    assert bounded_work["reason"] == "hardware_profile_below_minimum"
     assert "qualified" not in bounded_work
 
 
-def test_repository_semantic_actions_do_not_require_hardware_tiers():
+def test_repository_ast_review_remains_available_below_complex_tiers():
     low = FeatureSet({"hardware": {"profile": "low"}}).supported_repo_actions()
     balanced = FeatureSet({"hardware": {"profile": "balanced"}}).supported_repo_actions()
     high = FeatureSet({"hardware": {"profile": "high"}}).supported_repo_actions()
 
     assert {"investigate", "diagnose"}.issubset(low)
-    assert {"delegate", "review_diff", "solve"}.issubset(low)
+    assert "review_diff" in low
+    assert not {"delegate", "solve"}.intersection(low)
     assert {"delegate", "review_diff", "solve"}.issubset(balanced)
     assert {"delegate", "review_diff", "solve"}.issubset(high)
 
@@ -628,7 +651,7 @@ class TestVisionConfig:
     def test_malformed_vision_model_fails_closed(self, vision_model):
         fs = FeatureSet({"models": {"vision": vision_model}})
 
-        assert fs.vision is True
+        assert fs.vision is False
         assert fs.vision_model == ""
 
     def test_valid_vision_model_enables_vision(self):
@@ -717,7 +740,7 @@ class TestOllamaDisabled:
             "ollama": {"enabled": False},
             "llama_cpp": {
                 "mode": "on",
-                "models": {"qwen2.5-coder:3b": {"url": "http://127.0.0.1:12438"}},
+                "models": {"fixture-fast": {"url": "http://127.0.0.1:12438"}},
             },
         }
 
@@ -776,15 +799,17 @@ class TestBuildGlobalPolicy:
             "work_orchestrator": {"enabled": True},
         }
         disabled = generate_global_policy({**base, "features": {"bounded_local_work": False}, "hardware": {"profile": "low"}})
-        default = generate_global_policy({**base, "hardware": {"profile": "low"}})
+        default = generate_global_policy({**base, "hardware": {"profile": "balanced"}})
+        low = generate_global_policy({**base, "hardware": {"profile": "low"}})
         enabled = [
             generate_global_policy({
                 **base, "features": {"bounded_local_work": True}, "hardware": {"profile": profile},
             })
-            for profile in ("low", "balanced", "medium", "high", "max")
+            for profile in ("balanced", "medium", "high", "max")
         ]
 
         assert 'local_ai_work(action="submit"' not in disabled
+        assert 'local_ai_work(action="submit"' not in low
         assert 'local_ai_work(action="submit"' in default
         assert all('local_ai_work(action="submit"' in policy for policy in enabled)
         assert all("current qualified bounded-work route" not in policy for policy in enabled)
@@ -1025,10 +1050,20 @@ def test_auxiliary_only_default_does_not_promote_text_model_tools(profile,vram):
 def test_explicit_basalt_only_backend_requires_registered_role_and_compatible_inventory():
     cfg={"ollama":{"enabled":False},"llama_cpp":{"mode":"off"},"hardware":{"profile":"high"},
          "models":{"fast_code":"basalt-fast","reasoning":"basalt-max"},
-         "basalt":{"enabled":True,"models":{"basalt-fast":{"pack":"C:/models/fast.basalt"},"basalt-max":{"pack":"C:/models/max.basalt"}}},
+         "basalt":{"enabled":True,"alias":"fixture","executable":"engine.exe","python":"python.exe","models":{"basalt-fast":{"pack":"C:/models/fast.basalt"},"basalt-max":{"pack":"C:/models/max.basalt"}}},
          "_hardware":{"profile":"high","basalt":{"compatible":True,"candidate":{"pack":"theoretical"},"physically_qualified":False}}}
     fs=FeatureSet(cfg)
     assert fs.basalt and fs.tasks and fs.has_any_model()
+    python = cfg["basalt"].pop("python")
+    assert not FeatureSet(cfg).basalt and not FeatureSet(cfg).tasks
+    cfg["basalt"]["python"] = python
+    explicit = cfg["basalt"].pop("models")
+    cfg["basalt"]["model"] = "basalt-fast"
+    cfg["basalt"]["pack"] = "C:/models/fast.basalt"
+    assert not FeatureSet(cfg).basalt
+    del cfg["basalt"]["model"]
+    del cfg["basalt"]["pack"]
+    cfg["basalt"]["models"] = explicit
     cfg["basalt"]["enabled"]=False
     assert not FeatureSet(cfg).tasks
     cfg["basalt"]["enabled"]=True

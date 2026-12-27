@@ -428,12 +428,14 @@ class HTTPPostRoutesMixin:
 
         app = services_module.APP
         repository_root = None
+        root_bound_at = None
         if isinstance(payload, dict) and "root" in payload:
             payload = dict(payload)
             root_payload = {"root": payload.pop("root")}
             if not self._bind_repository_root_payload(root_payload):
                 return
             repository_root = root_payload["root"]
+            root_bound_at = services_module.time.time()
         configured = app.config.get("models", {}) if isinstance(app.config, dict) else {}
         from .model_retirement import is_retired_model_on_host
         role_keys = {"primary", "opencode", "general", "fast_code", "heavy_code", "reasoning", "background_code"}
@@ -531,6 +533,15 @@ class HTTPPostRoutesMixin:
         except Exception:
             self._send(502, {"success": False, "error": "Hub inference failed", "terminal": True, "retryable": False})
             return
+        # A successful bounded gateway call is already associated with this root.
+        # Do not inspect messages or add transport, work, a prompt change or a receipt.
+        if repository_root is not None and root_bound_at is not None:
+            publish = getattr(getattr(app, "preprocessor", None), "note_bound_workspace_focus", None)
+            if callable(publish):
+                try:
+                    publish(repository_root, root_bound_at)
+                except Exception:
+                    pass  # An optional scheduling hint never changes a valid response.
         if wants_stream:
             stream_options = payload.get("stream_options", {}) if isinstance(payload, dict) else {}
             body = b"".join(openai_sse(completion, include_usage=stream_options.get("include_usage") is True))
@@ -860,8 +871,6 @@ class HTTPPostRoutesMixin:
                     post_handler(payload)
                 return
             if 'post_browser_capability_1' in post_route_ids:
-                if not services_module.APP.config.get("browser_bridge", {}).get("enabled", True):
-                    self._send(501, services_module.capture_failure("unsupported")); return
                 origin = str(payload.get("origin", ""))
                 try:
                     capability = services_module.issue_capture_capability(services_module.APP.config, origin=origin, tab_id=payload.get("tab_id"), window_id=payload.get("window_id"))
@@ -1378,11 +1387,21 @@ class HTTPPostRoutesMixin:
                 evidence = payload.get("evidence", [])
                 self._send(200, services_module.APP.repo_tools.verify_evidence(str(payload.get("root", ".")), evidence if isinstance(evidence, list) else [])); return
             if 'post_evidence_get_1' in post_route_ids:
+                from .evidence_paging import evidence_page_request, project_evidence_page
+                try:
+                    page_request = evidence_page_request(payload)
+                except ValueError as exc:
+                    self._send(400, {"success": False, "terminal": True, "retryable": False,
+                                     "error": str(exc)}); return
                 result = services_module.APP.evidence.get(
                     str(payload.get("evidence_id", "")), verify=bool(payload.get("verify", True)),
                     authorization_config=services_module.APP.config,
                 )
-                status = 404 if result.get("error") == "evidence not found" else 200
+                if page_request is not None:
+                    result = project_evidence_page(result, page_request)
+                status = 404 if result.get("error") == "evidence not found" else (
+                    result.get("status_code", 200) if page_request is not None else 200
+                )
                 self._send(status, result); return
             if 'post_leases_claim_1' in post_route_ids:
                 self._handle_post_lease_claim(payload)
@@ -1853,7 +1872,11 @@ class HTTPPostRoutesMixin:
                     max_results=int(payload.get("max_results", 20)), include_tests=bool(payload.get("include_tests", False))
                 )); return
             if 'post_api_spec_1' in post_route_ids:
-                self._send(200, services_module.APP.services.extract_api_spec(str(payload.get("root", ".")), framework=payload.get("framework"))); return
+                page_options = {key: payload[key] for key in ("limit", "offset", "expected_revision") if key in payload}
+                result = services_module.APP.services.extract_api_spec(
+                    str(payload.get("root", ".")), framework=payload.get("framework"), **page_options,
+                )
+                self._send_service_result(result); return
             if 'post_dependency_slice_1' in post_route_ids:
                 self._send_service_result(services_module.APP.services.slice_dependency_graph(str(payload.get("root", ".")), str(payload.get("symbol", "")), path=payload.get("path"), depth=2 if payload.get("depth") is None else payload["depth"])); return
             if 'post_migration_drift_1' in post_route_ids:

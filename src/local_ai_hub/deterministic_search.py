@@ -22,6 +22,7 @@ from .deterministic_constants import (
 )
 from .deterministic_test_paths import is_test_file as _is_test_file
 from .migration_drift import detect_migration_drift
+from .operation_contracts import batch_replace_argument_error
 from .process_utils import canonical_root, hidden_run_kwargs, run_hidden
 from .reparse_points import _is_symlink_or_reparse_point
 from .schema_file_bounds import _bounded_schema_files
@@ -45,6 +46,20 @@ def _source_newlines(text: str) -> str:
     if first >= 0:
         return "\r\n" if first and text[first - 1] == "\r" else "\n"
     return "\r" if "\r" in text else "\n"
+
+
+def _mutated_importlib(tree: ast.AST, names: set[str]) -> bool:
+    """Literal imports cannot establish identity after an importlib mutation."""
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Attribute) and node.attr == "import_module"
+                and isinstance(node.value, ast.Name) and node.value.id in names
+                and isinstance(node.ctx, (ast.Store, ast.Del))):
+            return True
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in {"setattr", "delattr"} and node.args
+                and isinstance(node.args[0], ast.Name) and node.args[0].id in names):
+            return True
+    return False
 
 
 def _unresolved_dynamic_import_lines(tree: ast.AST) -> list[int]:
@@ -108,6 +123,7 @@ def _unresolved_dynamic_import_lines(tree: ast.AST) -> list[int]:
                 if item.name == "import_module":
                     imported_import_module_names.add(item.asname or item.name)
 
+    importlib_mutated = _mutated_importlib(tree, importlib_names)
     unresolved: list[int] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -124,6 +140,9 @@ def _unresolved_dynamic_import_lines(tree: ast.AST) -> list[int]:
             and function.value.id in importlib_names
         )
         if not (builtin_import or dynamic_import_module):
+            continue
+        if dynamic_import_module and importlib_mutated:
+            unresolved.append(node.lineno)
             continue
         module_name = node.args[0] if node.args else None
         resolved_module_name = resolve_literal(module_name, str)
@@ -241,7 +260,7 @@ def _literal_module_dispatch_candidates(tree: ast.Module) -> list[tuple[ast.Call
         item for statement in tree.body if isinstance(statement, ast.Import)
         for item in statement.names if item.name == "importlib" and item.asname is None
     ]
-    if len(imports) != 1:
+    if len(imports) != 1 or _mutated_importlib(tree, {"importlib"}):
         return []
     bindings: dict[str, list[ast.Name]] = {}
     other_bindings: set[str] = set()
@@ -948,9 +967,11 @@ class DeterministicSearchMixin:
         owned_paths: list[str] | None = None,
     ) -> dict[str, Any]:
         """Apply multiple surgical string replacements across one or more files atomically with rollback."""
+        error = batch_replace_argument_error(edits)
+        if error or type(dry_run) is not bool:
+            return {"success": False, "status_code": 400, "applied": False,
+                    "error": error or "dry_run must be boolean"}
         p_root = Path(self._root(root)).resolve()
-        if not edits or not isinstance(edits, list):
-            return {"success": False, "error": "edits must be a non-empty list of replacement operations"}
 
         owned_scopes: list[Path] = []
         for owned_path in owned_paths or []:
@@ -975,13 +996,7 @@ class DeterministicSearchMixin:
         dirty_hunks: dict[Path, list[tuple[int, int]] | None] = {}
         inspected: set[Path] = set()
         for idx, edit in enumerate(edits):
-            if not isinstance(edit, dict):
-                return {"success": False, "error": f"edit #{idx} is not an object"}
-            p_str = edit.get("path") or edit.get("file")
-            old_str = edit.get("old") or edit.get("target") or edit.get("target_content")
-            new_str = edit.get("new") if "new" in edit else (edit.get("replacement") or edit.get("replacement_content"))
-            if not p_str or old_str is None or new_str is None:
-                return {"success": False, "error": f"edit #{idx} missing path, old, or new"}
+            p_str = edit["path"]
             
             p_candidate = (p_root / p_str).resolve()
             if not p_candidate.is_relative_to(p_root):
@@ -1044,13 +1059,11 @@ class DeterministicSearchMixin:
 
         # 3. Apply edits in-memory and verify uniqueness
         for idx, edit in enumerate(edits):
-            p_str = edit.get("path") or edit.get("file")
-            old_str = edit.get("old") or edit.get("target") or edit.get("target_content")
-            new_str = edit.get("new") if "new" in edit else (edit.get("replacement") or edit.get("replacement_content"))
+            p_str, old_str, new_str = edit["path"], edit["old"], edit["new"]
             fpath = resolved_files[p_str]
             current_text = file_contents[fpath]
 
-            expected_sha = edit.get("expected_sha256") or edit.get("expected_sha")
+            expected_sha = edit.get("expected_sha256")
             if expected_sha:
                 cur_sha = hashlib.sha256(source_texts[fpath].encode("utf-8")).hexdigest()
                 if cur_sha.lower() != str(expected_sha).lower():

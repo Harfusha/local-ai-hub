@@ -11,7 +11,7 @@ import threading
 import time
 from typing import Any, Iterable
 
-from .process_utils import canonical_root, hidden_run_kwargs, popen_managed, terminate_tree
+from .process_utils import canonical_root, clean_git_env, hidden_run_kwargs, popen_managed, terminate_tree
 from .repo_tools_constants import MAX_EXACT_GIT_PATH_BYTES, MAX_EXACT_GIT_PATHS
 from .repo_tools_models import (
     FileTooLargeError,
@@ -235,6 +235,7 @@ class RepoToolsInventoryMixin:
         root: Path,
         *,
         deadline: float | None = None,
+        pin_worktree: bool = False,
     ) -> list[tuple[str, str]] | None:
         """Return bounded changed paths from Git without enumerating the full inventory."""
         remaining = min(
@@ -249,14 +250,30 @@ class RepoToolsInventoryMixin:
         timer = None
         timed_out = threading.Event()
         try:
+            command = ["git", "--no-optional-locks", "-C", str(root)]
+            environment: dict[str, Any] = {}
+            if pin_worktree:
+                # Priority evidence is relative to the registered project, not
+                # an enclosing repo or a Git environment inherited from an agent.
+                try:
+                    root = self._root(str(root))
+                    marker = root / ".git"
+                    marker_stat = marker.stat(follow_symlinks=False)
+                except (OSError, ValueError, RuntimeError):
+                    return None
+                if (not (stat.S_ISDIR(marker_stat.st_mode) or stat.S_ISREG(marker_stat.st_mode))
+                        or (getattr(marker_stat, "st_file_attributes", 0)
+                            & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))):
+                    return None
+                command = ["git", "--no-optional-locks", "-C", str(root),
+                           "--git-dir", str(marker), "--work-tree", str(root)]
+                environment["env"] = clean_git_env()
             process = popen_managed(
-                [
-                    "git", "--no-optional-locks", "-C", str(root), "status", "--porcelain=v1", "-z",
-                    "--untracked-files=all", "--no-renames",
-                ],
+                [*command, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
+                **environment,
                 **hidden_run_kwargs(text=False),
             )
 

@@ -33,17 +33,20 @@ def walk_manifest_paths(
     return paths
 
 
+def is_manifest_path(path: Path) -> bool:
+    name = path.name.lower()
+    return (
+        name in _MANIFEST_NAMES
+        or (name.startswith("requirements") and name.endswith((".txt", ".in")))
+        or path.suffix.lower() in _MANIFEST_SUFFIXES
+    )
+
+
 def select_manifest_files(paths: list[Path], *, max_bytes: int) -> list[Path]:
     """Select supported, bounded manifests and return a stable path order."""
     found: list[Path] = []
     for path in paths:
-        name = path.name.lower()
-        is_manifest = (
-            name in _MANIFEST_NAMES
-            or (name.startswith("requirements") and name.endswith((".txt", ".in")))
-            or path.suffix.lower() in _MANIFEST_SUFFIXES
-        )
-        if not is_manifest:
+        if not is_manifest_path(path):
             continue
         try:
             if path.stat().st_size <= max_bytes:

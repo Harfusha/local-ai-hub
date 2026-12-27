@@ -112,6 +112,7 @@ def test_scheduler_skips_project_already_owned_by_another_worker(tmp_path):
             root TEXT PRIMARY KEY, status TEXT, phase TEXT, paused INTEGER DEFAULT 0,
             force_refresh INTEGER DEFAULT 0, last_requested_at REAL DEFAULT 0,
             updated_at REAL DEFAULT 0, retry_after REAL DEFAULT 0, next_check_at REAL DEFAULT 0,
+            last_error TEXT,
             inventory_request_generation INTEGER DEFAULT 0, inventory_completed_generation INTEGER DEFAULT 0
         )""")
         con.executemany("INSERT INTO projects(root,status,phase,updated_at) VALUES(?,?,?,?)",
@@ -150,7 +151,7 @@ def test_rebalance_keeps_a_running_project_until_its_step_finishes(tmp_path):
     with closing(connect()) as con:
         con.execute("""CREATE TABLE projects (root TEXT PRIMARY KEY, status TEXT, phase TEXT,
             paused INTEGER DEFAULT 0, updated_at REAL, force_refresh INTEGER DEFAULT 0,
-            last_requested_at REAL DEFAULT 0, retry_after REAL DEFAULT 0)""")
+            last_requested_at REAL DEFAULT 0, retry_after REAL DEFAULT 0, last_error TEXT)""")
         now = time.time()
         con.executemany("INSERT INTO projects(root,status,phase,updated_at) VALUES(?,?,?,?)",
                         [("working", "running", "hash", now), ("waiting", "waiting", "hash", now)])
@@ -311,22 +312,17 @@ def test_extra_project_workers_only_run_in_preprocessing_mode(tmp_path):
     from types import SimpleNamespace
     from local_ai_hub.preprocess import ProjectPreprocessor
 
-    processor = object.__new__(ProjectPreprocessor)
-    processor.state_dir = tmp_path
+    # Initialize the real lifecycle and SQLite shutdown contract before
+    # substituting the synthetic scheduler. Start workers only after setup.
+    processor = ProjectPreprocessor(
+        {"server": {"state_dir": str(tmp_path)},
+         "preprocessing": {"enabled": False, "startup_delay_seconds": 0,
+                           "poll_seconds": 0.2, "fs_watcher_enabled": False}},
+        None, None, SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False), None, None,
+    )
     processor.enabled = True
-    processor.cfg = {"startup_delay_seconds": 0, "poll_seconds": 0.2, "fs_watcher_enabled": False}
-    processor.cpu_priority = "idle"
     processor.cpu_runs_during_foreground = True
     processor.exclusive_max_projects = 2
-    processor._stop = threading.Event()
-    processor._paused = threading.Event()
-    processor._cpu_wakeup = threading.Event()
-    processor._gpu_wakeup = threading.Event()
-    processor._stats_lock = threading.Lock()
-    processor._stats = {"loops": 0, "steps": 0, "yields": 0, "errors": 0}
-    processor._cpu_thread = processor._gpu_thread = processor._fs_watcher_thread = None
-    processor._extra_cpu_threads = []
-    processor._cpu_pool = SimpleNamespace(shutdown=lambda **kwargs: None)
     processor._gpu_loop = lambda: None
     processor._background_work_allowed = lambda: True
     processor._mark_step_recovered = lambda root: None
@@ -352,7 +348,7 @@ def test_extra_project_workers_only_run_in_preprocessing_mode(tmp_path):
         assert second.wait(2)
     finally:
         release.set()
-        processor.close()
+        assert processor.close() is True
 
 
 def test_hash_pool_switches_with_activity_mode(tmp_path):
@@ -775,7 +771,7 @@ def test_module_cards_use_preprocessing_admission():
     processor.deterministic = None
     processor._stats_lock = threading.Lock()
     processor._stats = {"module_generations": 0}
-    processor._modules_needing_card = lambda root: [("module", "revision", [{
+    processor._modules_needing_card = lambda root, *, prefix_limit=None: [("module", "revision", [{
         "path": "a.py", "card": {"purpose": "model claim", "epistemic_class": "llm_draft"},
     }])]
     processor._store_module_card = lambda *args: stored.append(args)
@@ -840,7 +836,7 @@ def test_model_project_card_stays_draft_and_invalidates_old_aggregate_cache(tmp_
     processor._connect = connect
     processor._db_lock = threading.RLock()
     processor.cfg = {"module_max_files": 80, "prefer_deterministic_project": False}
-    processor.config = {"models": {"background_code": "configured-model"}}
+    processor.config = {"preprocessing": {"model": "configured-model"}, "background_gpu": {}}
     processor._set_project = lambda *_args, **_kwargs: None
     processor.services = SimpleNamespace(repo_profile=lambda _root: {}, repo_map=lambda *_args: {})
     processor.deterministic = None
@@ -870,6 +866,7 @@ def test_model_project_card_stays_draft_and_invalidates_old_aggregate_cache(tmp_
 
     processor._write_retry = write_retry
 
+    assert processor._configured_preprocessing_model() == "configured-model"
     needed = processor._modules_needing_card("root")
     assert needed and needed[0][1] != old_module_revision
     assert processor._step_project({"root": "root", "structural_hash": None}) is True
@@ -974,7 +971,8 @@ def test_exclusive_entry_rechecks_complete_projects_without_discarding_cache(tmp
             paused INTEGER DEFAULT 0, updated_at REAL DEFAULT 0, force_refresh INTEGER DEFAULT 0,
             last_requested_at REAL DEFAULT 0, retry_after REAL DEFAULT 0, next_check_at REAL DEFAULT 0,
             inventory_request_generation INTEGER NOT NULL DEFAULT 0,
-            inventory_completed_generation INTEGER NOT NULL DEFAULT 0)""")
+            inventory_completed_generation INTEGER NOT NULL DEFAULT 0,
+            stats_json TEXT NOT NULL DEFAULT '{}', last_error TEXT)""")
         con.executemany("INSERT INTO projects(root,status,phase) VALUES(?,?,?)",
                         [("done", "complete", "complete"), ("working", "running", "hash")])
         con.commit()
@@ -985,7 +983,7 @@ def test_exclusive_entry_rechecks_complete_projects_without_discarding_cache(tmp
     processor._paused = threading.Event()
     processor.pause_marker = tmp_path / "preprocess.paused"
     processor.battery_pause_marker = tmp_path / "preprocess.battery.paused"
-    processor._retry_exhausted_card_failures = lambda *_args: None
+    processor._retry_exhausted_card_failures = lambda *_args, **_kwargs: None
     processor._rebalance_processing_slots = lambda *_args: None
     processor.state_dir = tmp_path
     processor.max_preprocessing_projects = 2
@@ -1038,19 +1036,31 @@ def test_project_preprocessor_never_starts_workers_after_explicit_feature_optout
             pass
 
     class FakeWriteActor:
-        def __init__(self, *args, **kwargs):
-            pass
+        """Synchronous synthetic writer, retaining the current lifecycle contract."""
+        def __init__(self, path, **kwargs):
+            self.path = path
+            self.is_alive = False
 
         def start(self):
-            pass
+            self.is_alive = True
 
-        def stop(self):
-            pass
+        def stop(self, *, timeout):
+            self.is_alive = False
+
+        def is_current_thread(self):
+            return False
+
+        def submit(self, operation, *, timeout=None, priority=1):
+            import sqlite3
+            from contextlib import closing
+            assert self.is_alive and priority in (0, 1)
+            with closing(sqlite3.connect(self.path)) as connection, connection:
+                connection.row_factory = sqlite3.Row
+                return operation(connection)
 
     monkeypatch.setattr(preprocess.threading, "Thread", FakeThread)
     monkeypatch.setattr(preprocess, "ThreadPoolExecutor", FakePool)
     monkeypatch.setattr(preprocess_write_actor, "PreprocessWriteActor", FakeWriteActor)
-    monkeypatch.setattr(preprocess.ProjectPreprocessor, "_init_db", lambda self: None)
     monkeypatch.setattr(preprocess.ProjectPreprocessor, "_repair_registry", lambda self: None)
     monkeypatch.setattr(preprocess.ProjectPreprocessor, "_requeue_available_external_indexes", lambda self: None)
     monkeypatch.setattr(preprocess.ProjectPreprocessor, "_ensure_extra_cpu_threads", lambda self: extras.append(True))
@@ -1078,4 +1088,4 @@ def test_project_preprocessor_never_starts_workers_after_explicit_feature_optout
                 assert started == [] and extras == []
                 assert worker._cpu_thread is worker._gpu_thread is worker._fs_watcher_thread is None
         finally:
-            worker.close()
+            assert worker.close() is True

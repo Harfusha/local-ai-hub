@@ -418,7 +418,7 @@ def _project_business_logic_evidence(
                     "quote": fragment["evidence"][0]["quote"], "line_start": fragment["evidence"][0]["line_start"],
                     "flow": flow, "source_kind": "python_call_sequence" if path.lower().endswith(".py") else "parsed_call_sequence"})
             python_sequence_quotes = {
-                process["quote"] for process in process_evidence
+                (process.get("line_start"), process["quote"]) for process in process_evidence
                 if process.get("source_kind") == "python_call_sequence"
             }
             if source is not None and any(
@@ -438,7 +438,8 @@ def _project_business_logic_evidence(
                 for fragment in source_state_transition_processes(source, content_hash):
                     flow = fragment["process_flow"]
                     quote = fragment["evidence"][0]["quote"]
-                    if path.lower().endswith(".py") and quote in python_sequence_quotes:
+                    if (path.lower().endswith(".py")
+                            and (fragment["evidence"][0].get("line_start"), quote) in python_sequence_quotes):
                         # The sequence graph preserves ordered match guard fallthrough.
                         # Keep its richer graph instead of publishing a second graph
                         # for the same Python source span.
@@ -457,13 +458,14 @@ def _project_business_logic_evidence(
             transitions = [g for g in guards if g.get("source_kind") == "python_state_transition" or "condition" in g]
             transition_ids = {id(g) for g in transitions}
             other_guards = [g for g in guards if id(g) not in transition_ids]
-            processes_by_quote: dict[str, list[dict[str, Any]]] = {}
+            processes_by_quote: dict[tuple[Any, str], list[dict[str, Any]]] = {}
             for process in process_evidence:
-                processes_by_quote.setdefault(process["quote"], []).append(process)
+                location = process.get("process_line_start", process.get("line_start"))
+                processes_by_quote.setdefault((location, process["quote"]), []).append(process)
             observations = []
             for transition in transitions:
                 observations.append(transition)
-                observations.extend(processes_by_quote.pop(transition["quote"], []))
+                observations.extend(processes_by_quote.pop((transition.get("line_start"), transition["quote"]), []))
             # Only transition pairs take precedence over cited card claims.
             # Standalone sequences still precede the potentially large guard list.
             transition_end = len(observations)
@@ -1841,7 +1843,10 @@ class PreprocessCardsMixin:
                         and self._file_card_enrichment_enabled())
         bg_cfg = self.config.get("background_gpu", {})
         batch_size = max(1, int(bg_cfg.get("file_batch_size", 64)))
-        items = self._find_next_files(root, batch_size, enrich_cards=enrich_cards)
+        items = self._find_next_files(
+            root, batch_size, enrich_cards=enrich_cards,
+            focus_registered_at=row.get("registered_at") if not warm_only else None,
+        )
         if not items:
             if warm_only:
                 return False
@@ -1871,7 +1876,8 @@ class PreprocessCardsMixin:
         hierarchical = graph.hierarchical
         # All three distinct trained roles form one chain: only the target may
         # publish. For legacy one-/two-role profiles preserve existing fallback.
-        configured_candidates = self._file_card_fallbacks(configured_model) if configured_model and not hierarchical else ()
+        stored_candidates = self._file_card_fallbacks(configured_model) if configured_model and not hierarchical else ()
+        configured_candidates = self._file_card_dispatch_fallbacks(configured_model) if configured_model and not hierarchical else ()
         background_model = configured_model
         candidates = tuple(configured_candidates)
         draft_model = self._configured_preprocessing_draft_model()
@@ -1884,11 +1890,13 @@ class PreprocessCardsMixin:
         )
         if not hierarchical and draft_model not in eligible_candidates:
             draft_model = ""
-        accepted_models = {background_model, *candidates} if background_model else set()
+        accepted_models = {background_model, *stored_candidates} if background_model else set()
+        dispatch_models = {background_model, *candidates} if background_model else set()
         # Optional exact provider alias: never part of ordinary model fallback.
         warm_model = self._warm_file_card_model()
         if warm_model:
             accepted_models.add(warm_model)
+            dispatch_models.add(warm_model)
 
         pending_tasks: list[dict[str, services_module.Any]] = []
         pending_meta: list[tuple[services_module.sqlite3.Row, str, str, dict[str, services_module.Any] | None]] = []
@@ -1991,7 +1999,11 @@ class PreprocessCardsMixin:
             # 2. Deterministic AST/facts fallback
             if self.deterministic is not None and bool(self.cfg.get("prefer_deterministic_cards", True)):
                 try:
-                    det = self.deterministic.file_card(root, str(item["path"]))
+                    from .deterministic import DeterministicEngine
+                    if type(self.deterministic) is DeterministicEngine:
+                        det = self.deterministic.file_card(root, str(item["path"]), expected_hash=content_hash)
+                    else:
+                        det = self.deterministic.file_card(root, str(item["path"]))
                 except Exception:
                     det = {"success": False}
                 if det.get("success"):
@@ -2297,7 +2309,7 @@ class PreprocessCardsMixin:
                 return False
             model_circuit_open = result.get("error_code") == "model_circuit_open"
             safe_vram_fallback = _is_safe_vram_budget_admission_rejection(result)
-            if (model not in accepted_models or result.get("stop_reason") == "length"
+            if (model not in dispatch_models or result.get("stop_reason") == "length"
                     or (
                         self._file_card_deferral_delay(result) is not None
                         and not (model_circuit_open or repetition_loop or safe_vram_fallback)
@@ -2708,7 +2720,7 @@ class PreprocessCardsMixin:
             if not compact:
                 generated = {**generated, "data": _normalize_generated_card(generated.get("data"))}
             generated_model = str(generated.get("model") or "")
-            if generated_model not in accepted_models or (not compact and not self._valid_enriched_file_card(generated.get("data"))):
+            if generated_model not in dispatch_models or (not compact and not self._valid_enriched_file_card(generated.get("data"))):
                 recorded = self._finish_file_card_enrichment(
                     claim, success=False, error="model card failed schema or model validation",
                     terminal_failure=generated.get("_warm_basalt_attempt") is True,
@@ -2781,7 +2793,9 @@ class PreprocessCardsMixin:
     def _step_module(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module
         root = str(row["root"])
-        needed = self._modules_needing_card(root)
+        # Pin the exact revision/synthesis prefix for this microstep.
+        card_limit = int(self.cfg.get("module_max_files", 80))
+        needed = self._modules_needing_card(root, prefix_limit=card_limit)
         if not needed:
             if row.get("phase") == "file_card_enrichment":
                 return self._step_project(row)
@@ -2804,7 +2818,7 @@ class PreprocessCardsMixin:
         synthesis_disabled = bool(self.cfg.get("disable_llm_card_synthesis", False) or not background_model)
         bg_ready = bool(not synthesis_disabled and self.background_gpu and self.background_gpu.ready())
         for module, revision, cards in needed[:batch_size]:
-            compact_cards = [{"path": x["path"], "card": x["card"]} for x in cards[: int(self.cfg.get("module_max_files", 80))]]
+            compact_cards = [{"path": x["path"], "card": x["card"]} for x in cards[:card_limit]]
             input_epistemic = self._derived_epistemic_class(compact_cards)
             module_data = None
             if self.deterministic is not None and bool(self.cfg.get("prefer_deterministic_modules", True)):
@@ -2831,7 +2845,7 @@ class PreprocessCardsMixin:
                 progressed = True
                 continue
 
-            llm_cards = [{"path": x["path"], **x["card"]} for x in cards[: int(self.cfg.get("module_max_files", 80))]]
+            llm_cards = [{"path": x["path"], **x["card"]} for x in cards[:card_limit]]
             pending_tasks.append({
                 "prompt": f"MODULE: {module}\nFILE CARDS:\n{services_module.json_dumps(llm_cards, ensure_ascii=False)[:30000]}",
                 "system": module_system,

@@ -166,12 +166,25 @@ class Supervisor:
         if self._mcp_http is not None:
             raise RuntimeError("HTTP MCP transport is already running")
         from .mcp_http import HTTPMCPService
-        from . import mcp_server
+        from .mcp_transport_identity import shared_http_bootstrap
+
+        # This process already resolved the owner's physical profile and
+        # effective routes. Shared HTTP starts before the Hub child, so it
+        # must not self-query the child or repeat host/config discovery.
+        with shared_http_bootstrap(self.config):
+            from . import mcp_server
 
         expected_config = getattr(self, "config_path", None)
         actual_config = mcp_server.CFG.get("_config_path")
         if expected_config and (not actual_config or Path(expected_config).resolve() != Path(actual_config).resolve()):
             raise RuntimeError("HTTP MCP transport configuration differs from supervisor configuration")
+        expected_revision = self.config.get("_static_capability_config_revision")
+        if expected_revision is not None:
+            if mcp_server.CFG.get("_static_capability_config_revision") != expected_revision:
+                raise RuntimeError("HTTP MCP static configuration differs from supervisor configuration")
+            # A generic preloaded module may still have the deferred snapshot;
+            # bind the exact current owner before the listener is exposed.
+            mcp_server.prepare_shared_http_transport(self.config)
 
         service = HTTPMCPService(port=settings.get("port", 11436))
         try:

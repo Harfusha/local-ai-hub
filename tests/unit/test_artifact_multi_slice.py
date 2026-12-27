@@ -91,7 +91,8 @@ def test_multi_slice_rejects_binary_and_reads_evidence_once(monkeypatch) -> None
         posts.append((path, payload))
         return {"success": True, "evidence_id": payload["evidence_id"], "root": "repo",
                 "path": "a.py", "file_sha256": "a" * 64, "start_line": 1, "end_line": 1,
-                "text": "abcdefghij", "stale": False, "source_verified": True}
+                "slices": [{"offset": 0, "text": "abcde"}], "total_chars": 10,
+                "truncated": False, "stale": False, "source_verified": True}
 
     monkeypatch.setattr(mcp_server.CLIENT, "post", post)
     slices = [{"offset": 0, "max_chars": 5}]
@@ -105,7 +106,7 @@ def test_multi_slice_rejects_binary_and_reads_evidence_once(monkeypatch) -> None
     assert evidence["success"] is True
     assert evidence["slices"] == [{"offset": 0, "text": "abcde"}]
     artifact_posts = [post for post in posts if post[0] in {"/api/artifact/get", "/api/evidence/get"}]
-    assert artifact_posts == [("/api/evidence/get", {"evidence_id": evidence_id, "verify": True})]
+    assert artifact_posts == [("/api/evidence/get", {"evidence_id": evidence_id, "verify": True, "slices": slices})]
 
 
 @pytest.mark.parametrize("action", ["get", "slice"])

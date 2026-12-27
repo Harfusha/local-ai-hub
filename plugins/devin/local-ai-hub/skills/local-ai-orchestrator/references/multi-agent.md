@@ -1,14 +1,14 @@
 # Multi-agent coordination
 
-Local AI Hub provides bounded microtasks via `` (local_ai_task). External cloud agents (Codex, Claude, Gemini, Cursor, Copilot) remain the principal orchestrators.
+Local AI Hub: Foreground text-model inference is disabled. External cloud agents (Codex, Claude, Gemini, Cursor, Copilot) remain the principal orchestrators.
  Use `local_ai_coord` when work needs tracking, cross-owner coordination, or formal acceptance; ordinary multi-step solo work needs no task lifecycle.
- For bounded implementation that benefits from a separate local work order, use `local_ai_work`; routine planning and integration stay with the main agent.
+
 
 Cross-Agent Coordination Primitives:
-- **Resource Semaphores (`semaphore_acquire`, `semaphore_release`, `semaphore_status`)**: Serialize access to exclusive single-instance tools, processes, or engines (e.g. Unity Editor, specialized hardware/ports, single-writer state) across agents and sessions. Never busy-loop; use capacity and ttl_seconds.
-- **Event-Driven Waiting (`wait_for_event`)**: Long-poll topic signals (e.g. `semaphore.<name>.released` or custom task events) instead of polling in a loop.
-- **Project Board (`plan_board_view`)**: Read plan tasks by status using the explicit absolute repository root. Update tasks through the `plan_task_*` operations.
-- **Session Briefing (`session_briefing`)**: Call with the explicit absolute repository root for plans, board, and active-task context.
+- **Resource Semaphores (`semaphore_acquire`, `semaphore_release`, `semaphore_status`)**: Serialize exclusive tools or resources across agents; never busy-loop.
+- **Event-Driven Waiting (`wait_for_event`)**: Long-poll topic signals instead of polling in a loop.
+- **Project Board (`plan_board_view`)**: Read plan tasks by status using the explicit absolute repository root.
+- **Session Briefing (`session_briefing`)**: Use the explicit absolute repository root for plans and active-task context.
 
 Rules:
 - Never duplicate the same scope across agents.

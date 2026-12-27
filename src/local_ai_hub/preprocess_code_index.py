@@ -60,6 +60,9 @@ class PreprocessCodeIndexMixin:
         settings = self._project_settings(root)
         path_policy = services_module.ProjectPathPolicy(root, settings)
         allowed: dict[str, str] | None = None
+        # A unique token follows only the exact cached allowlist instance. A
+        # scan cursor need not retain the potentially large dict after eviction.
+        allowed_identity: object | None = None
         source_revision: int | None = None
         allowed_cache_lock = getattr(self, "_code_index_allowed_cache_lock", None)
         allowed_cache = getattr(self, "_code_index_allowed_cache", None)
@@ -84,6 +87,7 @@ class PreprocessCodeIndexMixin:
                         and cached[2] == settings
                     ):
                         allowed = cached[3]
+                        allowed_identity = cached[4]
                         allowed_cache.pop(root, None)
                         allowed_cache[root] = cached
             if allowed is None:
@@ -111,10 +115,11 @@ class PreprocessCodeIndexMixin:
                     and isinstance(allowed_cache, dict)
                 ):
                     if len(allowed) <= 50_000:
+                        allowed_identity = object()
                         with allowed_cache_lock:
                             allowed_cache.pop(root, None)
                             allowed_cache[root] = (
-                                generation_key[1], source_revision, settings, allowed,
+                                generation_key[1], source_revision, settings, allowed, allowed_identity,
                             )
                             # Keep the allowlists for the concurrently scheduled
                             # roots. A smaller cache repeatedly resolves every
@@ -153,11 +158,12 @@ class PreprocessCodeIndexMixin:
                 )
         seeds: list[str] = []
         neighbors: list[str] = []
+        bundle_import = str(row.get("registration_source", "")) == "bundle-import"
         try:
             seeds = list(dict.fromkeys(str(item.get("path", "")).replace("\\", "/")
                                         for item in demand if isinstance(item, dict)))
             seeds = [path for path in seeds if path in allowed]
-            if str(row.get("registration_source", "")) == "bundle-import":
+            if bundle_import:
                 # Symbol rows are derived state and are not portable in a bundle.
                 # Rebuild all imported refs in bounded batches even when the new
                 # checkout has no recent evidence or Git history to seed demand.
@@ -167,7 +173,7 @@ class PreprocessCodeIndexMixin:
             from .code_index_demand import one_hop_related_files, two_hop_related_files
             demand_hops = max(1, int(self.cfg.get("demand_hops", 1)))
             ic = getattr(self, "ingest_cache", None)
-            if str(row.get("registration_source", "")) == "bundle-import":
+            if bundle_import:
                 # Every allowed file is already a seed. Import expansion can
                 # only return members of the same allowlist.
                 neighbors = []
@@ -186,7 +192,8 @@ class PreprocessCodeIndexMixin:
                             cache[cache_key] = neighbors
                             while len(cache) > 4:
                                 cache.pop(next(iter(cache)))
-            ordered_paths = tuple(dict.fromkeys([*seeds, *neighbors, *allowed.keys()]))
+            # A bundle's seeds already equal all allowed paths, in order.
+            priority_paths = () if bundle_import else tuple(dict.fromkeys([*seeds, *neighbors]))
         except (services_module.sqlite3.Error, OSError, ValueError, TypeError) as exc:
             # Demand and dependency expansion set priority only. A failure there
             # must not suppress the complete allowlisted call-graph index.
@@ -194,7 +201,7 @@ class PreprocessCodeIndexMixin:
                 "Code-index demand selection unavailable; scanning allowed files (%s)",
                 type(exc).__name__,
             )
-            ordered_paths = tuple(dict.fromkeys([*seeds, *allowed.keys()]))
+            priority_paths = tuple(dict.fromkeys(seeds))
         record_usage = getattr(self.code_index, "record_usage", None)
         if callable(record_usage):
             try:
@@ -213,26 +220,37 @@ class PreprocessCodeIndexMixin:
             cursors = {}
             self._code_index_scan_cursors = cursors
         scan_key = (generation_key[1], source_revision, repr(settings), len(allowed))
-        ordered_refs = tuple((path, allowed[path]) for path in ordered_paths)
         cursor_state = None
         if cursor_lock is None:
             cursor_state = cursors.get(root)
         else:
             with cursor_lock:
                 cursor_state = cursors.get(root)
-        if (
-            isinstance(cursor_state, tuple) and len(cursor_state) == 4
+        same_scan = (
+            isinstance(cursor_state, tuple) and len(cursor_state) == 6
             and cursor_state[0] == scan_key
-            and cursor_state[1] == ordered_refs
             and isinstance(cursor_state[2], int)
             and isinstance(cursor_state[3], tuple)
-        ):
+        )
+        if (same_scan and allowed_identity is not None
+                and cursor_state[4] is allowed_identity and cursor_state[5] == priority_paths):
+            # Both the revision-fenced immutable allowlist and current priority
+            # order are unchanged. Reuse the complete plan, not just its offset.
+            ordered_refs = cursor_state[1]
+        else:
+            ordered_refs = tuple((path, allowed[path]) for path in dict.fromkeys([*priority_paths, *allowed]))
+        if same_scan and (cursor_state[1] is ordered_refs or cursor_state[1] == ordered_refs):
             scan_offset = cursor_state[2]
             deferred_paths = set(cursor_state[3])
         else:
             scan_offset = 0
             deferred_paths = set()
-            state = (scan_key, ordered_refs, scan_offset, ())
+        cursor_identity = (allowed_identity, priority_paths if allowed_identity is not None else ())
+        # Refresh the cursor identity even when a rebuilt plan is exactly equal
+        # and a partial batch will not advance the page this step.
+        if (not same_scan or cursor_state[1] is not ordered_refs
+                or cursor_state[4] is not allowed_identity or cursor_state[5] != cursor_identity[1]):
+            state = (scan_key, ordered_refs, scan_offset, tuple(sorted(deferred_paths)), *cursor_identity)
             if cursor_lock is None:
                 cursors[root] = state
             else:
@@ -247,7 +265,7 @@ class PreprocessCodeIndexMixin:
             next_offset = scan_offset + len(refs)
             if next_offset >= len(ordered_refs):
                 if deferred_paths:
-                    state = (scan_key, ordered_refs, 0, ())
+                    state = (scan_key, ordered_refs, 0, (), *cursor_identity)
                     if cursor_lock is None:
                         cursors[root] = state
                     else:
@@ -286,7 +304,7 @@ class PreprocessCodeIndexMixin:
                     completion.update(last_error=None, retry_after=0.0)
                 self._set_project(root, **completion)
                 return True
-            state = (scan_key, ordered_refs, next_offset, tuple(sorted(deferred_paths)))
+            state = (scan_key, ordered_refs, next_offset, tuple(sorted(deferred_paths)), *cursor_identity)
             if cursor_lock is None:
                 cursors[root] = state
             else:
@@ -480,7 +498,7 @@ class PreprocessCodeIndexMixin:
             return True
         newly_deferred = deferred_paths - previously_deferred
         if page_incomplete and newly_deferred:
-            state = (scan_key, ordered_refs, scan_offset, tuple(sorted(deferred_paths)))
+            state = (scan_key, ordered_refs, scan_offset, tuple(sorted(deferred_paths)), *cursor_identity)
             if cursor_lock is None:
                 cursors[root] = state
             else:

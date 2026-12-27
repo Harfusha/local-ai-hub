@@ -2381,6 +2381,7 @@ def test_http_diagnostics_export_rejects_retired_laya_consent_and_forwards_snaps
     closed = threading.Event()
     export = SimpleNamespace(
         path=archive_path,
+        file_identity=diagnostics_export._archive_identity(archive_path.stat()),
         size=len(archive_bytes),
         manifest={"included_files": 1},
         password=export_credential,
@@ -2599,6 +2600,10 @@ def test_http_structural_search_rejects_stale_inventory_revision(running_http_hu
     assert page["success"] is True
     assert page["has_more"] is True
     assert len(page["inventory_revision"]) == 64
+    assert page["count"] == len(page["matches"]) == 1
+    assert page["truncation_reasons"] == ["result_limit"]
+    assert page["unscanned_file_count"] == 0
+    assert page["read_errors"] == page["parse_errors"] == 0
     with urllib_request.urlopen(request({
         "max_results": 1, "offset": page["next_offset"],
         "match_offset": page["next_match_offset"],

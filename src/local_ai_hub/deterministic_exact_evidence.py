@@ -79,17 +79,16 @@ def collect_exact_evidence(
     items: list[dict[str, Any]] = []
     merged_items = engine.merge_overlapping_slices(str(base), candidates)
     put_many = getattr(engine.evidence, "put_many", None)
-    record_source = getattr(engine.evidence, "record_source_provenance", None)
     if callable(put_many):
-        stored_items = put_many(str(base), merged_items)
+        # Publish evidence and trusted retrieval provenance in one transaction.
+        stored_items = put_many(str(base), merged_items, source_code="indexed")
         for item, stored in zip(merged_items, stored_items):
             if isinstance(stored, dict) and stored.get("evidence_id"):
                 item["evidence_id"] = stored["evidence_id"]
-                if callable(record_source):
-                    record_source(str(item["evidence_id"]), root=str(base), source_code="indexed")
             item.pop("text", None)  # progressive disclosure at the API boundary
             items.append(item)
     else:
+        record_source = getattr(engine.evidence, "record_source_provenance", None)
         for item in merged_items:
             eid = engine.evidence.put(str(base), item)
             if eid:

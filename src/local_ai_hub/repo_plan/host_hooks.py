@@ -525,24 +525,33 @@ def _host_context_guidance() -> str:
     Hooks never inspect user prompts or trigger model/hardware probes here.
     """
     guidance = (
-        "When Local AI Hub MCP is available, use its advertised actions for indexed repository evidence "
-        "and scoped coordination; host permissions and deterministic validation remain authoritative."
+        "Local AI Hub MCP: enabled actions first when applicable; host permissions and live schema govern. "
+        "Reuse results. Native fallback if unavailable or "
+        "terminal/nonretryable; never repeat uncertain writes."
     )
     try:
         from local_ai_hub.config import load_config
         from local_ai_hub.features import FeatureSet
 
         features = FeatureSet(load_config(probe_hardware=False, include_capability_evidence=False))
-        laya_available = "laya_decision" in features.supported_coord_actions()
+        repo = set(features.supported_repo_actions())
+        artifact = set(features.supported_artifact_actions())
+        coord = set(features.supported_coord_actions())
     except (OSError, ValueError, TypeError):
-        laya_available = False
-    if laya_available:
+        return guidance
+    if "search" in repo:
+        guidance += " Search: local_ai_repo/search(root,query,limit)."
+    if "source" in artifact:
+        guidance += " Read: local_ai_artifact/source(root,path,line_start,line_end)."
+    elif "source" in repo:
+        guidance += " Read: local_ai_repo/source(root,path,line_start,line_end)."
+    if "batch_replace" in repo:
+        guidance += " Edit: local_ai_repo/batch_replace(root,edits[path,old,new])."
+    if "laya_decision" in coord:
         guidance += (
-            " Use typed Laya advice only when `laya_decision` is advertised and its provider is ready; "
-            "treat Laya output as advisory."
+            " Use typed Laya advice if laya_decision is advertised and ready; treat Laya output as advisory."
         )
     return guidance
-
 
 
 

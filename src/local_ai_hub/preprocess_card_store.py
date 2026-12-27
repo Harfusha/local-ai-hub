@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from itertools import islice
+import math
 import sqlite3
+import time
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -159,6 +162,11 @@ class PreprocessCardStoreMixin:
         if not graph.fallback_enabled:
             return ()
         return tuple(candidate for candidate in graph.fallback_models if candidate != model)
+
+    def _file_card_dispatch_fallbacks(self, model: str) -> tuple[str, ...]:
+        from .model_fallback_policy import configured_model_fallback_limit
+
+        return self._file_card_fallbacks(model)[:configured_model_fallback_limit(self.config)]
 
     def _file_card_pipeline_version(self) -> str:
         from . import preprocess as services_module
@@ -383,7 +391,44 @@ class PreprocessCardStoreMixin:
                 cache[root] = (now + 15.0, queries, index_signature, result)
         return result
 
-    def _find_next_files(self, root: str, limit: int, *, enrich_cards: bool | None = None) -> list[sqlite3.Row]:
+    def _card_focus_paths(self, root: str, registered_at: float | None, now: float) -> tuple[str, ...]:
+        """Borrow one fair slot for a recent save; never wait, register, log or wake work."""
+        if (type(registered_at) not in (int, float) or not math.isfinite(registered_at)
+                or not 0 < registered_at <= now):
+            return ()
+        lock = getattr(self, "_dirty_lock", None)
+        if lock is None or not lock.acquire(blocking=False):
+            return ()
+        try:
+            ring = getattr(self, "_recent_watch_events", None)
+            if not isinstance(ring, dict):
+                return ()
+            found = []
+            for (event_root, path), (at, kind) in islice(reversed(ring.items()), 64):
+                if event_root == root and kind in ("created", "modified") and registered_at < at <= now and now - at <= 120:
+                    found.append((path, at))
+                    if len(found) == 8:
+                        break
+            if not found:
+                return ()
+            cursors = getattr(self, "_card_focus_consumed", None)
+            if cursors is None:
+                cursors = self._card_focus_consumed = {}
+            token = (registered_at, tuple(found))
+            previous = cursors.get(root)
+            mono = time.monotonic()
+            if previous is not None and (previous[0] == token or mono - previous[1] < 15):
+                return ()
+            cursors.pop(root, None)
+            cursors[root] = (token, mono)
+            while len(cursors) > 128:
+                cursors.pop(next(iter(cursors)))
+            return tuple(path for path, _at in found)
+        finally:
+            lock.release()
+
+    def _find_next_files(self, root: str, limit: int, *, enrich_cards: bool | None = None,
+                         focus_registered_at: float | None = None) -> list[sqlite3.Row]:
         from . import preprocess as services_module
         max_bytes = int(self.cfg.get("file_card_max_bytes", 180000))
         limit = max(1, int(limit))
@@ -431,7 +476,25 @@ class PreprocessCardStoreMixin:
                    LIMIT ?"""
             regular = con.execute(selection + order, (*selection_params, limit)).fetchall()
             if not priority_paths:
-                return regular
+                # The normal worker already owns this admitted batch. Do not spend
+                # any learned-priority quota, promote enrichment, or grow the batch.
+                if enrich_cards or limit < 4 or not regular:
+                    return regular
+                paths = self._card_focus_paths(root, focus_registered_at, now)
+                if not paths:
+                    return regular
+                by_path = {row["path"]: row for row in regular}
+                if paths[0] in by_path:
+                    selected = by_path[paths[0]]
+                else:
+                    bindings = ",".join("?" for _ in paths)
+                    rows = con.execute(selection + f" AND needs_hash=0 AND path IN ({bindings})",
+                                       (*selection_params, *paths)).fetchall()
+                    current = {row["path"]: row for row in rows}
+                    selected = next((current[path] for path in paths if path in current), None)
+                if selected is None or selected["needs_hash"] or selected["path"] == regular[0]["path"]:
+                    return regular
+                return [selected, *[row for row in regular if row["path"] != selected["path"]][:limit - 1]]
             placeholders = ",".join("?" for _ in priority_paths)
             quota = min(limit - 1, max(1, limit // 4))
             preferred = con.execute(
@@ -689,38 +752,83 @@ class PreprocessCardStoreMixin:
         parts = path.replace("\\", "/").split("/")
         return parts[0] if len(parts) > 1 else "<root>"
 
-    def _modules_needing_card(self, root: str) -> list[tuple[str, str, list[dict[str, Any]]]]:
+    def _modules_needing_card(self, root: str, *, prefix_limit: int | None = None) -> list[tuple[str, str, list[dict[str, Any]]]]:
         from . import preprocess as services_module
-        groups: dict[str, list[dict[str, Any]]] = {}
+        card_limit = int(self.cfg.get("module_max_files", 80)) if prefix_limit is None else prefix_limit
+        compact = prefix_limit is not None and card_limit >= 0
+
+        def group_rows(rows: list[sqlite3.Row]) -> dict[str, list[sqlite3.Row]]:
+            groups: dict[str, list[sqlite3.Row]] = {}
+            for row in rows:
+                if path_file_card_identity_matches(
+                    str(row["card_key"]), str(row["content_hash"]), str(row["model"]), root, str(row["path"]),
+                ):
+                    groups.setdefault(self._module_for(str(row["path"])), []).append(row)
+            return groups
+
+        payloads: dict[str, Any] = {}
+        payloads_required = False
         with self._db_lock, services_module.closing(self._connect()) as con:
-            rows = con.execute(
-                """SELECT f.path,f.content_hash,f.card_key,c.card_json,c.model,c.analyzer_version FROM file_refs f
-                   LEFT JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=? AND f.card_key IS NOT NULL ORDER BY f.path""",
-                (root,),
-            ).fetchall()
+            if compact:
+                # Revision metadata and bounded payload reads must describe the
+                # same SQLite snapshot, even if an editor publishes a new card.
+                con.execute("BEGIN")
+                # For small roots the original joined page is already the whole
+                # input, with no second query. Larger roots keep these exact
+                # first rows and seek the metadata-only suffix by primary key.
+                probe_limit = min(1024, max(64, card_limit * 16)) if card_limit else 0
+                rows = []
+                if probe_limit:
+                    rows = con.execute(
+                        """SELECT f.path,f.content_hash,f.card_key,c.card_json,c.model,c.analyzer_version FROM file_refs f
+                           LEFT JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=? AND f.card_key IS NOT NULL
+                           ORDER BY f.path LIMIT ?""", (root, probe_limit + 1),
+                    ).fetchall()
+                if not probe_limit or len(rows) > probe_limit:
+                    payloads_required = True
+                    payloads.update((str(r["card_key"]), r["card_json"]) for r in rows)
+                    after_path = " AND f.path>?" if rows else ""
+                    args = (root, rows[-1]["path"]) if rows else (root,)
+                    rows.extend(con.execute(
+                        """SELECT f.path,f.content_hash,f.card_key,c.model,c.analyzer_version FROM file_refs f
+                           LEFT JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=? AND f.card_key IS NOT NULL"""
+                        + after_path + " ORDER BY f.path", args,
+                    ).fetchall())
+            else:
+                rows = con.execute(
+                    """SELECT f.path,f.content_hash,f.card_key,c.card_json,c.model,c.analyzer_version FROM file_refs f
+                       LEFT JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=? AND f.card_key IS NOT NULL ORDER BY f.path""",
+                    (root,),
+                ).fetchall()
             existing = {r["module"]: r["revision_hash"] for r in con.execute("SELECT module,revision_hash FROM module_cards WHERE root=?", (root,)).fetchall()}
-        for r in rows:
-            if not path_file_card_identity_matches(
-                str(r["card_key"]), str(r["content_hash"]), str(r["model"]), root, str(r["path"]),
-            ):
-                continue
-            module = self._module_for(str(r["path"]))
-            try:
-                card = services_module.json.loads(r["card_json"] or "{}")
-            except (TypeError, ValueError, RecursionError):
-                card = {}
-            if (isinstance(card, dict) and r["model"] == "deterministic-stub"
-                    and r["analyzer_version"] != services_module.PREPROCESS_ANALYZER_VERSION):
-                card["epistemic_class"] = "unknown"
-            groups.setdefault(module, []).append({
-                "path": r["path"], "hash": r["content_hash"], "card": card if isinstance(card, dict) else {},
-            })
+            if payloads_required:
+                groups = group_rows(rows)
+                keys = list(dict.fromkeys(str(row["card_key"]) for group in groups.values() for row in group[:card_limit]
+                                          if str(row["card_key"]) not in payloads))
+                for batch in services_module.sqlite_batches(keys):
+                    placeholders = ",".join("?" for _ in batch)
+                    payloads.update((str(r["card_key"]), r["card_json"]) for r in con.execute(
+                        f"SELECT card_key,card_json FROM content_cards WHERE card_key IN ({placeholders})", batch,
+                    ))
+        if not payloads_required:
+            groups = group_rows(rows)
+
         needed: list[tuple[str, str, list[dict[str, Any]]]] = []
-        card_limit = int(self.cfg.get("module_max_files", 80))
-        for module, cards in sorted(groups.items()):
+        for module, group in sorted(groups.items()):
+            cards = []
+            for row in group[:card_limit] if compact else group:
+                raw_card = payloads.get(str(row["card_key"])) if payloads_required else row["card_json"]
+                try:
+                    card = services_module.json.loads(raw_card or "{}")
+                except (TypeError, ValueError, RecursionError):
+                    card = {}
+                if (isinstance(card, dict) and row["model"] == "deterministic-stub"
+                        and row["analyzer_version"] != services_module.PREPROCESS_ANALYZER_VERSION):
+                    card["epistemic_class"] = "unknown"
+                cards.append({"path": row["path"], "hash": row["content_hash"], "card": card if isinstance(card, dict) else {}})
             revision = services_module.stable_hash({
                 "analyzer": services_module.PREPROCESS_ANALYZER_VERSION,
-                "files": [(x["path"], x["hash"]) for x in cards],
+                "files": [(row["path"], row["content_hash"]) for row in group],
                 "cards": [x["card"] for x in cards[:card_limit]],
                 "synthesis_disabled": bool(self.cfg.get("disable_llm_card_synthesis", False)),
             })

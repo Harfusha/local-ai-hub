@@ -1083,7 +1083,7 @@ def test_module_preprocessing_uses_deterministic_card_without_model_qualificatio
     })
     prep._stats_lock = threading.Lock()
     prep._stats = {"deterministic_module_hits": 0}
-    prep._modules_needing_card = lambda _root: [("docs", "revision", [{
+    prep._modules_needing_card = lambda _root, *, prefix_limit=None: [("docs", "revision", [{
         "path": "README.md", "card": {"purpose": "project overview", "epistemic_class": "deterministic_fact"},
     }])]
     prep._derived_epistemic_class = lambda _cards: "deterministic_fact"
@@ -2836,6 +2836,10 @@ def test_completed_enrichment_recovers_unusable_cached_card(tmp_path, monkeypatc
             prep._link_content_reuse(str(root))
         else:
             with closing(prep._connect()) as con:
+                con.execute(
+                    "INSERT INTO projects(root,workspace,status,phase,generation,registered_at,updated_at) "
+                    "VALUES(?,?,'queued','hash',1,1,1)", (str(root), 'fixture-workspace'),
+                )
                 con.execute("UPDATE file_refs SET content_hash='',needs_hash=1 WHERE root=?", (str(root),))
                 con.commit()
             assert prep._step_hash({"root": str(root)}) is True

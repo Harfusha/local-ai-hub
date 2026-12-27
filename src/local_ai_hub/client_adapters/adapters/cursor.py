@@ -21,8 +21,8 @@ class CursorAdapter(BaseClientAdapter):
     capabilities = ClientCapabilities(
         client_id="cursor",
         display_name="Cursor IDE",
-        hook_support=HookSupport.SESSION_START,
-        hook_events=("sessionStart",),
+        hook_support=HookSupport.NONE,
+        hook_events=(),
         instruction_targets=(InstructionTarget.CURSORRULES, InstructionTarget.CURSOR_MDC),
         has_token_tracking=False,
         has_reasoning_tokens=False,

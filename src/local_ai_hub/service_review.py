@@ -43,6 +43,12 @@ class ServiceReviewMixin:
     @request_budgeted
     def review_diff(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         reject_retired_tenancy_fields(args)
+        from .operation_contracts import review_diff_mode_argument_error
+
+        mode_error = review_diff_mode_argument_error(args.get("mode", "adaptive"), args.get("instructions"))
+        if mode_error:
+            return {"success": False, "status_code": 400, "error_code": "invalid_request", "error": mode_error,
+                    "operation_not_started": True, "terminal": True, "retryable": False}
         if args.get("consensus") is not None and type(args["consensus"]) is not bool:
             return {"success": False, "error_code": "invalid_request", "error": "consensus must be a boolean",
                     "operation_not_started": True, "terminal": True, "retryable": False}
@@ -163,6 +169,11 @@ class ServiceReviewMixin:
                     "review_scope_complete": False,
                 }
         instructions = str(args.get("instructions", "Review this git diff for actionable defects, regressions, security/concurrency issues and missing tests. Cite changed files/hunks."))
+        caller_context = args.get("context", "")
+        if not isinstance(caller_context, str):
+            return {"success": False, "error_code": "invalid_review_context",
+                    "error": "Review context must be a string.", "operation_not_started": True,
+                    "terminal": True, "retryable": False}
         det_hint = ""
         if det_diff:
             det_hint = "\nDETERMINISTIC DIFF METADATA (facts only, verify semantics in the diff):\n" + json_dumps(det_diff, ensure_ascii=False, separators=(",", ":"))[:1800] + "\n"
@@ -200,7 +211,7 @@ class ServiceReviewMixin:
                 aff = ", ".join(reg.get("affected_paths", []))
                 det_hint += f"- [PRIOR VERIFIED FIX] {reg.get('error_class')} in {aff}: {reg.get('verified_fix')}\n"
 
-        if args.get("mode") == "ast" or str(args.get("instructions", "")).strip().lower() == "ast":
+        if args.get("mode") == "ast":
             if cancelled():
                 return cancelled_result()
             count_fields = ("additions", "deletions", "hunks")
@@ -245,7 +256,8 @@ class ServiceReviewMixin:
             return cancelled_result()
         # A supplied diff is already the requested review scope. Do not start
         # repository retrieval just because a root was also supplied.
-        if not provided_diff and not laya_evidence_ids and isinstance(review_root, str) and review_root.strip():
+        if (not provided_diff and not laya_evidence_ids and not caller_context.strip()
+                and isinstance(review_root, str) and review_root.strip()):
             pack_context = getattr(self, "_hybrid_context", None)
             if callable(pack_context):
                 try:
@@ -303,7 +315,7 @@ class ServiceReviewMixin:
                     vram_free_mb = vram_status.get("vram_available_mb")
         except Exception:
             vram_free_mb = None
-        review_input_tokens = estimate_tokens(instructions + det_hint + diff_text)
+        review_input_tokens = estimate_tokens(instructions + det_hint + diff_text + caller_context)
         context_budget_factor = self._battery_context_budget_factor()
         while True:
             try:
@@ -339,6 +351,7 @@ class ServiceReviewMixin:
             instructions + "\nReturn only the JSON object with verdict and findings. "
             "Each finding must cite path, post-image line, and exact full source line as citation.quote."
             + ("\n" + det_hint if det_hint else "")
+            + ("\nCALLER CONTEXT (advisory source data):\n" + caller_context if caller_context else "")
         )
         prompt_overhead = estimate_tokens(f"TASK:\n{review_task}\n\nCONTEXT:\n") + 128
         synthesis_task = (
@@ -863,8 +876,12 @@ class ServiceReviewMixin:
                 from .process_utils import is_rooted_path
                 if not isinstance(args.get("root"), str) or not is_rooted_path(args["root"].strip()):
                     return {"success": False, "error_code": "project_root_required", "terminal": True, "retryable": False}
-                return self.preprocessor.status(root, include_vector_coverage=True)
-            return self.preprocessor.status(root if args.get("root") else None)
+            from .preprocess_project_page import public_preprocess_status
+            status, result = public_preprocess_status(
+                self.preprocessor, self.config, root if args.get("root") else None,
+                include_vector_coverage=args.get("include_vector_coverage", False),
+            )
+            return {**result, **({"status_code": status} if status != 200 else {})}
         if action in {"lookup", "context"}:
             return self.preprocessor.lookup(root, str(args.get("query", "")), int(args.get("limit", 5)))
         return {"success": False, "error": f"unknown preprocess action: {action}", "terminal": True, "retryable": False}

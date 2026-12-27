@@ -191,6 +191,9 @@ Each row shows the SDK call for the first operation; follow-up calls appear wher
 | Cancel an asynchronous job | `client.post("/api/async-jobs", {"action": "cancel", "job_id": job_id})` |
 | Resume a task | `client.coord("task_resume", root=root, task_id=task_id, **task_binding)` |
 | Retrieve evidence | `client.post("/api/evidence/get", {"evidence_id": evidence_id, "verify": True})` |
+| Retrieve a bounded evidence page | `client.post("/api/evidence/get", {"evidence_id": evidence_id, "verify": True, "offset": 0, "max_chars": 1000})` |
+
+For bounded retrieval, send both `offset` and `max_chars`, or a `slices` array of 1–16 objects containing only those two fields. Offsets and limits count Unicode characters; at most 50,000 characters may be requested in total. The Hub verifies the original evidence before slicing and returns its unchanged source identity and verification status. Single pages include `next_offset` (null at the end); multi-slice pages return every requested range. Omitting all range fields deliberately retrieves the entire evidence item.
 
 These calls return the Hub response dictionary directly. Check `success` before using a result; on failure, retain its `error`, `terminal`, `retryable`, and `retry_after_seconds` fields. A transport error may include `outcome_unknown` and `request_id`, so inspect operation state before replaying a mutation.
 

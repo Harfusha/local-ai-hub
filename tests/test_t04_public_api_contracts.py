@@ -551,19 +551,35 @@ def test_lean_rag_description_lists_every_supported_action(monkeypatch):
         assert control in description
 
 
-def test_lean_work_description_lists_continuation_and_response_controls(monkeypatch):
+@pytest.mark.parametrize("models,expected_actions", [
+    ({"primary": "fixture:configured-text"}, ("submit", "status", "wait", "get", "cancel", "continue")),
+    ({}, ("status", "wait", "get", "cancel")),
+])
+def test_lean_work_description_lists_continuation_and_response_controls(monkeypatch, models, expected_actions):
     from local_ai_hub import mcp_server
+    from local_ai_hub.features import FeatureSet
+    from local_ai_hub.operation_contracts import operation_actions
 
+    features = FeatureSet({
+        "hardware": {"profile": "high"},
+        "_hardware": {"profile": "high", "inventory_deferred": True},
+        "ollama": {"enabled": True}, "models": models,
+        "automation": {"enabled": True},
+    })
+    assert features.bounded_work_enabled is bool(models)
+    assert operation_actions("local_ai_work", features) == expected_actions
+    monkeypatch.setattr(mcp_server, "FEATURES", features)
     monkeypatch.setattr(mcp_server, "LEAN_SCHEMAS", True)
     description = mcp_server._desc_work()
 
     for control in ("max_output_tokens", "max_response_tokens", "response_profile", "reuse_key"):
         assert control in description
-    assert "Actions: submit, status, wait, get, cancel, continue." in description
+    assert f"Actions: {', '.join(expected_actions)}." in description
     assert "return_fields" in description
+    assert ("Manage existing Local AI Hub work only." in description) is not bool(models)
 
 
-def test_semantic_diff_action_uses_public_call_graph_diff_route(monkeypatch, tmp_path):
+def test_call_graph_diff_action_uses_public_call_graph_diff_route(monkeypatch, tmp_path):
     from local_ai_hub import mcp_server
 
     captured = []
@@ -576,7 +592,7 @@ def test_semantic_diff_action_uses_public_call_graph_diff_route(monkeypatch, tmp
     root = tmp_path / "repo"
     root.mkdir()
     result = mcp_server.local_ai_repo(
-        action="semantic_diff",
+        action="call_graph_diff",
         root=str(root),
         diff="diff --git a/a.cs b/a.cs",
     )

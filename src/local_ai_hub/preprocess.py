@@ -576,6 +576,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         self._watcher_active = False
         self._watched_roots: frozenset[str] = frozenset()
         self._missed_watch_events: dict[str, int] = {}
+        self._missed_watch_content: set[str] = set()
         # Filesystem events are coalesced in memory. A normal edit should not force a
         # full repository inventory nor one SQLite write per editor event.
         self._dirty_lock = threading.RLock()
@@ -583,6 +584,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         self._watch_extensions_cache: dict[str, tuple[ProjectContext, set[str]]] = {}
         self._dirty_paths: dict[str, set[str]] = {}
         self._pending_inventory_requests: dict[str, int] = {}
+        self._pending_inventory_rechecks: dict[str, int] = {}
         self._watch_revisions: dict[str, int] = {}
         self._recent_watch_events: dict[tuple[str, str], tuple[float, str]] = {}
         # CPU hashing/lexical work reuses one bounded pool instead of creating and
@@ -612,10 +614,10 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         self._code_index_allowed_cache_lock = threading.Lock()
         self._code_index_demand_cache: dict[Any, list[str]] = {}
         self._code_index_scan_cursors: dict[
-            str, tuple[tuple[Any, ...], tuple[tuple[str, str], ...], int, tuple[str, ...]]
+            str, tuple[tuple[Any, ...], tuple[tuple[str, str], ...], int, tuple[str, ...], object | None, tuple[str, ...]]
         ] = {}
         self._code_index_allowed_cache: dict[
-            str, tuple[int, int, Any, dict[str, str]]
+            str, tuple[int, int, Any, dict[str, str], object]
         ] = {}
         # CPU and GPU loops may observe the same durable phase at the same time. A
         # per-project non-blocking step lock guarantees exactly one owner for that
@@ -789,6 +791,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
     _PROJECT_COLUMNS = frozenset({
         "workspace", "status", "phase", "generation", "force_refresh",
         "inventory_request_generation", "inventory_completed_generation",
+        "inventory_content_recheck_generation",
         "inventory_hash", "structural_hash", "registered_at", "updated_at",
         "last_complete_at", "next_check_at", "retry_after", "last_error",
         "stats_json", "paused", "last_requested_at", "registration_source",

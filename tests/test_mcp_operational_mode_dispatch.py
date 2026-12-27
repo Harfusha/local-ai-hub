@@ -17,9 +17,12 @@ def _mode(monkeypatch, name: str) -> None:
         )
 
     monkeypatch.setattr(mcp_server, "load_operational_mode", load_mode, raising=False)
-    monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
-    monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
+    from local_ai_hub.features import FeatureSet
+
+    features = FeatureSet({"hardware": {"profile": "balanced"}, "ollama": {"enabled": True},
+                           "models": {"primary": "fixture-explicit"},
+                           "features": {"tasks": True, "local_models": True, "repo": True}})
+    monkeypatch.setattr(mcp_server, "FEATURES", features)
     # Keep request-time refresh from replacing this test-only qualification.
     monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **_kwargs: False)
     monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", {

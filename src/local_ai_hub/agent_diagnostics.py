@@ -218,6 +218,45 @@ def agent_response_budget_enabled(arguments: dict[str, Any] | None, diagnostics_
     )
 
 
+def _relation_page(value: dict[str, Any]) -> bool:
+    """Recognize a bounded, single-direction relation result, not a call graph."""
+    keys = [(name, count) for name, count in (
+        ("callers", "caller_count"), ("callees", "callee_count"),
+        ("implementations", "implementations_count"),
+    ) if isinstance(value.get(name), list)]
+    if value.get("success") is not True or len(keys) != 1:
+        return False
+    list_key, count_key = keys[0]
+    returned = len(value[list_key])
+    return (all(type(value.get(field)) is int and value[field] == returned
+                for field in (count_key, "count", "returned_count"))
+            and type(value.get("offset")) is int and value["offset"] >= 0
+            and type(value.get("limit")) is int and 1 <= value["limit"] <= 200
+            and returned <= value["limit"])
+
+
+def _relation_coverage(coverage: dict[str, Any]) -> dict[str, Any]:
+    """Public relation provenance only; internal observations remain private."""
+    result = {}
+    for key in ("complete", "scan_complete", "index_available", "reindex_queued"):
+        if key in coverage and (type(coverage[key]) is bool or key == "index_available" and coverage[key] is None):
+            result[key] = coverage[key]
+    for key in ("returned", "offset", "limit", "scanned_files", "skipped_files", "scanned_bytes"):
+        if type(coverage.get(key)) is int and coverage[key] >= 0:
+            result[key] = coverage[key]
+    def label(value: Any) -> bool:
+        return (isinstance(value, str) and 0 < len(value) <= 80 and value.isascii()
+                and all(char.isalnum() or char == "_" for char in value))
+    for key in ("scope", "resolution", "reason"):
+        if label(coverage.get(key)):
+            result[key] = coverage[key]
+    for key in ("incomplete_reasons", "unsupported_languages"):
+        values = coverage.get(key)
+        if isinstance(values, list) and len(values) <= 32 and all(label(item) for item in values):
+            result[key] = values
+    return result
+
+
 def project_agent_response(
     value: Any, *, enabled: bool, _aggregate: bool = False,
     extra_fields: Any = None, _top_level: bool = True, include_response_budget: bool | None = None,
@@ -362,7 +401,36 @@ def project_agent_response(
             continue
         if not enabled and key in {"degradation_reason", "fallback_from"} and not item:
             continue
+        if (not enabled and _top_level and key == "coverage" and isinstance(item, dict)
+                and value.get("success") is True and type(value.get("total_endpoints")) is int
+                and isinstance(value.get("endpoints"), list)
+                and type(value.get("coverage_complete")) is bool
+                and item.get("complete") is value["coverage_complete"]
+                and item.get("scope") in {"authoritative_registry", "supported_static_route_sources"}):
+            # Static API extraction coverage is a bounded public observation,
+            # including known zero skipped files/directories, not telemetry.
+            public = {"scope": item["scope"], "complete": item["complete"]}
+            for field in ("files_read", "skipped_files", "skipped_directories"):
+                if type(item.get(field)) is int and item[field] >= 0:
+                    public[field] = item[field]
+            reasons = item.get("incomplete_reasons")
+            if isinstance(reasons, list) and len(reasons) <= 16 and all(
+                isinstance(reason, str) and reason in {
+                    "source_outside_scope", "repository_identity_changed", "linked_source_skipped",
+                    "non_directory_source_component", "non_regular_source_skipped", "source_identity_unavailable",
+                    "source_byte_limit", "source_identity_changed", "binary_source_skipped", "source_unavailable",
+                    "static_spec_missing_or_invalid_paths", "source_parse_error", "directory_unavailable",
+                    "linked_or_non_directory_skipped",
+                } for reason in reasons
+            ):
+                public["incomplete_reasons"] = reasons
+            projected[key] = public
+            continue
         if not enabled and key == "coverage" and isinstance(item, dict) and "limit" in value and "returned_count" in value and "matched_terms" not in item:
+            if _top_level and _relation_page(value):
+                # Scope and incomplete scan provenance qualify the returned
+                # relation rows. They are not optional debugging details.
+                projected[key] = _relation_coverage(item)
             continue
         if not enabled and key == "truncation" and isinstance(item, dict) and "truncated" in value and "candidate_cap" not in item:
             continue

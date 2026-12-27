@@ -147,11 +147,10 @@ class PreprocessControlsMixin:
         warm_model = self.cfg.get("warm_basalt_model", "")
         if not isinstance(warm_model, str) or not warm_model or not self.cfg.get("compact_semantic", False):
             return ""
-        from . import preprocess as services_module
+        from .model_fallback_policy import configured_model_fallback_limit
         from .basalt_routes import configured_basalt_model_ids
         graph = self._role_graph()
-        resilience = self.config.get("resilience", {})
-        max_fallbacks = max(0, services_module._safe_int(resilience.get("max_model_fallbacks"), 2))
+        max_fallbacks = configured_model_fallback_limit(self.config)
         effective_draft = graph.draft_model in graph.fallback_models[:max_fallbacks]
         if (not graph.primary_model or graph.hierarchical or effective_draft or warm_model == graph.primary_model
                 or warm_model not in configured_basalt_model_ids(self.config, distinct_only=True)):
@@ -294,6 +293,7 @@ class PreprocessControlsMixin:
 
     def _rebalance_processing_slots(
         self, con: sqlite3.Connection, preferred_root: str | None = None, *, cpu_index_only: bool = False,
+        workspace_focus: tuple[str, float] | None = None,
     ) -> None:
         """Keep all registered projects active; cap only runnable preprocessing work."""
         from . import preprocess as services_module
@@ -306,8 +306,18 @@ class PreprocessControlsMixin:
             "UPDATE projects SET status='queued' WHERE paused=0 AND status='paused' AND phase<>?",
             (self.PHASES[-1],),
         )
+        preference = "CASE WHEN root=? THEN 0 ELSE 1 END"
+        preference_args = (preferred_root or "",)
+        if preferred_root is None and workspace_focus is not None:
+            # Hints are weaker than actual foreground use, explicit requests and
+            # starvation protection. A later registration cannot inherit a hint.
+            phases = tuple(sorted(self.CPU_INDEX_PHASES))
+            bindings = ",".join("?" for _ in phases)
+            preference = ("CASE WHEN root=? AND registered_at<? AND retry_after<=? "
+                          f"AND status IN ('queued','waiting') AND phase IN ({bindings}) THEN 0 ELSE 1 END")
+            preference_args = (*workspace_focus, now, *phases)
         candidates = con.execute(
-            """SELECT root,status,phase,retry_after FROM projects
+            f"""SELECT root,status,phase,retry_after,last_error FROM projects
                WHERE paused=0 AND phase<>?
                  AND status IN ('queued','running','waiting','error')
                ORDER BY force_refresh DESC,
@@ -317,10 +327,10 @@ class PreprocessControlsMixin:
                         CASE WHEN updated_at<=? AND last_requested_at>=? THEN 0 ELSE 1 END,
                         CASE WHEN updated_at<=? AND last_requested_at>=? THEN last_requested_at END DESC,
                         CASE WHEN updated_at<=? THEN updated_at END ASC,
-                        CASE WHEN root=? THEN 0 ELSE 1 END,
+                        {preference},
                         last_requested_at DESC,updated_at DESC""",
             (self.PHASES[-1], fairness_cutoff, fairness_cutoff, fairness_cutoff, fairness_cutoff, fairness_cutoff,
-             fairness_cutoff, fairness_cutoff, fairness_cutoff, preferred_root or ""),
+             fairness_cutoff, fairness_cutoff, fairness_cutoff, *preference_args),
         ).fetchall()
         unavailable_roots = {
             str(row["root"]) for row in candidates
@@ -335,6 +345,10 @@ class PreprocessControlsMixin:
                 lock = locks.get(root)
                 if lock is not None and lock.locked():
                     runnable.append(row)
+                    continue
+                # A cached positive checkout hint may predate a detach.
+                # Root-waiting rows are released only by the recovery check.
+                if row["status"] == "waiting" and self._project_waits_for_root(row):
                     continue
                 if root in unavailable_roots:
                     if row["status"] != "waiting":

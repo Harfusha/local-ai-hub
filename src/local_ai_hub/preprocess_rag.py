@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import closing
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
 import subprocess
@@ -179,6 +180,7 @@ class PreprocessRAGMixin:
                 getattr(self, "_rag_batch_successes", {}).pop(root, None)
             return False
         workspace = str(row["workspace"])
+        from .rag import RAGStore
         from .rag_workspace_router import RAGWorkspaceRouter
         active_rag=self.rag.store_for_workspace(workspace) if isinstance(self.rag,RAGWorkspaceRouter) else self.rag
         # Audit even when every reference is marked complete. The RAG store
@@ -269,7 +271,6 @@ class PreprocessRAGMixin:
                 return True
             force = bool(row.get("force_refresh"))
             rag_store = active_rag
-            from .rag import RAGStore
             if (isinstance(rag_store, RAGStore)
                     and not isinstance(getattr(rag_store,"_managed_structural_identity",None),dict)
                     and self._project_phase_allowed(root, "rag")):
@@ -427,63 +428,38 @@ class PreprocessRAGMixin:
             return True
 
         paths = [str(p["path"]) for p in needed_items]
-        base = services_module.Path(root)
+        # Only the actual RAG store owns an exact live-byte expectation receipt.
+        # Unqualified legacy hashes and injected adapters retain the existing
+        # conservative pre-read rather than claiming a new backend guarantee.
+        live_binding = isinstance(active_rag, RAGStore) and all(
+            re.fullmatch(r"[0-9a-f]{64}", pending_hashes[p]) for p in paths
+        )
+        expected_source_sha256 = {p: pending_hashes[p] for p in paths} if live_binding else None
+
         stale_paths: list[str] = []
-        for rel in paths:
-            # Never inspect an outside symlink target during stale detection.
-            if services_module.checked_relative_source(root, rel) != "inside_regular_file":
-                continue
-            fpath = (base / rel).resolve(strict=False)
-            try:
-                if not fpath.is_file():
+        if not live_binding:
+            base = services_module.Path(root)
+            for rel in paths:
+                # Never inspect an outside symlink target during stale detection.
+                if services_module.checked_relative_source(root, rel) != "inside_regular_file":
                     continue
-                expected_h = pending_hashes.get(rel) or ""
-                reader = getattr(getattr(self, "repo_tools", None), "_read_snapshot", None)
-                if callable(reader):
-                    disk_hash, _ = reader(fpath)
-                else:
-                    disk_hash = services_module.hashlib.sha256(fpath.read_bytes()).hexdigest()
-                if disk_hash != expected_h:
-                    stale_paths.append(rel)
-            except Exception:
-                continue
+                fpath = (base / rel).resolve(strict=False)
+                try:
+                    if not fpath.is_file():
+                        continue
+                    expected_h = pending_hashes.get(rel) or ""
+                    reader = getattr(getattr(self, "repo_tools", None), "_read_snapshot", None)
+                    if callable(reader):
+                        disk_hash, _ = reader(fpath)
+                    else:
+                        disk_hash = services_module.hashlib.sha256(fpath.read_bytes()).hexdigest()
+                    if disk_hash != expected_h:
+                        stale_paths.append(rel)
+                except Exception:
+                    continue
 
         if stale_paths:
-            write_batch_size = services_module._MISSING_REF_WRITE_BATCH_SIZE
-            for offset in range(0, len(stale_paths), write_batch_size):
-                stale_batch = stale_paths[offset:offset + write_batch_size]
-                with self._db_lock, services_module.closing(self._connect()) as con:
-                    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-                    has_fts = "source_fts" in tables
-                    has_index = "source_index" in tables
-                    with services_module.write_transaction(con, max_duration_seconds=5.0, rollback_label="preprocessor stale unwatched refs"):
-                        stale_fts_paths: list[str] = []
-                        for rel in stale_batch:
-                            expected_hash = pending_hashes[rel]
-                            changed = con.execute(
-                                "UPDATE file_refs SET needs_hash=1, rag_hash=NULL "
-                                "WHERE root=? AND path=? AND content_hash=? AND needs_hash=0",
-                                (root, rel, expected_hash),
-                            ).rowcount
-                            # A newer source generation is never invalidated by an
-                            # older RAG batch, including the FTS view of that path.
-                            if changed:
-                                if has_index:
-                                    con.execute(
-                                        "DELETE FROM source_index WHERE root=? AND path=? AND content_hash=?",
-                                        (root, rel, expected_hash),
-                                    )
-                                if has_fts:
-                                    stale_fts_paths.append(rel)
-                        if stale_fts_paths:
-                            placeholders = ",".join("?" for _ in stale_fts_paths)
-                            delete_filter = f"root=? AND path IN ({placeholders})"
-                            if has_index:
-                                delete_filter += (
-                                    " AND NOT EXISTS (SELECT 1 FROM source_index s "
-                                    "WHERE s.root=published.root AND s.path=published.path)"
-                                )
-                            self._delete_fts_rows(con, delete_filter, (root, *stale_fts_paths))
+            self._invalidate_stale_source_refs(root, stale_paths, pending_hashes)
             stale_set = set(stale_paths)
             paths = [p for p in paths if p not in stale_set]
             if not paths:
@@ -493,14 +469,22 @@ class PreprocessRAGMixin:
         with self._db_lock, services_module.closing(self._connect()) as con:
             tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             if "source_index" in tables:
+                # A compact lexical projection is intentionally not a
+                # normalization of the original bytes. Passing it as a raw
+                # override would make the RAG live-source check reject a
+                # perfectly current declarative file and requeue lexical forever.
                 rows = con.execute(
-                    f"SELECT path,content_hash,text FROM source_index WHERE root=? AND path IN ({placeholders})",
+                    f"SELECT path,content_hash,text FROM source_index WHERE root=? AND path IN ({placeholders}) "
+                    "AND text_origin IN ('source','unknown')",
                     (root, *paths),
                 ).fetchall()
                 content_overrides.update({str(item["path"]): str(item["text"]) for item in rows
                                           if str(item["path"]) not in content_overrides
                                           and str(item["content_hash"]) == pending_hashes.get(str(item["path"]))})
-        missing_hashes = list(dict.fromkeys(h for p, h in pending_hashes.items() if p not in content_overrides and h))
+        # Only the surviving requested paths reach RAG, not earlier skipped
+        # declarative files or refs already sent back to hashing.
+        missing_hashes = list(dict.fromkeys(pending_hashes[p] for p in paths
+                                            if p not in content_overrides and pending_hashes.get(p)))
         if missing_hashes and "source_index" in tables:
             cas_map = {}
             with self._db_lock, services_module.closing(self._connect()) as con:
@@ -515,7 +499,8 @@ class PreprocessRAGMixin:
                             )""",
                         batch,
                     ))
-            for p, h in pending_hashes.items():
+            for p in paths:
+                h = pending_hashes.get(p)
                 if p not in content_overrides and h in cas_map:
                     content_overrides[p] = cas_map[h]
         if hasattr(self, "ingest_cache") and self.ingest_cache is not None:
@@ -535,6 +520,7 @@ class PreprocessRAGMixin:
                 root, workspace=workspace, paths=paths,
                 should_yield=self._yield,
                 content_overrides=content_overrides or None,
+                **({"expected_source_sha256": expected_source_sha256} if live_binding else {}),
             )
         except TimeoutError:
             reduce_batch()
@@ -565,7 +551,8 @@ class PreprocessRAGMixin:
             if result.get("retryable") is True:
                 # processed_paths can be populated before the RAG publication
                 # transaction commits. Keep all hashes pending on failure.
-                if result.get("timed_out") is True or "timeout" in error_code.lower():
+                if (result.get("timed_out") is True or "timeout" in error_code.lower()
+                        or (error_code == "gpu_reserved" and result.get("operation_not_started") is True)):
                     reduce_batch()
                 # A rejected GPU claim has not sent inference. Recheck short
                 # contention sooner than an unavailable dependency.
@@ -609,6 +596,22 @@ class PreprocessRAGMixin:
                 error_code="rag_outcome_unknown",
             )
         processed = set(processed_paths)
+        inventory_stale: set[str] = set()
+        if live_binding:
+            actual = result.get("processed_source_sha256")
+            stale_receipt = result.get("inventory_stale_paths")
+            if (len(processed) != len(processed_paths)
+                    or not isinstance(actual, dict) or set(actual) != processed
+                    or any(actual[path] != pending_hashes[path] for path in processed)
+                    or not isinstance(stale_receipt, list)
+                    or any(type(path) is not str or path not in requested_paths for path in stale_receipt)
+                    or len(set(stale_receipt)) != len(stale_receipt)
+                    or processed.intersection(stale_receipt)):
+                raise services_module._NonRetryablePreprocessingError(
+                    "RAG returned unverified inventory source receipts; inspect before resuming.",
+                    error_code="rag_outcome_unknown",
+                )
+            inventory_stale = set(stale_receipt)
         if isinstance(getattr(active_rag,"_managed_structural_identity",None),dict) and processed:
             actual=result.get("processed_source_sha256")
             recorded={}
@@ -628,8 +631,8 @@ class PreprocessRAGMixin:
             or any(type(path) is not str or path not in pending_hashes for path in read_uncertain_paths)
         ):
             raise RuntimeError("RAG uncertain-path result returned an invalid result")
-        if processed.intersection(read_uncertain_paths):
-            raise RuntimeError("RAG path cannot be both processed and read-uncertain")
+        if processed.intersection(read_uncertain_paths) or not inventory_stale.issubset(read_uncertain_paths):
+            raise RuntimeError("RAG path cannot be both processed and read-uncertain, or stale without uncertainty")
         policy_deleted_paths = result.get("policy_deleted_paths", [])
         if (
             not isinstance(policy_deleted_paths, list)
@@ -637,6 +640,8 @@ class PreprocessRAGMixin:
         ):
             raise RuntimeError("RAG policy-deleted path result returned an invalid result")
         processed.update(policy_deleted_paths)
+        if processed.intersection(inventory_stale):
+            raise RuntimeError("RAG stale inventory path cannot be policy-deleted")
         # A watcher event can leave a deleted file_ref behind after the file has
         # disappeared. RAG intentionally ignores missing paths, so without this
         # cleanup the same pending path is selected forever and the phase spins.
@@ -650,12 +655,12 @@ class PreprocessRAGMixin:
                 missing.append(rel)
             elif classification == "inaccessible":
                 uncertain.add(rel)
-            elif rel in uncertain:
+            elif rel in uncertain and rel not in inventory_stale:
                 relexical.append(rel)
         remaining = result.get("remaining_changed_paths", [])
         if (not isinstance(remaining, list)
                 or any(type(path) is not str or path not in requested_paths for path in remaining)
-                or processed.intersection(remaining)
+                or processed.intersection(remaining) or inventory_stale.intersection(remaining)
                 or requested_paths - processed - uncertain - set(missing) - set(remaining)):
             # A successful envelope without a receipt for a requested path
             # cannot advance the phase or safely replay possibly published work.
@@ -663,11 +668,14 @@ class PreprocessRAGMixin:
                 "RAG did not account for every requested path; inspect before resuming.",
                 error_code="rag_outcome_unknown",
             )
-        if uncertain:
+        if inventory_stale:
+            self._invalidate_stale_source_refs(root, sorted(inventory_stale), pending_hashes)
+        other_uncertain = uncertain - set(relexical) - inventory_stale
+        if other_uncertain:
             with self._db_lock, services_module.closing(self._connect()) as con:
                 con.executemany(
                     "UPDATE file_refs SET needs_hash=1,rag_hash=NULL WHERE root=? AND path=? AND content_hash=?",
-                    [(root, rel, pending_hashes[rel]) for rel in sorted(uncertain - set(relexical))],
+                    [(root, rel, pending_hashes[rel]) for rel in sorted(other_uncertain)],
                 )
                 con.commit()
         if relexical:
@@ -701,11 +709,34 @@ class PreprocessRAGMixin:
                         self._delete_fts_rows(con, f"root=? AND path IN ({placeholders})", (root, *accepted))
                 con.commit()
         if missing:
-            if callable(getattr(active_rag, "remove_paths", None)):
-                active_rag.remove_paths(workspace=workspace, paths=missing)
-            existence = {}
-            for rel in missing:
-                existence[rel] = services_module.checked_relative_source(root, rel)
+            existence = {rel: services_module.checked_relative_source(root, rel) for rel in missing}
+            absent = [rel for rel in missing if existence[rel] == "missing"]
+            invalidated = {rel: existence[rel] for rel in missing if existence[rel] in ("escaped", "directory")}
+            if absent or invalidated:
+                # Delete only through the transaction that rechecks both the
+                # source classification and stored publication identity.
+                deletion = active_rag.index_paths_step(
+                    root, workspace=workspace, paths=[], deleted_paths=absent,
+                    _invalidated_sources=invalidated, should_yield=self._yield,
+                )
+                if deletion.get("success") is not True:
+                    if deletion.get("error_code") == "deleted_path_changed_before_publish":
+                        with self._db_lock, services_module.closing(self._connect()) as con:
+                            con.executemany(
+                                "UPDATE file_refs SET needs_hash=1,rag_hash=NULL "
+                                "WHERE root=? AND path=? AND content_hash=? AND needs_hash=0",
+                                [(root, rel, pending_hashes[rel]) for rel in [*absent, *invalidated]],
+                            )
+                            con.commit()
+                    if deletion.get("retryable") is True:
+                        return False
+                    raise services_module._NonRetryablePreprocessingError(
+                        "RAG missing-path deletion could not be confirmed.",
+                        error_code="rag_deletion_unconfirmed",
+                    )
+                if deletion.get("skipped") or deletion.get("preempted"):
+                    return False
+            existence = {rel: services_module.checked_relative_source(root, rel) for rel in missing}
             self._reconcile_missing_reference_rows(
                 root=root, missing=missing, existence=existence, pending_hashes=pending_hashes,
             )

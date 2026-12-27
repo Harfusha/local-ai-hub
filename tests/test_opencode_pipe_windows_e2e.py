@@ -877,10 +877,14 @@ def test_managed_session_stops_owned_pipe_listener_before_profile_cleanup():
     with tempfile.TemporaryDirectory(prefix="lah-opencode-listener-stage-") as temp_root:
         session = ManagedAppContainerProcessSession.create()
         try:
-            session.start_pipe_listener(hub_port=1, io_timeout=5)
+            session.start_pipe_listener(hub_port=1, io_timeout=0.25)
             assert session.pipe_thread is not None and session.pipe_thread.is_alive()
             assert session.pipe_listener.pipe_ready.is_set()
             worker = session.pipe_thread
+            # Idle for longer than one accepted client's I/O deadline.
+            time.sleep(0.75)
+            assert worker.is_alive()
+            assert session.pipe_listener._serve_error is None
             session.close()
             assert session.state == "closed"
             assert not worker.is_alive()

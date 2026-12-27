@@ -16,10 +16,7 @@ HTTP_DELIVERY_ACTIONS = {
 
 def default_http_delivery(path: str, payload: Mapping[str, Any] | None = None) -> str:
     if path == "/api/review/diff" and isinstance(payload, Mapping):
-        instructions = payload.get("instructions")
-        if payload.get("mode") == "ast" or (
-            isinstance(instructions, str) and instructions.strip().lower() == "ast"
-        ):
+        if payload.get("mode") == "ast":
             return "sync"
     return "auto" if HTTP_DELIVERY_ACTIONS.get(path) in {"review", "review_diff", "rag_index"} else "sync"
 

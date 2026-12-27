@@ -656,6 +656,13 @@ class HttpPostHelpersMixin:
             digest = data.get("diff_sha256")
             if isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
                 wire_data["diff_sha256"] = digest
+        if (response_path == "/api/repo/structural_search" and isinstance(wire_data, dict)
+                and isinstance(data, dict) and data.get("success") is True):
+            from .structural_page_contract import STRUCTURAL_PAGE_FIELDS
+
+            # These are observed search coverage/cursor fields, including
+            # zero and null counts, not optional diagnostic observations.
+            wire_data.update({key: data[key] for key in STRUCTURAL_PAGE_FIELDS if key in data})
         if isinstance(wire_data, dict) and isinstance(data, dict) and isinstance(data.get("request_id"), str):
             # Request identity remains protocol metadata; phase timings stay toggle-gated.
             wire_data = {**wire_data, "request_id": data["request_id"]}
@@ -682,6 +689,13 @@ class HttpPostHelpersMixin:
                 "has_more": data.get("has_more", False),
                 page_key: [],
             }
+            status = 413
+            body = services_module._json_bytes(data)
+        if (response_path == "/api/repo/api_spec" and int(status) < 400
+                and len(body) > services_module.MAX_HTTP_PAGE_RESPONSE_BYTES and isinstance(data, dict)):
+            data = {"success": False, "status_code": 413, "terminal": True,
+                    "retryable": False, "error": "API specification response exceeds the HTTP page limit; request a smaller limit",
+                    "inventory_revision": data.get("inventory_revision")}
             status = 413
             body = services_module._json_bytes(data)
         serialization_ms = max(0.0, (services_module.time.perf_counter() - serialization_started) * 1000.0)

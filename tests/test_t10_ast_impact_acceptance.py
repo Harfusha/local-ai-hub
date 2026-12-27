@@ -273,6 +273,10 @@ def test_preprocess_hash_and_code_index_refresh_same_size_same_mtime_edit(tmp_pa
         with closing(pre._connect()) as con:
             now = time.time()
             con.execute(
+                "INSERT INTO projects(root,workspace,status,phase,generation,registered_at,updated_at) "
+                "VALUES(?,?,'queued','hash',1,?,?)", (str(root), 'fixture-workspace', now, now),
+            )
+            con.execute(
                 "INSERT INTO file_refs(root,path,content_hash,size,mtime_ns,needs_hash,rag_hash,last_accessed_at,generation,card_key,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 (str(root), "module.py", old_hash, len(after), prior.st_mtime_ns, 1, None, 0.0, 1, None, now),
             )

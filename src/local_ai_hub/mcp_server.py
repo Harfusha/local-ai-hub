@@ -166,7 +166,14 @@ class _MissingMCP:
 # Module-level initialisation: FastMCP requires tool decorators at import
 # time, so HubClient, config and projectors must be created here. Any failure
 # produces a clear SystemExit instead of a confusing AttributeError later.
-AGENT_NAME = os.environ.get("LOCAL_AI_AGENT", "agent")
+from .mcp_transport_identity import shared_http_bootstrap_active, shared_http_bootstrap_config
+
+_SHARED_HTTP_TRANSPORT = shared_http_bootstrap_active()
+_STATIC_SURFACE_ATTEMPTED = False
+_STATIC_SURFACE_RECEIPT: dict[str, Any] | None = None
+_STATIC_SURFACE_FEATURES: FeatureSet | None = None
+_STATIC_SURFACE_LOCK = threading.Lock()
+AGENT_NAME = "agent" if _SHARED_HTTP_TRANSPORT else os.environ.get("LOCAL_AI_AGENT", "agent")
 _workspace = canonical_root(Path.cwd())
 if "LOCAL_AI_TENANT" in os.environ:
     raise SystemExit("LOCAL_AI_TENANT is retired; this installation has one local owner")
@@ -203,8 +210,11 @@ from local_ai_hub.mcp_response_budget import (
     _validate_context_pack_inputs as _validate_context_pack_inputs,  # noqa: F401
 )
 
-def _build_mcp_client(config_path: str | None) -> _MCPHubClientAdapter:
-    client = HubClient(config_path=config_path, auto_start=True)
+def _build_mcp_client(config_path: str | None, *, loaded_config: dict[str, Any] | None = None) -> _MCPHubClientAdapter:
+    options = {"_loaded_config": loaded_config} if loaded_config is not None else {}
+    client = HubClient(config_path=config_path, auto_start=True, **options)
+    if _SHARED_HTTP_TRANSPORT:
+        client.agent = "generic_mcp"
     return _MCPHubClientAdapter(client)
 
 
@@ -233,12 +243,17 @@ def _classify_mcp_operation(tool_name: str, arguments: dict[str, Any]) -> tuple[
         return action, arguments.get("mode") not in (None, "adaptive", "all_projects")
     if tool_name == "local_ai_repo" and action == "generate_tests" and arguments.get("template_only") is True:
         return action, False
+    if tool_name == "local_ai_repo" and action == "review_diff" and arguments.get("mode") == "ast":
+        # The explicit AST route does not dispatch a text model.
+        return action, False
     lightweight_read = (
         tool_name == "local_ai_artifact"
         or (tool_name == "local_ai_coord" and action in {"plan_catalog", "operations_inventory"})
         or (tool_name == "local_ai_status" and action == "brief")
         or (tool_name == "local_ai_repo" and (
-            action in {"map", "code_index", "git_status"} or
+            # Source is the same authorized, bounded, local file read as the
+            # artifact source action; neither form can dispatch a model.
+            action in {"map", "code_index", "git_status", "source"} or
             (action == "search" and is_lexical_repository_search(arguments))
         ))
     )
@@ -262,14 +277,29 @@ def _operational_mode_rejection(
         and action == "speculative_lint"
     ):
         return None
-    return operational_mode_gate_error(
+    rejected = operational_mode_gate_error(
         snapshot, action, requires_heavy_work=requires_heavy_work,
     )
+    return None if rejected is None else {**rejected, "operation_not_started": True, "outcome_unknown": False}
 
 
 try:
-    CLIENT = _build_mcp_client(CONFIG_PATH)
-    CFG = load_mcp_config(CONFIG_PATH)
+    owned_config = shared_http_bootstrap_config()
+    if owned_config is not None:
+        owner_path = owned_config.get("_config_path")
+        if not isinstance(owner_path, str) or not owner_path:
+            raise RuntimeError("HTTP MCP owner configuration differs")
+        # Supervisor selection is authoritative, not an ambient stdio
+        # environment variable that may name another installation.
+        CONFIG_PATH = owner_path
+        CLIENT = _build_mcp_client(CONFIG_PATH, loaded_config=owned_config)
+    else:
+        CLIENT = _build_mcp_client(CONFIG_PATH)
+    # HubClient already resolved the selected configuration once. For stdio
+    # it is intentionally deferred, including auto; the actual running Hub
+    # owns physical profile selection. Shared HTTP adopts its supervisor's
+    # effective snapshot without another read or probe.
+    CFG = dict(CLIENT.config)
     atexit.register(CLIENT.close)
     FEATURES = FeatureSet.from_config(CFG)
     MCP_CFG = CFG.get("mcp", {})
@@ -331,20 +361,31 @@ def _timeout(kind: str) -> float:
 
 
 def _client_root(r: str = "") -> str:
+    # Only an intentionally omitted/relative root follows the existing adapter
+    # workspace policy. A failed explicit resolution never substitutes cwd.
+    if r is not None and not isinstance(r, (str, Path)):
+        raise ClientRootResolutionError("repository root must be a path string")
     cleaned = str(r or "").strip()
     if not cleaned or cleaned == ".":
         return _workspace
+    if "\x00" in cleaned or len(cleaned) > 4096:
+        raise ClientRootResolutionError("repository root is invalid")
     try:
         p = Path(cleaned)
         if not is_rooted_path(cleaned):
             return canonical_root(Path(_workspace) / p)
-        # Preserve foreign-platform rooted paths. Calling Path.resolve() on a
-        # Windows drive path while running on POSIX would incorrectly prefix cwd.
+        # Preserve *absolute* foreign-platform roots without rebasing them on
+        # local cwd. A drive-relative or root-only Windows spelling is not an
+        # absolute repository root and must not be reinterpreted.
         if not p.is_absolute():
+            if not PureWindowsPath(cleaned).is_absolute():
+                raise ClientRootResolutionError("repository root must be absolute")
             return cleaned.replace("\\", "/")
         return canonical_root(p)
-    except Exception:
-        return _workspace
+    except ClientRootResolutionError:
+        raise
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        raise ClientRootResolutionError("repository root cannot be resolved") from exc
 
 
 
@@ -440,14 +481,124 @@ def _live_input_schema(tool_name: str, features: FeatureSet) -> dict[str, Any]:
     return schema
 
 
-def _refresh_assist_capability_projection(*, probe_host: bool = False, refresh_evidence: bool = True) -> bool:
-    """Refresh live MCP task contracts when reviewed evidence changes.
-
-    FastMCP captures schemas at registration time, while the bounded-assist
-    service checks current evidence on each request. Keep the published schema
-    and call validation aligned with that same generation.
-    """
+def _reconcile_feature_catalog(fresh: FeatureSet) -> bool:
+    """Replace the published feature-aware schemas, including work and aux tools."""
     global FEATURES
+    previous = FEATURES
+    old_manifest = getattr(previous, "assist_manifest", None)
+    new_manifest = getattr(fresh, "assist_manifest", None)
+    if not isinstance(old_manifest, dict) or not isinstance(new_manifest, dict):
+        return False
+
+    registered_tools = _ALL_REGISTERED_TOOLS
+    enabled = {name for name in registered_tools if operation_enabled(fresh, name)}
+    schemas = {
+        name: _live_input_schema(name, fresh)
+        for name in enabled if hasattr(registered_tools[name], "parameters")
+    }
+    manager = getattr(getattr(mcp, "_tool_manager", None), "_tools", None)
+    membership_changed = isinstance(manager, dict) and any(
+        (name in manager) != (name in enabled) for name in registered_tools
+    )
+    actions_changed = any(
+        operation_enabled(previous, name) != operation_enabled(fresh, name)
+        or operation_actions(name, previous) != operation_actions(name, fresh)
+        for name in registered_tools
+    )
+    schemas_changed = any(registered_tools[name].parameters != schema for name, schema in schemas.items())
+    generation_changed = old_manifest.get("generation_id") != new_manifest.get("generation_id")
+    FEATURES = fresh
+    if not (membership_changed or actions_changed or schemas_changed or generation_changed):
+        return False
+
+    # Build every outgoing contract before mutating FastMCP's registry.
+    # This runs on the MCP event loop, not the passive-read worker.
+    try:
+        details = {
+            name: (
+                operation_tool_output_schema(name, fresh),
+                _client_adapter.mutate_tool_description(name, _all_desc_map[name]()),
+            )
+            for name in schemas
+        }
+    except Exception:
+        FEATURES = previous
+        raise
+
+    for name, registered in registered_tools.items():
+        if isinstance(manager, dict):
+            if name not in enabled:
+                manager.pop(name, None)
+                continue
+            manager[name] = registered
+        if name not in enabled or name not in schemas:
+            continue
+        if name == "local_ai_repo":
+            _project_repo_batch_schema(None, local_ai_repo)
+        registered.parameters = schemas[name]
+        output_schema, description = details[name]
+        metadata = getattr(registered, "fn_metadata", None)
+        if hasattr(metadata, "output_schema"):
+            metadata.output_schema = output_schema
+            getattr(registered, "__dict__", {}).pop("output_schema", None)
+        registered.description = description
+    return True
+
+
+def _validated_static_surface_active() -> bool:
+    return (
+        _STATIC_SURFACE_RECEIPT is not None and FEATURES is _STATIC_SURFACE_FEATURES
+        and _STATIC_SURFACE_RECEIPT.get("config_revision") == CFG.get("_static_capability_config_revision")
+    )
+
+
+def _read_static_surface_once() -> dict[str, Any] | None:
+    """One bounded passive observation for this stdio process, never per call."""
+    global _STATIC_SURFACE_ATTEMPTED
+    with _STATIC_SURFACE_LOCK:
+        if _STATIC_SURFACE_ATTEMPTED or _SHARED_HTTP_TRANSPORT:
+            return None
+        _STATIC_SURFACE_ATTEMPTED = True
+        inventory = CFG.get("_hardware", {})
+        revision = CFG.get("_static_capability_config_revision")
+        if (not isinstance(inventory, dict) or inventory.get("inventory_deferred") is not True
+                or not isinstance(revision, str) or len(revision) != 64
+                or any(ch not in "0123456789abcdef" for ch in revision)):
+            return None
+        reader = getattr(CLIENT, "read_static_capability_surface", None)
+        if not callable(reader):
+            return None
+        try:
+            return reader()
+        except Exception:
+            return None
+
+
+def _adopt_static_surface(response: Any) -> bool:
+    """Validate and reconcile on the MCP event loop after the passive read."""
+    global _STATIC_SURFACE_RECEIPT, _STATIC_SURFACE_FEATURES
+    if _SHARED_HTTP_TRANSPORT or response is None:
+        return False
+    try:
+        from .static_capability_surface import apply_static_capability_surface
+        projected = apply_static_capability_surface(CFG, FEATURES, response)
+        if projected is None:
+            return False
+        changed = _reconcile_feature_catalog(projected)
+        _STATIC_SURFACE_RECEIPT = copy.deepcopy(response)
+        _STATIC_SURFACE_FEATURES = projected
+        return changed
+    except Exception:
+        # Optional configured discovery cannot obstruct inexpensive tools
+        # or trigger another connection attempt after an uncertain result.
+        _STATIC_SURFACE_RECEIPT = None
+        _STATIC_SURFACE_FEATURES = None
+        return False
+
+
+def _refresh_assist_capability_projection(*, probe_host: bool = False, refresh_evidence: bool = True) -> bool:
+    """Refresh historical evidence without changing the configured live surface."""
+    global _STATIC_SURFACE_RECEIPT, _STATIC_SURFACE_FEATURES
     refreshed_host = False
     if probe_host:
         from .config import refresh_mcp_host_snapshot
@@ -457,52 +608,20 @@ def _refresh_assist_capability_projection(*, probe_host: bool = False, refresh_e
         from .model_capability_matrix import load_capability_projections
 
         CFG["_execution_manifest"], CFG["_assist_manifest"] = load_capability_projections(CFG)
-    old_manifest = getattr(FEATURES, "assist_manifest", None)
-    if not isinstance(old_manifest, dict):
-        return False
     fresh = FeatureSet.from_config(CFG) if refresh_evidence else FeatureSet(CFG)
-    new_manifest = getattr(fresh, "assist_manifest", None)
-    if not isinstance(new_manifest, dict):
-        return False
+    if _STATIC_SURFACE_RECEIPT is not None:
+        from .static_capability_surface import apply_static_capability_surface
+        projected = apply_static_capability_surface(CFG, fresh, _STATIC_SURFACE_RECEIPT)
+        if projected is None:
+            _STATIC_SURFACE_RECEIPT = None  # stale identity: conservative until a new session
+            _STATIC_SURFACE_FEATURES = None
+        else:
+            fresh = projected
+    changed = _reconcile_feature_catalog(fresh)
+    if _STATIC_SURFACE_RECEIPT is not None:
+        _STATIC_SURFACE_FEATURES = fresh
+    return changed
 
-    generation_changed = old_manifest.get("generation_id") != new_manifest.get("generation_id")
-
-    # Serena and other feature gates can change without a new assist receipt.
-    actions_changed = any(
-        operation_actions(tool_name, FEATURES) != operation_actions(tool_name, fresh)
-        for tool_name in ("local_ai_task", "local_ai_repo")
-    )
-    # The feature snapshot can already be current while FastMCP's registered
-    # schema is stale (for example after another refresh path updated FEATURES
-    # without reconciling the published tool parameters). Compare the actual
-    # registry against the schema we would publish for this snapshot as well.
-    schemas_changed = any(
-        (registered := _ALL_REGISTERED_TOOLS.get(tool_name)) is not None
-        and hasattr(registered, "parameters")
-        and registered.parameters != _live_input_schema(tool_name, fresh)
-        for tool_name in ("local_ai_task", "local_ai_repo")
-    )
-    if not generation_changed and not actions_changed and not schemas_changed:
-        # Refresh request-time route rankings without republishing unchanged schemas.
-        FEATURES = fresh
-        return False
-
-    FEATURES = fresh
-    for tool_name in ("local_ai_task", "local_ai_repo"):
-        registered = _ALL_REGISTERED_TOOLS.get(tool_name)
-        if registered is None or not hasattr(registered, "parameters"):
-            continue
-        if tool_name == "local_ai_repo":
-            _project_repo_batch_schema(None, local_ai_repo)
-        registered.parameters = _live_input_schema(tool_name, fresh)
-        output_schema = operation_tool_output_schema(tool_name, FEATURES)
-        metadata = getattr(registered, "fn_metadata", None)
-        if hasattr(metadata, "output_schema"):
-            metadata.output_schema = output_schema
-            getattr(registered, "__dict__", {}).pop("output_schema", None)
-        description = _desc_task(fresh) if tool_name == "local_ai_task" else _desc_repo(fresh)
-        registered.description = _client_adapter.mutate_tool_description(tool_name, description)
-    return True
 
 def _tier_repo_description(description: str) -> str:
     repo_actions = set(FEATURES.supported_repo_actions())
@@ -672,6 +791,9 @@ _STATUS_PROTECTED_KEYS = (
 )
 _HARDWARE_BENCHMARK_PROTECTED_KEYS = (
     "preparation_failure",
+    "vram_admission", "vram_admission_phase", "vram_estimate_source",
+    "vram_required_bytes", "vram_incremental_required_bytes",
+    "vram_available_bytes", "vram_admission_budget_bytes",
     "model", "model_digest", "model_digest_status",
     "loaded_model_vram_bytes", "loaded_model_vram_status",
     "tokens_generated", "token_count_estimated", "token_count_method",
@@ -823,6 +945,7 @@ atexit.register(_ACCOUNTING_REPORTER.close)
 
 
 from local_ai_hub.mcp_instrumentation import (
+    ClientRootResolutionError,
     _agent_output as _agent_output,  # noqa: F401
     _instrumented_tool as _instrumented_tool,  # noqa: F401
     _operation_outcome,
@@ -1216,7 +1339,11 @@ _ALL_REGISTERED_TOOLS: dict[str, Any] = (
 from local_ai_hub.client_adapters.registry import (
     ClientRegistry,
 )
-_client_adapter = ClientRegistry.get(agent_header=os.environ.get("LOCAL_AI_AGENT"))
+_client_adapter = (
+    ClientRegistry.get(client_id="generic_mcp")
+    if _SHARED_HTTP_TRANSPORT
+    else ClientRegistry.get(agent_header=os.environ.get("LOCAL_AI_AGENT"))
+)
 _client_filtered = set(_client_adapter.filter_tools(list(_ALL_REGISTERED_TOOLS.keys())))
 _adapter_disabled = set(_ALL_REGISTERED_TOOLS.keys()) - _client_filtered
 
@@ -1300,7 +1427,14 @@ if hasattr(mcp, "_tool_manager") and hasattr(mcp, "_mcp_server") and mcp_types i
         def _refresh_before_tools_list(handler: Any) -> Any:
             @functools.wraps(handler)
             async def _wrapped(request: Any) -> Any:
-                changed = _refresh_assist_capability_projection(refresh_evidence=False)
+                changed = False
+                if not _STATIC_SURFACE_ATTEMPTED and not _SHARED_HTTP_TRANSPORT:
+                    # Do not block the MCP event loop on the single bounded
+                    # passive bootstrap observation. Later lists never poll.
+                    response = await asyncio.to_thread(_read_static_surface_once)
+                    changed = _adopt_static_surface(response)
+                if not changed:
+                    changed = _refresh_assist_capability_projection(refresh_evidence=False)
                 if changed:
                     try:
                         session = mcp._mcp_server.request_context.session
@@ -1333,6 +1467,51 @@ if hasattr(mcp, "_tool_manager") and hasattr(mcp, "_mcp_server") and mcp_types i
 
         _with_tools_changed_capability._assist_tools_changed_enabled = True
         mcp._mcp_server.create_initialization_options = _with_tools_changed_capability
+
+
+def prepare_shared_http_transport(owned_config: dict[str, Any] | None = None) -> None:
+    """Bind the shared listener without relabeling provider-filtered tools.
+
+    Supervisor bootstrap normally supplied the effective config at import.
+    A generic preloaded module may adopt that same owner once, but a named
+    stdio adapter or a different loaded configuration must never be reused.
+    """
+    global _SHARED_HTTP_TRANSPORT, AGENT_NAME, CFG, PROFILE_CATALOG, PROJECTOR
+    global _STATIC_SURFACE_RECEIPT, _STATIC_SURFACE_FEATURES, _STATIC_SURFACE_ATTEMPTED
+    if getattr(_client_adapter, "client_id", None) != "generic_mcp":
+        raise RuntimeError("shared HTTP MCP cannot reuse a provider-specific stdio adapter")
+    if owned_config is not None:
+        owner_path = owned_config.get("_config_path")
+        current_path = CFG.get("_config_path")
+        revision = owned_config.get("_static_capability_config_revision")
+        client_config = CLIENT.config
+        client_path = client_config.get("_config_path") if isinstance(client_config, dict) else None
+        if (not owner_path or not current_path or not client_path
+                or Path(owner_path).resolve() != Path(current_path).resolve()
+                or Path(owner_path).resolve() != Path(client_path).resolve()
+                or not revision or CFG.get("_static_capability_config_revision") != revision
+                or client_config.get("_static_capability_config_revision") != revision):
+            raise RuntimeError("HTTP MCP owner configuration differs")
+        if CFG != owned_config or _STATIC_SURFACE_RECEIPT is not None:
+            # Same raw owner and endpoint identity; only the full effective
+            # hardware overlay replaces the deferred generic snapshot.
+            CFG = copy.deepcopy(owned_config)
+            CLIENT.config = copy.deepcopy(owned_config)
+            PROFILE_CATALOG = OllamaSubagentCatalog(CFG)
+            PROJECTOR = AgentProjector(CFG)
+            _STATIC_SURFACE_RECEIPT = None
+            _STATIC_SURFACE_FEATURES = None
+            _reconcile_feature_catalog(FeatureSet(CFG))
+    elif not _SHARED_HTTP_TRANSPORT and _STATIC_SURFACE_RECEIPT is not None:
+        # Standalone embedding without a supervisor-owned effective snapshot
+        # must not inherit a previous stdio session's remote observation.
+        _STATIC_SURFACE_RECEIPT = None
+        _STATIC_SURFACE_FEATURES = None
+        _reconcile_feature_catalog(FeatureSet(CFG))
+    _STATIC_SURFACE_ATTEMPTED = True
+    _SHARED_HTTP_TRANSPORT = True
+    AGENT_NAME = "agent"
+    CLIENT.agent = "generic_mcp"
 
 
 def main() -> None:

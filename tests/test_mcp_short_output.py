@@ -7,7 +7,11 @@ from local_ai_hub import mcp_server
 
 
 @pytest.mark.parametrize("limit", [1, 16, 63])
-def test_reason_accepts_short_output_ceiling(mcp_diagnostics_enabled, limit):
+def test_reason_accepts_short_output_ceiling(mcp_diagnostics_enabled, monkeypatch, limit):
+    from capability_evidence_support import configured_complex_text_features
+
+    monkeypatch.setattr(mcp_server, "FEATURES", configured_complex_text_features())
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **_kwargs: False)
     with patch("local_ai_hub.mcp_server.CLIENT.post", return_value={"success": True, "text": "yes"}) as post:
         result = asyncio.run(mcp_server.mcp.call_tool(
             "local_ai_task", {"action": "reason", "problem": "Answer yes", "max_tokens": limit},

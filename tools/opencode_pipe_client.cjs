@@ -8,6 +8,7 @@ const fs = require("node:fs")
 const MAX_REQUEST = 4 * 1024 * 1024 + 65536
 const MAX_RESPONSE = 64 * 1024 * 1024
 const MAX_FRAME = 65536
+const MAX_PIPE_CONNECT_ATTEMPTS = 40
 
 function validatePipeName(name) {
   if (typeof name !== "string" || !/^\\\\\.\\pipe\\(?:LOCAL\\)?lah-opencode-[a-f0-9]{32}$/.test(name)) throw new Error("invalid local pipe name")
@@ -58,22 +59,37 @@ function createBridge({ secret, connectPipe, timeoutMs = 120000 }) {
   })
   function start(client, release) {
     let pipe
+    let connected = false
+    let stopping = false
+    let released = false
     let terminal = false
     let acknowledged = false
     let pending = Buffer.alloc(0)
     let requestBytes = 0
     let responseBytes = 0
     let paused = false
+    let retryTimer
+    let connectAttempts = 0
     const timer = setTimeout(() => fail(), timeoutMs)
     timer.unref()
-    function fail() {
+    function finish() {
+      if (released) return
+      released = true
       clearTimeout(timer)
+      clearTimeout(retryTimer)
+      release()
+    }
+    function fail() {
+      if (stopping || released) return
+      stopping = true
+      clearTimeout(timer)
+      clearTimeout(retryTimer)
       client.destroy()
       if (pipe) pipe.destroy()
-      else release()
+      else finish()
     }
     function parse() {
-      while (!terminal && !paused && pending.length >= 4) {
+      while (!stopping && !terminal && !paused && pending.length >= 4) {
         const length = pending.readUInt32BE(0)
         if (length > MAX_FRAME || responseBytes + length > MAX_RESPONSE) return fail()
         if (pending.length < 4 + length) return
@@ -82,7 +98,15 @@ function createBridge({ secret, connectPipe, timeoutMs = 120000 }) {
         if (length === 0) {
           if (pending.length !== 0) return fail()
           terminal = true
-          pipe.write(Buffer.from([6]), (error) => { if (error) return fail(); acknowledged = true; clearTimeout(timer); pipe.end() })
+          const owner = pipe
+          try {
+            owner.write(Buffer.from([6]), error => {
+              if (stopping || released || pipe !== owner) return
+              if (error) return fail()
+              acknowledged = true
+              owner.end()
+            })
+          } catch { return fail() }
           client.end()
           return
         }
@@ -93,31 +117,62 @@ function createBridge({ secret, connectPipe, timeoutMs = 120000 }) {
         }
       }
     }
-    try { pipe = connectPipe() } catch { fail(); return }
-    if (!pipe || typeof pipe.on !== "function" || typeof pipe.write !== "function" || typeof pipe.destroy !== "function") {
-      pipe = null
-      fail()
-      return
+    // The host recreates its sole pipe instance after each transaction. An
+    // absent/busy instance is retryable only before any nonce or request could
+    // have been sent. A connected transaction is never automatically replayed.
+    function retryConnect(candidate, error) {
+      if (stopping || released) return
+      const retryable = ["ENOENT", "EBUSY", "ERR_PIPE_BUSY", "EAGAIN", "ECONNREFUSED", "EINTR"].includes(error?.code)
+      if (connected || !retryable || connectAttempts >= MAX_PIPE_CONNECT_ATTEMPTS) return fail()
+      if (pipe === candidate) pipe = undefined
+      if (candidate && !candidate.destroyed) candidate.destroy()
+      retryTimer = setTimeout(openPipe, Math.min(25 * connectAttempts, 250))
+    }
+    function openPipe() {
+      if (stopping || released || client.destroyed) return fail()
+      connectAttempts += 1
+      let candidate
+      try { candidate = connectPipe() } catch (error) { retryConnect(undefined, error); return }
+      if (!candidate || typeof candidate.on !== "function" || typeof candidate.write !== "function" || typeof candidate.destroy !== "function") {
+        return fail()
+      }
+      pipe = candidate
+      const current = () => pipe === candidate && !stopping && !released
+      candidate.on("connect", () => {
+        if (!current()) return
+        connected = true
+        try { if (candidate.write(key)) client.resume() } catch { fail() }
+      })
+      candidate.on("drain", () => { if (current() && connected) client.resume() })
+      candidate.on("data", (data) => {
+        if (!current()) return
+        if (!connected || terminal || pending.length + data.length > 262144) return fail()
+        pending = Buffer.concat([pending, data])
+        parse()
+      })
+      candidate.on("error", error => {
+        if (!current()) return
+        if (!connected) { retryConnect(candidate, error); return }
+        if (!terminal || !acknowledged) fail()
+      })
+      candidate.on("end", () => { if (current() && (!terminal || !acknowledged)) fail() })
+      candidate.on("close", () => {
+        if (pipe !== candidate || released) return
+        if (!terminal || !acknowledged) fail()
+        finish()
+      })
     }
     client.on("error", fail)
     client.on("close", () => { if (!terminal) fail() })
     client.on("end", () => { if (!terminal) fail() })
-    client.on("drain", () => { paused = false; parse(); if (!terminal && !paused) pipe.resume() })
+    client.on("drain", () => { paused = false; parse(); if (!stopping && !terminal && !paused) pipe?.resume() })
     client.on("data", (data) => {
+      if (!connected || stopping || released) return fail()
       requestBytes += data.length
       if (requestBytes > MAX_REQUEST) return fail()
-      if (!pipe.write(data)) client.pause()
+      try { if (!pipe.write(data)) client.pause() } catch { fail() }
     })
-    pipe.on("connect", () => { if (!pipe.write(key)) pipe.once("drain", () => client.resume()); else client.resume() })
-    pipe.on("drain", () => client.resume())
-    pipe.on("data", (data) => {
-      if (terminal || pending.length + data.length > 262144) return fail()
-      pending = Buffer.concat([pending, data])
-      parse()
-    })
-    pipe.on("error", () => { if (!terminal || !acknowledged) fail() })
-    pipe.on("end", () => { if (!terminal || !acknowledged) fail() })
-    pipe.on("close", () => { if (!terminal || !acknowledged) fail(); release() })
+    openPipe()
   }
   server.maxConnections = 16
   return server

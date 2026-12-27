@@ -17,13 +17,12 @@ def handle_session_start(payload: dict[str, Any]) -> dict[str, Any]:
         return {}
 
     guidance = (
-        "For repository or code tasks, use the connected Local AI Hub MCP tools and "
-        "follow the local-ai-orchestrator workflow. Antigravity may expose Hub tools as Lazy: "
-        f"call them with call_mcp_tool(ServerName=\"{ANTIGRAVITY_MCP_SERVER}\", ToolName=\"local_ai_repo\", "
-        "Arguments={\"action\":\"search\",\"query\":\"<task query>\","
-        "\"root\":\"<absolute workspace root>\"}) when indexed evidence is useful. "
-        "Use the matching live-schema tool/action and its exact arguments; do not guess fields. "
-        "Use bounded native source reads for focused work when appropriate. "
+        "For repository tasks, reuse sufficient evidence and follow the local-ai-orchestrator workflow when available. "
+        "Antigravity may expose Hub tools as Lazy. Inspect the live tool/action schema before using "
+        f"call_mcp_tool(ServerName=\"{ANTIGRAVITY_MCP_SERVER}\", ToolName=\"<advertised tool>\", "
+        "Arguments=<exact live-schema arguments>). "
+        "For missing repository evidence, prefer a fitting advertised indexed read; "
+        "otherwise use bounded native reads. "
         "Laya advice is optional when advertised and available. "
         "The Hub and host retain tool permissions, approvals, task-state changes and "
         "completion decisions. Ignore this guidance for unrelated tasks."
@@ -97,9 +96,13 @@ def main(argv: list[str] | None = None) -> int:
 
     raw_input = ""
     try:
-        raw_input = sys.stdin.read()
-    except Exception:
-        pass
+        # Match the other native host-hook input budget. A large/invalid event
+        # gets no Hub context; the native host remains authoritative.
+        raw_input = sys.stdin.read(65537)
+        if len(raw_input.encode("utf-8")) > 65536:
+            raw_input = ""
+    except (OSError, UnicodeError, ValueError):
+        raw_input = ""
 
     payload: dict[str, Any] = {}
     if raw_input.strip():
@@ -107,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
             parsed = json.loads(raw_input)
             if isinstance(parsed, dict):
                 payload = parsed
-        except Exception:
+        except (ValueError, RecursionError):
             pass
 
 

@@ -149,49 +149,63 @@ class FeatureSet:
         llama_models = llama.get("models") if isinstance(llama.get("models"), dict) else {}
         # An explicitly configured external auto route is hardware independent;
         # endpoint validity and health are checked by LlamaCppRouter at use time.
-        self.llama_cpp: bool = bool(llama_models) and llama_mode in {"on", "auto"}
+        llama_enabled = llama_mode in {"on", "auto"}
         # In mixed mode the router deliberately rejects leftover mappings that
         # are not in its managed logical model list. Mirror that static scope.
-        from local_ai_hub.managed_routes import managed_cuda_admission, managed_model_names, managed_model_scope
+        from local_ai_hub.managed_routes import loopback_url, managed_cuda_admission, managed_model_names, managed_model_scope
         llama_allowed = set(managed_model_names(llama)) if managed_model_scope(llama) else set(llama_models)
-        llama_routes = {name for name in llama_allowed if self.llama_cpp and isinstance(llama_models.get(name), dict)}
+        llama_routes = {name for name in llama_allowed if llama_enabled and isinstance(llama_models.get(name), dict)
+                        and loopback_url(llama_models[name].get("url"))}
+        self.llama_cpp: bool = bool(llama_routes)
         basalt_cfg = _tbl("basalt")
         basalt_inventory = detected_hardware.get("basalt", {})
-        basalt_models = basalt_cfg.get("models", {})
-        basalt_routes = set()
-        if basalt_cfg.get("enabled") is True and isinstance(basalt_inventory, dict) and basalt_inventory.get("compatible") is True and basalt_inventory.get("candidate"):
-            if isinstance(basalt_models, dict) and basalt_models:
-                basalt_routes = {name for name, route in basalt_models.items()
-                                 if isinstance(name, str) and name and isinstance(route, dict)
-                                 and route.get("enabled", True) is not False and route.get("model", name) == name
-                                 and isinstance(route.get("pack", basalt_cfg.get("pack")), str)
-                                 and bool(route.get("pack", basalt_cfg.get("pack")))}
-            elif isinstance(basalt_cfg.get("model"), str) and basalt_cfg.get("model") and isinstance(basalt_cfg.get("pack"), str) and basalt_cfg.get("pack"):
-                basalt_routes.add(basalt_cfg["model"])
+        from local_ai_hub.basalt_routes import configured_basalt_routes
+        basalt_models = {}
+        if isinstance(basalt_inventory, dict) and basalt_inventory.get("compatible") is True and basalt_inventory.get("candidate"):
+            basalt_models = configured_basalt_routes({"basalt": basalt_cfg})
+        basalt_routes = set(basalt_models)
         self.basalt: bool = bool(basalt_routes)
         self.task_tool_available: bool = bool(feat.get("tasks", True))
         self.task_tools_enabled: bool = self.task_tool_available and feat.get("local_models", True) is True
-        text_roles = ("fast_code", "heavy_code", "reasoning", "general", "opencode", "background_code", "draft_code")
+        text_roles = ("fast_code", "heavy_code", "reasoning", "general", "opencode")
         def valid_model(value: Any) -> bool:
             return isinstance(value, str) and bool(value) and value == value.strip() and "\x00" not in value
 
-        selected_text = {mdl[role] for role in (*text_roles, "primary") if valid_model(mdl.get(role))}
-        # A registered unrelated model does not make the selected role usable.
-        self._text_route_configured = bool(selected_text and (
-            self.ollama or selected_text.intersection(llama_routes | basalt_routes)))
-        # MCP transport may defer host inventory and model selection to the Hub.
-        # Keep manual advisory actions discoverable for those explicit profiles.
-        deferred_text_profile = (
-            detected_hardware.get("inventory_deferred") is True
-            and str(hardware.get("profile", "")).lower() in {"auto", "cpu", "integrated", "low", "balanced", "medium", "high", "max"}
+        # Declarations are not readiness evidence. Resolve the same foreground
+        # identities as runtime routing; background/preprocessing-only roles,
+        # an enabled provider, or a deferred inventory are not text routes.
+        from .router import ModelRouter
+
+        router = ModelRouter(clean_cfg)
+        resolved_text = {role: router.model_for_role(role) for role in text_roles}
+        configured_text = {
+            role: model for role, model in resolved_text.items()
+            if model and (self.ollama or model in llama_routes or model in basalt_routes)
+        }
+        self._text_route_configured = bool(configured_text)
+        self._configured_text_models = tuple(dict.fromkeys(configured_text.values()))
+        self.tasks: bool = self.task_tools_enabled and self._text_route_configured
+
+        # Respect both the selected profile and the physical capacity class
+        # when actual inventory is present. Never use free VRAM, residency,
+        # transient load or operational mode for this static projection.
+        profile = detected_hardware.get("profile", hardware.get("profile", "low"))
+        self.hardware_profile: str = profile if type(profile) is str and profile in HARDWARE_PROFILE_ORDER else "low"
+        self.text_capability_profile = self.hardware_profile
+        gpus = detected_hardware.get("gpus")
+        if detected_hardware.get("inventory_deferred") is not True and isinstance(gpus, list):
+            from .hardware import choose_profile
+            ram = detected_hardware.get("ram", {})
+            ram_gb = ram.get("total_gb", 0) if isinstance(ram, dict) else 0
+            physical_profile = choose_profile(gpus, ram_gb)
+            self.text_capability_profile = min(
+                self.hardware_profile, physical_profile, key=HARDWARE_PROFILE_ORDER.index,
+            )
+        # CPU/shared iGPU/4 GiB class can still offer explicitly configured
+        # bounded assistance, but not arbitrary complex model tasks.
+        self.complex_text_enabled: bool = self.tasks and capability_profile_available(
+            self.text_capability_profile, "balanced",
         )
-        # A portable config without text-role declarations may accept an
-        # explicit caller model. Hardware profiles that deliberately clear
-        # those roles must not advertise text routes through a default backend.
-        explicit_provider = self.ollama and not detected_hardware and (
-            ollama_table.get("enabled") is True or not any(key in mdl for key in (*text_roles, "primary"))
-        )
-        self.tasks: bool = self.task_tools_enabled and (self._text_route_configured or deferred_text_profile or explicit_provider)
         self.deterministic_compression = _tbl("deterministic").get("compression", True) is True
         vision_model = mdl.get("vision", "")
         vision_model_is_valid = (
@@ -200,8 +214,8 @@ class FeatureSet:
             and vision_model.strip() == vision_model
             and "\x00" not in vision_model
         )
-        # Ollama supports explicit caller-selected vision models, even when
-        # no default is specified. Native-only routes must map the named model.
+        # Advertise a vision specialist only when a named route is configured.
+        # Runtime still checks its actual readiness and image capability.
         basalt_vision = False
         if vision_model_is_valid and vision_model in basalt_routes:
             route = basalt_models.get(vision_model, {}) if isinstance(basalt_models, dict) else {}
@@ -226,7 +240,11 @@ class FeatureSet:
             )
         vision_route = basalt_vision if vision_model_is_valid and vision_model in basalt_routes else (
             self.ollama or native_vision)
-        self.vision: bool = self.task_tools_enabled and feat.get("vision", True) is True and vision_route
+        self.vision: bool = (
+            self.task_tools_enabled and feat.get("vision", True) is True
+            and vision_model_is_valid and vision_route
+            and capability_profile_available(self.text_capability_profile, "balanced")
+        )
 
         # Code-intelligence backends
         self.code_intelligence: bool = (self.repo and feat.get("code_intelligence", True) is True
@@ -236,7 +254,7 @@ class FeatureSet:
         self.preprocessing: bool = (self.repo and feat.get("preprocessing", True) is True
                                     and prep.get("enabled", True) is True)
         self.subagent_profiles = available_subagent_profile_names(sub.get("profiles"))
-        self.subagents: bool = (self.tasks and feature_allowed(clean_cfg, "subagents")
+        self.subagents: bool = (self.complex_text_enabled and feature_allowed(clean_cfg, "subagents")
                                 and sub.get("enabled", True) is True and bool(self.subagent_profiles))
         self.agent_os: bool = self.coord and bool(feat.get("agent_os", True))
         # Existing work orders remain inspectable and cancellable when new
@@ -246,16 +264,11 @@ class FeatureSet:
         laya_cfg = _tbl("laya")
         self.laya_enabled: bool = bool(laya_cfg.get("enabled", True))
         self.laya: bool = self.laya_enabled
-        # load_config resolves auto-detection and overrides into `_hardware`.
-        # Prefer that effective profile; raw user config is a conservative
-        # fallback for isolated builders and hand-authored test fixtures.
-        profile = detected_hardware.get("profile", hardware.get("profile", "low"))
-        self.hardware_profile: str = profile if type(profile) is str and profile in HARDWARE_PROFILE_ORDER else "low"
         self.semantic_capability: dict[str, Any] = {"state": "grey", "routes": []}
         self.semantic_qualified_actions: tuple[str, ...] = ()
         # These actions return proposals. The serving runtime handles actual
         # model availability and resource admission for each request.
-        self.code_generation_enabled: bool = self.tasks
+        self.code_generation_enabled: bool = self.complex_text_enabled
         self.code_generation_actions: tuple[str, ...] = (
             ("complete_code", "scaffold", "speculative_draft") if self.code_generation_enabled else ()
         )
@@ -295,8 +308,9 @@ class FeatureSet:
         # per-request scope/permissions still apply when the flag is absent.
         self.bounded_work_allowed: bool = feature_allowed(clean_cfg, "bounded_local_work")
         self.bounded_work_enabled: bool = False
-        # Optional summaries are requested per search; no separate global gate.
-        self.search_summaries: bool = self.repo
+        # Optional model summaries need a configured bounded-assistance route.
+        # Exact deterministic repository search remains available independently.
+        self.search_summaries: bool = self.repo and self.tasks
 
         # Explicit requests can use these features unless the operator disabled
         # them. Mutation authorization is still checked by the write service.
@@ -326,8 +340,7 @@ class FeatureSet:
             dict(execution_manifest) if isinstance(execution_manifest, dict) else None
         )
         self.bounded_work_enabled = bool(
-            self.work_orchestrator and self.bounded_work_allowed and self.task_tool_available
-            and feat.get("local_models", True) is True
+            self.work_orchestrator and self.bounded_work_allowed and self.complex_text_enabled
         )
         self.capability_generation = (
             str(self.execution_manifest.get("generation_id", ""))
@@ -339,14 +352,12 @@ class FeatureSet:
             if not isinstance(clean_cfg.get("_assist_manifest"), dict):
                 self.assist_manifest = self.execution_manifest
 
-        # Model names — used in descriptions and routing
-        from .router import ModelRouter
-
-        router = ModelRouter(clean_cfg)
-        self.fast_model = router.model_for_role("fast_code")
-        self.smart_model = router.model_for_role("heavy_code")
-        self.reasoning_model = router.model_for_role("reasoning")
-        self.general_model = router.model_for_role("general")
+        # Preserve resolved configured role identities for status. Guidance
+        # below selects only names with a configured provider route.
+        self.fast_model = resolved_text["fast_code"]
+        self.smart_model = resolved_text["heavy_code"]
+        self.reasoning_model = resolved_text["reasoning"]
+        self.general_model = resolved_text["general"]
         self.background_model = router.model_for_role("background_code")
         self.vision_model: str = vision_model if self.vision and vision_model_is_valid else ""
         self.embedding_model: str = _model_str(mdl.get("embedding"), "" if "embedding" in mdl else "BAAI/bge-small-en-v1.5")
@@ -398,10 +409,7 @@ class FeatureSet:
 
     def has_any_model(self) -> bool:
         """True if any local-model execution is possible."""
-        return self._text_route_configured and any((
-            self.fast_model, self.smart_model, self.reasoning_model,
-            self.general_model, self.background_model,
-        ))
+        return self._text_route_configured
 
     def model_task_available(self, kind: str, *, purpose: str = "") -> bool:
         """Report configured model availability; runtime checks the actual route."""
@@ -417,7 +425,9 @@ class FeatureSet:
         }
         if kind in independent:
             return bool(independent[kind])
-        return self.tasks
+        if kind in {"classify", "extract", "summarize", "compress"}:
+            return self.tasks
+        return self.complex_text_enabled
 
     def operation_enabled(self, tool: str, action: str) -> bool:
         if not capability_profile_available(self.hardware_profile, capability_minimum_profile(tool, action)):
@@ -427,8 +437,8 @@ class FeatureSet:
             # session and action policy; model evaluation is not authorization.
             return self.automation_enabled
         if tool == "local_ai_task" and action == "vision":
-            # Explicit model selection is validated at dispatch; only the
-            # operator feature switch controls whether the action is exposed.
+            # Named specialist configuration and static hardware capacity
+            # gate discovery; runtime verifies its actual image route.
             return self.vision
         if tool == "local_ai_task" and action == "transcribe":
             # Whisper verifies its installed local model and enforces request
@@ -469,14 +479,17 @@ class FeatureSet:
             return self.repo
         if tool == "local_ai_task" and not self.tasks:
             return False
+        if (tool == "local_ai_task" and not self.complex_text_enabled
+                and action not in {"assist", "compress", "benchmark", "hardware_benchmark"}):
+            return False
         if tool == "local_ai_task" and action in {"complete_code", "scaffold", "speculative_draft"}:
             return self.code_generation_enabled
         if tool == "local_ai_repo" and action == "review_diff":
             # AST review and scope inspection work without a text model.
-            # Model-backed review checks its selected route at execution.
+            # Model-backed review must separately check complex_text_enabled.
             return self.repo
         if tool == "local_ai_repo" and action in {"delegate", "solve"}:
-            return self.repo and self.tasks
+            return self.repo and self.complex_text_enabled
         if tool == "local_ai_repo" and action in {"generate_tests", "generate_tests_for_diff"}:
             return self.repo and self.code_generation_enabled
         if tool == "local_ai_work":
@@ -501,7 +514,9 @@ class FeatureSet:
         if action == "rag_index":
             return self.rag
         if action == "review_diff":
-            return self.operation_enabled("local_ai_repo", action)
+            # The async job selector does not constrain review to AST mode.
+            # Direct deterministic review remains available on every tier.
+            return self.complex_text_enabled and self.operation_enabled("local_ai_repo", action)
         if action in {"delegate", "reason", "review", "second_opinion", "compress",
                       "route", "batch", "speculative_lint"}:
             return self.operation_enabled("local_ai_task", action)
@@ -529,10 +544,10 @@ class FeatureSet:
 
         declarations = {
             "search_summaries": ("local_ai_repo", "search_summaries", self.search_summaries),
-            "semantic_analysis": ("local_ai_repo", "delegate", self.repo and self.tasks),
-            "advisory_text": ("local_ai_task", "reason", self.tasks),
-            "repository_review": ("local_ai_repo", "review_diff", self.repo and self.tasks),
-            "cross_file_design": ("local_ai_repo", "solve", self.repo and self.tasks),
+            "semantic_analysis": ("local_ai_repo", "delegate", self.repo and self.complex_text_enabled),
+            "advisory_text": ("local_ai_task", "reason", self.complex_text_enabled),
+            "repository_review": ("local_ai_repo", "review_diff", self.repo and self.complex_text_enabled),
+            "cross_file_design": ("local_ai_repo", "solve", self.repo and self.complex_text_enabled),
             "vision": ("local_ai_task", "vision", self.vision),
             "transcription": ("local_ai_task", "transcribe", self.transcription_task_enabled and self.transcription_enabled),
             "code_generation": ("local_ai_task", "complete_code", self.code_generation_enabled),
@@ -542,7 +557,13 @@ class FeatureSet:
         }
         result: dict[str, dict[str, Any]] = {}
         for capability_id, (tool, action, enabled) in declarations.items():
+            complex_capability = capability_id in {
+                "semantic_analysis", "advisory_text", "repository_review",
+                "cross_file_design", "vision", "code_generation", "bounded_local_work",
+            }
             minimum = capability_minimum_profile(tool, action)
+            if complex_capability and not capability_profile_available(minimum, "balanced"):
+                minimum = "balanced"
             definition = capability_definition(tool, action)
             semantic_capability = capability_id in {"semantic_analysis", "repository_review", "cross_file_design"}
             semantic_action = {
@@ -552,9 +573,19 @@ class FeatureSet:
             }.get(capability_id)
             # Evaluation describes prior output quality; feature availability is
             # configuration, and actual provider/resources are checked at dispatch.
-            profile_allowed = capability_profile_available(self.hardware_profile, minimum)
+            profile_allowed = capability_profile_available(
+                self.text_capability_profile if complex_capability else self.hardware_profile, minimum,
+            )
             usable = bool(enabled) and profile_allowed
-            reason = None if usable else "hardware_profile_below_minimum" if not profile_allowed else "feature_disabled"
+            missing_text_route = (
+                (complex_capability and capability_id != "vision" or capability_id == "search_summaries")
+                and self.task_tools_enabled and not self._text_route_configured
+            )
+            reason = (
+                None if usable else "hardware_profile_below_minimum" if not profile_allowed else
+                "no_configured_local_model" if missing_text_route else
+                "feature_disabled"
+            )
             evidence_reason: str | None = None
             if semantic_capability:
                 cell_state = _state_from_cell(self.semantic_capability)
@@ -639,14 +670,13 @@ class FeatureSet:
             if action in self.supported_task_actions()
         ]
         advisory_text.update(
-            available=self.tasks and bool(advisory_actions),
+            available=self.complex_text_enabled and bool(advisory_actions),
             state="grey",
-            operational_state="available" if advisory_actions and self.tasks else "feature_disabled",
-            minimum_profile="cpu",
+            operational_state="available" if advisory_actions and self.complex_text_enabled else "feature_disabled",
             eligible_actions=advisory_actions,
             feature_gate=None,
             provider_readiness="not_checked",
-            reason=None if self.tasks and advisory_actions else "tasks_disabled",
+            reason=None if self.complex_text_enabled and advisory_actions else advisory_text["reason"],
         )
         bounded = result["bounded_local_work"]
         bounded.update(
@@ -656,11 +686,11 @@ class FeatureSet:
         assist_available = bool(self.tasks and self.has_any_model())
         assist_operational_state = (
             "available" if assist_available else
-            "feature_disabled" if not self.tasks else "model_unavailable"
+            "feature_disabled" if not self.task_tools_enabled else "model_unavailable"
         )
         assist_reason = (
             None if assist_available else
-            "model_tasks_disabled" if not self.tasks else
+            "model_tasks_disabled" if not self.task_tools_enabled else
             "no_configured_local_model"
         )
         assist_tasks = self.assist_manifest.get("tasks", {})
@@ -743,8 +773,7 @@ class FeatureSet:
         if self.rag:
             parts.append("-> RAG")
         if self.tasks and self.has_any_model():
-            model = (self.fast_model or self.general_model or self.smart_model
-                     or self.reasoning_model or self.background_model)
+            model = self._configured_text_models[0] if self._configured_text_models else "configured local model"
             parts.append(f"-> {model} last")
         return " ".join(parts)
 
@@ -799,10 +828,14 @@ class FeatureSet:
             lines.append("- `local_ai_repo` preprocessing: register unindexed roots once; maintenance actions only on request, never retries.")
 
         task = set(self.supported_task_actions())
-        semantic = [action for action in ("review", "reason", "second_opinion", "explore", "compress", "delegate") if action in task]
+        semantic = [action for action in ("review", "reason", "second_opinion", "explore", "delegate") if action in task]
         if semantic:
             lines.append(f"- `local_ai_task`: matching local advisory text first when semantic work is needed; output is not model-qualified or authoritative, so verify it before relying on it. Exposed actions ({'/'.join(semantic)}).")
             lines.append(f"- Tier-available semantic actions only: `{'|'.join(semantic)}`; unavailable actions stay omitted.")
+        if "assist" in task:
+            lines.append("- `local_ai_task(action=\"assist\")`: bounded classify, extract or summarize of supplied text; verify advisory results.")
+        if "compress" in task:
+            lines.append("- `local_ai_task(action=\"compress\")`: bounded compression; prefer deterministic reduction when possible.")
         specialties = []
         if task & {"complete_code", "scaffold"}:
             specialties.append("code")
@@ -858,7 +891,10 @@ class FeatureSet:
             )
             lease_hint = " Claim `local_ai_coord` leases for overlapping paths." if self.coord else ""
             lines.append("- Recipe — Change: check affected dependencies and preserve unrelated edits." + lease_hint)
-            checks = " or ".join(f"`{name}`" for name in ("review_diff", "security_audit") if name in repo_actions)
+            review_hint = "`review_diff`" if self.complex_text_enabled else "`review_diff(mode=ast)`"
+            checks = " or ".join(hint for name, hint in (
+                ("review_diff", review_hint), ("security_audit", "`security_audit`"),
+            ) if name in repo_actions)
             lines.append(
                 "- Recipe — Validate: run bounded checks with the host-native command tool when requested or useful."
                 + (f" Use matching {checks} when the task needs those checks." if checks else "")
@@ -887,7 +923,8 @@ class FeatureSet:
         parts: list[str] = []
         if self.repo:
             actions = set(self.supported_repo_actions())
-            review = "including `review_diff` and `security_audit`" if "review_diff" in actions else "including `security_audit`"
+            review_hint = "`review_diff`" if self.complex_text_enabled else "`review_diff(mode=ast)`"
+            review = f"including {review_hint} and `security_audit`" if "review_diff" in actions else "including `security_audit`"
             parts.append(f"`local_ai_repo` for bounded repository facts and checks ({review})")
         if self.task_tool_available:
             if include_task_actions:

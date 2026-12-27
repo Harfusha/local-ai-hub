@@ -6,6 +6,7 @@ import math
 import time
 from typing import Any, Iterator
 
+from .deterministic_intent_classification import deterministic_query_cache_identity
 from .execution_admission import request_budgeted
 from .features import feature_allowed
 from .request_budget import BudgetExceededError, current_execution_budget
@@ -194,6 +195,7 @@ def _new_snapshot_projection(result: dict[str, Any], dependency_plan: dict[str, 
 
 import copy
 import keyword
+from os.path import abspath
 import re
 import sqlite3
 import stat
@@ -697,7 +699,8 @@ class ServiceRepositoryMixin:
                 raw = compute()
                 hit = coalesced = False
                 cache_degraded = bool(state.get("degraded", False))
-                cache_reason = "live_source_search"
+                cache_reason = ("inline_code_current_source" if operation == "code-index"
+                                and params.get("include_code") is True else "live_source_search")
             elif not isinstance(fingerprint, str) or not fingerprint.strip() or search_state_incomplete:
                 raw = compute()
                 hit = coalesced = False
@@ -731,16 +734,23 @@ class ServiceRepositoryMixin:
                 "retryable": False,
                 "operation": operation,
             }
-        if operation in {"hybrid-context", "deterministic-context"} and not self._context_evidence_current(raw):
-            if hit or coalesced:
+        if operation in {"hybrid-context", "deterministic-context", "fast-context"}:
+            # Reuse the existing bounded current-evidence proof once per
+            # distinct result, including read-only fast context cache entries.
+            current = self._context_evidence_current(raw)
+            if not current and (hit or coalesced):
                 raw = compute()
                 hit = coalesced = False
                 cache_degraded = True
                 cache_reason = "stale_context_evidence"
-            if not self._context_evidence_current(raw):
-                return {"success": False, "terminal": True, "retryable": False, "stale": True,
-                        "root": root, "operation": operation,
-                        "error": "context source evidence is stale or cannot be verified"}
+                current = self._context_evidence_current(raw)
+            if not current:
+                failure = {"success": False, "terminal": True, "retryable": False, "stale": True,
+                           "root": root, "operation": operation,
+                           "error": "context source evidence is stale or cannot be verified"}
+                if operation == "fast-context":
+                    failure.update(status_code=409, error_code="stale_context_evidence", context="", evidence=[])
+                return failure
         if isinstance(raw, dict):
             result = copy.deepcopy(raw)
             result.pop("_cacheable", None)
@@ -757,6 +767,8 @@ class ServiceRepositoryMixin:
         # Promote mechanical cache reuse to the common HTTP contract. This lets
         # clients reuse repository answers and makes endpoint cache hit telemetry
         # comparable with generation cache telemetry.
+        if operation == "det:extract-api-spec":
+            result["workspace_cache"]["truncated"] = bool(state.get("truncated", False))
         result["cache_hit"] = bool(hit)
         result["coalesced"] = bool(coalesced)
         result["cache_layer"] = "workspace" if hit else "workspace-miss"
@@ -959,13 +971,15 @@ class ServiceRepositoryMixin:
             try: self.learner.record(root, query)
             except Exception: pass
         try:
-            canonical = {
-                "intent": self.deterministic.classify_intent(query).get("intent", "general"),
-                "terms": sorted(set(self.deterministic._terms(query))),
-                "limit": limit,
-            }
+            canonical = deterministic_query_cache_identity(
+                query,
+                self.deterministic.classify_intent(query).get("intent", "general"),
+                self.deterministic._terms(query),
+                limit,
+            )
         except Exception:
-            canonical = {"query": " ".join(query.lower().split()), "limit": limit}
+            # If intent/terms are unavailable, never collapse distinct raw queries.
+            canonical = {"query_shape_version": 2, "query": query, "limit": limit}
         def compute() -> dict[str, Any]:
             refreshed = self._refresh_changed_intelligence(root)
             result = self.deterministic.query(root, query, limit)
@@ -997,22 +1011,44 @@ class ServiceRepositoryMixin:
         refreshed = self._refresh_changed_intelligence(root)
         canonical["index_generation"] = self._code_index_generation()
         def compute() -> dict[str, Any]:
-            res = self.code_index.query(root, query, limit=limit, offset=offset)
+            indexed_source_hashes: dict[str, str] = {}
+            query_options = {"_indexed_source_hashes": indexed_source_hashes} if include_code else {}
+            res = self.code_index.query(root, query, limit=limit, offset=offset, **query_options)
             if isinstance(res, dict):
                 if refreshed is False:
                     res = {**res, "stale": True, "degraded": True, "_cacheable": False}
                 res["preprocessed_hit"] = bool(res.get("success") and res.get("symbols"))
-                if include_code and res.get("symbols") and self.repo_tools is not None:
+                if include_code and res.get("success") is True and isinstance(res.get("symbols"), list):
                     for sym in res["symbols"][:5]:
-                        fp = sym.get("file") or sym.get("path")
-                        sl = int(sym.get("line") or 1)
-                        el = int(sym.get("end_line") or (sl + 30))
-                        if fp:
-                            slice_res = self.repo_tools.file_slice(root, fp, start_line=sl, end_line=min(el, sl + 60), max_chars=2500)
-                            if slice_res.get("success"):
-                                sym["code"] = slice_res.get("text")
+                        if not isinstance(sym, dict):
+                            continue
+                        for field in ("code", "code_snapshot_matches_index", "code_unavailable_reason", "code_truncated"):
+                            sym.pop(field, None)
+                        fp, sl, el = sym.get("path"), sym.get("line"), sym.get("end_line")
+                        digest = indexed_source_hashes.get(fp) if type(fp) is str else None
+                        if (refreshed is False or self.repo_tools is None or digest is None
+                                or not isinstance(res.get("root"), str) or not res["root"]
+                                or type(sl) is not int or type(el) is not int or not 1 <= sl <= el):
+                            sym["code_unavailable_reason"] = "indexed_source_unverified"
+                            continue
+                        end = min(el, sl + 60)
+                        try:
+                            slice_res = self.repo_tools.file_slice(root, fp, start_line=sl, end_line=end, max_chars=2500)
+                        except (OSError, RuntimeError, ValueError):
+                            slice_res = None
+                        if (isinstance(slice_res, dict) and slice_res.get("success") is True
+                                and slice_res.get("root") == res["root"] and slice_res.get("path") == fp
+                                and type(slice_res.get("start_line")) is int and slice_res["start_line"] == sl
+                                and type(slice_res.get("end_line")) is int and slice_res["end_line"] == end
+                                and slice_res.get("file_sha256") == digest and isinstance(slice_res.get("text"), str)):
+                            sym["code"] = slice_res["text"]
+                            sym["code_snapshot_matches_index"] = True
+                            if slice_res.get("truncated") is True:
+                                sym["code_truncated"] = True
+                        else:
+                            sym["code_unavailable_reason"] = "indexed_source_mismatch_or_unavailable"
             return res
-        if refreshed is False:
+        if refreshed is False or include_code:
             return self._repo_cached("code-index", root, canonical, compute, cache_results=False)
         return self._repo_cached("code-index", root, canonical, compute)
 
@@ -1133,14 +1169,20 @@ class ServiceRepositoryMixin:
         for f in raw_frames:
             f_str = f["file"]
             ln = f["line"]
-            target = (base_path / f_str).resolve(strict=False)
-            if not target.is_file() and Path(f_str).is_file():
-                target = Path(f_str).resolve(strict=False)
-
+            rel = f_str
+            in_project = False
             try:
+                candidate = base_path / f_str
+                if not candidate.is_absolute():
+                    raise ValueError("traceback path is not absolute under the project")
+                # Reject lexical escapes before resolving, then require physical
+                # containment as well. Never search the Hub process cwd.
+                Path(abspath(candidate)).relative_to(base_path)
+                target = candidate.resolve(strict=False)
                 rel = target.relative_to(base_path).as_posix()
-            except ValueError:
-                rel = f_str
+                in_project = target.is_file()
+            except (OSError, RuntimeError, ValueError):
+                pass
 
             key = (rel, ln)
             if key in seen:
@@ -1148,7 +1190,7 @@ class ServiceRepositoryMixin:
             seen.add(key)
 
             snippet = ""
-            if target.is_file():
+            if in_project:
                 slice_res = self.repo_tools.file_slice(resolved_root, rel, start_line=max(1, ln - 4), end_line=ln + 4, max_chars=1200)
                 if slice_res.get("success"):
                     snippet = slice_res.get("text", "")
@@ -1157,7 +1199,7 @@ class ServiceRepositoryMixin:
                 "file": rel,
                 "line": ln,
                 "function": f.get("function", ""),
-                "in_project": target.is_file(),
+                "in_project": in_project,
                 "snippet": snippet,
             })
 
@@ -2460,8 +2502,118 @@ class ServiceRepositoryMixin:
             lambda: self.deterministic.code_complexity(root, path, max_results, include_tests),
         )
 
-    def extract_api_spec(self, root: str, framework: str | None = None) -> dict[str, Any]:
-        return self.deterministic_operation("extract-api-spec", root, {"framework": framework}, lambda: self.deterministic.extract_api_spec(root, framework))
+    def extract_api_spec(self, root: str, framework: str | None = None, *,
+                         limit: int | None = None, offset: int = 0,
+                         expected_revision: str | None = None) -> dict[str, Any]:
+        from .api_spec_extraction import API_SPEC_SOURCE_SCOPE_REVISION, _api_spec_framework_name, _linked_stat
+        from .api_spec_page import (API_SPEC_REVISION_SCOPE, API_SPEC_SNAPSHOT_CONTRACT,
+            api_spec_paging_error, api_spec_snapshot_page, valid_api_spec_snapshot)
+        from pathlib import Path
+
+        error = api_spec_paging_error(limit, offset, expected_revision)
+        try:
+            framework = _api_spec_framework_name(framework)
+        except ValueError as exc:
+            error = str(exc)
+        if error:
+            return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
+                    "operation_not_started": True, "error": error}
+
+        def root_identity() -> tuple[str, tuple[int, int]]:
+            path = Path(root).resolve(strict=True)
+            info = path.lstat()
+            if not stat.S_ISDIR(info.st_mode) or _linked_stat(info) or info.st_ino <= 0:
+                raise ValueError("repository directory identity unavailable")
+            return str(path), (info.st_dev, info.st_ino)
+
+        def stale(reason: str) -> dict[str, Any]:
+            return {"success": False, "status_code": 409, "terminal": True, "retryable": False,
+                    "error_code": "stale_api_spec_snapshot", "error": reason,
+                    "next_action": "restart_api_spec_at_offset_zero"}
+
+        try:
+            canonical, identity = root_identity()
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return stale("API specification repository identity unavailable")
+        params = {"framework": framework, "source_scope_revision": API_SPEC_SOURCE_SCOPE_REVISION,
+                  "snapshot_contract": API_SPEC_SNAPSHOT_CONTRACT, "physical_root": list(identity)}
+
+        def snapshot_key(state: dict[str, Any]) -> str | None:
+            fingerprint = state.get("fingerprint")
+            if (not isinstance(fingerprint, str) or not fingerprint.strip()
+                    or state.get("stale") or state.get("degraded") or state.get("truncated")):
+                return None
+            # Same derived namespace/key as deterministic_operation/_repo_cached.
+            return stable_hash({"op": "det:extract-api-spec", "root": canonical,
+                                "state": fingerprint, "params": params})
+
+        def lookup(key: str | None) -> dict[str, Any] | None:
+            cache = getattr(self, "repo_cache", None)
+            if key is None or cache is None:
+                return None
+            try:
+                value = cache.get(key)
+                if root_identity() != (canonical, identity):
+                    return None
+            except (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
+                return None
+            return value if valid_api_spec_snapshot(value, canonical, framework) else None
+
+        if expected_revision is not None:
+            # A continuation is a read of one known retained extraction, not
+            # permission to rescan or substitute a fresh/foreign snapshot.
+            try:
+                preprocessor = getattr(self, "preprocessor", None)
+                state = preprocessor.cache_fingerprint(canonical) if preprocessor is not None else None
+                if not isinstance(state, dict) or not state.get("fingerprint"):
+                    tracker = getattr(self, "repo_state", None)
+                    observe = getattr(tracker, "last_cache_observation", None)
+                    state = observe(canonical) if callable(observe) else None
+                snapshot = lookup(snapshot_key(state)) if isinstance(state, dict) else None
+            except (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
+                snapshot = None
+            if snapshot is None or snapshot["inventory_revision"] != expected_revision:
+                return stale("API specification snapshot changed or is no longer retained")
+            assert limit is not None
+            return api_spec_snapshot_page(snapshot, limit=limit, offset=offset, retained=True)
+
+        def compute() -> dict[str, Any]:
+            result = self.deterministic.extract_api_spec(canonical, framework)
+            try:
+                if root_identity() != (canonical, identity):
+                    return stale("API specification repository changed during extraction")
+            except (OSError, RuntimeError, TypeError, ValueError):
+                return stale("API specification repository changed during extraction")
+            if isinstance(result, dict) and result.get("success") is True:
+                # Hash the actual extracted receipt once as part of computing
+                # its cached snapshot, not file contents or each continuation.
+                result["root"] = canonical
+                result["framework"] = framework
+                result["inventory_revision"] = stable_hash({"contract": API_SPEC_SNAPSHOT_CONTRACT,
+                    "root": canonical, "physical_root": identity, "framework": framework,
+                    "endpoints": result.get("endpoints"), "coverage": result.get("coverage")})
+                result["revision_scope"] = API_SPEC_REVISION_SCOPE
+            return result
+
+        result = self.deterministic_operation("extract-api-spec", canonical, params, compute)
+        if result.get("success") is not True:
+            return result
+        if not valid_api_spec_snapshot(result, canonical, framework):
+            return stale("API specification snapshot receipt is unavailable or invalid")
+        try:
+            if root_identity() != (canonical, identity):
+                return stale("API specification repository identity changed")
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return stale("API specification repository identity unavailable")
+        if limit is None:
+            return result  # Preserve the ordinary direct full OpenAPI document.
+        # A fresh compute may have failed to persist. Observe its existing
+        # cache entry once before advertising a retained continuation.
+        state = result.get("workspace_cache")
+        key = snapshot_key(state) if isinstance(state, dict) else None
+        stored = lookup(key) if result.get("cache_hit") is not True else result
+        retained = key is not None and isinstance(stored, dict) and stored.get("inventory_revision") == result["inventory_revision"]
+        return api_spec_snapshot_page(result, limit=limit, offset=offset, retained=retained)
 
     def slice_dependency_graph(self, root: str, symbol: str, path: str | None = None, depth: int = 2) -> dict[str, Any]:
         if isinstance(depth, bool) or not isinstance(depth, int) or not 1 <= depth <= 5:

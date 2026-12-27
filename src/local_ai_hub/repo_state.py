@@ -310,6 +310,24 @@ class RepoStateTracker:
                 "dirty": dirty, "changed_paths": changed if changed or not dirty else None,
                 "fingerprint_truncated": truncated}
 
+    def last_cache_observation(self, canonical: str) -> dict[str, Any] | None:
+        """Last exact recorded fingerprint for a retained-snapshot read, without probing.
+
+        Expiry of the short hot-cache TTL does not make an immutable retained
+        extraction unusable. Explicit invalidation, a known degraded probe or
+        an in-flight replacement does: no stale observation is substituted.
+        This is not a statement about presently unobserved filesystem changes.
+        """
+        key = canonical_path(canonical)
+        with self._lock, self._flight_lock:
+            record = self._last_good.get(key)
+            if (key in self._slow_until or key in self._flights
+                    or not isinstance(record, dict) or record.get("root") != canonical
+                    or record.get("success") is not True or record.get("degraded") or record.get("stale")
+                    or record.get("truncated")):
+                return None
+            return dict(record)
+
     def fingerprint(self, root: str, force: bool = False) -> dict[str, Any]:
         canon = canonical_root(root)
         root_path = Path(canon)

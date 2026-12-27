@@ -1,26 +1,89 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Sequence
 from contextlib import closing
+from dataclasses import dataclass, field
+from heapq import nsmallest
 import json
 from pathlib import Path, PurePosixPath
 import re
 import sqlite3
+import threading
 import time
 from typing import Any
 
 from . import __version__
 from .cache import stable_hash
 from .deterministic_exact_evidence import collect_exact_evidence
-from .deterministic_intent_classification import classify_deterministic_intent
+from .deterministic_intent_classification import (
+    GRAPH_QUERY_INTENTS, classify_deterministic_intent, deterministic_query_cache_identity,
+)
 from .deterministic_slice_merging import merge_overlapping_source_slices
 from .diagnostic_compression import compress_diagnostic_text
 from .json_utils import dumps as json_dumps
-from .manifest_discovery import select_manifest_files, walk_manifest_paths
+from .manifest_discovery import is_manifest_path, select_manifest_files, walk_manifest_paths
 from .manifest_dispatch import parse_manifest_dispatch
 from .normalizer import tokenize_query_terms
 from .query_intent_terms import filter_intent_noise
 from .sqlite_support import write_transaction
+
+
+# Old manifest blobs could label a later raw snapshot with an earlier digest.
+# Only this manifest cache/aggregate is versioned; ordinary facts stay intact.
+MANIFEST_SOURCE_BINDING_VERSION = "source-bound-v1"
+_MANIFEST_BLOB_VERSION = f"{__version__}:{MANIFEST_SOURCE_BINDING_VERSION}"
+_MANIFEST_PROJECTION_MAX_CHARS = 8 * 1024 * 1024
+_MANIFEST_PROJECTION_MAX_ROWS = 100_000
+
+
+_ManifestRows = tuple[tuple[str, str, str], ...]
+_ManifestPrefix = tuple[_ManifestRows, _ManifestRows]
+_PREFIX_UNCOMPUTED = object()
+
+
+def _freeze_manifest_rows(rows: Any) -> _ManifestRows:
+    if type(rows) not in (list, tuple):
+        raise TypeError("invalid manifest cache rows")
+    frozen = []
+    for row in rows:
+        if type(row) not in (list, tuple) or len(row) != 3:
+            raise TypeError("invalid manifest cache row")
+        name, value, scope = row
+        if type(name) is not str or type(value) is not str or type(scope) is not str:
+            raise TypeError("invalid manifest cache row")
+        frozen.append(row if type(row) is tuple else (name, value, scope))
+    return tuple(frozen)
+
+
+def _manifest_projection_prefix(parsed: _ManifestPrefix) -> _ManifestPrefix:
+    """Existing table last-wins keys and bounded SQL ordering over verified rows."""
+    deps, scripts = parsed
+    dependencies = {(row[0], row[2]): row for row in deps}
+    commands = {row[0]: row for row in scripts}
+    return (tuple(dependencies[key] for key in nsmallest(400, dependencies)),
+            tuple(commands[key] for key in nsmallest(120, commands)))
+
+
+@dataclass(frozen=True, slots=True)
+class _ManifestBlob:
+    deps: _ManifestRows
+    scripts: _ManifestRows
+    payload_chars: int | None
+    _prefix: Any = field(default=_PREFIX_UNCOMPUTED, init=False, repr=False, compare=False)
+    _prefix_lock: Any = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
+
+    def projection(self) -> _ManifestPrefix | None:
+        if (self.payload_chars is None or self.payload_chars > _MANIFEST_PROJECTION_MAX_CHARS
+                or len(self.deps) + len(self.scripts) > _MANIFEST_PROJECTION_MAX_ROWS):
+            return None
+        # Already validated immutable row tuples. One bounded lazy prefix per
+        # existing L1 entry, shared across exact digests but never reinserted or
+        # TTL-extended if that entry is concurrently evicted.
+        with self._prefix_lock:
+            if self._prefix is _PREFIX_UNCOMPUTED:
+                object.__setattr__(self, "_prefix", _manifest_projection_prefix((self.deps, self.scripts)))
+            return self._prefix
 
 
 class DeterministicBuildMixin:
@@ -80,33 +143,54 @@ class DeterministicBuildMixin:
             return "run"
         return "script"
 
-    def _manifest_blob_get(self, content_hash: str, filename: str) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]] | None:
-        key = f"{content_hash}:{__version__}:{filename.lower()}"
+    def _manifest_blob_entry(self, content_hash: str, filename: str, *, max_payload_chars: int | None = None) -> _ManifestBlob | None:
+        key = f"{content_hash}:{_MANIFEST_BLOB_VERSION}:{filename.lower()}"
         cached = self._manifest_blob_l1.get(key)
         if cached is not None:
+            if max_payload_chars is not None and (cached.payload_chars is None or cached.payload_chars > max_payload_chars):
+                self._stats["manifest_blob_misses"] += 1
+                return None
             self._stats["manifest_blob_hits"] += 1
             return cached
         try:
             with self._lock, closing(self._connect()) as con:
-                row = con.execute(
-                    "SELECT deps_json,scripts_json FROM manifest_blobs WHERE content_hash=? AND analyzer_version=? AND filename=?",
-                    (content_hash, __version__, filename.lower()),
-                ).fetchone()
+                query = "SELECT deps_json,scripts_json FROM manifest_blobs WHERE content_hash=? AND analyzer_version=? AND filename=?"
+                params: tuple[Any, ...] = (content_hash, _MANIFEST_BLOB_VERSION, filename.lower())
+                if max_payload_chars is not None:
+                    query += (" AND length(deps_json)+length(scripts_json)<=?"
+                              " AND json_array_length(deps_json)+json_array_length(scripts_json)<=?")
+                    params += (max_payload_chars, _MANIFEST_PROJECTION_MAX_ROWS)
+                row = con.execute(query, params).fetchone()
             if row:
-                deps = [tuple(x) for x in json.loads(str(row[0]))]
-                scripts = [tuple(x) for x in json.loads(str(row[1]))]
+                deps_json, scripts_json = str(row[0]), str(row[1])
+                deps = _freeze_manifest_rows(json.loads(deps_json))
+                scripts = _freeze_manifest_rows(json.loads(scripts_json))
+                entry = _ManifestBlob(deps, scripts, len(deps_json) + len(scripts_json))
                 self._stats["manifest_blob_hits"] += 1
-                res = (deps, scripts)
-                self._manifest_blob_l1.set(key, res)
-                return res
+                self._manifest_blob_l1.set(key, entry)
+                return entry
         except (sqlite3.DatabaseError, json.JSONDecodeError, TypeError):
             pass
         self._stats["manifest_blob_misses"] += 1
         return None
 
+    def _manifest_blob_get(self, content_hash: str, filename: str) -> _ManifestPrefix | None:
+        entry = self._manifest_blob_entry(content_hash, filename)
+        return (entry.deps, entry.scripts) if entry is not None else None
+
     def _manifest_blob_put(self, content_hash: str, filename: str, deps: list[tuple[str, str, str]], scripts: list[tuple[str, str, str]]) -> None:
-        key = f"{content_hash}:{__version__}:{filename.lower()}"
-        self._manifest_blob_l1.set(key, (deps, scripts))
+        key = f"{content_hash}:{_MANIFEST_BLOB_VERSION}:{filename.lower()}"
+        try:
+            frozen_deps, frozen_scripts = _freeze_manifest_rows(deps), _freeze_manifest_rows(scripts)
+        except TypeError:
+            return
+        try:
+            deps_json = json_dumps(frozen_deps, ensure_ascii=False, separators=(",", ":"))
+            scripts_json = json_dumps(frozen_scripts, ensure_ascii=False, separators=(",", ":"))
+        except (TypeError, ValueError):
+            self._manifest_blob_l1.set(key, _ManifestBlob(frozen_deps, frozen_scripts, None))
+            return
+        self._manifest_blob_l1.set(key, _ManifestBlob(frozen_deps, frozen_scripts, len(deps_json) + len(scripts_json)))
         try:
             now = time.time()
             with self._lock, closing(self._connect()) as con, write_transaction(
@@ -114,7 +198,7 @@ class DeterministicBuildMixin:
             ):
                 con.execute(
                     "INSERT OR REPLACE INTO manifest_blobs(content_hash,analyzer_version,filename,deps_json,scripts_json,updated_at) VALUES(?,?,?,?,?,?)",
-                    (content_hash, __version__, filename.lower(), json_dumps(deps, ensure_ascii=False, separators=(",", ":")), json_dumps(scripts, ensure_ascii=False, separators=(",", ":")), now),
+                    (content_hash, _MANIFEST_BLOB_VERSION, filename.lower(), deps_json, scripts_json, now),
                 )
                 count = int(con.execute("SELECT COUNT(*) FROM manifest_blobs").fetchone()[0])
                 if count > self._manifest_blob_max:
@@ -122,24 +206,23 @@ class DeterministicBuildMixin:
         except (sqlite3.DatabaseError, TypeError, ValueError):
             pass
 
-    def _parse_manifest(self, path: Path, rel: str, content_hash: str | None = None) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
-        deps: list[tuple[str, str, str]] = []
-        scripts: list[tuple[str, str, str]] = []
+    def _parse_manifest(self, path: Path, rel: str, content_hash: str) -> tuple[Sequence[tuple[str, str, str]], Sequence[tuple[str, str, str]]] | None:
         name = path.name.lower()
         try:
-            if path.stat().st_size > self.max_manifest_bytes:
-                return deps, scripts
-            if content_hash:
-                cached = self._manifest_blob_get(content_hash, name)
-                if cached is not None:
-                    return cached
-            _digest, snapshot_lines = self.repo_tools._read_snapshot(path)
+            cached = self._manifest_blob_get(content_hash, name)
+            if cached is not None:
+                return cached
+            digest, snapshot_lines = self.repo_tools._read_snapshot(path, max_bytes=self.max_manifest_bytes)
+            if digest != content_hash:
+                # The earlier manifest inventory is a different snapshot. Do
+                # not publish this parse or cache it under the earlier digest.
+                return None
             raw = "\n".join(snapshot_lines).encode("utf-8")
             deps, scripts = parse_manifest_dispatch(name, path.suffix.lower(), raw, self._purpose)
         except Exception:
             self._stats["manifest_parse_errors"] += 1
-        if content_hash:
-            self._manifest_blob_put(content_hash, name, deps, scripts)
+            return None
+        self._manifest_blob_put(content_hash, name, deps, scripts)
         return deps, scripts
 
     def _manifest_files(self, root_s: str) -> list[Path]:
@@ -166,17 +249,26 @@ class DeterministicBuildMixin:
         manifests = self._manifest_files(root_s)
         manifest_state = []
         manifest_hashes: dict[str, str] = {}
+
+        def incomplete(reason: str) -> dict[str, Any]:
+            return {"success": False, "cached": False, "manifests": len(manifests),
+                    "reason": reason, "coverage_complete": False}
+
         for p in manifests:
             try:
-                digest, _ = self.repo_tools._read_snapshot(p)
+                digest, _ = self.repo_tools._read_snapshot(p, max_bytes=self.max_manifest_bytes)
                 rel = str(p.relative_to(base)).replace("\\", "/")
+                if (type(digest) is not str or len(digest) != 64
+                        or any(c not in "0123456789abcdef" for c in digest)):
+                    return incomplete("manifest_source_unverified")
                 manifest_state.append((rel, digest)); manifest_hashes[rel] = digest
             except Exception:
-                continue
-        mh = stable_hash(manifest_state)
+                return incomplete("manifest_source_unverified")
+        mh = stable_hash({"version": MANIFEST_SOURCE_BINDING_VERSION, "files": manifest_state})
         with self._lock, closing(self._connect()) as con:
             row = con.execute("SELECT manifest_hash FROM project_state WHERE root=?", (root_s,)).fetchone()
-        if row and str(row[0]) == mh:
+        prior_manifest_hash = str(row[0]) if row else None
+        if prior_manifest_hash == mh:
             self._stats["manifest_cache_hits"] += 1
             return {"success": True, "cached": True, "manifests": len(manifests)}
 
@@ -187,7 +279,10 @@ class DeterministicBuildMixin:
         script_rows = []
         for path in manifests:
             rel = str(path.relative_to(base)).replace("\\", "/")
-            deps, scripts = self._parse_manifest(path, rel, manifest_hashes.get(rel))
+            parsed = self._parse_manifest(path, rel, manifest_hashes[rel])
+            if parsed is None:
+                return incomplete("manifest_source_unverified")
+            deps, scripts = parsed
             dep_rows.extend((root_s, rel, n, v, scope) for n, v, scope in deps)
             script_rows.extend((root_s, rel, n, command, purpose) for n, command, purpose in scripts)
 
@@ -196,9 +291,15 @@ class DeterministicBuildMixin:
         ):
             # Another thread may have completed the same refresh while we parsed.
             current = con.execute("SELECT manifest_hash FROM project_state WHERE root=?", (root_s,)).fetchone()
-            if current and str(current[0]) == mh:
+            current_hash = str(current[0]) if current else None
+            if current_hash == mh:
                 self._stats["manifest_cache_hits"] += 1
                 return {"success": True, "cached": True, "manifests": len(manifests)}
+            if current_hash != prior_manifest_hash:
+                # Preserve a different manifest projection committed by another
+                # refresh while this one parsed; never overwrite it with an
+                # earlier observed inventory.
+                return incomplete("manifest_state_changed")
             con.execute("DELETE FROM dependencies WHERE root=?", (root_s,))
             con.execute("DELETE FROM scripts WHERE root=?", (root_s,))
             con.executemany("INSERT OR REPLACE INTO dependencies(root,source,name,version,scope) VALUES(?,?,?,?,?)", dep_rows)
@@ -320,14 +421,11 @@ class DeterministicBuildMixin:
         intent_info = self.classify_intent(query)
         intent = str(intent_info["intent"])
         terms = self._terms(query)
-        # Deterministic resolution depends on intent + normalized terms, not prose
-        # word order. Canonical keys make paraphrases such as "show auth routes" and
-        # "routes for auth" reuse the same resolver result without semantic/LLM work.
+        # Preserve ordered terms (including the bounded FTS prefix) and raw
+        # graph query shape. Both cache tiers use the same resolver identity.
         query_key = stable_hash({
             "v": __version__,
-            "intent": intent,
-            "terms": sorted(set(terms)),
-            "limit": int(limit or self.max_query_results),
+            **deterministic_query_cache_identity(query, intent, terms, int(limit or self.max_query_results)),
         })
         cached = self._query_cache_get(root_s, generation, query_key)
         if cached is not None:
@@ -338,7 +436,7 @@ class DeterministicBuildMixin:
         rows: list[dict[str, Any]] = []
         graph: dict[str, Any] = {}
 
-        if intent in {"symbols", "callers", "references", "tests", "implementation", "general"}:
+        if intent in GRAPH_QUERY_INTENTS:
             try:
                 graph = self.code_index.query(root_s, query, limit or 24)
             except Exception:
@@ -455,7 +553,7 @@ class DeterministicBuildMixin:
         """
         return compress_diagnostic_text(text, target_tokens)
 
-    def lexical_projection(self, root: str, path: str, max_chars: int = 12000) -> str | None:
+    def lexical_projection(self, root: str, path: str, max_chars: int = 12000, *, expected_hash: str | None = None) -> str | None:
         """Return a compact deterministic FTS representation for declarative files.
 
         Large lockfiles/configs should not be copied verbatim into the lexical DB when
@@ -467,24 +565,43 @@ class DeterministicBuildMixin:
         root_s = self._root(root)
         lines = [f"PATH {path}"]
         with self._lock, closing(self._connect()) as con:
+            if expected_hash is not None:
+                con.execute("BEGIN")
+                receipt = con.execute("SELECT content_hash FROM files WHERE root=? AND path=?", (root_s, path)).fetchone()
+                if not expected_hash or receipt is None or receipt[0] != expected_hash:
+                    return None
             rows = con.execute(
                 "SELECT kind,name,value,line FROM facts WHERE root=? AND path=? ORDER BY kind,line LIMIT 400",
                 (root_s, path),
             ).fetchall()
-            deps = con.execute(
-                "SELECT name,version,scope FROM dependencies WHERE root=? AND source=? ORDER BY name LIMIT 400",
-                (root_s, path),
-            ).fetchall()
-            scripts = con.execute(
-                "SELECT name,command,purpose FROM scripts WHERE root=? AND source=? ORDER BY name LIMIT 120",
-                (root_s, path),
-            ).fetchall()
+            if expected_hash is None:
+                deps = con.execute(
+                    "SELECT name,version,scope FROM dependencies WHERE root=? AND source=? ORDER BY name LIMIT 400",
+                    (root_s, path),
+                ).fetchall()
+                scripts = con.execute(
+                    "SELECT name,command,purpose FROM scripts WHERE root=? AND source=? ORDER BY name LIMIT 120",
+                    (root_s, path),
+                ).fetchall()
+        if expected_hash is not None:
+            # Path-keyed manifest rows are refreshed independently of facts and
+            # may still describe a different digest. Use only a source-bound
+            # content-addressed manifest blob for this exact path's format.
+            filename = Path(str(path).replace("\\", "/"))
+            if is_manifest_path(filename):
+                entry = self._manifest_blob_entry(expected_hash, filename.name, max_payload_chars=_MANIFEST_PROJECTION_MAX_CHARS)
+                prefix = entry.projection() if entry is not None else None
+                if prefix is None:
+                    return None  # preserve already-verified raw lexical source
+                deps, scripts = prefix
+            else:
+                deps, scripts = [], []
         for row in rows:
             lines.append(f"FACT {row['kind']} {row['name']} {row['value']} line={row['line']}")
-        for row in deps:
-            lines.append(f"DEPENDENCY {row['name']} {row['version']} scope={row['scope']}")
-        for row in scripts:
-            lines.append(f"SCRIPT {row['name']} purpose={row['purpose']} command={row['command']}")
+        for name, version, scope in deps:
+            lines.append(f"DEPENDENCY {name} {version} scope={scope}")
+        for name, command, purpose in scripts:
+            lines.append(f"SCRIPT {name} purpose={purpose} command={command}")
         return "\n".join(lines)[:max_chars]
 
     def optimize(self) -> None:

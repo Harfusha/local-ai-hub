@@ -33,6 +33,9 @@ from tools.prepare_release import version_parts  # noqa: E402
 from tools.setup import run, venv_python, verify_source_revision  # noqa: E402
 from tools.setup_report import write_install_report  # noqa: E402
 from tools.config_migrations import run_config_migrations  # noqa: E402
+from tools.provider_generation_migration import (  # noqa: E402
+    legacy_codex_transport_preimages, previous_codex_transport_bytes,
+)
 from tools.embedding_reset import (  # noqa: E402
     EmbeddingResetMigrationError, apply_embedding_reset,
     discard_embedding_reset_backup, restore_embedding_reset_backup,
@@ -241,12 +244,23 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
         or (source / name).is_symlink()
     )
 
+    legacy_preimages: dict[str, bytes] | None = None
+    prior_codex_transport: bytes | None = None
+
     def verify_generated_assets() -> None:
+        nonlocal legacy_preimages, prior_codex_transport
         if verified_source_revision is not None:
             verify_source_revision(verified_source_revision, source_root=source)
+        if legacy_preimages is None:
+            legacy_preimages = (legacy_codex_transport_preimages(install)
+                                if verified_source_revision is not None and
+                                install.resolve() != source.resolve() else {})
+            if verified_source_revision is not None:
+                prior_codex_transport = previous_codex_transport_bytes(install, legacy_preimages)
         validate_payload_replacement(
             install, source, payload_roots,
             incoming_verified=verified_source_revision is not None,
+            **({"legacy_preimages": legacy_preimages} if legacy_preimages else {}),
         )
 
     # Validate before creating a recovery transaction or doing runtime work.
@@ -468,6 +482,7 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
         retired_files=(*RETIRED_INSTALL_FILES, *dashboard_manifests),
         retired_file_digests=dashboard_digests,
         incoming_verified=verified_source_revision is not None,
+        **({"legacy_preimages": legacy_preimages} if legacy_preimages else {}),
         before_commit=stop_before_swap, after_swap=activate, before_rollback=restore,
         after_rollback=confirm_payload_restored,
     )
@@ -478,6 +493,32 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
         except OSError as exc:
             detail += f". Embedding backup retained at {embedding_reset_backup}: {exc}"
     result = {"success": success, "message": detail, "backups": migration.get("backups", [])}
+    if success:
+        # External provider activation is a separate outcome after the runtime
+        # transaction committed. Never roll back a ready service merely because
+        # a provider cache reload is unavailable, and never retry it as though
+        # the release install had not happened.
+        if verified_source_revision is None:
+            result["provider_generation"] = {"status": "not_run_without_verified_source"}
+        else:
+            try:
+                from tools.provider_update import refresh_updated_provider_generation
+
+                verify_source_revision(verified_source_revision, source_root=source)
+                provider_result = refresh_updated_provider_generation(
+                    install, python, load_config(install / "config.toml"),
+                    verified_portable_root=source, previous_codex_transport=prior_codex_transport,
+                    runtime_ready=resume_service,
+                )
+                result["provider_generation"] = provider_result
+                if provider_result.get("status") != "published":
+                    result["message"] += ". Current provider generation has pending external refresh steps."
+            except (OSError, ValueError, RuntimeError, KeyError) as exc:
+                result["provider_generation"] = {
+                    "status": "pending", "error": str(exc) or type(exc).__name__,
+                    "retryable_install": False,
+                }
+                result["message"] += ". Provider refresh pending; runtime update was committed."
     if embedding_reset_backup:
         result["embedding_reset_backup"] = embedding_reset_backup
     if failed_state is not None:

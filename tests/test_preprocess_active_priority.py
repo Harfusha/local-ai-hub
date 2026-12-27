@@ -19,7 +19,7 @@ def scheduler(tmp_path, monkeypatch):
             root TEXT PRIMARY KEY, status TEXT, phase TEXT, paused INTEGER DEFAULT 0,
             force_refresh INTEGER DEFAULT 0, last_requested_at REAL DEFAULT 0,
             updated_at REAL DEFAULT 0, retry_after REAL DEFAULT 0, next_check_at REAL DEFAULT 0,
-            last_error TEXT, inventory_request_generation INTEGER DEFAULT 0,
+            last_error TEXT, stats_json TEXT NOT NULL DEFAULT '{}', inventory_request_generation INTEGER DEFAULT 0,
             inventory_completed_generation INTEGER DEFAULT 0
         )""")
         con.executescript("""
@@ -35,6 +35,7 @@ def scheduler(tmp_path, monkeypatch):
     instance._sqlite_busy_seconds = 5.0
     instance._connect = connect
     instance._db_lock = threading.RLock()
+    instance._control_lock = threading.RLock()
     instance._sqlite_write_retries = 6
     instance.max_preprocessing_projects = 2
     instance._watcher_active = True

@@ -358,10 +358,13 @@ def test_provider_plugin_generation_tracks_current_hub_release_version(tmp_path,
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((setup.SOURCE_ROOT / name).read_bytes())
     for provider, relative_manifest in provider_manifests.items():
-        manifest = root / "plugins" / provider / "local-ai-hub" / relative_manifest
-        manifest.parent.mkdir(parents=True, exist_ok=True)
+        # Release-generation fixtures must contain the actual shipped runtime
+        # entrypoints that are now bound by the plugin cache marker.
+        plugin = root / "plugins" / provider / "local-ai-hub"
+        shutil.copytree(setup.SOURCE_ROOT / "plugins" / provider / "local-ai-hub", plugin)
+        manifest = plugin / relative_manifest
         manifest.write_text(
-            json.dumps({"name": "local-ai-hub", "version": "6.1.0"}),
+            json.dumps({**json.loads(manifest.read_text(encoding="utf-8")), "version": "6.1.0"}),
             encoding="utf-8",
         )
 
@@ -409,9 +412,10 @@ def test_cursor_setup_refreshes_recognized_plugin_bundle_and_backs_up_old_files(
         '{"name":"local-ai-hub","version":"6.1.0"}\n', encoding="utf-8",
     )
     (target / "mcp.json").write_text('{"mcpServers":{}}\n', encoding="utf-8")
+    seal_plugin(target, "previous-generation")
     (target / "user-owned.txt").write_text("keep\n", encoding="utf-8")
 
-    assert setup.sync_cursor_plugin_bundle(cursor_dir, backup_enabled=True) is True
+    assert setup.sync_cursor_plugin_bundle(cursor_dir, backup_enabled=True, hub_dir=source_root) is True
 
     manifest = json.loads((target / ".cursor-plugin" / "plugin.json").read_text(encoding="utf-8"))
     assert manifest["version"] == "8.1.0"
@@ -425,7 +429,7 @@ def test_cursor_setup_refreshes_recognized_plugin_bundle_and_backs_up_old_files(
     assert len(backups) == 2
     assert any(path.read_text(encoding="utf-8") == '{"name":"local-ai-hub","version":"6.1.0"}\n' for path in backups)
 
-    assert setup.sync_cursor_plugin_bundle(cursor_dir, backup_enabled=True) is True
+    assert setup.sync_cursor_plugin_bundle(cursor_dir, backup_enabled=True, hub_dir=source_root) is True
     assert len(list(target.rglob("*.local-ai-hub-backup-*"))) == 2
 
 
@@ -434,7 +438,7 @@ def test_cursor_setup_refreshes_bundle_when_local_plugin_route_is_installed(tmp_
     monkeypatch.setattr(setup, "cursor_hub_plugin_installed", lambda _cursor_dir: True)
     monkeypatch.setattr(
         setup, "sync_cursor_plugin_bundle",
-        lambda cursor_dir, backup_enabled: calls.append((cursor_dir, backup_enabled)) or True,
+        lambda cursor_dir, backup_enabled, hub_dir: calls.append((cursor_dir, backup_enabled, hub_dir)) or True,
         raising=False,
     )
 
@@ -443,7 +447,7 @@ def test_cursor_setup_refreshes_bundle_when_local_plugin_route_is_installed(tmp_
         {}, False, None, [],
     )
 
-    assert calls == [(tmp_path / ".cursor", False)]
+    assert calls == [(tmp_path / ".cursor", False, tmp_path / "install")]
 
 
 def test_setup_generation_refreshes_managed_policy_blocks_in_install_prompts(tmp_path, monkeypatch):
@@ -1282,6 +1286,9 @@ def test_gemini_cli_extension_install_uses_scoped_source_directory(tmp_path, mon
         target = gemini / "extensions" / "local-ai-hub"
         target.parent.mkdir(parents=True, exist_ok=True)
         setup.shutil.copytree(source, target)
+        (target / ".gemini-extension-install.json").write_text(
+            json.dumps({"source": str(source), "type": "local"}), encoding="utf-8",
+        )
         return subprocess.CompletedProcess(args, 0)
 
     monkeypatch.setattr(setup.subprocess, "run", fake_run)
@@ -1337,6 +1344,9 @@ def test_gemini_cli_extension_updates_stale_local_install(tmp_path, monkeypatch)
         if args[1:3] == ["extensions", "list"]:
             return subprocess.CompletedProcess(args, 0, stdout="", stderr=f"Source: {source} (Type: local)")
         setup.shutil.copytree(source, installed, dirs_exist_ok=True)
+        (installed / ".gemini-extension-install.json").write_text(
+            json.dumps({"source": str(source), "type": "local"}), encoding="utf-8",
+        )
         return subprocess.CompletedProcess(args, 0)
 
     monkeypatch.setattr(setup.subprocess, "run", fake_run)
@@ -1397,20 +1407,20 @@ def test_gemini_extension_removes_only_owned_duplicate_routes_and_hooks(tmp_path
     setup.write_install_manifest(install)
     settings = tmp_path / ".gemini" / "settings.json"
     settings.parent.mkdir()
+    python = tmp_path / "python.exe"
+    hook_script = install / "src" / "local_ai_hub" / "repo_plan" / "host_hooks.py"
+    command = f'"{python.resolve()}" "{hook_script.resolve()}" --host gemini_cli'
+    def group(name, matcher=None):
+        value = {"hooks": [{"name": name, "type": "command", "command": command, "timeout": 5000}]}
+        if matcher is not None:
+            value = {"matcher": matcher, **value}
+        return value
+    user = {"matcher": "*", "hooks": [{"name": "user-hook", "type": "command", "command": "user-hook"}]}
     mcp_entry = {"command": "hub-python", "args": ["-m", "local_ai_hub.mcp_server"]}
-    session = {"hooks": [{"name": "local-ai-hub-session-start", "type": "command",
-                          "command": 'python host_hooks.py --host gemini_cli'}]}
-    before = {"matcher": "read_file|run_shell_command", "hooks": [
-        {"name": "local-ai-hub-before-tool", "type": "command",
-         "command": 'python host_hooks.py --host gemini_cli'},
-        {"name": "user-hook", "type": "command", "command": "user-hook"},
-    ]}
-    after = {"matcher": "write_file|replace", "hooks": [
-        {"name": "local-ai-hub-after-tool", "type": "command",
-         "command": 'python host_hooks.py --host gemini_cli'},
-    ]}
     data = {"mcpServers": {"local-ai": mcp_entry, "browser": {"command": "browser"}},
-            "hooks": {"SessionStart": [session], "BeforeTool": [before], "AfterTool": [after]}}
+            "hooks": {"SessionStart": [group("local-ai-hub-session-start")],
+                      "BeforeTool": [group("local-ai-hub-before-tool", "read_file|run_shell_command"), user],
+                      "AfterTool": [group("local-ai-hub-after-tool", "write_file|replace")]}}
     settings.write_text(json.dumps(data), encoding="utf-8")
     setup.record_external_json_key(install, settings, container="mcpServers", key="local-ai",
                                    preimage=None, postimage=mcp_entry)
@@ -1418,15 +1428,11 @@ def test_gemini_extension_removes_only_owned_duplicate_routes_and_hooks(tmp_path
         setup.record_external_json_key(install, settings, container="hooks", key=event,
                                        preimage=None, postimage=value)
 
-    assert setup.remove_managed_gemini_mcp_route(settings, install, False) is True
-    assert setup.remove_managed_gemini_hooks(settings, install, False) is True
+    assert setup.remove_managed_gemini_mcp_route(settings, install, False)
+    assert setup.migrate_retired_provider_hooks("gemini", settings, install, python, include_gemini_startup=True)[0]
     actual = json.loads(settings.read_text(encoding="utf-8"))
     assert actual["mcpServers"] == {"browser": {"command": "browser"}}
-    assert "SessionStart" not in actual["hooks"]
-    assert "AfterTool" not in actual["hooks"]
-    assert actual["hooks"]["BeforeTool"][0]["hooks"] == [
-        {"name": "user-hook", "type": "command", "command": "user-hook"},
-    ]
+    assert actual["hooks"] == {"BeforeTool": [user]}
 
 
 def test_gemini_extension_preserves_unowned_duplicate_mcp(tmp_path):
@@ -1533,10 +1539,10 @@ def test_copilot_plugin_route_preserves_global_duplicates_and_reports_them(tmp_p
     assert mcp.read_bytes() == before_mcp
     assert hooks.read_bytes() == before_hooks
     assert any("standalone Hub MCP" in action for action in actions)
-    assert any("Copilot tool hooks not installed" in action for action in actions)
+    assert any("Copilot retired tool hooks require review" in action for action in actions)
 
 
-def test_copilot_plugin_route_still_installs_distinct_tool_hooks(tmp_path):
+def test_copilot_plugin_route_does_not_install_retired_tool_hooks(tmp_path):
     copilot = tmp_path / ".copilot"
     copilot.mkdir()
     (copilot / "settings.json").write_text(json.dumps({
@@ -1553,8 +1559,7 @@ def test_copilot_plugin_route_still_installs_distinct_tool_hooks(tmp_path):
         {"agent_copilot_mcp": False, "agent_copilot_hooks": True}, actions,
     )
 
-    hooks = json.loads((copilot / "hooks" / "local-ai-hub.json").read_text(encoding="utf-8"))
-    assert set(hooks["hooks"]) == {"preToolUse"}
+    assert not (copilot / "hooks" / "local-ai-hub.json").exists()
     assert any("Copilot Hub plugin cache is client-managed" in action for action in actions)
 
 
@@ -1573,7 +1578,7 @@ def test_copilot_plugin_route_reports_client_managed_cache_identity(tmp_path, mo
     actions = []
 
     setup.configure_copilot_global_routes(
-        copilot, tmp_path / "repo", tmp_path / "install", tmp_path / "python.exe", None, {}, False,
+        copilot, tmp_path / "repo", source_root, tmp_path / "python.exe", None, {}, False,
         {"agent_copilot_mcp": False, "agent_copilot_hooks": False}, actions,
     )
 
@@ -1608,7 +1613,7 @@ def test_copilot_plugin_route_reports_only_same_event_global_hook(tmp_path):
 
 
 @pytest.mark.parametrize("scope", ["user_settings", "repo_settings", "repo_claude", "repo_hooks", "user_hook_file"])
-def test_copilot_plugin_route_installs_only_missing_tool_hook_events(tmp_path, scope):
+def test_copilot_plugin_route_preserves_external_tool_hook_scopes_without_adding_callbacks(tmp_path, scope):
     copilot = tmp_path / ".copilot"
     copilot.mkdir()
     user_settings = {"enabledPlugins": {"local-ai-hub@local-marketplace": True}}
@@ -1750,27 +1755,19 @@ def test_run_resolves_windows_batch_executables(tmp_path, monkeypatch):
     assert result.stdout.strip() == 'batch-ok'
 
 
-def test_copilot_hook_installs_reversibly_and_preserves_unowned_file(tmp_path, capsys):
+def test_copilot_retired_hook_migration_never_installs_or_adopts_unowned_file(tmp_path):
     install = tmp_path / "install"
-    hook_source = install / "src" / "local_ai_hub" / "repo_plan" / "host_hooks.py"
-    hook_source.parent.mkdir(parents=True)
-    hook_source.write_text("# managed source\n", encoding="utf-8")
     python = tmp_path / "python.exe"
-    python.write_text("", encoding="utf-8")
-    target = tmp_path / "home" / ".copilot" / "hooks" / "local-ai-hub.json"
-
-    assert setup.sync_copilot_tool_hooks(target, install, python, False)
-    configured = json.loads(target.read_text(encoding="utf-8"))
-    assert configured["version"] == 1
-    hook = configured["hooks"]["preToolUse"][0]
-    assert hook["command"].endswith("--host copilot --event preToolUse")
-    assert hook["timeoutSec"] == 5
-    assert "timeout" not in hook
-    assert set(configured["hooks"]) == {"preToolUse"}
-
-    target.write_text('{"version":1,"hooks":{"custom":[]}}\n', encoding="utf-8")
-    assert not setup.sync_copilot_tool_hooks(target, install, python, False)
-    assert json.loads(target.read_text(encoding="utf-8"))["hooks"] == {"custom": []}
+    target = tmp_path / ".copilot" / "hooks" / "local-ai-hub.json"
+    assert setup.migrate_retired_provider_hooks("copilot", target, install, python)[0]
+    assert not target.exists()
+    target.parent.mkdir(parents=True)
+    target.write_text(json.dumps({"version": 1, "hooks": {"preToolUse": [
+        {"type": "command", "command": "python host_hooks.py --host copilot --event preToolUse", "timeoutSec": 5}
+    ]}}))
+    before = target.read_bytes()
+    assert not setup.migrate_retired_provider_hooks("copilot", target, install, python)[0]
+    assert target.read_bytes() == before
 
 
 def test_windsurf_hooks_install_bounded_command_read_and_mcp_checks(tmp_path, monkeypatch):
@@ -1949,55 +1946,16 @@ def test_claude_post_tool_hook_installs_idempotently_and_preserves_unowned_list(
     assert json.loads(unowned.read_text(encoding="utf-8"))["hooks"]["PostToolUse"] == [user_hook]
 
 
-def test_cursor_shell_hook_installs_fail_closed_without_granting_execution(tmp_path, monkeypatch):
+def test_cursor_setup_does_not_install_noop_callbacks(tmp_path):
+    cursor = tmp_path / ".cursor"
     install = tmp_path / "install"
-    hook_source = install / "src" / "local_ai_hub" / "repo_plan" / "host_hooks.py"
-    hook_source.parent.mkdir(parents=True)
-    hook_source.write_text("# managed source\n", encoding="utf-8")
-    python = tmp_path / "python.exe"
-    python.write_text("", encoding="utf-8")
-    target = tmp_path / "hooks.json"
-    target.write_text(json.dumps({"version": 1, "hooks": {"sessionStart": [{"command": "user-hook"}]}}))
-    monkeypatch.setattr(setup, "_ACTIVE_INSTALL_ROOT", None)
-
-    assert setup.sync_cursor_before_shell_hook(target, install, python, False)
-    data = json.loads(target.read_text(encoding="utf-8"))
-    assert data["hooks"]["sessionStart"] == [{"command": "user-hook"}]
-    entry = data["hooks"]["beforeShellExecution"][0]
-    assert entry["failClosed"] is True
-    assert entry["command"].endswith("--host cursor --event beforeShellExecution")
-    assert setup.sync_cursor_before_shell_hook(target, install, python, False)
-    assert len(json.loads(target.read_text(encoding="utf-8"))["hooks"]["beforeShellExecution"]) == 1
-
-    target.write_text(json.dumps({"version": 1, "hooks": {"beforeShellExecution": [{"command": "user-hook"}]}}))
-    monkeypatch.setattr(setup, "_ACTIVE_INSTALL_ROOT", install)
-    assert not setup.sync_cursor_before_shell_hook(target, install, python, False)
-    assert json.loads(target.read_text(encoding="utf-8"))["hooks"]["beforeShellExecution"] == [{"command": "user-hook"}]
-
-
-def test_cursor_after_file_edit_hook_installs_idempotently_and_preserves_unowned_list(tmp_path, monkeypatch):
-    install = tmp_path / "install"
-    hook_source = install / "src" / "local_ai_hub" / "repo_plan" / "host_hooks.py"
-    hook_source.parent.mkdir(parents=True)
-    hook_source.write_text("# managed source\n", encoding="utf-8")
-    python = tmp_path / "python.exe"
-    python.write_text("", encoding="utf-8")
-    target = tmp_path / "hooks.json"
-    target.write_text(json.dumps({"version": 1, "hooks": {"sessionStart": [{"command": "user-hook"}]}}))
-    monkeypatch.setattr(setup, "_ACTIVE_INSTALL_ROOT", None)
-
-    assert setup.sync_cursor_after_file_edit_hook(target, install, python, False)
-    data = json.loads(target.read_text(encoding="utf-8"))
-    assert data["hooks"]["sessionStart"] == [{"command": "user-hook"}]
-    hook = data["hooks"]["afterFileEdit"][0]
-    assert hook["command"].endswith("--host cursor --event afterFileEdit")
-    assert setup.sync_cursor_after_file_edit_hook(target, install, python, False)
-    assert len(json.loads(target.read_text(encoding="utf-8"))["hooks"]["afterFileEdit"]) == 1
-
-    target.write_text(json.dumps({"version": 1, "hooks": {"afterFileEdit": [{"command": "user-hook"}]}}))
-    monkeypatch.setattr(setup, "_ACTIVE_INSTALL_ROOT", install)
-    assert not setup.sync_cursor_after_file_edit_hook(target, install, python, False)
-    assert json.loads(target.read_text(encoding="utf-8"))["hooks"]["afterFileEdit"] == [{"command": "user-hook"}]
+    actions = []
+    setup.configure_cursor_global_routes(
+        cursor, install, tmp_path / "python.exe", None, {}, False,
+        {"agent_cursor_mcp": False, "agent_cursor_hooks": True}, actions,
+    )
+    assert not (cursor / "hooks.json").exists()
+    assert actions == []
 
 
 def test_provider_report_does_not_confuse_setup_with_runtime_or_trust():
@@ -2562,37 +2520,11 @@ def test_codex_hub_plugin_refreshes_cache_from_its_selected_local_marketplace(tm
     assert calls[1][1:] == ["plugin", "add", "local-ai-hub@local-ai-hub", "--json"]
 
 
-def test_codex_plugin_transport_preserves_setup_owned_http_when_probe_unavailable(tmp_path, monkeypatch):
-    source_plugin = tmp_path / "source" / "plugins" / "codex" / "local-ai-hub"
-    target_plugin = tmp_path / "install" / "plugins" / "codex" / "local-ai-hub"
-    for plugin in (source_plugin, target_plugin):
-        plugin.mkdir(parents=True)
-        (plugin / "plugin.json").write_text(
-            '{"name":"local-ai-hub","version":"8.2.1"}\n', encoding="utf-8",
-        )
-        (plugin / "mcp.json").write_text(
-            '{"mcpServers":{"local-ai":{"type":"stdio","command":"python"}}}\n',
-            encoding="utf-8",
-        )
-    monkeypatch.setattr(setup, "SOURCE_ROOT", tmp_path / "source")
-    seal_plugin(source_plugin)
-
-    http_manifest = (
-        '{\n  "mcpServers": {\n    "local-ai": {\n'
-        '      "type": "streamable-http",\n'
-        '      "url": "http://127.0.0.1:11436/mcp"\n'
-        '    }\n  }\n}\n'
-    )
-    (target_plugin / "mcp.json").write_text(http_manifest, encoding="utf-8")
-    seal_plugin(target_plugin)
-
-    success, detail = setup._configure_codex_plugin_mcp_transport(
-        target_plugin.parents[2], None, False, preserve_existing_http=True,
-    )
-
-    assert success is True
-    assert "preserving the existing setup-owned Codex MCP route" in detail
-    assert (target_plugin / "mcp.json").read_text(encoding="utf-8") == http_manifest
+def test_codex_previous_transport_is_normalized_to_one_canonical_generation():
+    url = "http://127.0.0.1:11436/mcp"
+    raw = setup.codex_plugin_transport_bytes(url)
+    assert setup._canonical_previous_codex_transport(raw) == raw
+    assert setup._canonical_previous_codex_transport(None) is None
 
 
 def test_codex_hub_plugin_refresh_does_not_replace_foreign_marketplace_source(tmp_path, monkeypatch):
@@ -2892,17 +2824,17 @@ def test_cursor_bundle_sync_preserves_newer_installed_plugin(tmp_path, monkeypat
     source_manifest = source / ".cursor-plugin" / "plugin.json"
     source_manifest.parent.mkdir(parents=True)
     source_manifest.write_text('{"name":"local-ai-hub","version":"8.2.0"}', encoding="utf-8")
-    _write_capability_generation(source, "1")
     (source / "README.md").write_text("source bundle", encoding="utf-8")
     target = target_root / "plugins" / "local" / "local-ai-hub"
     target_manifest = target / ".cursor-plugin" / "plugin.json"
     target_manifest.parent.mkdir(parents=True)
     target_manifest.write_text('{"name":"local-ai-hub","version":"8.2.1"}', encoding="utf-8")
-    _write_capability_generation(target, "1")
     (target / "README.md").write_text("installed newer bundle", encoding="utf-8")
+    seal_plugin(source, "source-generation")
+    seal_plugin(target, "source-generation")
     monkeypatch.setattr(setup, "SOURCE_ROOT", source_root)
 
-    assert setup.sync_cursor_plugin_bundle(target_root, backup_enabled=False) is True
+    assert setup.sync_cursor_plugin_bundle(target_root, backup_enabled=False, hub_dir=source_root) is False
     assert json.loads(target_manifest.read_text(encoding="utf-8"))["version"] == "8.2.1"
     assert (target / "README.md").read_text(encoding="utf-8") == "installed newer bundle"
 
@@ -2914,17 +2846,17 @@ def test_cursor_bundle_sync_refreshes_same_version_stale_capability_generation(t
     source_manifest = source / ".cursor-plugin" / "plugin.json"
     source_manifest.parent.mkdir(parents=True)
     source_manifest.write_text('{"name":"local-ai-hub","version":"8.2.0"}', encoding="utf-8")
-    _write_capability_generation(source, "1")
     (source / "README.md").write_text("current bundle", encoding="utf-8")
     target = target_root / "plugins" / "local" / "local-ai-hub"
     target_manifest = target / ".cursor-plugin" / "plugin.json"
     target_manifest.parent.mkdir(parents=True)
     target_manifest.write_text('{"name":"local-ai-hub","version":"8.2.0"}', encoding="utf-8")
-    _write_capability_generation(target, "2")
     (target / "README.md").write_text("stale bundle", encoding="utf-8")
+    seal_plugin(source, "source-generation")
+    seal_plugin(target, "previous-generation")
     monkeypatch.setattr(setup, "SOURCE_ROOT", source_root)
 
-    assert setup.sync_cursor_plugin_bundle(target_root, backup_enabled=True) is True
+    assert setup.sync_cursor_plugin_bundle(target_root, backup_enabled=True, hub_dir=source_root) is True
     source_identity = setup._provider_capability_identity(source)
     target_identity = setup._provider_capability_identity(target)
     assert source_identity is not None and target_identity is not None
@@ -2939,17 +2871,17 @@ def test_antigravity_bundle_sync_preserves_newer_installed_plugin(tmp_path, monk
     source_manifest = source / "plugin.json"
     source.mkdir(parents=True)
     source_manifest.write_text('{"name":"local-ai-hub","version":"8.2.0"}', encoding="utf-8")
-    _write_capability_generation(source, "1")
     (source / "README.md").write_text("source bundle", encoding="utf-8")
     target = target_root / "config" / "plugins" / "local-ai-hub"
     target.mkdir(parents=True)
     target_manifest = target / "plugin.json"
     target_manifest.write_text('{"name":"local-ai-hub","version":"8.2.1"}', encoding="utf-8")
-    _write_capability_generation(target, "1")
     (target / "README.md").write_text("installed newer bundle", encoding="utf-8")
+    seal_plugin(source, "source-generation")
+    seal_plugin(target, "source-generation")
     monkeypatch.setattr(setup, "SOURCE_ROOT", source_root)
 
-    assert setup.sync_antigravity_plugin_bundle(target_root, backup_enabled=False) is True
+    assert setup.sync_antigravity_plugin_bundle(target_root, backup_enabled=False, hub_dir=source_root) is False
     assert json.loads(target_manifest.read_text(encoding="utf-8"))["version"] == "8.2.1"
     assert (target / "README.md").read_text(encoding="utf-8") == "installed newer bundle"
 
@@ -2960,16 +2892,16 @@ def test_antigravity_bundle_sync_refreshes_same_version_stale_capability_generat
     source = source_root / "plugins" / "antigravity" / "local-ai-hub"
     source.mkdir(parents=True)
     (source / "plugin.json").write_text('{"name":"local-ai-hub","version":"8.2.0"}', encoding="utf-8")
-    _write_capability_generation(source, "1")
     (source / "README.md").write_text("current bundle", encoding="utf-8")
     target = target_root / "config" / "plugins" / "local-ai-hub"
     target.mkdir(parents=True)
     (target / "plugin.json").write_text('{"name":"local-ai-hub","version":"8.2.0"}', encoding="utf-8")
-    _write_capability_generation(target, "2")
     (target / "README.md").write_text("stale bundle", encoding="utf-8")
+    seal_plugin(source, "source-generation")
+    seal_plugin(target, "previous-generation")
     monkeypatch.setattr(setup, "SOURCE_ROOT", source_root)
 
-    assert setup.sync_antigravity_plugin_bundle(target_root, backup_enabled=True) is True
+    assert setup.sync_antigravity_plugin_bundle(target_root, backup_enabled=True, hub_dir=source_root) is True
     source_identity = setup._provider_capability_identity(source)
     target_identity = setup._provider_capability_identity(target)
     assert source_identity is not None and target_identity is not None
@@ -4213,18 +4145,42 @@ def test_skip_service_does_not_restart_hubctl_without_managed_service(tmp_path: 
 def test_disabled_profile_roles_are_not_provisioned():
     from local_ai_hub.hardware import profile_overrides
     from local_ai_hub.config import deep_merge
+    from local_ai_hub.llama_cpp_runtime import MANAGED_MODEL_ASSETS
     for name in ("cpu", "integrated", "low"):
         cfg = deep_merge({"ollama": {"enabled": True}, "_hardware": {"profile": name},
                           "features": {"pull_models_during_setup": True}}, profile_overrides(name))
+        # Unobserved low-tier hardware declares no foreground model; the
+        # managed native E2B preprocessing asset has its own provisioning route.
+        assert cfg["models"]["fast_code"] == ""
+        assert cfg["preprocessing"]["model"] in MANAGED_MODEL_ASSETS
+        assert setup.configured_ollama_models(cfg) == []
+        # Explicit bounded Ollama role overrides remain possible.
+        cfg["models"]["fast_code"] = "fast-fixture"
+        cfg["preprocessing"]["model"] = "prep-fixture"
         selected = setup.configured_ollama_models(cfg)
-        assert selected == [cfg["models"]["fast_code"], cfg["preprocessing"]["model"]]
+        assert selected == ["fast-fixture", "prep-fixture"]
         cfg["models"].update({"heavy_code": "unused-heavy", "reasoning": "unused-reasoning",
                               "vision": "unused-vision", "draft_code": "unused-draft", "opencode": "unused-opencode"})
         assert setup.configured_ollama_models(cfg) == selected
         cfg["features"]["tasks"] = False
-        assert setup.configured_ollama_models(cfg) == [cfg["preprocessing"]["model"]]
+        assert setup.configured_ollama_models(cfg) == ["prep-fixture"]
         cfg["preprocessing"].update(cascade_enabled=True, draft_model="draft-fixture", refiner_model="refiner-fixture")
-        assert setup.configured_ollama_models(cfg) == [cfg["preprocessing"][role] for role in ("model", "draft_model", "refiner_model")]
+        assert setup.configured_ollama_models(cfg) == ["prep-fixture", "draft-fixture", "refiner-fixture"]
+
+
+def test_admitted_complex_ollama_roles_remain_provisioned():
+    cfg = {"ollama": {"enabled": True}, "_hardware": {"profile": "high"},
+           "features": {"pull_models_during_setup": True},
+           "models": {"fast_code": "fast-fixture", "heavy_code": "heavy-fixture",
+                      "reasoning": "reason-fixture", "opencode": "opencode-fixture"},
+           "preprocessing": {"model": "prep-fixture"}}
+    assert setup.configured_ollama_models(cfg) == [
+        "fast-fixture", "heavy-fixture", "reason-fixture", "opencode-fixture", "prep-fixture",
+    ]
+    cfg["features"]["bounded_local_work"] = False
+    assert setup.configured_ollama_models(cfg) == [
+        "fast-fixture", "heavy-fixture", "reason-fixture", "prep-fixture",
+    ]
 
 
 def test_opencode_native_basalt_limits_are_model_specific():

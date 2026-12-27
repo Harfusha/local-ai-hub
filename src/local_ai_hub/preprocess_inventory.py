@@ -4,10 +4,12 @@ from typing import Any
 
 
 class PreprocessInventoryMixin:
-    def _step_incremental_inventory(self, row: dict[str, Any], dirty_paths: set[str]) -> bool:
+    def _step_incremental_inventory(self, row: dict[str, Any], dirty_paths: set[str], *,
+                                    _force_generation: int | None = None) -> bool:
         """Apply watcher-confirmed path changes without rescanning the repository."""
         from . import preprocess as services_module
         root = str(row["root"])
+        force_options = {"_force_generation": _force_generation} if _force_generation is not None else {}
         base = services_module.Path(root)
         settings = self._project_settings(root)
         now = services_module.time.time()
@@ -155,7 +157,7 @@ class PreprocessInventoryMixin:
             if project_card is None:
                 # Metadata-only events must not conceal a missing derived card
                 # after a partial restore.
-                self._set_project(root, phase="project", status="queued", force_refresh=0)
+                self._set_project(root, phase="project", status="queued", force_refresh=0, **force_options)
                 return True
             interval = max(30, int(self.cfg.get("auto_recheck_seconds", 1800)))
             self._set_project(
@@ -166,6 +168,7 @@ class PreprocessInventoryMixin:
                     "changed_files": 0, "changed_paths": [], "major_change": False,
                     "incremental_watcher": True, "ignored_metadata_events": len(paths),
                 }),
+                **force_options,
             )
             with self._stats_lock:
                 self._stats["watcher_noop_events"] = self._stats.get("watcher_noop_events", 0) + len(paths)
@@ -180,6 +183,7 @@ class PreprocessInventoryMixin:
                 "changed_files": len(content_changed), "changed_paths": sorted(content_changed)[:256], "major_change": major,
                 "incremental_watcher": True,
             }),
+            **force_options,
         )
         if major:
             with self._stats_lock:
@@ -232,12 +236,17 @@ class PreprocessInventoryMixin:
             return False
         with self._db_lock, services_module.closing(self._connect()) as con:
             request_state = con.execute(
-                "SELECT inventory_request_generation,inventory_completed_generation "
+                "SELECT inventory_request_generation,inventory_completed_generation,inventory_content_recheck_generation,force_refresh "
                 "FROM projects WHERE root=?", (root,),
             ).fetchone()
         request_generation = int(request_state["inventory_request_generation"] or 0) if request_state else 0
         completed_generation = int(request_state["inventory_completed_generation"] or 0) if request_state else 0
-        request_pending = request_generation > completed_generation
+        durable_request_pending = request_generation > completed_generation
+        with self._dirty_lock:
+            request_pending = durable_request_pending or bool(self._pending_inventory_requests.get(root, 0))
+        recheck_generation = int(request_state["inventory_content_recheck_generation"] or 0) if request_state else 0
+        recheck_pending = durable_request_pending and recheck_generation > completed_generation
+        force = bool(request_state["force_refresh"]) if request_state else bool(row.get("force_refresh"))
         metadata_only = _metadata_only_worktree_alias(root)
         if metadata_only is not False:
             # A Serena-only worktree folder has no checkout to index. Retain its
@@ -249,13 +258,35 @@ class PreprocessInventoryMixin:
             return False
         if self._wait_for_parent_preprocessing(root):
             return True
-        _api, project_context = self._project_config_context(root)
-        settings = project_context.settings if project_context is not None else services_module.resolve_project_config(root).settings
-        config_digest = str(getattr(project_context, "config_digest", ""))
+        def defer_policy(reason: str, delay: float) -> bool:
+            # Keep a full inventory pending: a subsequent watcher batch must not
+            # reconcile just a few paths after the project-wide policy changed.
+            if not request_pending:
+                self.request_project_inventory(root)
+            retry_at = services_module.time.time() + delay
+            self._set_project(root, status="queued", phase="inventory", retry_after=retry_at,
+                              next_check_at=retry_at, last_error=reason)
+            return False
+
+        def policy_invalid(context: Any) -> bool:
+            digest = getattr(context, "config_digest", None)
+            errors = getattr(getattr(context, "resolution", None), "error_codes", None)
+            return (getattr(context, "settings", None) is None
+                    or str(getattr(context, "root", "")) != root
+                    or type(digest) is not str or len(digest) != 64
+                    or any(char not in "0123456789abcdef" for char in digest)
+                    or type(errors) is not tuple or bool(errors)
+                    or not callable(getattr(context, "config_is_current", None)))
+
+        policy_api, project_context = self._project_config_context(root)
+        if policy_invalid(project_context):
+            return defer_policy("project_policy_unavailable", 30.0)
+        settings = project_context.settings
+        config_digest = project_context.config_digest
         dirty_paths = self._consume_dirty_paths(root)
-        if (not request_pending and dirty_paths and row.get("last_complete_at") and not bool(row.get("force_refresh"))
+        if (not request_pending and dirty_paths and row.get("last_complete_at") and not force
                 and not self._pending_stub_cards(root)):
-            if self._step_incremental_inventory(row, dirty_paths):
+            if self._step_incremental_inventory(row, dirty_paths, _force_generation=request_generation):
                 return True
         # Metadata-only inventory: do not read/hash every file in one uninterruptible
         # pass. Content hashes are filled by the next checkpointed phase.
@@ -266,10 +297,17 @@ class PreprocessInventoryMixin:
             raise RuntimeError(str(inventory.get("error", "inventory failed")))
         if self._yield():
             return False
-        policy_api, project_context = self._project_config_context(root)
+        _, current_context = self._project_config_context(root)
+        if policy_invalid(current_context):
+            return defer_policy("project_policy_unavailable", 30.0)
+        if config_digest != current_context.config_digest:
+            return defer_policy("project_policy_changed_during_inventory", 1.0)
         inventory_files = {str(item["path"]): item for item in inventory.get("files", []) if item.get("path")}
         self._add_project_text_extensions(root, inventory_files, policy_api, project_context)
         new_files: dict[str, dict[str, services_module.Any]] = {}
+        # Use the same immutable settings and canonical root throughout this
+        # batch; each candidate still resolves and checks its own path.
+        path_policy = services_module.ProjectPathPolicy(root, settings) if inventory_files else None
         for item in inventory_files.values():
             relative = str(item.get("path") or "")
             if not relative:
@@ -279,7 +317,8 @@ class PreprocessInventoryMixin:
             except (TypeError, ValueError, OverflowError):
                 continue
             if self._project_path_allowed(
-                root, relative, settings, phase="preprocess", size_bytes=size
+                root, relative, settings, phase="preprocess", size_bytes=size,
+                path_policy=path_policy,
             ):
                 new_files[relative] = item
         new_files.update(self._forced_preprocess_files(root, settings))
@@ -325,7 +364,11 @@ class PreprocessInventoryMixin:
             "solution_path": getattr(settings, "solution_path", None),
             "language_overrides": getattr(settings, "language_overrides", {}),
         })
-        force = bool(row.get("force_refresh"))
+        # Filtering and structural identity can take time on a large project.
+        # Reuse the already resolved context's signatures before publishing any
+        # file refs or completed inventory under this policy.
+        if current_context.config_is_current() is not True:
+            return defer_policy("project_policy_changed_during_inventory", 1.0)
         now = services_module.time.time()
         if (
             not changed
@@ -348,7 +391,7 @@ class PreprocessInventoryMixin:
                 # after a partial restore or index repair. Rebuild that card
                 # before declaring the unchanged inventory complete.
                 if project_card is None:
-                    self._set_project(root, phase="project", status="queued", force_refresh=0)
+                    self._set_project(root, phase="project", status="queued", force_refresh=0, _force_generation=request_generation)
                     return True
                 from .preprocess_cards import BUSINESS_SOURCE_SCAN_VERSION, PROJECT_PROMPT_VERSION
                 synthesis_pending = False
@@ -370,11 +413,11 @@ class PreprocessInventoryMixin:
 
                         source_scan_changed = source_business_scan_enabled(self.config, root)
                     if version != PROJECT_PROMPT_VERSION or source_scan_changed or (synthesis_pending and not self._gpu_yield()):
-                        self._set_project(root, phase="project", status="queued", force_refresh=0)
+                        self._set_project(root, phase="project", status="queued", force_refresh=0, _force_generation=request_generation)
                         return True
                 # Matching source hashes can still have vectors in the old embedding space.
                 if rag_allowed and self._rag_reindex_paths(root, str(row["workspace"]), limit=1):
-                    self._set_project(root, phase="rag", force_refresh=0)
+                    self._set_project(root, phase="rag", force_refresh=0, _force_generation=request_generation)
                     return True
                 if rag_allowed:
                     # The RAG store may have been restored independently of
@@ -388,12 +431,12 @@ class PreprocessInventoryMixin:
                             (root,),
                         ).fetchone()
                     if audit_more or missing_rag is not None:
-                        self._set_project(root, phase="rag", status="queued", force_refresh=0)
+                        self._set_project(root, phase="rag", status="queued", force_refresh=0, _force_generation=request_generation)
                         return True
                 recheck = float(self.cfg.get("auto_recheck_seconds", 1800))
                 if synthesis_pending:
                     recheck = min(recheck, 30.0)
-                self._set_project(root, phase="complete", status="complete", force_refresh=0, next_check_at=now + recheck, updated_at=now)
+                self._set_project(root, phase="complete", status="complete", force_refresh=0, _force_generation=request_generation, next_check_at=now + recheck, updated_at=now)
                 return True
 
         ratio_min_files = max(2, int(self.cfg.get("major_change_ratio_min_files", 12)))
@@ -410,7 +453,7 @@ class PreprocessInventoryMixin:
                 existing = old.get(path)
                 # Inventory requests require a fresh scan, not a full content
                 # rehash. Preserve unfinished hashes across interrupted scans.
-                stat_changed = force or path in changed or bool(existing and existing["needs_hash"])
+                stat_changed = force or recheck_pending or path in changed or bool(existing and existing["needs_hash"])
                 old_hash = str(existing["content_hash"] or "") if existing else ""
                 old_rag_hash = str(existing["rag_hash"] or "") if existing else ""
                 old_card = existing["card_key"] if existing else None
@@ -443,17 +486,19 @@ class PreprocessInventoryMixin:
             "changed_files": len(changed), "changed_paths": sorted(changed)[:256],
             "changed_ratio": round(changed_ratio, 4), "major_change": major,
             "incremental_watcher": False,
+            "inventory_content_recheck": recheck_pending,
         })
         updated_at = services_module.time.time()
 
         def finish_inventory(con: Any) -> None:
             con.execute(
                 """UPDATE projects SET phase='hash',status=CASE WHEN paused=1 THEN status ELSE 'running' END,generation=?,
-                       force_refresh=?,inventory_completed_generation=MAX(inventory_completed_generation,?),
+                       force_refresh=CASE WHEN inventory_request_generation>? THEN force_refresh ELSE ? END,
+                       inventory_completed_generation=MAX(inventory_completed_generation,?),
                        inventory_hash=?,structural_hash=?,last_error=NULL,retry_after=0,
                        stats_json=?,updated_at=? WHERE root=?""",
                 (
-                    generation, int(force),
+                    generation, request_generation, int(force),
                     request_generation, inventory_hash, structural_hash, stats_json, updated_at, root,
                 ),
             )

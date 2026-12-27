@@ -78,8 +78,19 @@ class PreprocessSchedulerMixin:
             with getattr(self, "_dirty_lock", services_module.nullcontext()):
                 dirty_roots = [(root, now) for root, paths in getattr(self, "_dirty_paths", {}).items() if paths]
                 pending_inventory_requests = dict(getattr(self, "_pending_inventory_requests", {}))
+                pending_inventory_rechecks = dict(getattr(self, "_pending_inventory_rechecks", {}))
             inventory_recovery_needed = not getattr(self, "_inventory_recovery_checked", False)
             recover_inventory = inventory_recovery_needed or bool(dirty_roots or pending_inventory_requests)
+
+            workspace_focus = self._take_bound_workspace_focus()
+
+            def ordinary_rebalance(con: sqlite3.Connection, *, index_only: bool = False) -> None:
+                if workspace_focus is not None:
+                    self._rebalance_processing_slots(con, cpu_index_only=index_only, workspace_focus=workspace_focus)
+                elif index_only:
+                    self._rebalance_processing_slots(con, cpu_index_only=True)
+                else:
+                    self._rebalance_processing_slots(con)
 
             def recover_and_rebalance(con: sqlite3.Connection) -> dict[str, int]:
                 con.executemany(
@@ -101,6 +112,7 @@ class PreprocessSchedulerMixin:
                 for root, count in pending_inventory_requests.items():
                     cursor = con.execute(
                         """UPDATE projects SET
+                               inventory_content_recheck_generation=CASE WHEN ? THEN inventory_request_generation+? ELSE inventory_content_recheck_generation END,
                                inventory_request_generation=inventory_request_generation+?,
                                status=CASE WHEN status IN ('complete','paused','waiting') THEN 'queued' ELSE status END,
                                phase=CASE WHEN status IN ('complete','paused','waiting') THEN 'inventory' ELSE phase END,
@@ -108,11 +120,11 @@ class PreprocessSchedulerMixin:
                                retry_after=0,
                                updated_at=?
                            WHERE root=? AND paused=0""",
-                        (count, now, root),
+                        (int(bool(pending_inventory_rechecks.get(root))), count, count, now, root),
                     )
                     if cursor.rowcount:
                         con.execute("DELETE FROM external_index_state WHERE root=?", (root,))
-                self._rebalance_processing_slots(con)
+                ordinary_rebalance(con)
                 return pending_inventory_requests
 
             try:
@@ -121,13 +133,13 @@ class PreprocessSchedulerMixin:
                         pending = recover_and_rebalance(con)
                     else:
                         pending = {}
-                    self._rebalance_processing_slots(con, cpu_index_only=True)
+                    ordinary_rebalance(con, index_only=True)
                     return pending
 
                 persist = rebalance_index_slots if cpu_index_only else (
                     recover_and_rebalance
                     if recover_inventory
-                    else self._rebalance_processing_slots
+                    else ordinary_rebalance
                 )
                 persisted_inventory_requests = self._write_retry(
                     persist,
@@ -145,6 +157,12 @@ class PreprocessSchedulerMixin:
                                 self._pending_inventory_requests[root] = remaining
                             else:
                                 self._pending_inventory_requests.pop(root, None)
+                            rechecks = getattr(self, "_pending_inventory_rechecks", {})
+                            remaining_rechecks = max(0, int(rechecks.get(root, 0)) - int(pending_inventory_rechecks.get(root, 0)))
+                            if remaining_rechecks:
+                                rechecks[root] = remaining_rechecks
+                            else:
+                                rechecks.pop(root, None)
                     self._invalidate_status_cache()
             except (TimeoutError, services_module._RetryablePreprocessingError):
                 # Slot bookkeeping is advisory; a busy writer must not stall selection.
@@ -994,7 +1012,7 @@ class PreprocessSchedulerMixin:
             def on_events_lost(self, event: Any) -> None:
                 # Watchdog 7.1.1 emits this after Windows directory-change buffer
                 # overflow. Event paths may name a subtree; reconcile whole root.
-                if not self._preprocessor.request_project_inventory(self._root):
+                if not self._preprocessor.request_project_inventory(self._root, content_recheck=True):
                     # A failed durable request must immediately invalidate
                     # watcher coverage and be retried by the observer loop.
                     self._preprocessor._defer_watch_reconciliation(self._root)
@@ -1044,28 +1062,34 @@ class PreprocessSchedulerMixin:
                             observer.unschedule(watches[root])
                             del watches[root]
 
-                    reconciled_roots: set[str] = set()
+                    reconciled_missed: dict[str, int] = {}
                     for root in sorted(roots):
                         if root not in watches:
                             handler = _Handler(self, root)
                             watches[root] = observer.schedule(handler, root, recursive=True)
-                            # Changes made while the watch was detached have no
-                            # events. Reconcile after attaching and before exposing
-                            # coverage, so cached fingerprints cannot hide them.
-                            if self.request_project_inventory(root):
-                                reconciled_roots.add(root)
+                            # Routine attachment needs fresh inventory. A known
+                            # missed event needs content reconciliation as well.
+                            with self._dirty_lock:
+                                missed_count = int(self._missed_watch_events.get(root, 0))
+                                recheck = root in self._missed_watch_content
+                            if self.request_project_inventory(root, content_recheck=recheck):
+                                reconciled_missed[root] = missed_count
                             else:
-                                self._defer_watch_reconciliation(root)
+                                self._defer_watch_reconciliation(root, content_recheck=recheck)
                     with self._dirty_lock:
                         missed = dict(self._missed_watch_events)
+                        missed_content = set(self._missed_watch_content)
+                    registered = {str(row[0]) for row in rows} if missed else set()
                     for root, count in missed.items():
-                        # A detached watch will reconcile when it is attached.
-                        if (root in watches and root not in reconciled_roots
-                                and not self.request_project_inventory(root)):
+                        recheck = root in missed_content
+                        if (root in registered and (root in watches or recheck)
+                                and reconciled_missed.get(root, 0) < count
+                                and not self.request_project_inventory(root, content_recheck=recheck)):
                             continue
                         with self._dirty_lock:
                             if self._missed_watch_events.get(root) == count:
                                 self._missed_watch_events.pop(root, None)
+                                self._missed_watch_content.discard(root)
                     self._watcher_active = True
                 except Exception:
                     self._watcher_active = False
@@ -1094,10 +1118,21 @@ class PreprocessSchedulerMixin:
 
     def _claim_project_step(self, root: str, phase: str) -> bool:
         from . import preprocess as services_module
+        from .preprocess_status import _retry_timestamp
+
         def claim(con: Any) -> int:
-            row = con.execute("SELECT stats_json FROM projects WHERE root=? AND paused=0 AND phase=?",
+            row = con.execute("SELECT stats_json,retry_after FROM projects WHERE root=? AND paused=0 AND phase=?",
                               (root, phase)).fetchone()
             if row is None:
+                return 0
+            retry_at = _retry_timestamp(row[1])
+            if retry_at is None:
+                # Preserve the damaged timestamp for inspection and fence replay.
+                con.execute("UPDATE projects SET status='error',paused=1,updated_at=? WHERE root=?",
+                            (services_module.time.time(), root))
+                return 2
+            if retry_at > services_module.time.time():
+                # A newer cooldown may have been published after selection.
                 return 0
             if not self._checkpoint_stats_readable(row[0]):
                 # Preserve the unreadable checkpoint for explicit inspection.
@@ -1141,7 +1176,7 @@ class PreprocessSchedulerMixin:
         request_generation = int(request["inventory_request_generation"] or 0)
         completed_generation = int(request["inventory_completed_generation"] or 0)
         if request_generation > completed_generation and phase != "inventory":
-            self._set_project(root, phase="inventory", status="queued", force_refresh=1, next_check_at=0)
+            self._set_project(root, phase="inventory", status="queued", next_check_at=0)
             return True
         if self._defer_missing_project_root(root):
             return False

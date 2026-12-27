@@ -179,7 +179,8 @@ class PreprocessIndexesMixin:
                     fts_paths: list[str] = []
                     for rel in batch:
                         status = existence[rel]
-                        if status in ("missing", "escaped", "directory"):
+                        if (status in ("missing", "escaped", "directory")
+                                and services_module.checked_relative_source(root, rel) == status):
                             deleted = con.execute(
                                 "DELETE FROM file_refs WHERE root=? AND path=? AND content_hash=? AND needs_hash=0",
                                 (root, rel, pending_hashes[rel]),
@@ -293,14 +294,22 @@ class PreprocessIndexesMixin:
         from . import preprocess as services_module
         proactive: list[str] = []
         try:
-            status = getattr(self.repo_tools, "git_status", None)
-            if callable(status):
-                git_st = status(root)
-                if isinstance(git_st, dict):
-                    for p in git_st.get("modified", []) + git_st.get("staged", []) + git_st.get("untracked", []):
-                        norm = str(p).replace("\\", "/")
-                        if norm in allowed and norm not in proactive:
-                            proactive.append(norm)
+            status = getattr(self.repo_tools, "_git_status_changes", None)
+            changes = status(services_module.Path(root), pin_worktree=True) if callable(status) else None
+            if isinstance(changes, list):
+                # The bounded porcelain reader returns actual XY status and
+                # relative paths, without unrelated branch/HEAD metadata probes.
+                # Prefer worktree changes, then staged changes, then untracked.
+                priority: tuple[dict[str, None], ...] = ({}, {}, {})
+                for code, path in changes:
+                    if type(code) is not str or len(code) != 2 or type(path) is not str:
+                        raise ValueError("invalid Git priority status")
+                    if path not in allowed or code in {"  ", "!!"}:
+                        continue
+                    bucket = priority[2 if code == "??" else (0 if code[1] != " " else 1)]
+                    if len(bucket) < 32:
+                        bucket[path] = None
+                proactive = list(dict.fromkeys(path for bucket in priority for path in bucket))[:32]
         except Exception:
             pass
 
@@ -309,14 +318,14 @@ class PreprocessIndexesMixin:
             "main.go", "lib.rs", "main.rs", "program.cs", "main.java", "app.rb",
         }
         for path in allowed:
+            if len(proactive) >= 16:
+                break
             pure = services_module.PurePosixPath(path)
             if pure.name.lower() in entrypoint_names or (len(pure.parts) <= 2 and pure.suffix in {".py", ".ts", ".js", ".go", ".rs"}):
                 if path not in proactive:
                     proactive.append(path)
-                    if len(proactive) >= 16:
-                        break
 
-        return proactive[:32]
+        return proactive
 
     @staticmethod
     def _bound_generation_set(s: set[tuple[Any, ...]], max_size: int = 512) -> set[tuple[Any, ...]]:

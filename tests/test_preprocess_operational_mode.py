@@ -67,7 +67,10 @@ def test_filesystem_watch_budget_prefers_recent_roots(tmp_path, monkeypatch):
     pre._background_work_allowed = lambda: True
     # This test isolates watch selection; inventory reconciliation has separate
     # coverage and the lightweight fixture does not model its full schema.
-    pre.request_project_inventory = lambda _root: True
+    pre.request_project_inventory = lambda _root, **_kwargs: True
+    pre._dirty_lock = threading.RLock()
+    pre._missed_watch_events = {}
+    pre._missed_watch_content = set()
     observed = []
 
     class Connection:
@@ -206,10 +209,11 @@ def test_gaming_unschedules_watcher_and_active_resyncs_once(
     pre._dirty_paths = {}
     pre._watch_revisions = {}
     pre._missed_watch_events = {}
+    pre._missed_watch_content = set()
     pre._watcher_active = False
     pre._stats["watcher_errors"] = 0
-    inventory_requests: list[str] = []
-    pre.request_project_inventory = lambda watched_root: inventory_requests.append(watched_root) or True
+    inventory_requests: list[tuple[str, bool]] = []
+    pre.request_project_inventory = lambda watched_root, *, content_recheck=False: inventory_requests.append((watched_root, content_recheck)) or True
 
     class Cursor:
         def fetchall(self):
@@ -293,7 +297,7 @@ def test_gaming_unschedules_watcher_and_active_resyncs_once(
     assert len(observer.unscheduled) == 2
     assert observer.stops == observer.joins == 1
     assert pre._dirty_paths == {}
-    assert inventory_requests == [str(root), str(root)]
+    assert inventory_requests == [(str(root), False), (str(root), True)]
     assert pre._missed_watch_events == {}
 
 class _Noop:

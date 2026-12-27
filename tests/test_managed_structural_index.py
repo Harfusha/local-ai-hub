@@ -221,3 +221,20 @@ def test_managed_policy_lookup_uses_canonical_state_not_index_namespace(prepared
     assert update(store,a,"a.py")["success"]
     assert recorded and all(value==service.config["server"]["state_dir"] for value in recorded)
     assert str(store.db_path.parent)!=service.config["server"]["state_dir"]
+
+
+def test_expected_inventory_digest_rejects_stale_structural_bytes_before_owner(prepared):
+    a,b,store,service,owner,legacy,legacy_hashes=prepared
+    path=a/'expected.py';path.write_bytes(b'old')
+    prior=hashlib.sha256(b'old').hexdigest();current=hashlib.sha256(b'new').hexdigest()
+    path.write_bytes(b'new')
+    calls=len(owner.calls)
+    result=update(store,a,'expected.py',expected_source_sha256={'expected.py':prior})
+    assert result['success'] and result['processed_paths']==[]
+    assert result['inventory_stale_paths']==['expected.py'] and result['processed_source_sha256']=={}
+    assert len(owner.calls)==calls and not rows(store,a,'chunks')
+    result=update(store,a,'expected.py',expected_source_sha256={'expected.py':current})
+    assert result['success'] and result['inventory_stale_paths']==[]
+    assert result['processed_source_sha256']=={'expected.py':current}
+    assert store.structural_source_receipts(str(a),workspace=store.workspace_id(str(a)),paths=['expected.py'])=={'expected.py':current}
+    assert len(owner.calls)==calls+1 and snapshot(legacy.db_path.parent)==legacy_hashes

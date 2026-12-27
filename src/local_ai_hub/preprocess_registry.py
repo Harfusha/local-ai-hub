@@ -121,6 +121,7 @@ class PreprocessRegistryMixin:
     def _project_waits_for_root(row: Any) -> bool:
         return row["status"] == "waiting" and row["last_error"] in {
             "project_root_missing", "project root volume unavailable", "project root is not a directory",
+            "project root inaccessible",
         }
 
     def _is_internal_root(self, resolved: str) -> bool:
@@ -214,6 +215,65 @@ class PreprocessRegistryMixin:
         except OSError:
             return False
         return False
+
+    def note_bound_workspace_focus(self, root: str, bound_at: float) -> bool:
+        """Only for a successful already-bound foreground request. No IO, blocking, or wake."""
+        from . import preprocess as services_module
+        if not self.enabled or self._paused.is_set() or self._stop.is_set():
+            return False
+        if (type(root) is not str or len(root) > 4096 or "\0" in root
+                or not services_module.os.path.isabs(root) or len(root.encode("utf-8")) > 4096
+                or type(bound_at) not in (int, float)):
+            return False
+        now = services_module.time.time()
+        if not 0 < bound_at <= now or now - bound_at > 300:
+            return False
+        mono = services_module.time.monotonic()
+        if not self._touch_lock.acquire(blocking=False):
+            return False
+        try:
+            last = self._last_touch.get(root)
+            if last is not None and (last < 0 or now - last < self._touch_debounce_seconds):
+                return False
+            pending = getattr(self, "_bound_workspace_focus", None)
+            if pending is None:
+                pending = self._bound_workspace_focus = {}
+            delivered = getattr(self, "_bound_workspace_focus_cooldown", None)
+            if delivered is None:
+                delivered = self._bound_workspace_focus_cooldown = {}
+            if mono - delivered.get(root, float("-inf")) < 15:
+                return False
+            pending.pop(root, None)
+            pending[root] = (bound_at, mono)
+            delivered.pop(root, None)
+            delivered[root] = mono
+            while len(pending) > 16:
+                pending.pop(next(iter(pending)))
+            while len(delivered) > 128:
+                delivered.pop(next(iter(delivered)))
+            return True
+        finally:
+            self._touch_lock.release()
+
+    def _take_bound_workspace_focus(self) -> tuple[str, float] | None:
+        """Use only on an admitted ordinary CPU scheduler pulse; drop stale/busy hints."""
+        from . import preprocess as services_module
+        if not getattr(self, "_bound_workspace_focus", None) or not self._touch_lock.acquire(blocking=False):
+            return None
+        try:
+            pending = self._bound_workspace_focus
+            mono = services_module.time.monotonic()
+            while pending:
+                root = next(iter(pending))
+                bound_at, queued = pending.pop(root)
+                last = self._last_touch.get(root)
+                if last is not None and (last < 0 or services_module.time.time() - last < self._touch_debounce_seconds):
+                    continue
+                if 0 <= mono - queued < 15:
+                    return root, bound_at
+            return None
+        finally:
+            self._touch_lock.release()
 
     def touch_if_registered(self, root: str) -> bool:
         """Refresh project LRU priority without turning reads into SQLite write storms.
@@ -642,11 +702,13 @@ class PreprocessRegistryMixin:
             "elapsed_ms": elapsed_ms,
         }
 
-    def _defer_watch_reconciliation(self, root: str) -> None:
-        """Invalidate coverage when admission changes during event dispatch."""
+    def _defer_watch_reconciliation(self, root: str, *, content_recheck: bool = True) -> None:
+        """Invalidate coverage when a watch event or reconciliation is missed."""
         with self._dirty_lock:
             missed = self._missed_watch_events
             missed[root] = missed.get(root, 0) + 1
+            if content_recheck:
+                self._missed_watch_content.add(root)
 
     def notify_directory_changed(self, root: str, paths: list[str]) -> bool:
         """Invalidate the whole inventory for relevant directory moves or removals."""
@@ -668,7 +730,12 @@ class PreprocessRegistryMixin:
                 break
         if not relevant:
             return False
-        return self.request_project_inventory(str(base))
+        requested = self.request_project_inventory(str(base), content_recheck=True)
+        if not requested:
+            # The directory may have changed without individual file events.
+            # Withdraw watcher coverage until the inventory request is durable.
+            self._defer_watch_reconciliation(str(base))
+        return requested
 
     def notify_path_changed(
         self, changed_path: str, *, fast_path: bool = False, root_hint: str | None = None,
@@ -763,8 +830,8 @@ class PreprocessRegistryMixin:
             self._cpu_wakeup.set()
         return matched_any
 
-    def request_project_inventory(self, root: str) -> bool:
-        """Persist a full-root inventory request without interrupting an active step."""
+    def request_project_inventory(self, root: str, *, content_recheck: bool = False) -> bool:
+        """Persist inventory intent; a lost watch additionally requires content hashes."""
         from . import preprocess as services_module
         try:
             resolved = self._root(root)
@@ -781,13 +848,14 @@ class PreprocessRegistryMixin:
             cursor = con.execute(
                 """UPDATE projects SET
                        inventory_request_generation=inventory_request_generation+1,
+                       inventory_content_recheck_generation=CASE WHEN ? THEN inventory_request_generation+1 ELSE inventory_content_recheck_generation END,
                        status=CASE WHEN status IN ('complete','paused','waiting') THEN 'queued' ELSE status END,
                        phase=CASE WHEN status IN ('complete','paused','waiting') THEN 'inventory' ELSE phase END,
                        next_check_at=CASE WHEN status IN ('complete','paused','waiting') THEN 0 ELSE next_check_at END,
                        retry_after=0,
                        updated_at=?
                    WHERE root=? AND paused=0""",
-                (now, resolved),
+                (int(require_recheck), now, resolved),
             )
             if cursor.rowcount:
                 con.execute("DELETE FROM external_index_state WHERE root=?", (resolved,))
@@ -795,6 +863,8 @@ class PreprocessRegistryMixin:
 
         with self._dirty_lock:
             pending_before = int(self._pending_inventory_requests.get(resolved, 0))
+            recheck_before = int(self._pending_inventory_rechecks.get(resolved, 0))
+            require_recheck = bool(content_recheck or recheck_before)
         try:
             requested = bool(self._write_retry(request, actor_priority=0))
         except Exception:
@@ -802,6 +872,10 @@ class PreprocessRegistryMixin:
                 self._pending_inventory_requests[resolved] = (
                     int(self._pending_inventory_requests.get(resolved, 0)) + 1
                 )
+                if content_recheck:
+                    self._pending_inventory_rechecks[resolved] = (
+                        int(self._pending_inventory_rechecks.get(resolved, 0)) + 1
+                    )
             self._wake_all()
             return False
         with self._dirty_lock:
@@ -811,6 +885,12 @@ class PreprocessRegistryMixin:
                 self._pending_inventory_requests[resolved] = remaining
             else:
                 self._pending_inventory_requests.pop(resolved, None)
+            recheck_now = int(self._pending_inventory_rechecks.get(resolved, 0))
+            remaining_rechecks = max(0, recheck_now - recheck_before) if requested else 0
+            if remaining_rechecks:
+                self._pending_inventory_rechecks[resolved] = remaining_rechecks
+            else:
+                self._pending_inventory_rechecks.pop(resolved, None)
         if requested:
             # Lost events and full scans invalidate foreground fingerprints even
             # when no individual changed path is known.
@@ -1232,13 +1312,14 @@ class PreprocessRegistryMixin:
                 key for key in getattr(self, "_deterministic_pruned_generations", set()) if key[0] != resolved
             }
         def _register_tx(con: sqlite3.Connection) -> dict[str, Any] | None:
-            row = con.execute("SELECT root,generation,paused,last_error FROM projects WHERE root=?", (resolved,)).fetchone()
+            row = con.execute("SELECT root,generation,paused,status,last_error FROM projects WHERE root=?", (resolved,)).fetchone()
             # Cleanup may have started after the initial read, including in
             # another process. Never enqueue work across that durable barrier.
             if row is not None and row["last_error"] == "project_cleanup_pending":
                 return {"success": False, "error_code": "project_cleanup_pending",
                         "operation_not_started": True, "terminal": True, "retryable": False,
                         "recovery_action": "inspect_cleanup_pending"}
+            recovered = row is not None and not row["paused"] and self._project_waits_for_root(row)
             if row is None:
                 con.execute(
                     "INSERT INTO projects(root,workspace,status,phase,generation,force_refresh,registered_at,updated_at,next_check_at,paused,last_requested_at,registration_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -1248,12 +1329,21 @@ class PreprocessRegistryMixin:
                 # Refresh requests new work without overriding an operator pause.
                 # Explicit resume is the only operation that reopens admission.
                 con.execute(
-                    "UPDATE projects SET status=CASE WHEN paused=1 THEN status ELSE 'queued' END, phase='inventory', force_refresh=1, inventory_request_generation=inventory_request_generation+1, updated_at=?, last_requested_at=?, next_check_at=?, registration_source=? WHERE root=?",
-                    (now, now, now, str(source or "agent")[:32], resolved),
+                    "UPDATE projects SET status=CASE WHEN paused=1 THEN status ELSE 'queued' END, phase='inventory', force_refresh=1, inventory_request_generation=inventory_request_generation+1, updated_at=?, last_requested_at=?, next_check_at=?, registration_source=?, last_error=CASE WHEN ? THEN NULL ELSE last_error END, retry_after=CASE WHEN ? THEN 0 ELSE retry_after END WHERE root=?",
+                    (now, now, now, str(source or "agent")[:32], recovered, recovered, resolved),
                 )
                 # A forced rebuild must not expose old backend failures while the
                 # refreshed Serena runs are still queued.
                 con.execute("DELETE FROM external_index_state WHERE root=?", (resolved,))
+            elif recovered:
+                # The explicit registration confirms the checkout is back.
+                # Recheck its inventory without waiting for the retry timer.
+                con.execute(
+                    "UPDATE projects SET status='queued',phase='inventory',force_refresh=1,last_error=NULL,"
+                    "inventory_request_generation=inventory_request_generation+1,retry_after=0,"
+                    "next_check_at=?,updated_at=?,last_requested_at=? WHERE root=? AND paused=0",
+                    (now, now, now, resolved),
+                )
             else:
                 con.execute(
                     "UPDATE projects SET last_requested_at=? WHERE root=?",
@@ -1261,7 +1351,7 @@ class PreprocessRegistryMixin:
                 )
             # Repeated agent registration is common. Avoid scanning every
             # registered root when this request made no scheduling transition.
-            if row is None or (force and not row["paused"]):
+            if row is None or recovered or (force and not row["paused"]):
                 self._rebalance_processing_slots(con, preferred_root=resolved)
         registration_error = self._write_retry(_register_tx, actor_priority=0)
         if registration_error is not None:
@@ -1398,14 +1488,24 @@ class PreprocessRegistryMixin:
         self._wake_all(); return self.status(resolved)
 
     @staticmethod
-    def _retry_exhausted_card_failures(con: sqlite3.Connection, now: float, root: str | None = None) -> None:
+    def _retry_exhausted_card_failures(
+        con: sqlite3.Connection, now: float, root: str | None = None, *, roots: tuple[str, ...] | None = None,
+    ) -> None:
         # An explicit resume starts a new attempt window for confirmed failures.
         # Unknown outcomes and active claims must never be replayed here.
-        scope = " AND content_hash IN (SELECT content_hash FROM file_refs WHERE root=?)" if root is not None else ""
+        if roots is not None:
+            if not roots:
+                return
+            placeholders = ",".join("?" for _ in roots)
+            scope = f" AND content_hash IN (SELECT content_hash FROM file_refs WHERE root IN ({placeholders}))"
+            params = roots
+        else:
+            scope = " AND content_hash IN (SELECT content_hash FROM file_refs WHERE root=?)" if root is not None else ""
+            params = (root,) if root is not None else ()
         con.execute(
             "UPDATE file_card_enrichment SET status='failed',attempts=0,retry_after=0,updated_at=? "
             "WHERE (status='terminal_failure' OR (status='failed' AND attempts>=3)) AND lease_until<=?" + scope,
-            (now, now, root) if root is not None else (now, now),
+            (now, now, *params),
         )
 
     def _resume_all_projects(self, source: str, *, recheck_completed: bool = False) -> dict[str, Any]:
@@ -1432,34 +1532,50 @@ class PreprocessRegistryMixin:
                 self._paused.clear()
                 self._wake_all()
                 return self.status()
-        def resume_all(con: sqlite3.Connection) -> None:
+        # Watcher events for paused projects are ignored even when the watcher
+        # remains active. Recheck completed projects on an explicit global resume.
+        reconcile_paused = recheck_completed or source == "manual"
+
+        def resume_all(con: sqlite3.Connection) -> tuple[str, ...]:
             now = services_module.time.time()
             fenced = tuple(getattr(self, "_unconfirmed_writes", ()))
-            checkpoints = list(con.execute("SELECT root,stats_json FROM projects"))
-            readable = [(row[0],) for row in checkpoints if self._checkpoint_stats_readable(row[1])]
-            unreadable = [(row[0],) for row in checkpoints if not self._checkpoint_stats_readable(row[1])]
+            from .preprocess_status import _retry_timestamp
+
+            checkpoints = list(con.execute("SELECT root,stats_json,last_error,retry_after FROM projects"))
+            eligible = [row for row in checkpoints if row[2] != "project_cleanup_pending"]
+            invalid_retry = [(row[0],) for row in eligible if _retry_timestamp(row[3]) is None]
+            # Automatic power recovery must never erase a damaged retry fence.
+            # An explicit manual resume rechecks inventory before proceeding.
+            con.executemany("UPDATE projects SET paused=1,status='error' WHERE root=?", invalid_retry)
+            readable = [(row[0],) for row in eligible if self._checkpoint_stats_readable(row[1])
+                        and (source == "manual" or _retry_timestamp(row[3]) is not None)]
+            unreadable = [(row[0],) for row in eligible if not self._checkpoint_stats_readable(row[1])
+                          and _retry_timestamp(row[3]) is not None]
             if source == "manual":
                 if getattr(self, "_startup_repair_unconfirmed", False):
                     con.execute("UPDATE projects SET paused=1,status='paused' WHERE status='running'")
                 con.executemany("UPDATE projects SET paused=1,status='paused' WHERE root=? "
                                 "AND COALESCE(last_error,'')<>'project_cleanup_pending'", ((root,) for root in fenced))
-            # A global pause also marks completed projects paused. Ordinary
-            # resume must preserve their inventory and scheduled check time.
-            resume_pending = "paused=1" if recheck_completed else "(paused=1 AND NOT (status='complete' AND phase='complete'))"
-            reset_schedule = "1" if recheck_completed else "NOT (status='complete' AND phase='complete')"
+            # A live watcher reconciles detached watches when it reattaches.
+            # Otherwise paused completed projects also need an inventory check.
+            resume_pending = "paused=1" if reconcile_paused else "(paused=1 AND NOT (status='complete' AND phase='complete'))"
+            reset_schedule = "1" if recheck_completed else f"({resume_pending} OR NOT (status='complete' AND phase='complete'))"
             con.executemany(
                 f"UPDATE projects SET inventory_request_generation=inventory_request_generation+CASE WHEN {resume_pending} THEN 1 ELSE 0 END, "
                 f"phase=CASE WHEN {resume_pending} THEN 'inventory' ELSE phase END, "
+                f"force_refresh=CASE WHEN ? AND {resume_pending} THEN 1 ELSE force_refresh END, "
                 f"paused=0, status=CASE WHEN {resume_pending} OR status='paused' THEN 'queued' ELSE status END, "
                 f"retry_after=CASE WHEN {reset_schedule} THEN 0 ELSE retry_after END, "
                 f"next_check_at=CASE WHEN {reset_schedule} THEN ? ELSE next_check_at END, updated_at=? "
-                "WHERE COALESCE(last_error,'')<>'project_cleanup_pending' AND root=?", ((now, now, root) for (root,) in readable),
+                "WHERE COALESCE(last_error,'')<>'project_cleanup_pending' AND root=?", ((source == "manual" and reconcile_paused, now, now, root) for (root,) in readable),
             )
             if source == "battery":
                 con.executemany("UPDATE projects SET paused=1,status='error' WHERE root=? "
                                 "AND COALESCE(last_error,'')<>'project_cleanup_pending'", ((root,) for root in fenced))
             if source == "manual":
-                self._retry_exhausted_card_failures(con, now)
+                roots = tuple(root for (root,) in readable)
+                for offset in range(0, len(roots), 500):
+                    self._retry_exhausted_card_failures(con, now, roots=roots[offset:offset + 500])
             if recheck_completed:
                 con.executemany(
                     "UPDATE projects SET status='waiting',phase='inventory',next_check_at=0,updated_at=? "
@@ -1467,8 +1583,9 @@ class PreprocessRegistryMixin:
                 )
             con.executemany("UPDATE projects SET paused=1,status='error',retry_after=0 WHERE root=?", unreadable)
             self._rebalance_processing_slots(con)
+            return tuple(root for (root,) in readable)
 
-        self._write_retry(resume_all, actor_priority=0)
+        resumed_roots = self._write_retry(resume_all, actor_priority=0)
         # Preserve the durable pause until the database update succeeds.
         try:
             self.pause_marker.unlink(missing_ok=True)
@@ -1478,7 +1595,7 @@ class PreprocessRegistryMixin:
             return {"success": False, "error": "preprocessing pause marker could not be removed"}
         if source == "manual" and getattr(self, "_unconfirmed_writes", None):
             with self._step_locks_guard:
-                self._unconfirmed_writes.clear()
+                self._unconfirmed_writes.difference_update(resumed_roots or ())
         if source == "manual":
             self._startup_repair_unconfirmed = False
         self._paused.clear()
@@ -1503,27 +1620,38 @@ class PreprocessRegistryMixin:
             error = self._project_control_error(con, resolved)
             if error:
                 return error
-            raw_stats = con.execute("SELECT stats_json FROM projects WHERE root=?", (resolved,)).fetchone()[0]
+            from .preprocess_status import _retry_timestamp
+
+            raw_stats, retry_at = con.execute(
+                "SELECT stats_json,retry_after FROM projects WHERE root=?", (resolved,)
+            ).fetchone()
+            if _retry_timestamp(retry_at) is None:
+                if source == "battery":
+                    return {"success": False, "error_code": "project_retry_state_unreadable",
+                            "operation_not_started": True, "terminal": True, "retryable": False,
+                            "recovery_action": "inspect_unknown_outcome"}
+                # Manual resume must restart at inventory rather than trust the
+                # damaged checkpoint's phase or retry schedule.
+                con.execute("UPDATE projects SET paused=1,status='error' WHERE root=?", (resolved,))
             if not self._checkpoint_stats_readable(raw_stats):
                 return {"success": False, "error_code": "project_stats_unreadable", "operation_not_started": True,
                         "terminal": True, "retryable": False, "recovery_action": "inspect_unknown_outcome"}
             if resolved in getattr(self, "_unconfirmed_writes", ()):
                 con.execute("UPDATE projects SET paused=1,status='paused' WHERE root=?", (resolved,))
-            # A paused completed inventory remains valid until an explicit recheck.
-            con.execute("UPDATE projects SET paused=0,updated_at=? WHERE root=? AND paused=1 "
-                        "AND status='complete' AND phase='complete' AND COALESCE(last_error,'')<>'project_cleanup_pending'",
-                        (now, resolved))
-            # Resume must not relabel an already-running step as queued.
+            # A scoped resume rechecks a paused inventory: watcher events may
+            # have been ignored while the project was paused or detached.
+            # An already-running step must not be relabeled as queued.
             changed = con.execute("""UPDATE projects SET
                 inventory_request_generation=inventory_request_generation+paused,
                 paused=0,
                 status=CASE WHEN status='running' AND paused=0 THEN status ELSE 'queued' END,
                 phase=CASE WHEN paused=1 OR phase='complete' THEN 'inventory' ELSE phase END,
+                force_refresh=CASE WHEN paused=1 AND ? THEN 1 ELSE force_refresh END,
                 retry_after=CASE WHEN status='running' AND paused=0 THEN retry_after ELSE 0 END,
                 next_check_at=CASE WHEN status='running' AND paused=0 THEN next_check_at ELSE ? END,
                 last_requested_at=CASE WHEN status='running' AND paused=0 THEN last_requested_at ELSE ? END
                 WHERE root=? AND COALESCE(last_error,'')<>'project_cleanup_pending'
-                AND NOT (paused=0 AND status='complete' AND phase='complete')""", (now, now, resolved)).rowcount
+                AND NOT (paused=0 AND status='complete' AND phase='complete')""", (source == "manual", now, now, resolved)).rowcount
             if source == "manual":
                 self._retry_exhausted_card_failures(con, now, resolved)
             if changed:
@@ -1783,7 +1911,9 @@ class PreprocessRegistryMixin:
                 self._mark_project_waiting_for_unavailable_root(root, now)
                 continue
             if state == "inaccessible":
-                failed.append(root)
+                self._mark_project_waiting_for_unavailable_root(
+                    root, services_module.time.time(), reason="project root inaccessible"
+                )
                 continue
             if not prune_missing:
                 # A missing checkout may be on a detached or remounted volume.

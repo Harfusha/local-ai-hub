@@ -25,7 +25,7 @@ SINGLE_OWNER_CONTRACT = (
 
 T21_HANDOFF_CONTRACT = """Project configuration and PathHint core: `resolve_project_context(root, state_dir)` provides effective settings. Candidate ranking: `entry_points`, request hints, then saved hints. For tracked tasks and formal acceptance, map declared criteria to authentic test or command results before completion. Routine solo work does not require tasks, receipts or completion gates."""
 
-T19_RUNTIME_PARITY_CONTRACT = """Installed schema is authoritative. Hub modes: `active`, `gaming`, `maintenance`, `preprocessing`. Use Agent OS tasks when substantial work needs tracking, coordination across owners or sessions, or formal acceptance. Checkpoint when useful; record verification receipts for formal acceptance. Routine solo work needs none. If live schema lacks an action, use authorized native tool directly. Native fallback after Hub action requires `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure; never bypass authorization."""
+T19_RUNTIME_PARITY_CONTRACT = """Installed schema is authoritative. Hub modes: `active`, `gaming`, `maintenance`, `preprocessing`. Use Agent OS tasks when substantial work needs tracking, coordination across owners or sessions, or formal acceptance. Checkpoint when useful; record verification receipts for formal acceptance. Routine solo work needs none. If live schema lacks an action, use authorized native tool directly. Native fallback after Hub action requires `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure or an explicit mode rejection with `operation_not_started=true` and `outcome_unknown=false`; never bypass authorization."""
 
 TASK_SESSION_FENCING_CONTRACT = (
     "For an existing session-bound task, generic MCP clients call `task_claim` with the exact stored "
@@ -103,8 +103,8 @@ def _available_semantic_task_actions(fs: FeatureSet) -> tuple[str, ...]:
 
 def _semantic_handoff_contract(fs: FeatureSet) -> str:
     semantic_actions = set(_available_semantic_task_actions(fs))
-    selector = "|".join(
-        f'"{action}"' for action in _SEMANTIC_TASK_ACTION_ORDER
+    selector = ", ".join(
+        f'`{action}`' for action in _SEMANTIC_TASK_ACTION_ORDER
         if action in semantic_actions
     )
     actionable_guidance = (
@@ -113,8 +113,8 @@ def _semantic_handoff_contract(fs: FeatureSet) -> str:
         else " No semantic task action is advertised at this profile; do not guess or call hidden actions."
     )
     return (
-        "Local text actions are advisory and Hub-first for matching semantic operations: first obtain the smallest sufficient deterministic/indexed evidence, then call the matching exposed `local_ai_task` action when semantic work is needed. These actions need no quality receipt or balanced hardware profile; the configured local model, request budget, context limit and cancellation still apply. Choose a suitable direct route instead of mandatory small-model scouting; do not repeat unchanged input or add a critic merely because the profile is high. "
-        + (f"This profile advertises `local_ai_task(action={selector})`. " if selector else "No semantic task action is advertised at this profile. ")
+        "Local text actions are advisory and Hub-first for matching semantic operations: first obtain the smallest sufficient deterministic/indexed evidence, then call the matching exposed `local_ai_task` action when semantic work is needed. These actions need no quality receipt but must fit the active hardware capability; the configured local model, request budget, context limit and cancellation still apply. Choose a suitable direct route instead of mandatory small-model scouting; do not repeat unchanged input or add a critic merely because the profile is high. "
+        + (f"This profile advertises these `local_ai_task` action values: {selector}. Choose exactly one. " if selector else "No semantic task action is advertised at this profile. ")
         + "Skip when exact evidence already satisfies the requested output; do not invent extra semantic work. State the concrete runtime reason when a call is unavailable. Semantic output is advisory and never replaces deterministic facts, permissions, or model capability limits. Tests and independent review are optional for ordinary local changes."
         + actionable_guidance
         + " Actions unavailable under this profile are omitted."
@@ -148,7 +148,8 @@ def _repo_review_guidance(actions: list[str]) -> str:
     if not enabled:
         return ""
     choices = " or ".join(f"`{action}`" for action in enabled)
-    return f" Use {choices} when a concrete diff or security review is useful."
+    mode_note = " For `review_diff`, use `mode=ast` when model-backed review is not advertised." if "review_diff" in enabled and not ({"solve", "delegate"} & set(actions)) else ""
+    return f" Use {choices} when a concrete diff or security review is useful.{mode_note}"
 
 
 def _supported_repo_action_names(actions: list[str], candidates: tuple[str, ...]) -> str:
@@ -191,7 +192,7 @@ def _categorized_operational_triggers(fs: FeatureSet) -> list[str]:
     ) else set()
 
     def selector(actions: set[str], *names: str) -> str:
-        return "|".join(f'"{name}"' for name in names if name in actions)
+        return " or ".join(f"`{name}`" for name in names if name in actions)
 
     lines: list[str] = [
         "## Categorized Operational Triggers (Prioritize over shell / raw reads)",
@@ -207,11 +208,11 @@ def _categorized_operational_triggers(fs: FeatureSet) -> list[str]:
     if "ast_outline" in repo_actions:
         nav_items.append('- **AST Outline**: Class/function signature summary without dumping source -> `local_ai_repo(action="ast_outline", path="<relpath>", root=ABS_ROOT)`')
     if symbols := selector(repo_actions, "declaration", "implementations"):
-        nav_items.append(f'- **Declarations & Implementations**: Find declarations/subclasses -> `local_ai_repo(action={symbols}, query="<name>", root=ABS_ROOT)`')
+        nav_items.append(f'- **Declarations & Implementations**: Find declarations/subclasses -> `local_ai_repo`, choose action {symbols}, with `query="<name>"` and `root=ABS_ROOT`.')
     if "structural_search" in repo_actions:
         nav_items.append('- **Structural AST Search**: Query code patterns by syntax -> `local_ai_repo(action="structural_search", query="<pattern>", root=ABS_ROOT)`')
     if lookup := selector(repo_actions, "code_index", "search"):
-        nav_items.append(f'- **Fast Symbols & Text**: Bounded symbols/lexical search -> `local_ai_repo(action={lookup}, query="<term>", root=ABS_ROOT)`')
+        nav_items.append(f'- **Fast Symbols & Text**: Bounded symbols/lexical search -> `local_ai_repo`, choose action {lookup}, with `query="<term>"` and `root=ABS_ROOT`.')
 
     if nav_items:
         lines.extend(["### 1. Code Navigation & AST Discovery (`local_ai_repo`)", *nav_items, ""])
@@ -247,7 +248,7 @@ def _categorized_operational_triggers(fs: FeatureSet) -> list[str]:
     # 4. Git Inspection & Commits
     git_items: list[str] = []
     if inspection := selector(repo_actions, "git_status", "git_diff"):
-        git_items.append(f'- **Git Status & Diffs**: Inspect working tree state without shell git -> `local_ai_repo(action={inspection}, root=ABS_ROOT)`')
+        git_items.append(f'- **Git Status & Diffs**: Inspect working tree state without shell git -> `local_ai_repo`, choose action {inspection}, with `root=ABS_ROOT`.')
 
     if git_items:
         lines.extend(["### 4. Git Inspection & Commits (`local_ai_repo`)", *git_items, ""])
@@ -255,7 +256,7 @@ def _categorized_operational_triggers(fs: FeatureSet) -> list[str]:
     # 5. Planning & Agent OS Coordination
     coord_items: list[str] = []
     if plans := selector(coord_actions, "plan_board_view", "plan_list"):
-        coord_items.append(f'- **Optional Planning**: Use an existing plan when tracking helps -> `local_ai_coord(action={plans}, root=ABS_ROOT)`')
+        coord_items.append(f'- **Optional Planning**: Use an existing plan when tracking helps -> `local_ai_coord`, choose action {plans}, with `root=ABS_ROOT`.')
     if "task_checkpoint" in coord_actions:
         coord_items.append('- **Optional Progress Records**: Checkpoint only tracked work or handoffs -> `local_ai_coord(action="task_checkpoint", root=ABS_ROOT, task_id="...", checkpoint={...})`; for a session-bound task, include the current claim fence, exact session binding and checkpoint revision from `task_get`.')
     if "memory_find" in coord_actions or "memory_record" in coord_actions:
@@ -278,7 +279,7 @@ def _categorized_operational_triggers(fs: FeatureSet) -> list[str]:
     if "review" in task_actions:
         task_items.append('- **Optional Code Review**: Review only when requested or useful -> `local_ai_task(action="review", ...)`')
     if reasoning := selector(task_actions, "reason", "second_opinion"):
-        task_items.append(f'- **Local Reasoning / 2nd Opinion**: Bounded local reasoning or alternative perspective -> `local_ai_task(action={reasoning}, ...)`')
+        task_items.append(f'- **Local Reasoning / 2nd Opinion**: Bounded local reasoning or alternative perspective -> `local_ai_task`, choose action {reasoning} and supply that action’s required arguments.')
     if "compress" in task_actions:
         task_items.append('- **Evidence Compression**: Compress voluminous logs/evidence -> `local_ai_task(action="compress", ...)`')
     if "transcribe" in task_actions:
@@ -329,7 +330,7 @@ def context_economy_contract(cfg: dict[str, Any] | None = None, *, include_hub_f
 - If a result is truncated or too large, request the missing page or a narrower source slice; do not replay an unchanged request.
 - For a response-budget rejection, reduce the requested envelope or fetch a smaller artifact page/slice; do not repeat the same oversized request.
 - If the live MCP schema has no action for an operation, skip Hub and use the authorized native tool directly; no Hub failure or `native_fallback_allowed` signal is needed.
-- After calling an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure.
+- After calling an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure or an explicit mode rejection with `operation_not_started=true` and `outcome_unknown=false`.
 - On `outcome_unknown` or `in_progress`, do independent work; never poll or repeat the identical operation.
 - Prefer `response_profile=\"minimal\"`/`\"compact\"`; request only decision-grade fields.
 - Pass a stable `reuse_key` for repeated logical queries. Use `response_profile="delta"` when only changes are needed; unchanged calls report `unchanged=true`. Required task memory may remain inline.
@@ -348,6 +349,30 @@ def portable_provider_config(root: Path) -> dict[str, Any]:
     if cfg.get("hardware", {}).get("profile", "auto") == "auto":
         cfg["_hardware"] = {"inventory_deferred": True}
     return cfg
+
+
+def _common_mcp_call_examples(fs: FeatureSet) -> str:
+    """Short, capability-gated examples for frequently confused MCP actions."""
+    repo = set(fs.supported_repo_actions())
+    artifact = set(fs.supported_artifact_actions())
+    lines = []
+    if "search" in repo:
+        lines.append('- Find text: `local_ai_repo(action="search", root="<absolute-root>", query="parse_config", search_mode="lexical", limit=3)`. Omit search_mode for automatic routing; valid values lexical/rag/hybrid. Use path (one string), not paths; search uses limit, not max_results.')
+    if "structural_search" in repo:
+        lines.append('- Find code shape: `local_ai_repo(action="structural_search", root="<absolute-root>", query="fn:parse_config", max_results=10)`. Use a supported named pattern or literal; max_results, not limit.')
+    if "git_diff" in repo:
+        lines.append('- Inspect one file diff: `local_ai_repo(action="git_diff", root="<absolute-root>", path="src/file.py")`. Use path, not paths.')
+    if "batch_replace" in repo:
+        lines.append('- Exact edit: `local_ai_repo(action="batch_replace", root="<absolute-root>", edits=[{"path":"src/file.py","old":"before","new":"after"}])`. Each edit has path, old, new (empty new deletes that exact match).')
+    if "source" in artifact:
+        lines.append('- Read a located file: `local_ai_artifact(action="source", root="<absolute-root>", path="src/file.py", line_start=1, line_end=20)`.')
+    elif "source" in repo:
+        lines.append('- Read a located file: `local_ai_repo(action="source", root="<absolute-root>", path="src/file.py", line_start=1, line_end=20)`.')
+    if "slice" in artifact:
+        lines.append('- Read a returned artifact: `local_ai_artifact(action="slice", artifact_id="<returned-id>", offset=0, max_chars=4000)`. Use offset/max_chars, not line bounds.')
+    if not lines:
+        return ""
+    return "Common MCP calls (substitute actual authorized root, path and evidence):\n" + "\n".join(lines) + "\n"
 
 
 def generate_skill_markdown(cfg: dict[str, Any]) -> str:
@@ -376,11 +401,13 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
 - Expected: Relevant source lines with enough context to answer.
 - On failure: Preserve the result. Use bounded native reads when no Hub action exists or the action reports terminal=true and retryable=false. Do not repeat an operation with an unknown outcome.
 """
-    task_action_contract = (
-        "For `local_ai_task`, action inputs are strict: `benchmark` runs the configured model suite with a fixed prompt and does not accept per-input `model`, `prompt`, `timeout_seconds`, or `execution_budget`; `hardware_benchmark` accepts `model`, `prompt`, `max_tokens`, and `context_tokens` (4096–32768), with no `timeout_seconds`."
-        if fs.supported_task_actions()
-        else ""
-    )
+    task_action_notes = []
+    advertised_task_actions = set(fs.supported_task_actions())
+    if "benchmark" in advertised_task_actions:
+        task_action_notes.append("`benchmark` runs the configured model suite with a fixed prompt and does not accept per-input `model`, `prompt`, `timeout_seconds`, or `execution_budget`.")
+    if "hardware_benchmark" in advertised_task_actions:
+        task_action_notes.append("`hardware_benchmark` accepts `model`, `prompt`, `max_tokens`, and `context_tokens` (4096–32768), with no `timeout_seconds`.")
+    task_action_contract = "For `local_ai_task`, action inputs are strict: " + " ".join(task_action_notes) if task_action_notes else ""
     recipe_lines = "\n".join(fs.recipe_lines())
 
     # Delegation section
@@ -473,24 +500,28 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
     routing_lines: list[str] = []
     r_idx = 1
     if fs.repo:
-        routing_lines.append(f'{r_idx}. `local_ai_repo(action="deterministic")` — manifests, config, dependencies, entrypoints, tests and static facts.')
-        r_idx += 1
-        routing_lines.append(f'{r_idx}. `local_ai_repo(action="code_index")` — symbols, references and imports.')
-        r_idx += 1
-        routing_lines.append(f'{r_idx}. `local_ai_repo(action="search")` — exact text/file discovery.')
-        r_idx += 1
-        if fs.has_semantic():
+        repo_actions = set(fs.supported_repo_actions())
+        for action, purpose in (
+            ("deterministic", "manifests, config, dependencies, entrypoints, tests and static facts"),
+            ("code_index", "symbols, references and imports"),
+            ("search", "exact text/file discovery"),
+        ):
+            if action in repo_actions:
+                routing_lines.append(f'{r_idx}. `local_ai_repo(action="{action}")` — {purpose}.')
+                r_idx += 1
+        if fs.has_semantic() and fs.semantic_hint() in repo_actions:
             routing_lines.append(f'{r_idx}. `local_ai_repo(action="{fs.semantic_hint()}")` — language-aware relationships via Serena and AST code index.')
             r_idx += 1
         context_actions = {"context", "solve"} & set(fs.supported_repo_actions())
         if context_actions:
-            selector = "|".join(action for action in ("context", "solve") if action in context_actions)
-            routing_lines.append(f'{r_idx}. `local_ai_repo(action="{selector}")` — compact mixed evidence or bounded repository reasoning.')
+            selector = " or ".join(f"`{action}`" for action in ("context", "solve") if action in context_actions)
+            routing_lines.append(f'{r_idx}. `local_ai_repo`, choose action {selector} — compact mixed evidence or bounded repository reasoning.')
             r_idx += 1
         review_actions = {"review_diff", "security_audit", "impact"} & set(fs.supported_repo_actions())
         if review_actions:
-            selector = "|".join(action for action in ("review_diff", "security_audit", "impact") if action in review_actions)
-            routing_lines.append(f'{r_idx}. `local_ai_repo(action="{selector}")` — targeted checks after or around edits.')
+            selector = " or ".join(f"`{action}`" for action in ("review_diff", "security_audit", "impact") if action in review_actions)
+            ast_note = " Use `mode=ast` for review_diff on this profile." if "review_diff" in review_actions and not ({"solve", "delegate"} & repo_actions) else ""
+            routing_lines.append(f'{r_idx}. `local_ai_repo`, choose action {selector} — targeted checks after or around edits.{ast_note}')
             r_idx += 1
     if fs.work_orchestrator and "submit" in fs.supported_work_actions():
         routing_lines.append(f'{r_idx}. `local_ai_work(action="submit", mode="bounded")` — requires an absolute root and task; exact paths optionally narrow scope, commands run only when listed. Evaluation receipts are not required.')
@@ -502,11 +533,11 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
         semantic_actions = set(fs.supported_task_actions()) & {
             "delegate", "explore", "reason", "review", "second_opinion", "assist", "compress"
         }
-        selector = "|".join(f'"{action}"' for action in (
+        selector = " or ".join(f"`{action}`" for action in (
             "delegate", "explore", "reason", "review", "second_opinion", "assist", "compress"
         ) if action in semantic_actions)
         if selector:
-            routing_lines.append(f'{r_idx}. `local_ai_task(action={selector})` — matching advisory assistance on configured local routes. Specialized operations use the shared evidence-grounded prompt contract; weak output remains advisory with a warning.{_model_capability_guidance(cfg)}')
+            routing_lines.append(f'{r_idx}. `local_ai_task`, choose action {selector} — matching advisory assistance on configured local routes. Specialized operations use the shared evidence-grounded prompt contract; weak output remains advisory with a warning.{_model_capability_guidance(cfg)}')
         r_idx += 1
     if fs.artifacts:
         routing_lines.append(f'{r_idx}. `local_ai_artifact` — exact evidence/artifact slices only.')
@@ -540,11 +571,12 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
             '`local_ai_artifact(action="list")` does not require `artifact_id`; `binary` is supported and binary payloads are never inlined.'
         )
     if fs.coord:
-        contract_notes.append(
-            '`local_ai_coord(action="pubsub_poll")` accepts `after_seq` from 0 through 2^63-1; '
-            '`local_ai_coord` bounds `max_tokens` to 0 through 100000. '
-            'A heuristic `suggested_fix` is advice, not a verified repair; an unresolved incident cannot authorize `apply_verified_fix`.'
-        )
+        coord_actions = set(fs.supported_coord_actions())
+        if "pubsub_poll" in coord_actions:
+            contract_notes.append('`local_ai_coord(action="pubsub_poll")` accepts `after_seq` from 0 through 2^63-1.')
+        contract_notes.append('`local_ai_coord` bounds `max_tokens` to 0 through 100000.')
+        if "apply_verified_fix" in coord_actions:
+            contract_notes.append('A heuristic `suggested_fix` is advice, not a verified repair; an unresolved incident cannot authorize `apply_verified_fix`.')
     if preprocessing_visible:
         contract_notes.append(
             'Repository pipelines serialize preprocessing mutation actions with other mutating steps.'
@@ -606,7 +638,7 @@ Use Agent OS when substantial work needs tracking, coordination across owners, o
         batch_replacement_contract = """
 ## Batch repository replacement
 
-Use `local_ai_repo(action="batch_replace", edits=[...])` for exact replacements; `dry_run=true` provides an optional preview. `staged` is not batch dry-run and is never forwarded. Each edit must exact-match once. Non-overlapping dirty Git hunks may be preserved; overlapping edits require an active path lease claimed with the actual execution owner, then pass its exact `owner` and returned `lease_id`. The engine preflights all edits, rolls back write failures, and performs no auto-commit. Routine authorized edits need no separate approval or preview.
+Use `local_ai_repo(action="batch_replace", edits=[...])` for exact replacements; `dry_run=true` provides an optional preview. Use `dry_run` for preview; `staged` is not accepted for batch replacement. Each edit must exact-match once. Non-overlapping dirty Git hunks may be preserved; overlapping edits require an active path lease claimed with the actual execution owner, then pass its exact `owner` and returned `lease_id`. The engine preflights all edits, rolls back write failures, and performs no auto-commit. Routine authorized edits need no separate approval or preview.
 """
 
     git_change_section = ""
@@ -650,6 +682,7 @@ Read `references/tools.md` for the action inventory and `references/workflows.md
 Hub-first routes for actual task operations:
 {HUB_FIRST_ROUTING}
 {recipe_lines}
+{_common_mcp_call_examples(fs)}
 
 Direct ownership is the default. Do not delegate audits, inventory, status checks, or routine work. Use subagents only for independent bounded implementation that materially shortens the critical path, or on explicit request; see the simplified workflow spec.
 {delegation_task}
@@ -678,7 +711,7 @@ Routine authorized local commits can use native Git after inspecting the selecte
 ## READ-ONLY AUDIT CONTRACT
 
 - Read-only means no Git writes, worktree changes, dependency installation, builds, generated artifacts, or other workspace side effects. Run needed side-effecting validation within the user's authorized scope and identify it separately.
-- Use matching bounded Hub reads and checks first; inherently native or unavailable operations use authorized host tools. For formal audits, retain relevant Hub action, root, status and evidence IDs. If the live schema has no action for an operation, use the authorized native tool directly. After an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure.
+- Use matching bounded Hub reads and checks first; inherently native or unavailable operations use authorized host tools. For formal audits, retain relevant Hub action, root, status and evidence IDs. If the live schema has no action for an operation, use the authorized native tool directly. After an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure or an explicit mode rejection with `operation_not_started=true` and `outcome_unknown=false`.
 {audit_fallback}
 - Respect explicit policy denials and native-tool permissions. An unrecognized command is not itself a denial; apply the fallback rule above only after a Hub action was called.
 - The host controls native subagent permissions per task. Subagents may write only when the host explicitly enables it within the authorized scope, and write work stays in the assigned workspace/worktree. The primary agent remains integrator.
@@ -704,7 +737,7 @@ Routine authorized local commits can use native Git after inspecting the selecte
 - `in_progress=true`: do not duplicate the work.
 - `retryable`/429/503: back off and do independent work.
 - `degraded`/`stale`: verify only the affected slice.
-- If the live schema has no action for an operation, use the authorized native tool directly. After calling an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure. A transport failure without those fields permits only a bounded authorized native read for a positively read-only operation, never a repeated mutation or denial bypass. For `outcome_unknown` or `in_progress`, do independent work without polling or repeating the same operation.
+- If the live schema has no action for an operation, use the authorized native tool directly. After calling an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure or an explicit mode rejection with `operation_not_started=true` and `outcome_unknown=false`. A transport failure without those fields permits only a bounded authorized native read for a positively read-only operation, never a repeated mutation or denial bypass. For `outcome_unknown` or `in_progress`, do independent work without polling or repeating the same operation.
 
 Do not fan out overlapping retrieval layers. Stop escalating when evidence is sufficient. Local AI Hub handles its own bounded work; the primary agent handles native subagent scope, review and integration.
 {subagents_section}{agent_os_section}
@@ -722,8 +755,8 @@ Do not fan out overlapping retrieval layers. Stop escalating when evidence is su
 def generate_skill_references(cfg: dict[str, Any]) -> dict[str, str]:
     """Generate dynamic reference documents for skills/local-ai-orchestrator/references/."""
     fs = FeatureSet.from_config(cfg)
-    local_semantic_enabled = fs.tasks
-    semantic_handoff = _semantic_handoff_contract(fs) if local_semantic_enabled else ""
+    local_semantic_enabled = bool({"solve", "delegate"} & set(fs.supported_repo_actions()))
+    semantic_handoff = _semantic_handoff_contract(fs) if _available_semantic_task_actions(fs) else ""
     work_owner_note = "The main agent owns planning, edits, review, validation and final integration."
     refs: dict[str, str] = {}
 
@@ -986,21 +1019,23 @@ If rollback fails and receipt freshness cannot be established, `receipt_status="
 
     # multi-agent.md
     multi_agent_desc = (
-        f"Local AI Hub provides bounded microtasks via `{fs.fast_model}` (local_ai_task)"
+        "Local AI Hub provides bounded advisory microtasks via `local_ai_task` on configured available model routes"
         if (fs.tasks)
         else f"Local AI Hub: {_disabled_text_inference_label(fs)}"
     )
     agent_os_multi_agent_note = " Use `local_ai_coord` when work needs tracking, cross-owner coordination, or formal acceptance; ordinary multi-step solo work needs no task lifecycle." if fs.agent_os else ""
     whole_task_multi_agent_note = " For bounded implementation that benefits from a separate local work order, use `local_ai_work`; routine planning and integration stay with the main agent." if (fs.work_orchestrator and "submit" in fs.supported_work_actions()) else ""
-    coord_tools_guidance = ""
-    if fs.coord:
-        coord_tools_guidance = """
-Cross-Agent Coordination Primitives:
-- **Resource Semaphores (`semaphore_acquire`, `semaphore_release`, `semaphore_status`)**: Serialize access to exclusive single-instance tools, processes, or engines (e.g. Unity Editor, specialized hardware/ports, single-writer state) across agents and sessions. Never busy-loop; use capacity and ttl_seconds.
-- **Event-Driven Waiting (`wait_for_event`)**: Long-poll topic signals (e.g. `semaphore.<name>.released` or custom task events) instead of polling in a loop.
-- **Project Board (`plan_board_view`)**: Read plan tasks by status using the explicit absolute repository root. Update tasks through the `plan_task_*` operations.
-- **Session Briefing (`session_briefing`)**: Call with the explicit absolute repository root for plans, board, and active-task context.
-"""
+    coord_actions = set(fs.supported_coord_actions())
+    coordination_lines = []
+    if {"semaphore_acquire", "semaphore_release", "semaphore_status"} <= coord_actions:
+        coordination_lines.append("- **Resource Semaphores (`semaphore_acquire`, `semaphore_release`, `semaphore_status`)**: Serialize exclusive tools or resources across agents; never busy-loop.")
+    if "wait_for_event" in coord_actions:
+        coordination_lines.append("- **Event-Driven Waiting (`wait_for_event`)**: Long-poll topic signals instead of polling in a loop.")
+    if "plan_board_view" in coord_actions:
+        coordination_lines.append("- **Project Board (`plan_board_view`)**: Read plan tasks by status using the explicit absolute repository root.")
+    if "session_briefing" in coord_actions:
+        coordination_lines.append("- **Session Briefing (`session_briefing`)**: Use the explicit absolute repository root for plans and active-task context.")
+    coord_tools_guidance = "\nCross-Agent Coordination Primitives:\n" + "\n".join(coordination_lines) + "\n" if coordination_lines else ""
     refs["multi-agent.md"] = f"""# Multi-agent coordination
 
 {multi_agent_desc}. External cloud agents (Codex, Claude, Gemini, Cursor, Copilot) remain the principal orchestrators.
@@ -1111,7 +1146,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         "> - **Optional checks**: Use native tests, builds, or lint only when requested or useful to diagnose a concrete issue."
     )
     prioritization_bullets.append(
-        "> - **Retries and retrieval**: Reuse fresh evidence and stop when sufficient. For `in_progress`/`outcome_unknown`, do independent work; never poll, repeat, or duplicate retrieval. After an advertised Hub action, fallback requires `terminal=true` and `retryable=false`, except read-only transport failure."
+        "> - **Retries and retrieval**: Reuse fresh evidence and stop when sufficient. For `in_progress`/`outcome_unknown`, do independent work; never poll, repeat, or duplicate retrieval. After an advertised Hub action, fallback requires `terminal=true` and `retryable=false`, except read-only transport failure or a proven not-started mode rejection (`operation_not_started=true`, `outcome_unknown=false`)."
     )
     if fs.repo:
         prioritization_bullets.append(
@@ -1146,7 +1181,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         '> - **Antigravity lazy tools**: For the native Hub plugin route, the wrapper may use `call_mcp_tool(ServerName="local-ai-hub_local-ai", ToolName="<tool>", Arguments={<same arguments>})`. For a setup-managed standalone route, use the alias advertised by that host. Inspect the live surface before calling; never assume the plugin namespace applies to every installation.'
     )
     prioritization_bullets.append(
-        "> - **Native fallback**: Use authorized native tools when the schema has no matching Hub action; after an advertised action fails, fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure. Full routing and scope rules are in `local-ai-orchestrator`."
+        "> - **Native fallback**: Use authorized native tools when the schema has no matching Hub action; after an advertised action fails, fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure or an explicit mode rejection with `operation_not_started=true` and `outcome_unknown=false`. Full routing and scope rules are in `local-ai-orchestrator`."
     )
     prioritization_directive = (
         "> [!IMPORTANT]\n"
@@ -1193,16 +1228,16 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         "- Read-only excludes Git writes, `git worktree add` or removal, dependency installation, builds/imports,"
         " generated artifacts and other workspace side effects. Never label side-effecting work read-only;"
         " identify validation separately when needed.\n"
-        "- For formal audits, retain relevant Hub action, root, status and evidence IDs. Fallback after an advertised action requires `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure.\n"
+        "- For formal audits, retain relevant Hub action, root, status and evidence IDs. Fallback after an advertised action requires `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure or an explicit mode rejection with `operation_not_started=true` and `outcome_unknown=false`.\n"
         + "- Keep delegated write scopes disjoint and authorized.\n"
         "- Retain relevant evidence and ownership for formal audits.\n"
         + ("\nBackground preprocessing may inspect and index project files, but project-derived `validation_commands` execute repository code. Keep `preprocessing.idle_diagnostics_enabled=false` by default; set it to `true` only with explicit operator approval for those commands. On Windows, `.cmd` and `.bat` validation executables are rejected; do not route them through a shell or interpreter.\n" if fs.preprocessing else "")
-        + f"{repo_task_first}\n"
+        + f"{repo_task_first}\n{_common_mcp_call_examples(fs)}"
         "Result protocol: reuse `cache_hit`/`coalesced`; never duplicate `in_progress=true`; back off on `retryable`/429/503; verify only the affected slice for `degraded`/`stale`. Stop escalating when evidence is sufficient. Do not fan out overlapping retrieval. Never enlarge timeouts, force-refresh, or poll transient results.\n"
         f"{cmd_route_hint}{coord_memo_hint}{knowledge_hint}\n"
         " Never loop on health, status, preprocessing, model startup, backends, or commands.\n\n"
         + ("Batch repository replacement: `local_ai_repo(action=\"batch_replace\", edits=[...])` applies exact replacements; use `dry_run=true` for an optional preview. "
-           "`staged` is not batch dry-run and is never forwarded. Each edit must exact-match once. "
+           "Use `dry_run` for preview; `staged` is not accepted for batch replacement. Each edit must exact-match once. "
            "Non-overlapping dirty Git hunks may be preserved; overlapping edits require an active path lease claimed with the actual execution owner, then pass its exact `owner` and returned `lease_id`. "
            "The engine preflights all edits, rolls back write failures, and performs no auto-commit. "
            "Routine authorized edits need no separate approval or preview.\n\n" if fs.repo and fs.batch_replacement else "")
@@ -1386,7 +1421,7 @@ def _apply_response_budget_schema(schemas: dict[str, dict[str, Any]], cfg: dict[
 def generate_mcp_tool_schemas(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Generate compact JSON tool schemas for all enabled tools."""
     fs = FeatureSet.from_config(cfg)
-    local_semantic_enabled = fs.tasks
+    local_semantic_enabled = bool({"solve", "delegate"} & set(fs.supported_repo_actions()))
     schemas: dict[str, dict[str, Any]] = {}
 
     if operation_enabled(fs, "local_ai_status"):
@@ -1406,7 +1441,7 @@ def generate_mcp_tool_schemas(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "Semantic output is advisory; state the concrete runtime reason if unavailable. "
             "No quality receipt is required."
             if local_semantic_enabled
-            else f" {_disabled_text_inference_label(fs)}; use native or indexed evidence."
+            else " Model-backed repository reasoning is not advertised; use indexed or authorized native evidence."
         )
         schemas["local_ai_repo"] = {
             "name": "local_ai_repo",
@@ -1530,6 +1565,129 @@ def generate_codex_plugin_policy() -> str:
 """
 
 
+# Runtime entrypoints are release files, not generated-file ownership. Bind
+# their exact bytes in plugin cache markers once at generation/update time.
+_PROVIDER_RUNTIME_ASSETS = {
+    "antigravity": ("plugin.json", "hooks.json", "mcp_config.json", "scripts/run_hub.py"),
+    "claude": (".claude-plugin/plugin.json", ".mcp.json", "hooks/hooks.json", "scripts/run_hub.py"),
+    "codex": ("plugin.json", "hooks/hooks.json", "hooks/codex_hook.py", "scripts/run_hub.py"),
+    "copilot": ("plugin.json", "mcp.json", "com.github.copilot/hooks/hooks.json", "scripts/run_hub.py"),
+    "cursor": (".cursor-plugin/plugin.json", "mcp.json", "rules/local-ai-hub.mdc", "scripts/run_hub.py"),
+    "devin": ("plugin.json", "mcp.json", "hooks.json", "scripts/run_hub.py"),
+    "gemini": ("gemini-extension.json", "hooks/hooks.json", "policies/local-ai-hub.toml", "scripts/run_hub.py"),
+}
+
+
+def provider_runtime_asset_hashes(plugin_root: Path, provider: str, *, required: bool = False) -> dict[str, str]:
+    """Return exact shipped runtime hashes; don't scan caches, tests or user files."""
+    import hashlib
+    from .generated_assets import _regular_target
+
+    result: dict[str, str] = {}
+    for name in _PROVIDER_RUNTIME_ASSETS[provider]:
+        target = _regular_target(plugin_root, name)
+        if not target.is_file():
+            if required:
+                raise ValueError(f"Missing provider runtime asset: {provider}/{name}")
+            continue
+        result[name] = hashlib.sha256(target.read_bytes()).hexdigest()
+    return result
+
+
+CODEX_PLUGIN_MCP_ASSET = "plugins/codex/local-ai-hub/mcp.json"
+
+
+def codex_plugin_transport_bytes(http_url: str | None = None) -> bytes:
+    """Canonical selected Codex transport manifest, generated once per update."""
+    import json
+    import re
+
+    if http_url is None:
+        route = {
+            "type": "stdio", "command": "python",
+            "args": ["${PLUGIN_ROOT}/scripts/run_hub.py", "mcp_server"],
+            "env": {"LOCAL_AI_AGENT": "codex", "LOCAL_AI_AGENT_PROFILE": "codex"},
+        }
+    else:
+        match = re.fullmatch(r"http://127\.0\.0\.1:(\d{1,5})/mcp", http_url) if isinstance(http_url, str) else None
+        if match is None or not 1 <= int(match.group(1)) <= 65535:
+            raise ValueError("Codex plugin transport must be a loopback MCP endpoint")
+        route = {"type": "streamable-http", "url": http_url}
+    return (json.dumps({
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+        "mcpServers": {"local-ai": route},
+    }, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def _canonical_codex_transport(content: bytes) -> bytes:
+    """Reject noncanonical schemas; tolerate only serialization differences in portable files."""
+    import json
+
+    if not isinstance(content, bytes):
+        raise TypeError("Codex plugin transport must be bytes")
+    def unique_fields(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError("Codex plugin transport contains duplicate fields")
+            value[key] = item
+        return value
+
+    value = json.loads(content, object_pairs_hook=unique_fields)
+    if not isinstance(value, dict):
+        raise ValueError("Codex plugin transport must be an object")
+    servers = value.get("mcpServers")
+    route = servers.get("local-ai") if isinstance(servers, dict) else None
+    if not isinstance(route, dict):
+        raise ValueError("Codex plugin transport lacks its canonical local-ai entry")
+    canonical = codex_plugin_transport_bytes(route.get("url") if route.get("type") == "streamable-http" else None)
+    if value != json.loads(canonical):
+        raise ValueError("Codex plugin transport contains noncanonical fields")
+    return canonical
+
+
+def _select_codex_transport(root: Path, previous_files: dict, portable_assets: dict[str, bytes],
+                            selected: bytes | None, *, installed: bool) -> bytes:
+    """Resolve one owned generation input without adopting arbitrary local edits."""
+    import hashlib
+    from .generated_assets import _regular_target
+
+    name = CODEX_PLUGIN_MCP_ASSET
+    path = _regular_target(root, name)
+    current = path.read_bytes() if path.exists() else None
+    expected = previous_files.get(name)
+    canonical_stdio = codex_plugin_transport_bytes()
+    if expected is not None:
+        if current is None:
+            if selected is None:
+                raise ValueError("Owned Codex MCP manifest missing; select the transport explicitly")
+        elif hashlib.sha256(current).hexdigest() != expected:
+            # A verified release swap can replace an owned HTTP manifest with the
+            # incoming portable stdio bytes before the explicit installed generation.
+            if not (installed and selected is not None and portable_assets.get(name) == current
+                    and _canonical_codex_transport(current) == canonical_stdio):
+                raise ValueError("Managed generation conflict: Codex MCP manifest")
+        elif not installed and _canonical_codex_transport(current) != canonical_stdio:
+            raise ValueError("Portable generation cannot overwrite an installed HTTP MCP route")
+    elif current is not None:
+        canonical_current = _canonical_codex_transport(current)
+        if canonical_current == canonical_stdio:
+            # Exact semantic portable input (including checkout newline differences).
+            portable_assets.setdefault(name, current)
+        elif not installed or selected is None or portable_assets.get(name) != current:
+            raise ValueError("Unowned Codex MCP transport requires explicit one-time migration")
+    if not installed:
+        return canonical_stdio
+    if selected is not None:
+        canonical = _canonical_codex_transport(selected)
+        if selected != canonical:
+            raise ValueError("Selected installed Codex MCP bytes are not canonical")
+        return selected
+    if expected is not None and current is not None:
+        return _canonical_codex_transport(current)
+    return canonical_stdio
+
+
 def write_all_generated(
     cfg: dict[str, Any],
     target_root: Path | str,
@@ -1540,6 +1698,7 @@ def write_all_generated(
     portable_assets: dict[str, bytes] | None = None,
     recover_owned_generated_conflicts: bool = False,
     include_profiled_plugin_assets: bool = True,
+    installed_codex_transport: bytes | None = None,
 ) -> dict[str, list[str]]:
     """Render and validate a coherent generation before replacing managed files."""
     from .generated_assets import publish_generation, read_generation
@@ -1550,6 +1709,11 @@ def write_all_generated(
         "Scripts/python.exe" if (target_root / ".venv" / "Scripts").exists() else "bin/python"
     )
     fs = FeatureSet.from_config(cfg)
+    if installed_codex_transport is not None and (not include_profiled_plugin_assets or fs.execution_manifest is None):
+        raise ValueError("Selected Codex transport requires an installed profiled generation")
+    if installed_codex_transport is not None and not (target_root / "plugins/codex/local-ai-hub").is_dir():
+        raise ValueError("Selected Codex transport requires a Codex plugin installation")
+    portable_assets = dict(portable_assets or {})
     results: dict[str, list[str]] = {"skill": [], "instructions": [], "mcp": [], "schemas": []}
     assets: dict[str, bytes] = {}
 
@@ -1596,6 +1760,12 @@ def write_all_generated(
             plugin = f"plugins/{provider}/local-ai-hub"
             if not (target_root / plugin).is_dir():
                 continue
+            if provider == "codex":
+                assets[CODEX_PLUGIN_MCP_ASSET] = _select_codex_transport(
+                    target_root, previous_files, portable_assets, installed_codex_transport,
+                    installed=include_profiled_plugin_assets,
+                )
+                results["mcp"].append(str(target_root / CODEX_PLUGIN_MCP_ASSET))
             add("skill", f"{plugin}/skills/local-ai-orchestrator/SKILL.md", plugin_orchestrator)
             for name, content in plugin_references.items():
                 add("skill", f"{plugin}/skills/local-ai-orchestrator/references/{name}", content)
@@ -1616,8 +1786,11 @@ def write_all_generated(
                         content = instruction_path.read_bytes()
                         assets[asset_name] = content
                         results["instructions"].append(str(target_root / asset_name))
-            files = {name[len(plugin) + 1:]: hashlib.sha256(content).hexdigest()
-                     for name, content in sorted(assets.items()) if name.startswith(plugin + "/")}
+            files = provider_runtime_asset_hashes(
+                target_root / plugin, provider, required=(target_root / "pyproject.toml").is_file(),
+            )
+            files.update({name[len(plugin) + 1:]: hashlib.sha256(content).hexdigest()
+                          for name, content in sorted(assets.items()) if name.startswith(plugin + "/")})
             marker_basis = {"schema_version": 1,
                             "capability_generation": fs.capability_generation if include_profiled_plugin_assets else "portable",
                             "generator_contract": 2, "files": files}

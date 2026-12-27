@@ -10,6 +10,28 @@ class _Guard:
         return [{"evidence_id": "evidence-1", "path": "src/main.py"}]
 
 
+def test_context_relevance_never_falls_back_to_legacy_role():
+    from unittest.mock import Mock
+
+    service = LocalAIServices.__new__(LocalAIServices)
+    service.consistency_guard = _Guard()
+    service.config = {"models": {"fast_code": "legacy", "general": "legacy-general"}}
+    service._generate = Mock()
+    request = SimpleNamespace(phase="edit", focus=(), preload_profile="")
+    result = service._adaptive_relevance(request, ({"evidence_id": "evidence-1"},), "rev", "mem")
+    assert result["skipped"] is True and result["degraded_reason"] == "model_unconfigured"
+    service._generate.assert_not_called()
+
+
+def test_context_relevance_uses_primary_when_dedicated_route_absent():
+    from local_ai_hub.model_policy import context_relevance_model
+
+    config = {"models": {"primary": "primary", "fast_code": "legacy"}}
+    assert context_relevance_model(config) == "primary"
+    config["models"]["context_relevance_model"] = "dedicated"
+    assert context_relevance_model(config) == "dedicated"
+
+
 def test_adaptive_relevance_prefers_configured_context_relevance_model():
     service = LocalAIServices.__new__(LocalAIServices)
     service.consistency_guard = _Guard()
@@ -269,7 +291,7 @@ def test_semantic_critic_skips_non_review_phase_without_model_call():
 def test_adaptive_relevance_preserves_backend_degraded_reason(failure, expected_reason):
     service = LocalAIServices.__new__(LocalAIServices)
     service.consistency_guard = _Guard()
-    service.config = {"models": {"fast_code": "fixture-context"}}
+    service.config = {"models": {"primary": "fixture-context"}}
     service._generate = lambda *_args, **_kwargs: {"success": False, **failure}
     service._repo_cached = lambda _op, _root, _params, compute: compute()
     request = SimpleNamespace(
@@ -297,7 +319,7 @@ def test_adaptive_relevance_preserves_backend_degraded_reason(failure, expected_
 def test_adaptive_relevance_bounds_optional_model_request_time():
     service = LocalAIServices.__new__(LocalAIServices)
     service.consistency_guard = _Guard()
-    service.config = {"models": {"fast_code": "fixture-context"}}
+    service.config = {"models": {"primary": "fixture-context"}}
     captured = {}
 
     def generate(*_args, **kwargs):
@@ -335,7 +357,7 @@ def test_adaptive_relevance_bounds_optional_model_request_time():
 def test_adaptive_relevance_skips_model_while_scheduler_has_pending_work():
     service = LocalAIServices.__new__(LocalAIServices)
     service.consistency_guard = _Guard()
-    service.config = {"models": {"fast_code": "fixture-context"}}
+    service.config = {"models": {"primary": "fixture-context"}}
     service.scheduler = SimpleNamespace(pending_count=lambda: 1)
     calls = []
     service._generate = lambda *_args, **_kwargs: calls.append(1)
@@ -364,8 +386,6 @@ def test_adaptive_relevance_skips_model_while_scheduler_has_pending_work():
 @pytest.mark.parametrize("models", [
     {"context_relevance_model": "local"},
     {"primary": "local", "fast_code": "legacy"},
-    {"fast_code": "local"},
-    {"general": "local"},
 ])
 def test_adaptive_relevance_uses_configured_model_even_if_another_is_active(models):
     service = LocalAIServices.__new__(LocalAIServices)
@@ -395,7 +415,7 @@ def test_adaptive_relevance_cools_down_after_queue_full(monkeypatch):
     monkeypatch.setattr(services_module.time, "monotonic", lambda: now[0])
     service = LocalAIServices.__new__(LocalAIServices)
     service.consistency_guard = _Guard()
-    service.config = {"models": {"fast_code": "fixture-context"}}
+    service.config = {"models": {"primary": "fixture-context"}}
     service._repo_cached = lambda _op, _root, _params, compute: compute()
     calls = []
 
@@ -446,7 +466,7 @@ def test_adaptive_relevance_cools_down_after_timeout(monkeypatch):
     monkeypatch.setattr(services_module.time, "monotonic", lambda: now[0])
     service = LocalAIServices.__new__(LocalAIServices)
     service.consistency_guard = _Guard()
-    service.config = {"models": {"fast_code": "fixture-context"}}
+    service.config = {"models": {"primary": "fixture-context"}}
     service._repo_cached = lambda _op, _root, _params, compute: compute()
     calls = []
 
@@ -512,8 +532,9 @@ def _warm_relevance_service():
     service.consistency_guard.postprocess_model_claims = lambda evidence, _claims, _request: {"authoritative_evidence_ids": [row["evidence_id"] for row in evidence], "claims": []}
     model = "basalt:fixture"
     service.config = {"models": {"context_relevance_model": model, "fast_code": "legacy"},
-                      "basalt": {"enabled": True, "model": model, "pack": "fixture", "alias": "fixture",
-                                 "executable": "fixture", "python": "fixture"}}
+                      "basalt": {"enabled": True, "pack": "fixture", "alias": "fixture",
+                                 "executable": "fixture", "python": "fixture",
+                                 "models": {model: {}}}}
     service._repo_cached = lambda *_a: pytest.fail("warm relevance must not use a cached output")
     request = SimpleNamespace(root="C:/repo", task_id="task", session_id="session", phase="edit",
         preload_profile="default", focus=(), changed_paths=(), query="inspect code", token_budget=512)
@@ -585,10 +606,17 @@ def test_warm_relevance_undefined_alias_does_not_send():
 
 @pytest.mark.parametrize("fallback", ["fast_code", "general"])
 @pytest.mark.parametrize("configured", [True, False])
-def test_implicit_basalt_relevance_never_cold_loads(fallback, configured):
+def test_legacy_basalt_relevance_never_cold_loads(fallback, configured):
     service, call = _warm_relevance_service()
     service.config["models"] = {fallback: "basalt:fixture" if configured else "basalt:unknown"}
     service._generate = lambda *_a, **_kw: pytest.fail("implicit or unconfigured Basalt cannot dispatch")
+    assert call()["degraded_reason"] == "model_unconfigured"
+
+
+def test_primary_basalt_relevance_requires_dedicated_warm_route():
+    service, call = _warm_relevance_service()
+    service.config["models"] = {"primary": "basalt:fixture"}
+    service._generate = lambda *_a, **_kw: pytest.fail("implicit Basalt cannot cold load")
     assert call()["degraded_reason"] == "model_unavailable"
 
 
@@ -799,3 +827,139 @@ def test_warm_authority_requires_complete_trusted_verifier(tmp_path,bad_status):
     req=ConsistencyRequest(root=str(tmp_path),task_id="task",session_id="session",phase="edit",preload_profile="default",query="inspect",token_budget=512)
     result=service._adaptive_relevance(req,records,"rev","mem")
     assert not sent and result['degraded_reason']=="no_authoritative_evidence"
+
+
+def test_warm_transport_cancel_returns_before_stuck_worker_and_preserves_owned_slot(monkeypatch):
+    import threading
+    import time
+    from local_ai_hub import service_context
+    from local_ai_hub.client import CURRENT_REQUEST_CANCEL_EVENT
+
+    service, _ = _warm_relevance_service()
+    monkeypatch.setattr(service_context, '_WARM_RELEVANCE_TIMEOUT_SECONDS', 1.0)
+    transport_cancel, entered, release, returned, exited = (threading.Event() for _ in range(5))
+    result = {}
+
+    def compute(_deadline, cancellation):
+        entered.set()
+        assert release.wait(3)
+        assert cancellation.is_set()
+        exited.set()
+        return {'success': True, 'wording': 'LATE'}
+
+    def invoke():
+        token = CURRENT_REQUEST_CANCEL_EVENT.set(transport_cancel)
+        try:
+            result.update(service._bounded_warm_relevance(compute))
+        finally:
+            CURRENT_REQUEST_CANCEL_EVENT.reset(token)
+            returned.set()
+
+    caller = threading.Thread(target=invoke)
+    caller.start()
+    try:
+        assert entered.wait(1)
+        transport_cancel.set()
+        assert returned.wait(0.35), 'transport cancellation waited for the full backend deadline'
+        assert result['cancelled'] is True and result['degraded_reason'] == 'cancelled'
+        assert not result['success'] and 'wording' not in result
+        assert not exited.is_set()
+        assert service._bounded_warm_relevance(lambda *_: pytest.fail('must not launch replacement'))['degraded_reason'] == 'backend_busy'
+        assert result['relevance_timing']['stages']['worker']['completed'] == 0
+    finally:
+        release.set()
+        caller.join(2)
+        assert exited.wait(1)
+    until = time.monotonic() + 1
+    while service._adaptive_relevance_queue_state().get('warm_inflight') and time.monotonic() < until:
+        time.sleep(0.01)
+    assert service._bounded_warm_relevance(lambda *_: {'success': True})['success'] is True
+    assert result['relevance_timing']['stages']['worker']['completed'] == 0
+
+
+def test_warm_already_cancelled_transport_never_starts_worker():
+    import threading
+    from local_ai_hub.client import CURRENT_REQUEST_CANCEL_EVENT
+    service, _ = _warm_relevance_service()
+    event=threading.Event();event.set()
+    token=CURRENT_REQUEST_CANCEL_EVENT.set(event)
+    try:
+        result=service._bounded_warm_relevance(lambda *_: pytest.fail('cancelled request must not compute'))
+    finally:
+        CURRENT_REQUEST_CANCEL_EVENT.reset(token)
+    assert result['cancelled'] is True and result['degraded_reason']=='cancelled'
+    assert not service._adaptive_relevance_queue_state().get('warm_inflight')
+
+
+def test_warm_cancel_racing_completed_result_is_not_success():
+    import threading
+    from local_ai_hub.client import CURRENT_REQUEST_CANCEL_EVENT
+    service, _ = _warm_relevance_service()
+    event=threading.Event();token=CURRENT_REQUEST_CANCEL_EVENT.set(event)
+    def compute(*_args):
+        event.set()
+        return {'success':True,'wording':'must not return'}
+    try:
+        result=service._bounded_warm_relevance(compute)
+    finally:
+        CURRENT_REQUEST_CANCEL_EVENT.reset(token)
+    assert result['cancelled'] is True and result['degraded_reason']=='cancelled' and 'wording' not in result
+
+
+def test_warm_worker_observed_job_cancel_is_typed_without_caller_callback_poll(monkeypatch):
+    import threading
+    from local_ai_hub import async_jobs, service_context
+    service, _ = _warm_relevance_service()
+    monkeypatch.setattr(service_context,'_WARM_RELEVANCE_TIMEOUT_SECONDS',1.0)
+    caller_id=threading.get_ident();observations=[];event=threading.Event()
+    def callback():
+        observations.append(threading.get_ident());return event.is_set()
+    token=async_jobs._JOB_CANCELLED.set(callback)
+    def compute(*_):
+        event.set();return {'success':True,'wording':'unsafe late'}
+    try:
+        result=service._bounded_warm_relevance(compute)
+    finally:
+        async_jobs._JOB_CANCELLED.reset(token)
+    assert result['cancelled'] is True and result['degraded_reason']=='cancelled'
+    assert observations and all(tid!=caller_id for tid in observations)
+    assert 'wording' not in result
+
+
+def test_warm_linked_callback_block_cannot_extend_caller_deadline(monkeypatch):
+    import threading
+    import time
+    from local_ai_hub import async_jobs, service_context
+    service, _ = _warm_relevance_service()
+    monkeypatch.setattr(service_context,'_WARM_RELEVANCE_TIMEOUT_SECONDS',0.07)
+    entered,release,finished=(threading.Event() for _ in range(3)); tids=[]; attempts=[]; caller_id=threading.get_ident()
+    def callback():
+        tids.append(threading.get_ident());entered.set();assert release.wait(2);finished.set();return False
+    token=async_jobs._JOB_CANCELLED.set(callback)
+    started=time.monotonic()
+    try:
+        result=service._bounded_warm_relevance(lambda *_: attempts.append('late') or {'success': True})
+        assert time.monotonic()-started<0.5 and entered.is_set()
+        assert result['degraded_reason']=='backend_timeout' and not result.get('cancelled')
+        assert service._adaptive_relevance_queue_state().get('warm_inflight')
+    finally:
+        release.set(); async_jobs._JOB_CANCELLED.reset(token);assert finished.wait(1)
+    until=time.monotonic()+1
+    while service._adaptive_relevance_queue_state().get('warm_inflight') and time.monotonic()<until:
+        time.sleep(0.01)
+    assert all(tid!=caller_id for tid in tids) and not attempts
+
+
+def test_warm_normal_transport_and_no_transport_success_parity():
+    import threading
+    from local_ai_hub.client import CURRENT_REQUEST_CANCEL_EVENT
+    service, _ = _warm_relevance_service()
+    ordinary=service._bounded_warm_relevance(lambda *_: {'success':True,'wording':'verified'})
+    token=CURRENT_REQUEST_CANCEL_EVENT.set(threading.Event())
+    try:
+        transport=service._bounded_warm_relevance(lambda *_: {'success':True,'wording':'verified'})
+        optional_timeout=service._bounded_warm_relevance(lambda *_: {'success':False,'degraded_reason':'backend_timeout'})
+    finally:
+        CURRENT_REQUEST_CANCEL_EVENT.reset(token)
+    assert {k:v for k,v in ordinary.items() if k!='relevance_timing'}=={k:v for k,v in transport.items() if k!='relevance_timing'}=={'success':True,'wording':'verified'}
+    assert optional_timeout['degraded_reason']=='backend_timeout' and not optional_timeout.get('cancelled')

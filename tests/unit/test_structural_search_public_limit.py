@@ -6,13 +6,18 @@ from local_ai_hub.mcp_server import local_ai_repo
 from local_ai_hub.operation_contracts import validate_operation_arguments
 
 
-def test_structural_search_exposes_max_results_without_overloading_max_tokens():
+def test_structural_search_exposes_max_results_without_overloading_max_tokens(tmp_path):
+    from local_ai_hub.structural_search import search_structurally
+
     with patch("local_ai_hub.mcp_server.CLIENT") as client:
-        client.post.return_value = {"success": True, "matches": []}
+        client.post.return_value = search_structurally(
+            str(tmp_path), "fn:target", max_results=75,
+            is_symlink_or_reparse_point=lambda p: p.is_symlink(),
+        )
 
         response = local_ai_repo(
             action="structural_search",
-            root="C:/temporary-project",
+            root=str(tmp_path),
             query="fn:target",
             max_results=75,
         )

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from .managed_routes import managed_model_names
+from .managed_routes import managed_model_names, valid_managed_alias
 
 import base64
 import copy
 import hashlib
 import ipaddress
+import json
 import math
 import os
 import re
@@ -146,7 +147,7 @@ def validate_config(data: dict[str, Any]) -> None:
             if old in models:
                 raise ConfigError(f"models.{old} is retired; run the Local AI Hub updater to migrate it to models.{current}")
 
-    for name in ("server", "security", "hardware", "monitoring", "openvino", "scheduler", "laya", "commands", "client", "mcp", "code_intelligence", "code_index", "bundles", "resilience", "ollama", "llama_cpp", "ollama_subagents", "agent_state", "work_orchestrator", "browser_bridge", "headless", "features", "rag", "worker_pool", "training_capture"):
+    for name in ("server", "security", "hardware", "monitoring", "openvino", "basalt", "scheduler", "laya", "commands", "client", "mcp", "code_intelligence", "code_index", "bundles", "resilience", "ollama", "llama_cpp", "ollama_subagents", "agent_state", "work_orchestrator", "browser_bridge", "headless", "features", "rag", "worker_pool", "training_capture"):
         if name in data and not isinstance(data[name], dict):
             raise ConfigError(f"[{name}] must be a TOML table")
 
@@ -164,17 +165,27 @@ def validate_config(data: dict[str, Any]) -> None:
     basalt = data.get("basalt", {})
     if isinstance(basalt, dict):
         from .basalt_profiles import experimental_mini, valid_prefill_chunk
-        entries = basalt.get("models")
-        if isinstance(entries, dict) and entries:
-            if "prefill_chunk_tokens" in basalt:
-                raise ConfigError("basalt.prefill_chunk_tokens must be explicit per model")
-            prefill_routes = [(name, entry.get("prefill_chunk_tokens"),
-                               entry.get("context_tokens", basalt.get("context_tokens", 32768)))
-                              for name, entry in entries.items() if isinstance(entry, dict)
-                              and "prefill_chunk_tokens" in entry]
-        else:
-            prefill_routes = [(basalt.get("model"), basalt.get("prefill_chunk_tokens"),
-                               basalt.get("context_tokens", 32768))] if "prefill_chunk_tokens" in basalt else []
+        if "model" in basalt:
+            raise ConfigError("basalt.model is retired; run the Local AI Hub updater to migrate to basalt.models")
+        if "prefill_chunk_tokens" in basalt:
+            raise ConfigError("basalt.prefill_chunk_tokens must be explicit per model")
+        if type(basalt.get("enabled", False)) is not bool:
+            raise ConfigError("basalt.enabled must be a boolean")
+        entries = basalt.get("models", {})
+        if not isinstance(entries, dict):
+            raise ConfigError("basalt.models must be a table")
+        for name, entry in entries.items():
+            if (not isinstance(name, str) or not name or name != name.strip() or "\x00" in name
+                    or not isinstance(entry, dict)):
+                raise ConfigError("basalt.models must map nonempty model names to tables")
+            if "enabled" in entry and type(entry["enabled"]) is not bool:
+                raise ConfigError("basalt model enabled must be a boolean")
+            if entry.get("model", name) != name:
+                raise ConfigError("basalt model identity must match its table name")
+        prefill_routes = [(name, entry.get("prefill_chunk_tokens"),
+                           entry.get("context_tokens", basalt.get("context_tokens", 32768)))
+                          for name, entry in entries.items() if isinstance(entry, dict)
+                          and "prefill_chunk_tokens" in entry] if isinstance(entries, dict) else []
         for name, chunk, context in prefill_routes:
             if not valid_prefill_chunk(chunk, context) or (experimental_mini(name) and chunk is not None):
                 raise ConfigError("Basalt prefill_chunk_tokens must be a positive integer within the exact stable model context")
@@ -489,8 +500,8 @@ def validate_config(data: dict[str, Any]) -> None:
                     is_loopback = False
             if parsed.scheme not in {"http", "https"} or not is_loopback or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in {"", "/"}:
                 raise ConfigError(f"llama_cpp.models.{model}.url must be a loopback HTTP(S) base URL")
-            if not str(entry.get("served_model", model)).strip():
-                raise ConfigError(f"llama_cpp.models.{model}.served_model must not be empty")
+            if not valid_managed_alias(entry.get("served_model", model)):
+                raise ConfigError(f"llama_cpp.models.{model}.served_model must be a safe model alias")
             _number(entry, "context_length", minimum=512, maximum=131072)
             for filename_key, digest_key in (
                 ("model_filename", "model_sha256"), ("mmproj_filename", "mmproj_sha256"),
@@ -871,6 +882,35 @@ def _configuration_paths(path: str | os.PathLike[str] | None = None) -> tuple[Pa
     return config_path, defaults_path, runtime_override_path(config_path), path is not None
 
 
+_STATIC_CAPABILITY_INPUT_TABLES = (
+    "local_ai_hub", "hardware", "server", "features", "models", "ollama",
+    "smart_ollama", "llama_cpp", "basalt", "ollama_subagents", "async_jobs",
+    "commands", "artifacts", "preprocessing", "code_intelligence",
+    "work_orchestrator", "laya", "deterministic", "automation", "transcription",
+    "speculative_lint", "scheduler", "model_execution",
+)
+
+
+def _static_capability_config_revision(*layers: dict[str, Any]) -> str | None:
+    """Identify parsed static capability inputs before applying hardware overlays.
+
+    Do not reopen configuration files, consult operational mode or expose raw
+    settings. Full and deferred reads of the same declarations share an ID.
+    Unsupported values leave the optional projection unavailable, not config
+    loading broken.
+    """
+    try:
+        selected = [
+            _expand({key: layer[key] for key in _STATIC_CAPABILITY_INPUT_TABLES if key in layer})
+            for layer in layers
+        ]
+        payload = json.dumps(selected, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":"), allow_nan=False)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    except (TypeError, ValueError, OverflowError, UnicodeError):
+        return None
+
+
 def load_config(
     path: str | os.PathLike[str] | None = None, *, probe_hardware: bool = True,
     include_capability_evidence: bool = True,
@@ -895,6 +935,7 @@ def load_config(
                     f"{source_path} requires config_schema_version = 1; run the Local AI Hub updater to migrate it"
                 )
 
+    static_capability_revision = _static_capability_config_revision(defaults, user, runtime)
     # Hardware tuning is an overlay on defaults, then user/runtime overrides.
     # This makes the stock install portable while keeping every knob overridable.
     hardware_cfg = deep_merge(deep_merge(defaults.get("hardware", {}), user.get("hardware", {})), runtime.get("hardware", {}))
@@ -954,10 +995,6 @@ def load_config(
                         # User/runtime overrides win per role. Drop native
                         # artifacts that no selected role or advisory worker uses.
                         selected = deep_merge(native.get("models", {}), configured.get("models", {}))
-                        if ("context_relevance_model" not in configured.get("models", {})
-                                and "fast_code" in configured.get("models", {})):
-                            native["models"]["context_relevance_model"] = selected.get("fast_code", "")
-                            selected["context_relevance_model"] = native["models"]["context_relevance_model"]
                         primary = selected.get("primary")
                         if isinstance(primary, str) and primary and primary == primary.strip() and "\x00" not in primary:
                             for role in ("fast_code", "heavy_code", "reasoning", "general"):
@@ -1064,6 +1101,7 @@ def load_config(
         for tier in data.get("model_execution", {})
     }
     data["_hardware"] = detected
+    data["_static_capability_config_revision"] = static_capability_revision
     # Share the execution projection with capability discovery.
     from .model_capability_matrix import capability_evidence_path, load_capability_projections
     data["_capability_evidence_path"] = str(capability_evidence_path(data) or "")

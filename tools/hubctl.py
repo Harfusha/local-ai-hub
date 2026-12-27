@@ -78,8 +78,12 @@ def _activity_mode_request(mode: str | None = None, *, config_path: str | None =
         if not c._online(timeout=2.0):
             if mode == "preprocessing":
                 return {"success": False, "server_status": "offline", "error": "preprocessing mode requires a running Hub"}
-            config = load_config(config_path or _config_arg())
-            server = config.get("server", {})
+            # The client already resolved this config and runtime override for
+            # its attempted endpoint, without a hardware or evidence probe.
+            # Bind offline state to that same snapshot; never retune or reread
+            # another config generation merely to locate operational_mode.json.
+            config = c.config
+            server = config.get("server", {}) if isinstance(config, dict) else {}
             state_dir = server.get("state_dir") if isinstance(server, dict) else None
             if not state_dir:
                 return {"success": False, "server_status": "offline", "error": "operational mode state directory is not configured"}

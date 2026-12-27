@@ -14,10 +14,8 @@ def local_ai_artifact(action: ArtifactAction = "get", artifact_id: str = "", off
     if not services_module.operation_enabled(services_module.FEATURES, "local_ai_artifact"):
         return {"success": False, "unsupported": True, "error": "local_ai_artifact is disabled in configuration"}
     if action == "source":
-        if not services_module.is_rooted_path(root):
-            return {"success": False, "error": "source requires an explicit absolute root", "terminal": True, "retryable": False}
-        target_workspace = services_module._client_root(root)
-        from .source_slice import read_source_slice
+        from .repository_scope import RepositoryScopeError
+        from .source_slice import authorize_source_root, read_source_slice, source_scope_error
         arguments = {"path": path, "line_start": line_start, "line_end": line_end, "max_chars": max_chars,
                      "offset": offset, "expected_file_sha256": expected_file_sha256, "root": root}
         if slices is not None:
@@ -26,6 +24,10 @@ def local_ai_artifact(action: ArtifactAction = "get", artifact_id: str = "", off
         if error is not None:
             return {"success": False, "error": error, "terminal": True, "retryable": False}
         arguments.pop("root")
+        try:
+            target_workspace = authorize_source_root(services_module.CFG, root)
+        except RepositoryScopeError as exc:
+            return source_scope_error(exc)
         return services_module._compact(read_source_slice(target_workspace, **arguments), "artifact")
     if slices is not None:
         if action not in {"get", "slice"}:
@@ -84,25 +86,20 @@ def local_ai_artifact(action: ArtifactAction = "get", artifact_id: str = "", off
     if artifact_id.startswith("E"):
         if section or binary:
             return {"success": False, "error": "evidence supports text slices only"}
-        result = services_module.CLIENT.post("/api/evidence/get", {"evidence_id": artifact_id, "verify": True})
+        from .evidence_paging import matches_verified_evidence_page
+
+        page_request = {"slices": slices} if slices is not None else {"offset": offset, "max_chars": max_chars}
+        result = services_module.CLIENT.post("/api/evidence/get", {
+            "evidence_id": artifact_id, "verify": True, **page_request,
+        })
         if not isinstance(result, dict) or result.get("success") is not True:
             return services_module._compact(result, "artifact")
-        content = result.get("text")
-        if not isinstance(content, str):
-            return {"success": False, "error": "evidence text unavailable"}
-        metadata = {key: value for key, value in result.items() if key != "text"}
-        if slices is not None:
-            if any(item["offset"] > len(content) for item in slices):
-                return {"success": False, "error": "slice offset exceeds evidence length"}
-            return services_module._compact({**metadata, "total_chars": len(content),
-                "slices": [{"offset": item["offset"], "text": content[item["offset"]:item["offset"] + item["max_chars"]]}
-                           for item in slices], "truncated": False}, "artifact")
-        if offset > len(content):
-            return {"success": False, "error": "offset exceeds evidence length"}
-        text = content[offset:offset + max_chars]
-        next_offset = offset + len(text) if offset + len(text) < len(content) else None
-        return services_module._compact({**metadata, "text": text, "offset": offset, "total_chars": len(content),
-            "next_offset": next_offset, "truncated": offset != 0 or next_offset is not None}, "artifact")
+        if (not matches_verified_evidence_page(result, artifact_id, page_request)
+                or services_module.validate_operation_output("local_ai_artifact", action, result) is not None):
+            return {"success": False, "status_code": 502, "terminal": True, "retryable": False,
+                    "error": "Evidence server did not return the requested bounded page. Update or repair Hub runtime.",
+                    "evidence_id": artifact_id}
+        return services_module._compact(result, "artifact")
     if slices is not None:
         return services_module._compact(services_module.CLIENT.post("/api/artifact/get", {
             "artifact_id": artifact_id,

@@ -377,6 +377,7 @@ class PreprocessStorageMixin:
                     force_refresh INTEGER NOT NULL DEFAULT 0,
                     inventory_request_generation INTEGER NOT NULL DEFAULT 0,
                     inventory_completed_generation INTEGER NOT NULL DEFAULT 0,
+                    inventory_content_recheck_generation INTEGER NOT NULL DEFAULT 0,
                     inventory_hash TEXT,
                     structural_hash TEXT,
                     registered_at REAL NOT NULL,
@@ -523,7 +524,8 @@ class PreprocessStorageMixin:
             project_columns = {
                 row[1] for row in con.execute("PRAGMA table_info(projects)").fetchall()
             }
-            for name in ("inventory_request_generation", "inventory_completed_generation"):
+            for name in ("inventory_request_generation", "inventory_completed_generation",
+                         "inventory_content_recheck_generation"):
                 if name not in project_columns:
                     con.execute(
                         f"ALTER TABLE projects ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0"
@@ -614,14 +616,24 @@ class PreprocessStorageMixin:
                         con.execute("DELETE FROM task_capsules WHERE root=?", (root,))
                         con.execute("DELETE FROM external_index_state WHERE root=?", (root,))
                         self._forget_project_runtime(root)
-                    elif not services_module.Path(root).is_dir():
-                        # Keep the durable root and file refs as the retry marker for
-                        # cleanup_deleted_projects once the secondary indexes are ready.
-                        con.execute(
-                            "UPDATE projects SET status='error',paused=1,retry_after=0,"
-                            "next_check_at=0,updated_at=? WHERE root=?",
-                            (services_module.time.time(), root),
-                        )
+                    else:
+                        state = self._project_root_state(root)
+                        reason = {
+                            "missing": "project_root_missing",
+                            "not_directory": "project root is not a directory",
+                            "volume_unavailable": "project root volume unavailable",
+                            "inaccessible": "project root inaccessible",
+                        }.get(state)
+                        if reason is not None:
+                            # Preserve operator pauses and uncertain running/error
+                            # checkpoints. Ordinary detached roots can recover when
+                            # their checkout returns, without deleting their index.
+                            con.execute(
+                                "UPDATE projects SET status='waiting',last_error=?,retry_after=0,"
+                                "next_check_at=0,updated_at=? WHERE root=? AND paused=0 "
+                                "AND status IN ('queued','waiting','complete')",
+                                (reason, services_module.time.time(), root),
+                            )
                 # A running checkpoint at process startup may have committed
                 # work before its acknowledgement was lost. Require inspection
                 # and explicit resume rather than replaying that checkpoint.
@@ -744,7 +756,8 @@ class PreprocessStorageMixin:
             cutoff = now - 30.0
             self._speed_tracker[root] = (phase, [(t, c) for t, c in history if t >= cutoff])
 
-    def _set_project(self, root: str, *, actor_priority: int | None = None, **values: Any) -> None:
+    def _set_project(self, root: str, *, actor_priority: int | None = None,
+                     _force_generation: int | None = None, **values: Any) -> None:
         from . import preprocess as services_module
         if not values:
             return
@@ -765,12 +778,22 @@ class PreprocessStorageMixin:
         # A step may finish after an operator pauses the project. Preserve the
         # pause in the same SQL write that commits its checkpoint. Only an
         # explicit resume may clear it.
-        columns = ",".join(
-            "status=CASE WHEN paused=1 THEN status ELSE ? END" if key == "status" else
-            "paused=CASE WHEN paused=1 THEN 1 ELSE ? END" if key == "paused" else
-            f"{key}=?" for key in values
-        )
-        params = [*values.values(), root]
+        assignments = []
+        params = []
+        for key, value in values.items():
+            if key == "status":
+                assignments.append("status=CASE WHEN paused=1 THEN status ELSE ? END")
+            elif key == "paused":
+                assignments.append("paused=CASE WHEN paused=1 THEN 1 ELSE ? END")
+            elif key == "force_refresh" and _force_generation is not None:
+                # An older inventory checkpoint cannot clear a newer explicit force.
+                assignments.append("force_refresh=CASE WHEN inventory_request_generation>? THEN force_refresh ELSE ? END")
+                params.append(_force_generation)
+            else:
+                assignments.append(f"{key}=?")
+            params.append(value)
+        columns = ",".join(assignments)
+        params.append(root)
         self._write_retry(
             lambda con: con.execute(f"UPDATE projects SET {columns} WHERE root=?", params),
             actor_priority=actor_priority,
@@ -793,23 +816,32 @@ class PreprocessStorageMixin:
             return
         # A step can make progress by persisting an intentional wait. Preserve
         # its reason and retry deadline instead of immediately clearing them.
-        if "status" in current.keys() and current["status"] in {"waiting", "paused"}:
+        if (current["status"] in {"waiting", "paused"} or current["paused"]
+                or current["last_error"] in {"project_cleanup_pending", "checkpoint_outcome_unknown"}):
             return
         try:
             stats = services_module.json.loads(str(current["stats_json"] or "{}"))
         except (TypeError, ValueError, services_module.json.JSONDecodeError):
-            stats = {}
+            return
         if not isinstance(stats, dict):
-            stats = {}
+            return
         if not current["last_error"] and not current["retry_after"] and "consecutive_errors" not in stats:
             return
         stats.pop("consecutive_errors", None)
-        self._set_project(
-            root,
-            last_error=None,
-            retry_after=0,
-            stats_json=services_module.json_dumps(stats, ensure_ascii=False, separators=(",", ":")),
-        )
+        # A pause, cleanup or newer failure may have arrived after the read.
+        # Clear only the exact checkpoint that this successful step observed.
+        changed = self._write_retry(lambda con: con.execute(
+            "UPDATE projects SET last_error=NULL,retry_after=0,stats_json=?,updated_at=? "
+            "WHERE root=? AND paused=0 AND status IS ? AND last_error IS ? "
+            "AND retry_after IS ? AND stats_json IS ? AND phase IS ? "
+            "AND inventory_request_generation IS ? AND updated_at IS ?",
+            (services_module.json_dumps(stats, ensure_ascii=False, separators=(",", ":")),
+             services_module.time.time(), root, current["status"], current["last_error"],
+             current["retry_after"], current["stats_json"], current["phase"],
+             current["inventory_request_generation"], current["updated_at"]),
+        ).rowcount, actor_priority=0)
+        if changed:
+            self._invalidate_status_cache()
 
     def _run_idle_database_maintenance(self) -> bool:
         """Run coarse derived-index maintenance from an existing idle worker turn."""

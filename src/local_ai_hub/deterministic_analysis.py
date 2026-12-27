@@ -31,14 +31,25 @@ from .unified_diff_parser import parse_unified_diff
 
 
 class DeterministicAnalysisMixin:
-    def file_card(self, root: str, path: str) -> dict[str, Any]:
+    def file_card(self, root: str, path: str, *, expected_hash: str | None = None) -> dict[str, Any]:
         """Build a reusable semantic-ish card using only parsed deterministic facts."""
         root_s = self._root(root)
         with self._lock, closing(self._connect()) as con:
+            if expected_hash is not None:
+                # Bind path-keyed facts and their source receipt to one SQLite
+                # read snapshot. An editor may update the registry before this
+                # independent facts owner, or another owner may reindex now.
+                con.execute("BEGIN")
+                file_row = con.execute(
+                    "SELECT content_hash,language,is_test FROM files WHERE root=? AND path=?", (root_s, path),
+                ).fetchone()
+                if not expected_hash or file_row is None or file_row["content_hash"] != expected_hash:
+                    return {"success": False, "error_code": "deterministic_source_digest_unverified"}
             rows = [dict(r) for r in con.execute(
                 "SELECT kind,name,value,line,extra_json FROM facts WHERE root=? AND path=? ORDER BY line,kind", (root_s, path)
             ).fetchall()]
-            file_row = con.execute("SELECT language,is_test FROM files WHERE root=? AND path=?", (root_s, path)).fetchone()
+            if expected_hash is None:
+                file_row = con.execute("SELECT language,is_test FROM files WHERE root=? AND path=?", (root_s, path)).fetchone()
         kinds: dict[str, list[str]] = defaultdict(list)
         for r in rows:
             value = str(r.get("name") or r.get("value") or "")
@@ -55,7 +66,15 @@ class DeterministicAnalysisMixin:
         ci = {}
         if self.code_index is not None and hasattr(self.code_index, "file_summary"):
             try:
-                ci = self.code_index.file_summary(root_s, path, 80)
+                if expected_hash is None:
+                    ci = self.code_index.file_summary(root_s, path, 80)
+                else:
+                    from .code_index import CodeIndex
+                    if type(self.code_index) is CodeIndex:
+                        summary = self.code_index.file_summary(root_s, path, 80, expected_hash=expected_hash)
+                        if (summary.get("success") is True and summary.get("root") == root_s
+                                and summary.get("path") == path and summary.get("content_hash") == expected_hash):
+                            ci = summary
             except Exception:
                 ci = {}
         return build_file_card(path, language, is_test, kinds, symbols, deps, ci)
@@ -207,7 +226,40 @@ class DeterministicAnalysisMixin:
         embeddings when parsers already provide enough coverage.
         """
         max_chars = max(0, int(max_chars))
-        result = self.query(root, query, limit=30)
+        try:
+            result = self.query(root, query, limit=30)
+        except (OSError, sqlite3.Error):
+            result = None
+        if (not isinstance(result, dict) or result.get("success") is not True
+                or not isinstance(result.get("evidence", []), list)):
+            # A failed query is not an empty successful result. In particular,
+            # a disabled engine must not generate a facts header or run another
+            # code-index lookup behind the caller's back.
+            disabled = getattr(self, "enabled", True) is False
+            failure = {
+                "success": False, "terminal": True, "retryable": False,
+                "status_code": 403 if disabled else 503,
+                "error_code": "capability_feature_disabled" if disabled else "deterministic_context_unavailable",
+                "error": "deterministic context is disabled in configuration" if disabled else "deterministic query did not return valid results",
+                "context": "", "evidence": [], "semantic_used": False,
+                "context_budget_chars": max_chars, "_cacheable": False,
+            }
+            if disabled:
+                failure["unsupported"] = True
+            elif isinstance(result, dict):
+                # Preserve explicit denial rather than recasting it as an
+                # infrastructure failure. Never copy arbitrary nested payloads.
+                status = result.get("status_code")
+                if type(status) is int and 400 <= status <= 599:
+                    failure["status_code"] = status
+                for field in ("blocked", "policy_blocked", "unsupported"):
+                    if result.get(field) is True:
+                        failure[field] = True
+                if failure.get("policy_blocked") or failure["status_code"] in (401, 403) and not failure.get("unsupported"):
+                    failure["policy_blocked"] = True
+                    failure["error_code"] = "deterministic_context_policy_denied"
+                    failure["error"] = "deterministic context is denied by policy"
+            return failure
         pieces = [
             "DETERMINISTIC FACTS:",
             self.render_answer(result, max_items=14),

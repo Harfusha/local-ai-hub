@@ -143,6 +143,14 @@ from local_ai_hub.install_identity import (  # noqa: E402
 )
 from local_ai_hub.rag_storage import rag_index_fingerprint  # noqa: E402
 from tools.config_migrations import _set_table_value, run_config_migrations  # noqa: E402
+from tools.provider_generation_migration import (  # noqa: E402
+    CODEX_MCP, incoming_codex_portable_preimages, legacy_codex_transport_preimages,
+    previous_codex_transport_bytes, retire_owned_codex_standalone, retire_owned_json_standalone,
+    read_provider_update_report, refresh_owned_instruction_block, refresh_owned_json_mcp_entry,
+    verified_local_provider_origin, retire_owned_json_key,
+)
+from tools.local_provider_bundle import refresh_local_provider_bundle  # noqa: E402
+from tools.retired_provider_hooks import migrate_retired_provider_hooks  # noqa: E402
 from tools.setup_preflight import expand_directory, validate_install_paths  # noqa: E402
 from tools.setup_runtime import SetupRuntimeTransaction, validate_installed_runtime_identity  # noqa: E402
 from tools.setup_dependencies import (  # noqa: E402
@@ -176,6 +184,7 @@ from local_ai_hub.generator import (
     generate_global_policy,
     generate_operator_prompt_guidance,
     generate_token_economy_policy,
+    codex_plugin_transport_bytes,
     should_include_profiled_plugin_assets,
     write_all_generated,
 )  # noqa: E402
@@ -761,15 +770,21 @@ def copy_install_tree(
         or (UPDATE_SOURCE_ROOT / name).is_symlink()
     )
     verified_source_root: Path | None = None
+    legacy_preimages: dict[str, bytes] | None = None
 
     def verify_generated_assets() -> tuple[bool, str]:
-        nonlocal verified_source_root
+        nonlocal verified_source_root, legacy_preimages
         try:
             verified_source = _verified_portable_source_root()
             verified_source_root = verified_source
+            if legacy_preimages is None:
+                legacy_preimages = (legacy_codex_transport_preimages(install_dir)
+                                    if verified_source is not None and
+                                    install_dir.resolve() != UPDATE_SOURCE_ROOT.resolve() else {})
             validate_payload_replacement(
                 install_dir, UPDATE_SOURCE_ROOT, payload_roots,
                 incoming_verified=verified_source is not None,
+                **({"legacy_preimages": legacy_preimages} if legacy_preimages else {}),
             )
         except (OSError, ValueError) as exc:
             return False, str(exc)
@@ -794,6 +809,7 @@ def copy_install_tree(
         UPDATE_SOURCE_ROOT, install_dir, config_source, _update_transaction_module.PAYLOAD_FILES,
         retired_files=(*RETIRED_INSTALL_FILES, *retired), retired_file_digests=retired_digests,
         incoming_verified=verified_source_root is not None,
+        **({"legacy_preimages": legacy_preimages} if legacy_preimages else {}),
         before_commit=guarded_before_commit, after_swap=after_swap,
         before_rollback=before_rollback, after_rollback=after_rollback,
         ignored=("__pycache__", "*.pyc", ".pytest_cache", "target", "fixtures", "local_ai_hub.egg-info"),
@@ -2471,122 +2487,14 @@ def global_hub_mcp_configured(mcp_path: Path) -> bool:
 
 
 def remove_managed_gemini_mcp_route(settings_path: Path, install_dir: Path, backup_enabled: bool) -> bool:
-    """Remove the standalone Gemini route only when the install ledger owns it unchanged."""
-    if settings_path.is_symlink() or not settings_path.is_file():
-        return True
-    original_bytes = settings_path.read_bytes()
-    try:
-        data = json.loads(original_bytes.decode("utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"Cannot safely inspect Gemini settings {settings_path}: {exc}") from exc
-    if not isinstance(data, dict):
-        raise RuntimeError(f"Gemini settings must be an object: {settings_path}")
-    servers = data.get("mcpServers")
-    if not isinstance(servers, dict) or "local-ai" not in servers:
-        return True
-    current = servers["local-ai"]
-    try:
-        assert_external_json_key_writable(
-            install_dir, settings_path, container="mcpServers", key="local-ai", current_value=current,
-        )
-    except ValueError:
-        return False
-    if settings_path.read_bytes() != original_bytes:
-        return False
-    backup(settings_path, backup_enabled)
-    del servers["local-ai"]
-    settings_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    forget_external_record(
-        install_dir, settings_path, kind="json_key",
-        owner_marker={"container": "mcpServers", "key": "local-ai"},
+    """Retire only the exact setup-created standalone Gemini route after verified cutover."""
+    removed, detail = retire_owned_json_standalone(
+        install_dir, settings_path, backup_file=lambda path: backup(path, backup_enabled),
     )
-    if original_bytes == settings_path.read_bytes():
-        return False
-    log(f"Removed unchanged Hub Gemini MCP route now supplied by the extension: {settings_path}")
-    return True
+    if removed:
+        log(detail)
+    return removed
 
-
-def _is_managed_gemini_cli_hook(hook: Any) -> bool:
-    if not isinstance(hook, dict):
-        return False
-    name = hook.get("name")
-    command = hook.get("command")
-    return (
-        name in {"local-ai-hub-session-start", "local-ai-hub-before-tool", "local-ai-hub-after-tool"}
-        and isinstance(command, str)
-        and "host_hooks.py" in command
-        and "--host gemini_cli" in command
-    )
-
-
-def remove_managed_gemini_hooks(settings_path: Path, install_dir: Path, backup_enabled: bool) -> bool:
-    """Remove unchanged Hub CLI hooks while retaining every unrelated hook entry."""
-    if settings_path.is_symlink() or not settings_path.is_file():
-        return True
-    original_bytes = settings_path.read_bytes()
-    try:
-        data = json.loads(original_bytes.decode("utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"Cannot safely inspect Gemini settings {settings_path}: {exc}") from exc
-    if not isinstance(data, dict):
-        raise RuntimeError(f"Gemini settings must be an object: {settings_path}")
-    hooks = data.get("hooks")
-    if not isinstance(hooks, dict):
-        return True
-    changed_events: dict[str, list[Any]] = {}
-    for event, groups in hooks.items():
-        if not isinstance(groups, list):
-            continue
-        if not any(
-            _is_managed_gemini_cli_hook(hook)
-            for group in groups if isinstance(group, dict)
-            for hook in group.get("hooks", []) if isinstance(group.get("hooks"), list)
-        ):
-            continue
-        try:
-            assert_external_json_key_writable(
-                install_dir, settings_path, container="hooks", key=event, current_value=groups,
-            )
-        except ValueError:
-            return False
-        changed_events[event] = groups
-    if not changed_events:
-        return True
-
-    if settings_path.read_bytes() != original_bytes:
-        return False
-    updated_hooks = dict(hooks)
-    for event, groups in changed_events.items():
-        kept_groups: list[Any] = []
-        for group in groups:
-            if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
-                kept_groups.append(group)
-                continue
-            remaining = [hook for hook in group["hooks"] if not _is_managed_gemini_cli_hook(hook)]
-            if remaining:
-                replacement = dict(group)
-                replacement["hooks"] = remaining
-                kept_groups.append(replacement)
-            elif set(group) - {"matcher", "hooks"}:
-                kept_groups.append({**group, "hooks": []})
-        if kept_groups:
-            updated_hooks[event] = kept_groups
-        else:
-            updated_hooks.pop(event, None)
-    data["hooks"] = updated_hooks
-    if not updated_hooks:
-        data.pop("hooks", None)
-    backup(settings_path, backup_enabled)
-    settings_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    for event in changed_events:
-        forget_external_record(
-            install_dir, settings_path, kind="json_key",
-            owner_marker={"container": "hooks", "key": event},
-        )
-    if original_bytes == settings_path.read_bytes():
-        return False
-    log(f"Removed unchanged duplicate Hub Gemini CLI hooks: {settings_path}")
-    return True
 
 
 def claude_global_hub_mcp_configured(mcp_path: Path) -> bool:
@@ -2657,6 +2565,32 @@ def gemini_cli_extension_installed(gemini_dir: Path) -> bool:
     return _provider_manifest_named(manifest_path, "local-ai-hub")
 
 
+def gemini_cli_extension_cache_current(gemini_dir: Path, install_dir: Path) -> tuple[bool, str]:
+    """Verify on-disk Gemini cache against the selected installed generation."""
+    source = install_dir / "plugins" / "gemini" / "local-ai-hub"
+    target = gemini_dir / "extensions" / "local-ai-hub"
+    manifest = "gemini-extension.json"
+    if not _provider_manifest_named(source / manifest, "local-ai-hub"):
+        return False, "installed Hub Gemini extension source is missing or invalid"
+    if not _provider_manifest_named(target / manifest, "local-ai-hub"):
+        return False, "Gemini extension cache is absent or unrecognized"
+    source_version = _provider_manifest_version(source / manifest)
+    if not source_version or source_version != _provider_manifest_version(target / manifest):
+        return False, "Gemini extension version differs from the selected installation"
+    try:
+        same_local_source = verified_local_provider_origin(
+            target / ".gemini-extension-install.json", source,
+        )
+    except (OSError, UnicodeError, ValueError, RecursionError):
+        same_local_source = False
+    if not same_local_source:
+        return False, "Gemini extension has a different or unverifiable source; preserved it"
+    source_capability = _provider_capability_identity(source)
+    if source_capability is None or _provider_capability_identity(target) != source_capability:
+        return False, "capability-generation.json or marked payload is stale or unverified"
+    return True, "Gemini extension cache verified on disk; running activation not observed"
+
+
 def ensure_gemini_cli_extension(
     gemini_dir: Path,
     install_dir: Path,
@@ -2665,7 +2599,7 @@ def ensure_gemini_cli_extension(
     manual_actions: list[str] | None = None,
 ) -> bool:
     """Install the local Gemini extension only through Gemini CLI's trust flow."""
-    source = SOURCE_ROOT / "plugins" / "gemini" / "local-ai-hub"
+    source = install_dir / "plugins" / "gemini" / "local-ai-hub"
     manifest_path = source / "gemini-extension.json"
     if not _provider_manifest_named(manifest_path, "local-ai-hub"):
         action = f"Gemini CLI extension source is missing or invalid: {manifest_path}"
@@ -2695,45 +2629,18 @@ def ensure_gemini_cli_extension(
         except (OSError, UnicodeError, json.JSONDecodeError):
             installed_version = None
         if gemini_cli_extension_installed(gemini_dir) and installed_version == source_version:
-            installed_dir = installed_manifest_path.parent
-            install_record_path = installed_dir / ".gemini-extension-install.json"
-            try:
-                install_record = json.loads(install_record_path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeError, json.JSONDecodeError):
-                install_record = None
-            recorded_source = install_record.get("source") if isinstance(install_record, dict) else None
-            recorded_type = install_record.get("type") if isinstance(install_record, dict) else None
-            same_local_source = (
-                recorded_type == "local"
-                and isinstance(recorded_source, str)
-                and os.path.normcase(os.path.normpath(str(Path(recorded_source).resolve())))
-                == os.path.normcase(os.path.normpath(str(source.resolve())))
+            cache_ok, detail = gemini_cli_extension_cache_current(gemini_dir, install_dir)
+            if cache_ok:
+                return True
+            action = (
+                f"Gemini CLI extension has the same version but is not current ({detail}); "
+                "verify the selected local source, increase the source version if needed, then run "
+                "`gemini extensions update local-ai-hub` through Gemini CLI's trust flow"
             )
-            if same_local_source:
-                stale_files = []
-                if _provider_capability_identity(installed_dir) != source_capability:
-                    stale_files.append("capability-generation.json")
-                for source_file in sorted(source.rglob("*")):
-                    if not source_file.is_file() or "__pycache__" in source_file.parts:
-                        continue
-                    installed_file = installed_dir / source_file.relative_to(source)
-                    try:
-                        matches = installed_file.is_file() and installed_file.read_bytes() == source_file.read_bytes()
-                    except OSError:
-                        matches = False
-                    if not matches:
-                        stale_files.append(source_file.relative_to(source).as_posix())
-                if stale_files:
-                    action = (
-                        "Gemini CLI extension has stale files despite claiming the same version "
-                        f"({', '.join(stale_files[:4])}); increase the source version, then run "
-                        "`gemini extensions update local-ai-hub` through Gemini CLI's trust flow"
-                    )
-                    if manual_actions is not None:
-                        manual_actions.append(action)
-                    log(f"Manual agent setup required: {action}")
-                    return False
-            return True
+            if manual_actions is not None:
+                manual_actions.append(action)
+            log(f"Manual agent setup required: {action}")
+            return False
         command = shutil.which("gemini.cmd") or shutil.which("gemini")
         updating = gemini_cli_extension_installed(gemini_dir)
         install_command = (
@@ -2777,8 +2684,9 @@ def ensure_gemini_cli_extension(
             except (OSError, UnicodeError, json.JSONDecodeError):
                 final_version = None
             if result is not None and result.returncode == 0 and final_version == source_version:
-                if _provider_capability_identity(installed_manifest_path.parent) != source_capability:
-                    action = "Gemini CLI extension refresh left a stale or unverifiable capability-generation cache"
+                cache_ok, detail = gemini_cli_extension_cache_current(gemini_dir, install_dir)
+                if not cache_ok:
+                    action = f"Gemini CLI extension refresh left an unverified cache: {detail}"
                     if manual_actions is not None:
                         manual_actions.append(action)
                     log(f"Manual agent setup required: {action}")
@@ -2805,66 +2713,17 @@ def cursor_hub_plugin_installed(cursor_dir: Path) -> bool:
     return _provider_manifest_named(manifest_path, "local-ai-hub")
 
 
-def sync_cursor_plugin_bundle(cursor_dir: Path, backup_enabled: bool) -> bool:
-    """Refresh a recognized local Cursor plugin from the canonical Hub bundle."""
-    source = SOURCE_ROOT / "plugins" / "cursor" / "local-ai-hub"
+def sync_cursor_plugin_bundle(cursor_dir: Path, backup_enabled: bool, hub_dir: Path) -> bool:
+    """Refresh only the verified selected local Cursor bundle, never user files."""
+    source = hub_dir / "plugins" / "cursor" / "local-ai-hub"
     target = cursor_dir / "plugins" / "local" / "local-ai-hub"
-    source_manifest = source / ".cursor-plugin" / "plugin.json"
-    target_manifest = target / ".cursor-plugin" / "plugin.json"
-    if not source.is_dir() or not _provider_manifest_named(source_manifest, "local-ai-hub"):
-        raise RuntimeError(f"Canonical Cursor Hub plugin bundle is missing or invalid: {source}")
-    source_capability = _provider_capability_identity(source)
-    if source_capability is None:
-        log(f"WARNING: preserving Cursor plugin cache because its source capability marker is missing or invalid: {source}")
-        return False
-    if target.is_symlink():
-        log(f"WARNING: preserving linked Cursor plugin directory: {target}")
-        return False
-    if not target.exists():
-        return False
-    if not _provider_manifest_named(target_manifest, "local-ai-hub"):
-        log(f"WARNING: preserving unrecognized Cursor plugin directory: {target}")
-        return False
-    target_version = _provider_manifest_version(target_manifest)
-    source_version = _provider_manifest_version(source_manifest)
-    relation = _release_version_relation(target_version, source_version)
-    if relation is None:
-        log(f"WARNING: preserving Cursor plugin with an uncomparable version: {target_version!r}")
-        return False
-    if relation > 0:
-        if _provider_capability_identity(target) != source_capability:
-            log(f"WARNING: preserving newer Cursor plugin with a different capability generation: {target}")
-            return False
-        log(f"Cursor plugin {target_version} is newer than source {source_version}; preserving installed bundle")
-        return True
-
-    expected_files: dict[str, str] = {}
-    for source_file in sorted(source.rglob("*")):
-        if not source_file.is_file():
-            continue
-        relative = source_file.relative_to(source)
-        if "__pycache__" in relative.parts or source_file.suffix in {".pyc", ".pyo"}:
-            continue
-        if relative.parts[0] == "skills" or relative.as_posix() == "capability-generation.json":
-            continue
-        target_file = target / relative
-        content = source_file.read_bytes()
-        expected_files[relative.as_posix()] = hashlib.sha256(content).hexdigest()
-        if target_file.is_symlink():
-            log(f"WARNING: preserving linked Cursor plugin file: {target_file}")
-            continue
-        target_file.parent.mkdir(parents=True, exist_ok=True)
-        if target_file.is_file() and target_file.read_bytes() == content:
-            continue
-        backup(target_file, backup_enabled)
-        shutil.copy2(source_file, target_file)
-    if not _write_installed_provider_capability_marker(
-        target, source_capability[0], expected_files, backup_enabled,
-    ):
-        log(f"WARNING: Cursor plugin cache capability marker did not read back after refresh: {target}")
-        return False
-    log(f"Cursor plugin bundle refreshed from source: {target}")
-    return True
+    ok, detail = refresh_local_provider_bundle(
+        source, target, manifest_name=".cursor-plugin/plugin.json",
+        excluded=frozenset({"skills"}), allow_install=False, version_relation=_release_version_relation,
+        backup_file=lambda path: backup(path, backup_enabled),
+    )
+    log(detail)
+    return ok
 
 
 def copilot_hub_plugin_enabled(copilot_dir: Path, project_root: Path | None = None) -> bool:
@@ -3093,83 +2952,36 @@ def sync_generated_prompt_policies(root: Path | None = None) -> None:
 def sync_antigravity_plugin_bundle(
     gemini_dir: Path,
     backup_enabled: bool,
-    hub_dir: Path | None = None,
+    hub_dir: Path,
+    *,
+    allow_install: bool = True,
 ) -> bool:
-    """Install or refresh the canonical Hub plugin without replacing unknown data."""
-    source = SOURCE_ROOT / "plugins" / "antigravity" / "local-ai-hub"
+    """Publish a verified local Antigravity bundle with exact prior ownership."""
+    source = hub_dir / "plugins" / "antigravity" / "local-ai-hub"
     target = gemini_dir / "config" / "plugins" / "local-ai-hub"
-    if not source.is_dir() or not _provider_manifest_named(source / "plugin.json", "local-ai-hub"):
-        raise RuntimeError(f"Canonical Antigravity Hub plugin bundle is missing or invalid: {source}")
-    source_capability = _provider_capability_identity(source)
-    if source_capability is None:
-        log(f"WARNING: preserving Antigravity plugin cache because its source capability marker is missing or invalid: {source}")
-        return False
-    if target.is_symlink():
-        log(f"WARNING: preserving linked Antigravity plugin directory: {target}")
-        return False
-    target_exists = target.exists()
-    if target_exists and not _provider_manifest_named(target / "plugin.json", "local-ai-hub"):
-        log(f"WARNING: preserving unrecognized Antigravity plugin directory: {target}")
-        return False
-    if target_exists:
-        target_version = _provider_manifest_version(target / "plugin.json")
-        source_version = _provider_manifest_version(source / "plugin.json")
-        relation = _release_version_relation(target_version, source_version)
-        if relation is None:
-            log(f"WARNING: preserving Antigravity plugin with an uncomparable version: {target_version!r}")
-            return False
-        if relation > 0:
-            if _provider_capability_identity(target) != source_capability:
-                log(f"WARNING: preserving newer Antigravity plugin with a different capability generation: {target}")
-                return False
-            log(f"Antigravity plugin {target_version} is newer than source {source_version}; preserving installed bundle")
-            return True
-    expected_files: dict[str, str] = {}
-    for source_file in sorted(source.rglob("*")):
-        if not source_file.is_file():
-            continue
-        relative = source_file.relative_to(source)
-        if "__pycache__" in relative.parts or source_file.suffix in {".pyc", ".pyo"}:
-            continue
-        if relative.parts[0] in ("skills", "rules") or relative.as_posix() == "capability-generation.json":
-            continue
-        target_file = target / relative
-        content = source_file.read_bytes()
-        rewrite_mcp_config = relative.as_posix() == "mcp_config.json"
-        if rewrite_mcp_config:
-            plugin_config = json.loads(content.decode("utf-8"))
-            servers = plugin_config.get("mcpServers") if isinstance(plugin_config, dict) else None
-            if isinstance(servers, dict):
-                for server in servers.values():
-                    if not isinstance(server, dict):
-                        continue
-                    env = server.setdefault("env", {})
-                    if isinstance(env, dict):
-                        env["LOCAL_AI_HUB_DIR"] = str((hub_dir or SOURCE_ROOT).resolve())
-                content = (json.dumps(plugin_config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-        expected_files[relative.as_posix()] = hashlib.sha256(content).hexdigest()
-        if target_file.is_symlink():
-            log(f"WARNING: preserving linked Antigravity plugin file: {target_file}")
-            continue
-        target_file.parent.mkdir(parents=True, exist_ok=True)
-        if target_file.is_file() and target_file.read_bytes() == content:
-            continue
-        backup(target_file, backup_enabled)
-        if rewrite_mcp_config:
-            target_file.write_bytes(content)
-        else:
-            shutil.copy2(source_file, target_file)
-    for prune_name in ("skills", "rules"):
-        prune_dir = target / prune_name
-        if prune_dir.exists() and not prune_dir.is_symlink():
-            shutil.rmtree(prune_dir, ignore_errors=True)
-    if not _write_installed_provider_capability_marker(
-        target, source_capability[0], expected_files, backup_enabled,
-    ):
-        log(f"WARNING: Antigravity plugin cache capability marker did not read back after refresh: {target}")
-        return False
-    log(f"Antigravity plugin bundle {'installed' if not target_exists else 'refreshed'} from source: {target}")
-    return True
+
+    def rewrite(name: str, content: bytes) -> bytes:
+        if name != "mcp_config.json":
+            return content
+        plugin_config = json.loads(content)
+        servers = plugin_config.get("mcpServers") if isinstance(plugin_config, dict) else None
+        entry = servers.get("local-ai") if isinstance(servers, dict) else None
+        if not isinstance(entry, dict) or set(servers) != {"local-ai"}:
+            raise ValueError("unrecognized canonical Antigravity MCP manifest")
+        env = entry.get("env")
+        if not isinstance(env, dict):
+            raise ValueError("canonical Antigravity MCP manifest lacks environment")
+        env["LOCAL_AI_HUB_DIR"] = str(hub_dir.resolve())
+        return (json.dumps(plugin_config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+    ok, detail = refresh_local_provider_bundle(
+        source, target, manifest_name="plugin.json",
+        excluded=frozenset({"skills", "rules"}), allow_install=allow_install,
+        version_relation=_release_version_relation, rewrite=rewrite,
+        backup_file=lambda path: backup(path, backup_enabled),
+    )
+    log(detail)
+    return ok
 
 
 def sync_antigravity_mcp_schemas(schemas_dir: Path, target_dir: Path, backup_enabled: bool) -> None:
@@ -3196,81 +3008,14 @@ def sync_antigravity_mcp_schemas(schemas_dir: Path, target_dir: Path, backup_ena
         target_path.write_text(content, encoding="utf-8")
 
 
-def _remove_duplicate_antigravity_mcp(path: Path, install_dir: Path, backup_enabled: bool) -> bool:
-    """Remove only the exact standalone Hub server shadowed by the native plugin."""
-    if not path.is_file():
-        return False
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"Cannot safely inspect Antigravity MCP config {path}: {exc}") from exc
-    servers = data.get("mcpServers") if isinstance(data, dict) else None
-    entry = servers.get("local-ai") if isinstance(servers, dict) else None
-    env = entry.get("env") if isinstance(entry, dict) else None
-    args = entry.get("args") if isinstance(entry, dict) else None
-    if not isinstance(env, dict) or not isinstance(args, list):
-        return False
-    configured_root = str(env.get("LOCAL_AI_CONFIG") or "")
-    try:
-        is_hub_entry = (
-            Path(configured_root).resolve() == (install_dir / "config.toml").resolve()
-            and args == ["-m", "local_ai_hub.mcp_server"]
-            and str(env.get("LOCAL_AI_AGENT") or "") in {"gemini", "antigravity"}
-        )
-    except (OSError, ValueError):
-        is_hub_entry = False
-    if not is_hub_entry:
-        return False
-    backup(path, backup_enabled)
-    servers.pop("local-ai", None)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    log(f"Removed duplicate standalone Antigravity Hub MCP route; native plugin remains active: {path}")
-    return True
-
-
-def _remove_duplicate_antigravity_hooks(path: Path, backup_enabled: bool) -> bool:
-    """Remove only exact generated Hub hooks shadowed by the native plugin."""
-    if not path.is_file():
-        return False
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"Cannot safely inspect Antigravity hooks {path}: {exc}") from exc
-    hook = data.get("local-ai-hub") if isinstance(data, dict) else None
-    runner_name = "local-ai-hook.cmd" if os.name == "nt" else "local-ai-hook.sh"
-    current_runner = str((path.parent / runner_name).resolve())
-    legacy_runner = runner_name if os.name == "nt" else f"./{runner_name}"
-    generated_configs = [
-        _antigravity_hook_config(f'"{current_runner}"'),
-        _antigravity_hook_config(current_runner),
-        _antigravity_hook_config(legacy_runner),
-    ]
-    # Recognize the previous exact Hub-owned hook shape so it can be safely
-    # removed when the native plugin becomes active after this upgrade.
-    generated_configs.extend(_antigravity_hook_config(prefix, legacy=True) for prefix in (
-        f'"{current_runner}"', current_runner, legacy_runner,
-    ))
-    for config in list(generated_configs):
-        if "PostToolUse" not in config:
-            continue
-        legacy = json.loads(json.dumps(config))
-        legacy["PostToolUse"][0]["matcher"] = "edit_file|write_file"
-        generated_configs.append(legacy)
-    # Earlier releases emitted only the narrow PreToolUse policy.
-    generated_configs.append({
-        "enabled": True,
-        "PreToolUse": [{
-            "matcher": "read_file|run_command",
-            "hooks": [{"type": "command", "command": f"{legacy_runner} PreToolUse", "timeout": 15}],
-        }],
-    })
-    if not any(hook == expected for expected in generated_configs):
-        return False
-    backup(path, backup_enabled)
-    data.pop("local-ai-hub", None)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    log(f"Removed duplicate standalone Antigravity Hub hooks; native plugin remains active: {path}")
-    return True
+def _remove_duplicate_antigravity_hooks(path: Path, install_dir: Path, backup_enabled: bool) -> bool:
+    """Retire only the exact prior setup-created Antigravity hook key."""
+    ok, detail = retire_owned_json_key(
+        install_dir, path, container="", key="local-ai-hub",
+        backup_file=lambda candidate: backup(candidate, backup_enabled),
+    )
+    log(detail)
+    return ok
 
 
 def _provider_manifest_named(manifest_path: Path, expected_name: str) -> bool:
@@ -3310,36 +3055,6 @@ def _plugin_source_identity_summary(plugin_root: Path) -> str | None:
         return None
     return f"expected Hub source version {version}, capability generation {identity[0]}"
 
-
-def _write_installed_provider_capability_marker(
-    target: Path, generation: str, expected_files: dict[str, str], backup_enabled: bool,
-) -> bool:
-    """Record the expected installed subset while retaining the full source generation."""
-    if not expected_files:
-        return False
-    marker: dict[str, Any] = {
-        "schema_version": 1,
-        "capability_generation": generation,
-        "generator_contract": 2,
-        "files": expected_files,
-    }
-    marker["content_id"] = hashlib.sha256(
-        json.dumps(marker, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
-    marker_path = target / "capability-generation.json"
-    if marker_path.is_symlink():
-        return False
-    content = (json.dumps(marker, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
-    if not marker_path.is_file() or marker_path.read_bytes() != content:
-        if marker_path.exists():
-            backup(marker_path, backup_enabled)
-        marker_path.parent.mkdir(parents=True, exist_ok=True)
-        marker_path.write_bytes(content)
-    from tools.verify_agent_handshake import verified_plugin_generation
-
-    actual, _ = verified_plugin_generation(target)
-    return (actual is not None and actual["capability_generation"] == generation
-            and actual["content_id"] == marker["content_id"])
 
 
 def _release_version_relation(installed: str | None, source: str | None) -> int | None:
@@ -3611,7 +3326,13 @@ def sync_gemini_cli_hooks(
     hub_python: Path,
     backup_enabled: bool,
 ) -> bool:
-    """Install bounded Gemini CLI lifecycle/tool hooks without replacing user hooks."""
+    """Install only the meaningful Gemini CLI SessionStart callback."""
+    retired, detail = migrate_retired_provider_hooks(
+        "gemini", path, install_dir, hub_python, backup_file=lambda candidate: backup(candidate, backup_enabled),
+    )
+    if not retired:
+        log(detail)
+        return False
     path.parent.mkdir(parents=True, exist_ok=True)
     path_existed = path.exists()
     data: dict[str, Any] = {}
@@ -3636,8 +3357,6 @@ def sync_gemini_cli_hooks(
     command = f'"{hub_python.resolve()}" "{hook_script.resolve()}" --host gemini_cli'
     specs = {
         "SessionStart": {"hooks": [{"name": "local-ai-hub-session-start", "type": "command", "command": command, "timeout": 5000}]},
-        "BeforeTool": {"matcher": "read_file|run_shell_command", "hooks": [{"name": "local-ai-hub-before-tool", "type": "command", "command": command, "timeout": 5000}]},
-        "AfterTool": {"matcher": "write_file|replace", "hooks": [{"name": "local-ai-hub-after-tool", "type": "command", "command": command, "timeout": 5000}]},
     }
     changes: dict[str, tuple[list[Any] | None, list[Any]]] = {}
     for event, entry in specs.items():
@@ -3680,240 +3399,6 @@ def sync_gemini_cli_hooks(
     log(f"Gemini CLI hooks configured: {path}")
     return True
 
-
-def sync_cursor_session_start_hook(
-    path: Path,
-    install_dir: Path,
-    hub_python: Path,
-    backup_enabled: bool,
-) -> bool:
-    """Install a reversible Cursor sessionStart hook when its target list is Hub-owned or absent."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path_existed = path.exists()
-    data: dict[str, Any] = {}
-    if path.exists():
-        try:
-            parsed = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            raise RuntimeError(f"Cannot parse Cursor hooks {path}: {exc}") from exc
-        if not isinstance(parsed, dict):
-            raise RuntimeError(f"Cursor hooks must be a JSON object: {path}")
-        data = parsed
-    if data.get("version", 1) != 1:
-        log(f"Cursor hooks preserved because the version is unsupported: {path}")
-        return False
-    hooks_existed = "hooks" in data
-    version_existed = "version" in data
-    hooks = data.setdefault("hooks", {})
-    if not isinstance(hooks, dict):
-        log(f"Cursor hooks preserved because 'hooks' is not an object: {path}")
-        return False
-    hook_script = install_dir / "src" / "local_ai_hub" / "repo_plan" / "host_hooks.py"
-    if not hook_script.is_file():
-        log(f"Cursor sessionStart hook source is unavailable: {hook_script}")
-        return False
-    command = f'"{hub_python.resolve()}" "{hook_script.resolve()}" --host cursor'
-    entry = {"command": command}
-    current = hooks.get("sessionStart")
-    if isinstance(current, list) and entry in current:
-        return True
-    preimage: list[Any] | None = None
-    if current is not None:
-        if not isinstance(current, list):
-            log(f"Cursor sessionStart hooks preserved because the value is not a list: {path}")
-            return False
-        if _ACTIVE_INSTALL_ROOT is not None:
-            try:
-                assert_external_json_key_writable(
-                    _ACTIVE_INSTALL_ROOT, path, container="hooks", key="sessionStart",
-                    current_value=current,
-                )
-            except ValueError:
-                log(f"Cursor sessionStart hooks preserved because the existing list is not Hub-owned: {path}")
-                return False
-        preimage = json.loads(json.dumps(current))
-        hooks["sessionStart"] = [*current, entry]
-    else:
-        hooks["sessionStart"] = [entry]
-    backup(path, backup_enabled)
-    data["version"] = 1
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    if _ACTIVE_INSTALL_ROOT is not None:
-        if path_existed:
-            record_external_json_key(
-                _ACTIVE_INSTALL_ROOT, path, container="hooks", key="sessionStart",
-                preimage=preimage, postimage=hooks["sessionStart"],
-            )
-            if not hooks_existed:
-                record_external_json_container(
-                    _ACTIVE_INSTALL_ROOT, path, container_path="hooks", container_type="object",
-                )
-            if not version_existed:
-                record_external_json_key(
-                    _ACTIVE_INSTALL_ROOT, path, container="", key="version",
-                    preimage=None, postimage=1,
-                )
-        else:
-            record_external_file(_ACTIVE_INSTALL_ROOT, path, path.read_bytes())
-    log(f"Cursor sessionStart hook configured: {path}")
-    return True
-
-
-def sync_cursor_before_shell_hook(
-    path: Path,
-    install_dir: Path,
-    hub_python: Path,
-    backup_enabled: bool,
-) -> bool:
-    """Add a managed Cursor shell policy hook; safe calls still require host approval."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    existed = path.exists()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8")) if existed else {}
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"Cannot parse Cursor hooks {path}: {exc}") from exc
-    if not isinstance(data, dict) or data.get("version", 1) != 1:
-        log(f"Cursor hooks preserved because the version or root is unsupported: {path}")
-        return False
-    hooks_existed = "hooks" in data
-    version_existed = "version" in data
-    hooks = data.setdefault("hooks", {})
-    if not isinstance(hooks, dict):
-        log(f"Cursor hooks preserved because 'hooks' is not an object: {path}")
-        return False
-    hook_script = install_dir / "src" / "local_ai_hub" / "repo_plan" / "host_hooks.py"
-    if not hook_script.is_file():
-        log(f"Cursor shell hook source is unavailable: {hook_script}")
-        return False
-    entry = {
-        "command": f'"{hub_python.resolve()}" "{hook_script.resolve()}" --host cursor --event beforeShellExecution',
-        "failClosed": True,
-    }
-    current = hooks.get("beforeShellExecution")
-    if isinstance(current, list) and entry in current:
-        if _ACTIVE_INSTALL_ROOT is not None:
-            try:
-                assert_external_json_key_writable(
-                    _ACTIVE_INSTALL_ROOT, path, container="hooks", key="beforeShellExecution",
-                    current_value=current,
-                )
-            except ValueError:
-                log(f"Cursor beforeShellExecution hook preserved because its ownership cannot be verified: {path}")
-                return False
-        return True
-    if current is not None and not isinstance(current, list):
-        log(f"Cursor beforeShellExecution hooks preserved because the value is not a list: {path}")
-        return False
-    if current is not None and _ACTIVE_INSTALL_ROOT is not None:
-        try:
-            assert_external_json_key_writable(
-                _ACTIVE_INSTALL_ROOT, path, container="hooks", key="beforeShellExecution",
-                current_value=current,
-            )
-        except ValueError:
-            log(f"Cursor beforeShellExecution hooks preserved because the existing list is not Hub-owned: {path}")
-            return False
-    preimage = json.loads(json.dumps(current)) if current is not None else None
-    hooks["beforeShellExecution"] = [*(current or []), entry]
-    data["version"] = 1
-    backup(path, backup_enabled)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    if _ACTIVE_INSTALL_ROOT is not None:
-        if existed:
-            record_external_json_key(
-                _ACTIVE_INSTALL_ROOT, path, container="hooks", key="beforeShellExecution",
-                preimage=preimage, postimage=hooks["beforeShellExecution"],
-            )
-            if not hooks_existed:
-                record_external_json_container(
-                    _ACTIVE_INSTALL_ROOT, path, container_path="hooks", container_type="object",
-                )
-            if not version_existed:
-                record_external_json_key(
-                    _ACTIVE_INSTALL_ROOT, path, container="", key="version",
-                    preimage=None, postimage=1,
-                )
-        else:
-            record_external_file(_ACTIVE_INSTALL_ROOT, path, path.read_bytes())
-    log(f"Cursor beforeShellExecution hook configured: {path}")
-    return True
-
-
-def sync_cursor_after_file_edit_hook(
-    path: Path,
-    install_dir: Path,
-    hub_python: Path,
-    backup_enabled: bool,
-) -> bool:
-    """Add a non-blocking Cursor post-edit static-check hook."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    existed = path.exists()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8")) if existed else {}
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"Cannot parse Cursor hooks {path}: {exc}") from exc
-    if not isinstance(data, dict) or data.get("version", 1) != 1:
-        log(f"Cursor hooks preserved because the version or root is unsupported: {path}")
-        return False
-    hooks_existed = "hooks" in data
-    version_existed = "version" in data
-    hooks = data.setdefault("hooks", {})
-    if not isinstance(hooks, dict):
-        log(f"Cursor hooks preserved because 'hooks' is not an object: {path}")
-        return False
-    hook_script = install_dir / "src" / "local_ai_hub" / "repo_plan" / "host_hooks.py"
-    if not hook_script.is_file():
-        log(f"Cursor afterFileEdit hook source is unavailable: {hook_script}")
-        return False
-    entry = {
-        "command": f'"{hub_python.resolve()}" "{hook_script.resolve()}" --host cursor --event afterFileEdit',
-        "timeout": 5,
-    }
-    current = hooks.get("afterFileEdit")
-    if isinstance(current, list) and entry in current:
-        if _ACTIVE_INSTALL_ROOT is not None:
-            try:
-                assert_external_json_key_writable(
-                    _ACTIVE_INSTALL_ROOT, path, container="hooks", key="afterFileEdit", current_value=current,
-                )
-            except ValueError:
-                log(f"Cursor afterFileEdit hook preserved because its ownership cannot be verified: {path}")
-                return False
-        return True
-    if current is not None and not isinstance(current, list):
-        log(f"Cursor afterFileEdit hooks preserved because the value is not a list: {path}")
-        return False
-    if current is not None and _ACTIVE_INSTALL_ROOT is not None:
-        try:
-            assert_external_json_key_writable(
-                _ACTIVE_INSTALL_ROOT, path, container="hooks", key="afterFileEdit", current_value=current,
-            )
-        except ValueError:
-            log(f"Cursor afterFileEdit hooks preserved because the existing list is not Hub-owned: {path}")
-            return False
-    preimage = json.loads(json.dumps(current)) if current is not None else None
-    hooks["afterFileEdit"] = [*(current or []), entry]
-    data["version"] = 1
-    backup(path, backup_enabled)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    if _ACTIVE_INSTALL_ROOT is not None:
-        if existed:
-            record_external_json_key(
-                _ACTIVE_INSTALL_ROOT, path, container="hooks", key="afterFileEdit",
-                preimage=preimage, postimage=hooks["afterFileEdit"],
-            )
-            if not hooks_existed:
-                record_external_json_container(
-                    _ACTIVE_INSTALL_ROOT, path, container_path="hooks", container_type="object",
-                )
-            if not version_existed:
-                record_external_json_key(
-                    _ACTIVE_INSTALL_ROOT, path, container="", key="version", preimage=None, postimage=1,
-                )
-        else:
-            record_external_file(_ACTIVE_INSTALL_ROOT, path, path.read_bytes())
-    log(f"Cursor afterFileEdit hook configured: {path}")
-    return True
 
 
 def sync_windsurf_policy_hooks(
@@ -3993,60 +3478,6 @@ def sync_windsurf_policy_hooks(
     log(f"Windsurf policy hooks configured: {path}")
     return True
 
-
-def sync_copilot_tool_hooks(
-    path: Path,
-    install_dir: Path,
-    hub_python: Path,
-    backup_enabled: bool,
-    *,
-    skip_events: set[str] | None = None,
-) -> bool:
-    """Install reversible Copilot CLI tool hooks in its documented user hook directory."""
-    hook_script = install_dir / "src" / "local_ai_hub" / "repo_plan" / "host_hooks.py"
-    if not hook_script.is_file():
-        log(f"Copilot hook source is unavailable: {hook_script}")
-        return False
-    command = f'"{hub_python.resolve()}" "{hook_script.resolve()}" --host copilot'
-    configured_hooks = {
-        "preToolUse": [{
-            "type": "command", "command": command + " --event preToolUse", "timeoutSec": 5,
-        }],
-    }
-    skipped = {event.casefold() for event in (skip_events or set())}
-    configured_hooks = {
-        event: handlers for event, handlers in configured_hooks.items()
-        if event.casefold() not in skipped
-    }
-    if not configured_hooks:
-        return True
-    postimage = {"version": 1, "hooks": configured_hooks}
-    serialized = json.dumps(postimage, indent=2, ensure_ascii=False) + "\n"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        try:
-            current = path.read_bytes()
-        except OSError as exc:
-            log(f"Copilot hook preserved because it cannot be read: {path} ({exc})")
-            return False
-        try:
-            assert_external_file_writable(install_dir, path, current)
-        except ValueError:
-            if current.decode("utf-8", errors="replace") == serialized:
-                return True
-            log(f"Copilot hook preserved because it is not Hub-owned: {path}")
-            return False
-    backup(path, backup_enabled)
-    path.write_text(serialized, encoding="utf-8")
-    if _ACTIVE_INSTALL_ROOT is not None:
-        # Text-mode newline translation differs by platform; ownership must hash
-        # the exact bytes that uninstall will compare against.
-        record_external_file(_ACTIVE_INSTALL_ROOT, path, path.read_bytes())
-    log(f"Copilot {' and '.join(configured_hooks)} hooks configured: {path}")
-    return True
-
-
-sync_copilot_pre_tool_hook = sync_copilot_tool_hooks
 
 
 def devin_config_dir() -> Path:
@@ -4174,17 +3605,25 @@ def _configure_gemini_instance_impl(
     agent_components: dict[str, Any] | None = None,
     manual_actions: list[str] | None = None,
     interactive: bool = False,
-) -> None:
-    """Configure a single .gemini root (skills, instructions, MCP configs, permissions, schemas)."""
+) -> bool:
+    """Configure a single .gemini root and return verified Antigravity cache truth."""
     gemini_dir.mkdir(parents=True, exist_ok=True)
+    gemini_cache_verified: bool | None = None
     if (
         Path(gemini_dir).resolve() == (Path.home() / ".gemini").resolve()
         and _agent_component_enabled(agent_components, "gemini", "mcp")
     ):
-        ensure_gemini_cli_extension(
+        gemini_cache_verified = ensure_gemini_cli_extension(
             gemini_dir, install_dir, interactive=interactive, manual_actions=manual_actions,
         )
     gemini_extension_enabled = gemini_cli_extension_active(gemini_dir, project_root)
+    if gemini_extension_enabled and gemini_cache_verified is None:
+        gemini_cache_verified, _detail = gemini_cli_extension_cache_current(gemini_dir, install_dir)
+    if gemini_extension_enabled and not gemini_cache_verified:
+        action = "Gemini CLI extension enabled but its selected generation is unverified; existing standalone MCP and hook entries preserved, no duplicate added"
+        if manual_actions is not None:
+            manual_actions.append(action)
+        log(f"Manual agent setup required: {action}")
     antigravity_plugin_present = antigravity_plugin_installed(gemini_dir)
     antigravity_plugin_selected = _agent_component_enabled(agent_components, "antigravity", "plugin")
     antigravity_plugin_route_selected = (
@@ -4192,15 +3631,17 @@ def _configure_gemini_instance_impl(
         and _agent_component_enabled(agent_components, "antigravity", "mcp", default=True)
         and _agent_hooks_enabled(agent_components, "antigravity", default=True)
     )
+    antigravity_cache_verified = False
     if antigravity_plugin_present and antigravity_plugin_selected:
-        sync_antigravity_plugin_bundle(gemini_dir, backup_enabled, install_dir)
+        antigravity_cache_verified = sync_antigravity_plugin_bundle(gemini_dir, backup_enabled, install_dir)
     elif not antigravity_plugin_present and antigravity_plugin_route_selected:
-        antigravity_plugin_present = sync_antigravity_plugin_bundle(gemini_dir, backup_enabled, install_dir)
-        if not antigravity_plugin_present:
-            action = f"Antigravity plugin directory is occupied by unrecognized content; standalone Hub MCP/hooks retained: {gemini_dir / 'config' / 'plugins' / 'local-ai-hub'}"
-            if manual_actions is not None:
-                manual_actions.append(action)
-            log(f"Manual agent setup required: {action}")
+        antigravity_cache_verified = sync_antigravity_plugin_bundle(gemini_dir, backup_enabled, install_dir)
+        antigravity_plugin_present = antigravity_plugin_installed(gemini_dir)
+    if (antigravity_plugin_present or antigravity_plugin_route_selected) and not antigravity_cache_verified:
+        action = f"Antigravity local plugin generation unverified; existing standalone Hub MCP/hooks retained: {gemini_dir / 'config' / 'plugins' / 'local-ai-hub'}"
+        if manual_actions is not None:
+            manual_actions.append(action)
+        log(f"Manual agent setup required: {action}")
     if (
         _agent_component_enabled(agent_components, "gemini", "skills")
         or _agent_component_enabled(agent_components, "antigravity", "skills", default=False)
@@ -4260,7 +3701,7 @@ def _configure_gemini_instance_impl(
     if _agent_component_enabled(agent_components, "gemini", "mcp"):
         gemini_settings = gemini_dir / "settings.json"
         if gemini_extension_enabled:
-            if global_hub_mcp_configured(gemini_settings):
+            if gemini_cache_verified and global_hub_mcp_configured(gemini_settings):
                 if not remove_managed_gemini_mcp_route(gemini_settings, install_dir, backup_enabled):
                     action = f"Gemini CLI extension and standalone MCP both configured in {gemini_settings}; review the unowned route manually"
                     if manual_actions is not None:
@@ -4275,7 +3716,11 @@ def _configure_gemini_instance_impl(
     if _agent_component_enabled(agent_components, "antigravity", "mcp", default=True):
         antigravity_mcp = gemini_dir / "config" / "mcp_config.json"
         if antigravity_plugin_present:
-            removed_duplicate = _remove_duplicate_antigravity_mcp(antigravity_mcp, install_dir, backup_enabled)
+            removed_duplicate = False
+            if antigravity_cache_verified:
+                removed_duplicate, _detail = retire_owned_json_standalone(
+                    install_dir, antigravity_mcp, backup_file=lambda path: backup(path, backup_enabled),
+                )
             if not removed_duplicate and global_hub_mcp_configured(antigravity_mcp):
                 action = f"Antigravity plugin and standalone MCP both configured in {antigravity_mcp}; remove one route"
                 if manual_actions is not None:
@@ -4293,17 +3738,22 @@ def _configure_gemini_instance_impl(
     if _agent_hooks_enabled(agent_components, "gemini"):
         gemini_settings = gemini_dir / "settings.json"
         if gemini_extension_enabled:
-            if global_hub_hooks_configured(gemini_settings, "gemini_cli"):
-                if not remove_managed_gemini_hooks(gemini_settings, install_dir, backup_enabled):
-                    action = f"Gemini CLI extension and standalone hooks both configured in {gemini_settings}; review the unowned hooks manually"
-                    if manual_actions is not None:
-                        manual_actions.append(action)
-                    log(f"Manual agent setup required: {action}")
+            hooks_ok, detail = migrate_retired_provider_hooks(
+                "gemini", gemini_settings, install_dir, hub_python,
+                include_gemini_startup=bool(gemini_cache_verified),
+                backup_file=lambda candidate: backup(candidate, backup_enabled),
+            )
+            if not hooks_ok:
+                action = f"Gemini CLI standalone hooks require review in {gemini_settings}: {detail}"
+                if manual_actions is not None:
+                    manual_actions.append(action)
+                log(f"Manual agent setup required: {action}")
         elif not sync_gemini_cli_hooks(gemini_settings, install_dir, hub_python, backup_enabled):
             action = f"Merge Gemini CLI lifecycle hooks manually in {gemini_settings}"
             if manual_actions is not None:
                 manual_actions.append(action)
             log(f"Manual agent setup required: {action}")
+    return antigravity_cache_verified
 
 
 def configure_gemini_instance(
@@ -4327,7 +3777,7 @@ def configure_gemini_instance(
         _ACTIVE_INSTALL_ROOT = candidate_root
         write_install_manifest(candidate_root)
     try:
-        _configure_gemini_instance_impl(
+        antigravity_cache_verified = _configure_gemini_instance_impl(
             gemini_dir, install_dir, hub_python, serena, cfg, backup_enabled, include_companion,
             project_root=project_root, agent_components=agent_components,
             manual_actions=manual_actions, interactive=interactive,
@@ -4341,7 +3791,8 @@ def configure_gemini_instance(
                 hook_data = json.loads(antigravity_hooks.read_text(encoding="utf-8")) if antigravity_hooks.is_file() else {}
             except (OSError, UnicodeError, json.JSONDecodeError) as exc:
                 raise RuntimeError(f"Cannot safely inspect Antigravity hooks {antigravity_hooks}: {exc}") from exc
-            removed_duplicate = _remove_duplicate_antigravity_hooks(antigravity_hooks, backup_enabled)
+            removed_duplicate = (antigravity_cache_verified
+                                 and _remove_duplicate_antigravity_hooks(antigravity_hooks, install_dir, backup_enabled))
             if not removed_duplicate and isinstance(hook_data, dict) and "local-ai-hub" in hook_data:
                 action = f"Antigravity plugin and global Hub hooks both configured in {antigravity_hooks}; remove one route"
                 if manual_actions is not None:
@@ -4490,131 +3941,10 @@ def codex_hub_plugin_enabled(path: Path) -> bool:
     return isinstance(plugin, dict) and plugin.get("enabled") is True
 
 
-def _configure_codex_plugin_mcp_transport(
-    install_dir: Path, http_url: str | None, backup_enabled: bool, *,
-    preserve_existing_http: bool = False,
-) -> tuple[bool, str]:
-    """Generate the setup-owned plugin route while preserving the bundled stdio source."""
-    from tools.verify_agent_handshake import verified_plugin_generation
-
-    install_root = install_dir.resolve()
-    if install_root == SOURCE_ROOT.resolve():
-        return False, "Source checkout plugin manifest preserved; setup-managed transport requires an installed copy"
-    source_plugin = SOURCE_ROOT / "plugins" / "codex" / "local-ai-hub"
-    target_plugin = install_root / "plugins" / "codex" / "local-ai-hub"
-    try:
-        if source_plugin.is_symlink() or target_plugin.is_symlink():
-            return False, "Codex plugin directory is a symbolic link; manifest was preserved"
-        target_plugin.relative_to(install_root)
-        current_root = target_plugin
-        while current_root != install_root:
-            if current_root.is_symlink():
-                return False, "Codex plugin install path contains a symbolic link; manifest was preserved"
-            current_root = current_root.parent
-        source_manifest = json.loads((source_plugin / "plugin.json").read_text(encoding="utf-8-sig"))
-        target_manifest = json.loads((target_plugin / "plugin.json").read_text(encoding="utf-8-sig"))
-        if (not isinstance(source_manifest, dict) or not isinstance(target_manifest, dict)
-                or source_manifest.get("name") != "local-ai-hub"
-                or target_manifest.get("name") != "local-ai-hub"
-                or source_manifest.get("version") != target_manifest.get("version")):
-            return False, "Codex plugin source and installed versions do not match; manifest was preserved"
-        canonical_path = source_plugin / "mcp.json"
-        target_path = target_plugin / "mcp.json"
-        marker_path = target_plugin / "capability-generation.json"
-        if any(path.is_symlink() for path in (
-                source_plugin / "plugin.json", target_plugin / "plugin.json",
-                canonical_path, target_path, marker_path,
-        )):
-            return False, "Codex plugin manifest or capability marker is a symbolic link; preserved"
-        canonical_bytes = canonical_path.read_bytes()
-        current_bytes = target_path.read_bytes()
-        source_marker, source_error = verified_plugin_generation(source_plugin)
-        target_marker, target_error = verified_plugin_generation(target_plugin)
-        if source_marker is None or target_marker is None:
-            return False, f"Codex plugin generation is unverifiable ({source_error}; {target_error}); manifest was preserved"
-        marker_files = dict(target_marker["files"])
-        if "mcp.json" not in marker_files and current_bytes != canonical_bytes:
-            return False, "Codex plugin MCP manifest is locally edited and unowned; manifest was preserved"
-        if (http_url is None and preserve_existing_http and "mcp.json" in marker_files
-                and current_bytes != canonical_bytes):
-            previous_config = json.loads(current_bytes)
-            servers = previous_config.get("mcpServers") if isinstance(previous_config, dict) else None
-            previous_route = servers.get("local-ai") if isinstance(servers, dict) else None
-            previous_url = previous_route.get("url") if isinstance(previous_route, dict) else None
-            previous_match = (
-                re.fullmatch(r"http://127\.0\.0\.1:(\d{1,5})/mcp", previous_url)
-                if isinstance(previous_url, str) else None
-            )
-            if (isinstance(previous_route, dict)
-                    and set(previous_route) == {"type", "url"}
-                    and previous_route.get("type") == "streamable-http"
-                    and previous_match is not None
-                    and 1 <= int(previous_match.group(1)) <= 65535):
-                return True, "HTTP probe unavailable; preserving the existing setup-owned Codex MCP route"
-            return False, "Existing setup-owned Codex MCP route is invalid; manifest was preserved"
-        if http_url is None:
-            desired_bytes = canonical_bytes
-            marker_files.pop("mcp.json", None)
-        else:
-            match = re.fullmatch(r"http://127\.0\.0\.1:(\d{1,5})/mcp", http_url)
-            if match is None or not 1 <= int(match.group(1)) <= 65535:
-                return False, "Codex plugin HTTP URL is not a valid loopback MCP endpoint; manifest was preserved"
-            plugin_config = json.loads(canonical_bytes)
-            servers = plugin_config.get("mcpServers") if isinstance(plugin_config, dict) else None
-            if not isinstance(servers, dict) or "local-ai" not in servers:
-                return False, "Canonical Codex plugin MCP entry is unavailable; manifest was preserved"
-            plugin_config["mcpServers"]["local-ai"] = {"type": "streamable-http", "url": http_url}
-            desired_bytes = (json.dumps(plugin_config, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-            marker_files["mcp.json"] = hashlib.sha256(desired_bytes).hexdigest()
-
-        marker_basis = {key: value for key, value in target_marker.items() if key != "content_id"}
-        marker_basis["files"] = marker_files
-        marker_basis["content_id"] = hashlib.sha256(
-            json.dumps(marker_basis, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        ).hexdigest()
-        desired_marker = (json.dumps(marker_basis, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
-        current_marker = marker_path.read_bytes()
-        if desired_bytes == current_bytes and desired_marker == current_marker:
-            return True, "Codex plugin MCP manifest already matches the selected setup transport"
-
-        def atomic_write(path: Path, content: bytes) -> None:
-            descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-            try:
-                with os.fdopen(descriptor, "wb") as stream:
-                    stream.write(content)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                os.replace(temporary, path)
-            finally:
-                if os.path.exists(temporary):
-                    os.unlink(temporary)
-
-        backup(target_path, backup_enabled)
-        backup(marker_path, backup_enabled)
-        try:
-            atomic_write(target_path, desired_bytes)
-            atomic_write(marker_path, desired_marker)
-        except OSError as exc:
-            atomic_write(target_path, current_bytes)
-            atomic_write(marker_path, current_marker)
-            return False, f"Codex plugin MCP manifest update failed and was rolled back: {type(exc).__name__}"
-        verified, verify_error = verified_plugin_generation(target_plugin)
-        if verified is None or verified["content_id"] != marker_basis["content_id"]:
-            atomic_write(target_path, current_bytes)
-            atomic_write(marker_path, current_marker)
-            return False, f"Generated Codex plugin manifest did not verify and was rolled back: {verify_error}"
-        route = "Streamable HTTP" if http_url else "stdio"
-        return True, f"Generated setup-owned Codex plugin MCP manifest for {route}"
-    except (OSError, UnicodeError, json.JSONDecodeError, ValueError, RecursionError) as exc:
-        return False, f"Codex plugin MCP manifest generation could not be verified: {type(exc).__name__}"
-
-
 def refresh_codex_hub_plugin_cache(
-    codex_config: Path, install_dir: Path, *, mcp_http_url: str | None = None,
-    configure_transport: bool = False, backup_enabled: bool = True,
-    preserve_existing_http: bool = False,
+    codex_config: Path, install_dir: Path,
 ) -> tuple[bool, str]:
-    """Refresh selected plugin content and verify the actual generated cache bytes."""
+    """Refresh only the published complete generation; never rewrite its marker."""
     from tools.verify_agent_handshake import check_codex_plugin_cache, verified_plugin_generation
     if not codex_hub_plugin_enabled(codex_config):
         return True, "Codex Hub plugin is not enabled; cache refresh is not applicable"
@@ -4652,15 +3982,6 @@ def refresh_codex_hub_plugin_cache(
     expected_root = os.path.normcase(os.path.normpath(str(install_dir.resolve())))
     if len(selected_roots) != 1 or os.path.normcase(os.path.normpath(str(Path(selected_roots[0]).resolve()))) != expected_root:
         return False, "Codex local-ai-hub marketplace does not uniquely point to this install; plugin cache was not changed"
-
-    if configure_transport:
-        transport_ok, transport_detail = _configure_codex_plugin_mcp_transport(
-            install_dir, mcp_http_url, backup_enabled,
-            preserve_existing_http=preserve_existing_http,
-        )
-        if not transport_ok:
-            return False, transport_detail
-        log(transport_detail)
 
     marker, marker_error = verified_plugin_generation(manifest_path.parent)
     if marker is None:
@@ -4813,8 +4134,8 @@ def ensure_cursor_rule_frontmatter(path: Path, backup_enabled: bool) -> bool:
     return True
 
 
-def merge_windsurf_global_policy(path: Path, install_dir: Path, backup_enabled: bool) -> str | None:
-    """Install concise global guidance within Windsurf's documented rule-size limit."""
+def windsurf_policy_block(install_dir: Path) -> tuple[str, str, str]:
+    """Build the single canonical concise Windsurf rule."""
     begin = "<!-- BEGIN LOCAL AI HUB WINDSURF POLICY -->"
     end = "<!-- END LOCAL AI HUB WINDSURF POLICY -->"
     policy = (
@@ -4824,6 +4145,12 @@ def merge_windsurf_global_policy(path: Path, install_dir: Path, backup_enabled: 
         "is authoritative for repository facts. Use native commands for builds and tests. "
         f"Read `{(install_dir / 'generated' / 'agent-policy.md').as_posix()}` for the full configured policy.\n{end}"
     )
+    return begin, end, policy
+
+
+def merge_windsurf_global_policy(path: Path, install_dir: Path, backup_enabled: bool) -> str | None:
+    """Install concise global guidance within Windsurf's documented rule-size limit."""
+    begin, end, policy = windsurf_policy_block(install_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     pattern = re.compile(re.escape(begin) + r".*?" + re.escape(end), re.DOTALL)
@@ -5334,7 +4661,6 @@ def prepare_isolated_laya_runtime(install_dir: Path, cfg: dict[str, Any], *, all
 def _configured_ollama_model_candidates(cfg: dict[str, Any]) -> list[str]:
     from local_ai_hub.features import FeatureSet
     from local_ai_hub.model_retirement import is_retired_model_on_host
-    from local_ai_hub.operation_contracts import capability_minimum_profile, capability_profile_available
 
     features = FeatureSet(cfg)
     models: list[str] = []
@@ -5347,7 +4673,7 @@ def _configured_ollama_model_candidates(cfg: dict[str, Any]) -> list[str]:
     if features.tasks:
         for key in ("background_code", "fast_code", "general"):
             append(model_cfg.get(key))
-        if any(features.operation_enabled(tool, action) for tool, action in (
+        if features.complex_text_enabled and any(features.operation_enabled(tool, action) for tool, action in (
             ("local_ai_task", "review"), ("local_ai_repo", "review_diff"),
             ("local_ai_task", "reason"), ("local_ai_repo", "solve"),
             ("local_ai_task", "complete_code"),
@@ -5360,8 +4686,7 @@ def _configured_ollama_model_candidates(cfg: dict[str, Any]) -> list[str]:
         if features.operation_enabled("local_ai_task", "speculative_draft"):
             append(model_cfg.get("draft_code"))
         if (cfg.get("agents", {}).get("opencode", True) is True
-                and capability_profile_available(features.hardware_profile,
-                                                 capability_minimum_profile("local_ai_work", "submit"))):
+                and features.operation_enabled("local_ai_work", "submit")):
             append(model_cfg.get("opencode"))
         if features.operation_enabled("local_ai_task", "vision"):
             append(model_cfg.get("vision"))
@@ -5522,7 +4847,19 @@ def provision_native_preprocessing_models(cfg: dict[str, Any], *, skip_download:
             "ready": ready, "skipped": skipped, "unavailable": unavailable}
 
 
-def write_generated_agent_manifests(install_dir: Path, hub_python: Path, serena: Path | None, cfg: dict[str, Any]) -> None:
+def _canonical_previous_codex_transport(raw: bytes | None) -> bytes | None:
+    if raw is None:
+        return None
+    route = json.loads(raw)["mcpServers"]["local-ai"]
+    return codex_plugin_transport_bytes(route.get("url") if route.get("type") == "streamable-http" else None)
+
+
+def write_generated_agent_manifests(
+    install_dir: Path, hub_python: Path, serena: Path | None, cfg: dict[str, Any],
+    *, installed_codex_transport: bytes | None = None,
+    verified_portable_root: Path | None = None,
+    recover_owned_generated_conflicts: bool = False,
+) -> None:
     source_install = install_dir.resolve() == SOURCE_ROOT.resolve()
     if source_install:
         sync_packaged_defaults(SOURCE_ROOT)
@@ -5530,7 +4867,9 @@ def write_generated_agent_manifests(install_dir: Path, hub_python: Path, serena:
         sync_packaged_defaults(install_dir)
     _write_current_generated(
         cfg, install_dir, hub_python, serena,
-        portable_root=_verified_portable_source_root(),
+        portable_root=verified_portable_root if verified_portable_root is not None else _verified_portable_source_root(),
+        installed_codex_transport=installed_codex_transport,
+        recover_owned_generated_conflicts=recover_owned_generated_conflicts,
     )
     if source_install:
         sync_generated_prompt_policies(SOURCE_ROOT)
@@ -5545,10 +4884,26 @@ def _write_current_generated(
 ) -> dict[str, list[str]]:
     from local_ai_hub.model_capability_matrix import load_execution_manifest
 
+    baseline = dict(kwargs.get("portable_assets") or {})
     if install_dir.resolve() == SOURCE_ROOT.resolve():
-        baseline = _in_place_portable_assets(install_dir)
-        if baseline:
-            kwargs.setdefault("portable_assets", baseline)
+        baseline = {**_in_place_portable_assets(install_dir), **baseline}
+    if kwargs.get("include_profiled_plugin_assets", True):
+        # The retired setup writer changed two actual plugin files after the
+        # previous global generation was sealed. Admit only its exact proven
+        # preimages to this single installed publication, not arbitrary edits.
+        portable_root = kwargs.get("portable_root")
+        incoming = (incoming_codex_portable_preimages(install_dir, portable_root)
+                    if portable_root is not None else {})
+        if incoming:
+            baseline.update(incoming)
+        else:
+            legacy = legacy_codex_transport_preimages(install_dir)
+            if legacy:
+                baseline.update(legacy)
+                if kwargs.get("installed_codex_transport") is None:
+                    kwargs["installed_codex_transport"] = _canonical_previous_codex_transport(legacy[CODEX_MCP])
+    if baseline:
+        kwargs["portable_assets"] = baseline
     results = write_all_generated(
         {**cfg, "_execution_manifest": load_execution_manifest(cfg)},
         install_dir, hub_python, serena, **kwargs,
@@ -5669,7 +5024,8 @@ def configure_cursor_global_routes(
 ) -> None:
     """Use Cursor's native plugin route when present; avoid duplicate global MCP/hooks."""
     plugin_present = cursor_hub_plugin_installed(cursor_dir)
-    if plugin_present and not sync_cursor_plugin_bundle(cursor_dir, backup_enabled):
+    plugin_verified = plugin_present and sync_cursor_plugin_bundle(cursor_dir, backup_enabled, install_dir)
+    if plugin_present and not plugin_verified:
         action = f"Cursor local Hub plugin could not be refreshed safely; review {cursor_dir / 'plugins' / 'local' / 'local-ai-hub'}"
         manual_actions.append(action)
         log(f"Manual agent setup required: {action}")
@@ -5678,9 +5034,15 @@ def configure_cursor_global_routes(
     if _agent_component_enabled(agent_components, "cursor", "mcp"):
         if plugin_present:
             if global_hub_mcp_configured(mcp_path):
-                action = f"Cursor local Hub plugin is installed; standalone Hub MCP remains in {mcp_path}. Remove one route after reviewing the current file"
-                manual_actions.append(action)
-                log(f"Manual agent setup required: {action}")
+                removed = False
+                if plugin_verified:
+                    removed, _detail = retire_owned_json_standalone(
+                        install_dir, mcp_path, backup_file=lambda path: backup(path, backup_enabled),
+                    )
+                if not removed:
+                    action = f"Cursor local Hub plugin is installed; standalone Hub MCP remains in {mcp_path}. Review the current route and selected plugin cache"
+                    manual_actions.append(action)
+                    log(f"Manual agent setup required: {action}")
         else:
             json_mcp_merge(
                 mcp_path,
@@ -5688,25 +5050,14 @@ def configure_cursor_global_routes(
                 backup_enabled,
             )
     if _agent_hooks_enabled(agent_components, "cursor"):
-        if plugin_present:
-            if cursor_global_hub_hooks_configured(hooks_path):
-                action = f"Cursor local Hub plugin is installed; global Hub hooks remain in {hooks_path}. Remove duplicate hooks after reviewing the current file"
-                manual_actions.append(action)
-                log(f"Manual agent setup required: {action}")
-        else:
-            session_ok = sync_cursor_session_start_hook(
-                hooks_path, install_dir, hub_python, backup_enabled,
-            )
-            shell_ok = sync_cursor_before_shell_hook(
-                hooks_path, install_dir, hub_python, backup_enabled,
-            )
-            edit_ok = sync_cursor_after_file_edit_hook(
-                hooks_path, install_dir, hub_python, backup_enabled,
-            )
-            if not session_ok or not shell_ok or not edit_ok:
-                manual_actions.append(
-                    f"Cursor session/shell/post-edit hooks not fully installed; review and merge manually: {hooks_path}"
-                )
+        hooks_ok, detail = migrate_retired_provider_hooks(
+            "cursor", hooks_path, install_dir, hub_python,
+            backup_file=lambda candidate: backup(candidate, backup_enabled),
+        )
+        if not hooks_ok:
+            action = f"Cursor global Hub hooks require review in {hooks_path}: {detail}"
+            manual_actions.append(action)
+            log(f"Manual agent setup required: {action}")
 
 
 def configure_copilot_global_routes(
@@ -5723,7 +5074,7 @@ def configure_copilot_global_routes(
     """Prefer an enabled Copilot plugin and avoid duplicate user-level MCP/hooks."""
     plugin_enabled = copilot_hub_plugin_enabled(copilot_dir, project_root)
     if plugin_enabled:
-        source = SOURCE_ROOT / "plugins" / "copilot" / "local-ai-hub"
+        source = install_dir / "plugins" / "copilot" / "local-ai-hub"
         identity = _plugin_source_identity_summary(source)
         action = "Copilot Hub plugin cache is client-managed and was not inspected or changed; "
         if identity is None:
@@ -5761,15 +5112,15 @@ def configure_copilot_global_routes(
         duplicate_tool_events = external_tool_events & {"pretooluse", "posttooluse"}
         if duplicate_tool_events:
             events = ", ".join(sorted(duplicate_tool_events))
-            action = f"Copilot Hub tool hooks already configured for {events}; setup will not add duplicate events"
+            action = f"Copilot Hub retired tool hooks already configured for {events}; setup preserves unowned scopes and adds no callbacks"
             manual_actions.append(action)
             log(f"Manual agent setup required: {action}")
-        if not sync_copilot_tool_hooks(
-            hooks_path, install_dir, hub_python, backup_enabled, skip_events=duplicate_tool_events,
-        ):
-            manual_actions.append(
-                f"Copilot tool hooks not installed; review and merge manually: {hooks_path}"
-            )
+        hooks_ok, detail = migrate_retired_provider_hooks(
+            "copilot", hooks_path, install_dir, hub_python,
+            backup_file=lambda candidate: backup(candidate, backup_enabled),
+        )
+        if not hooks_ok:
+            manual_actions.append(f"Copilot retired tool hooks require review in {hooks_path}: {detail}")
 
 
 def provider_integration_status(
@@ -5968,6 +5319,8 @@ def _configure_agents_impl(
     include_companion: bool = True,
     agent_components: dict[str, Any] | None = None,
     interactive: bool = False,
+    previous_codex_transport: bytes | None = None,
+    recover_owned_generated_conflicts: bool = False,
 ) -> list[str]:
     manual_actions: list[str] = []
     codex_entries = build_codex_mcp_entries(install_dir, hub_python, serena, cfg)
@@ -5988,20 +5341,26 @@ def _configure_agents_impl(
     plugin_selected = False
     standalone_selected = False
     http_probe_ready: bool | None = None
-    if (agents_cfg.get("codex", True) and _agent_component_enabled(agent_components, "codex", "mcp")
-            and "url" in codex_entry):
-        plugin_selected = any(codex_hub_plugin_enabled(home / "config.toml") for home in codex_homes)
-        standalone_selected = any(not codex_hub_plugin_enabled(home / "config.toml") for home in codex_homes)
-        if plugin_selected or standalone_selected:
+    selected_transport = _canonical_previous_codex_transport(previous_codex_transport)
+    if agents_cfg.get("codex", True) and _agent_component_enabled(agent_components, "codex", "mcp"):
+        selected_routes = [codex_hub_plugin_enabled(home / "config.toml") for home in codex_homes]
+        plugin_selected = any(selected_routes)
+        standalone_selected = any(not route for route in selected_routes)
+        if "url" in codex_entry and selected_routes:
             http_probe_ready = _http_mcp_ready(codex_entry["url"])
             if not http_probe_ready and standalone_selected:
                 raise RuntimeError("HTTP MCP transport is not ready; Codex configuration was not changed")
             if not http_probe_ready and plugin_selected:
-                log("HTTP MCP transport is not ready; enabled Codex plugin will retain its existing route")
+                log("HTTP MCP transport is not ready; preserve the verified existing Codex plugin route")
+        if plugin_selected and http_probe_ready is not False:
+            selected_transport = codex_plugin_transport_bytes(codex_entry.get("url") if http_probe_ready else None)
     backup_enabled = bool(cfg.get("setup", {}).get("backup_existing_configs", True))
-    _write_current_generated(
-        cfg, install_dir, hub_python, serena,
-        portable_root=_verified_portable_source_root(),
+    # Publish the final selected transport, provider marker and global
+    # generation together before activating external provider snapshots.
+    write_generated_agent_manifests(
+        install_dir, hub_python, serena, cfg,
+        installed_codex_transport=selected_transport,
+        recover_owned_generated_conflicts=recover_owned_generated_conflicts,
     )
     # Cursor and Windsurf discover the shared ~/.agents/skills directory too.
     # Keep that shared tree only when every supported consumer is selected;
@@ -6035,27 +5394,25 @@ def _configure_agents_impl(
             if _agent_component_enabled(agent_components, "codex", "mcp"):
                 codex_config = codex_home / "config.toml"
                 if codex_hub_plugin_enabled(codex_config):
-                    cache_ok, cache_detail = refresh_codex_hub_plugin_cache(
-                        codex_config, install_dir,
-                        mcp_http_url=(codex_entry.get("url") if http_probe_ready else None),
-                        configure_transport=True, backup_enabled=backup_enabled,
-                        preserve_existing_http=http_probe_ready is False,
-                    )
+                    cache_ok, cache_detail = refresh_codex_hub_plugin_cache(codex_config, install_dir)
                     if cache_ok:
                         log(cache_detail)
+                        retired, retire_detail = retire_owned_codex_standalone(
+                            install_dir, codex_config, backup_file=lambda path: backup(path, backup_enabled),
+                        )
+                        log(retire_detail)
+                        if not retired:
+                            manual_actions.append(retire_detail)
                     else:
-                        requested_route = "HTTP" if http_probe_ready and "url" in codex_entry else "stdio"
+                        requested_route = ("existing verified route (HTTP probe unavailable)"
+                                           if http_probe_ready is False else
+                                           "HTTP" if "url" in codex_entry else "stdio")
                         manual_action = (
-                            f"Codex plugin cache did not verify the requested {requested_route} route: {cache_detail}"
+                            f"Codex plugin cache did not verify the requested {requested_route} route: {cache_detail}. "
+                            "Existing standalone configuration was preserved pending a verified cutover."
                         )
                         manual_actions.append(manual_action)
                         log(f"Manual agent setup required: {manual_action}")
-                    manual_action = (
-                        f"Codex Hub plugin is enabled in {codex_config}; standalone MCP setup skipped "
-                        "to avoid duplicate tools"
-                    )
-                    manual_actions.append(manual_action)
-                    log(manual_action)
                 else:
                     try:
                         codex_mcp_merge(
@@ -6072,8 +5429,10 @@ def _configure_agents_impl(
         claude_settings = claude_home / "settings.json"
         claude_mcp_config = locations.get("claude_mcp", Path.home() / ".claude.json")
         claude_plugin_enabled = claude_hub_plugin_enabled(claude_settings)
+        claude_cache_verified = False
         if claude_plugin_enabled and _agent_component_enabled(agent_components, "claude", "mcp"):
             cache_ok, cache_detail = refresh_claude_hub_plugin_cache(claude_settings, install_dir)
+            claude_cache_verified = cache_ok
             if not cache_ok:
                 manual_action = f"Claude Hub plugin cache requires review: {cache_detail}"
                 manual_actions.append(manual_action)
@@ -6098,10 +5457,17 @@ def _configure_agents_impl(
                 log(f"Manual agent setup required: {manual_action}")
         if _agent_component_enabled(agent_components, "claude", "mcp"):
             if claude_plugin_enabled:
-                if claude_global_hub_mcp_configured(claude_mcp_config):
+                if claude_cache_verified:
+                    retired, detail = retire_owned_json_standalone(
+                        install_dir, claude_mcp_config, backup_file=lambda path: backup(path, backup_enabled),
+                    )
+                    log(detail)
+                    if not retired:
+                        manual_actions.append("Claude: " + detail)
+                elif claude_global_hub_mcp_configured(claude_mcp_config):
                     manual_action = (
-                        f"Claude Hub plugin is enabled; standalone MCP remains in {claude_mcp_config}. "
-                        "Remove one route to avoid duplicate tools"
+                        f"Claude standalone MCP remains in {claude_mcp_config}; "
+                        "preserved until the selected plugin cache verifies"
                     )
                     manual_actions.append(manual_action)
                     log(f"Manual agent setup required: {manual_action}")
@@ -6365,7 +5731,6 @@ def _configure_agents_impl(
     for raw in agents_cfg.get("extra_vscode_mcp_paths", []) or []:
         if str(raw).strip():
             vscode_mcp_merge(expand(str(raw)), generic_entries, backup_enabled)
-    write_generated_agent_manifests(install_dir, hub_python, serena, cfg)
     return manual_actions
 
 
@@ -6378,6 +5743,8 @@ def configure_agents(
     include_companion: bool = True,
     agent_components: dict[str, Any] | None = None,
     interactive: bool = False,
+    previous_codex_transport: bytes | None = None,
+    recover_owned_generated_conflicts: bool = False,
 ) -> list[str]:
     global _ACTIVE_INSTALL_ROOT
     previous_root = _ACTIVE_INSTALL_ROOT
@@ -6391,6 +5758,8 @@ def configure_agents(
             include_companion=include_companion,
             agent_components=agent_components,
             interactive=interactive,
+            previous_codex_transport=previous_codex_transport,
+            recover_owned_generated_conflicts=recover_owned_generated_conflicts,
         )
     finally:
         _ACTIVE_INSTALL_ROOT = previous_root
@@ -6845,14 +6214,16 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
             hub_python = Path(sys.executable)
         sync_packaged_defaults()
         source_is_install = install_dir.resolve() == SOURCE_ROOT.resolve()
-        _write_current_generated(
-            cfg, SOURCE_ROOT, hub_python,
-            portable_root=_verified_portable_source_root(),
-            include_profiled_plugin_assets=should_include_profiled_plugin_assets(
-                cfg, SOURCE_ROOT, source_root=SOURCE_ROOT,
-            ),
-            **({"recover_owned_generated_conflicts": True} if source_is_install else {}),
-        )
+        configure_selected = not args.skip_agent_config and bool(cfg.get("setup", {}).get("install_agent_configs", True))
+        if not (source_is_install and configure_selected):
+            _write_current_generated(
+                cfg, SOURCE_ROOT, hub_python,
+                portable_root=_verified_portable_source_root(),
+                include_profiled_plugin_assets=should_include_profiled_plugin_assets(
+                    cfg, SOURCE_ROOT, source_root=SOURCE_ROOT,
+                ),
+                **({"recover_owned_generated_conflicts": True} if source_is_install else {}),
+            )
         try:
             if not should_include_profiled_plugin_assets(cfg, SOURCE_ROOT, source_root=SOURCE_ROOT):
                 generate_provider_plugin_skills()
@@ -6860,7 +6231,7 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         except Exception as exc:
             log(f"Provider plugin skill generation failed: {exc}")
             return 1
-        if install_dir.resolve() != SOURCE_ROOT.resolve() and (install_dir / "defaults.toml").is_file():
+        if not source_is_install and not configure_selected and (install_dir / "defaults.toml").is_file():
             # Generate-only must not fabricate a second installation or require
             # an installed checkout at the configured destination.
             _write_current_generated(
@@ -6871,11 +6242,12 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
             # contain a repository defaults file.
             if (install_dir / "defaults.toml").is_file():
                 sync_packaged_defaults(install_dir)
-        if not args.skip_agent_config and bool(cfg.get("setup", {}).get("install_agent_configs", True)):
+        if configure_selected:
             for manual_action in configure_agents(
                 install_dir, hub_python, None, cfg,
                 include_companion=include_companion,
                 agent_components=setup_choices,
+                recover_owned_generated_conflicts=source_is_install,
             ):
                 log(f"Manual agent setup required: {manual_action}")
         log("Skill, agent instructions, and MCP artifacts successfully generated.")
@@ -7323,6 +6695,12 @@ def install_managed_runtime(
                 raise RuntimeError(detail)
         rollback_confirmed = True
 
+    try:
+        prior_codex_transport = previous_codex_transport_bytes(install_dir)
+    except (OSError, ValueError):
+        # The actual payload/generation ownership guards still refuse a
+        # conflict; never invent a previously selected transport.
+        prior_codex_transport = None
     if not copy_install_tree(
         install_dir, config_source,
         before_commit=stop_before_commit,
@@ -7734,9 +7112,13 @@ def install_managed_runtime(
                 include_companion=include_companion,
                 agent_components=setup_choices,
                 interactive=not args.non_interactive and sys.stdin.isatty(),
+                previous_codex_transport=prior_codex_transport,
             )
         else:
-            write_generated_agent_manifests(install_dir, hub_python, serena, cfg)
+            write_generated_agent_manifests(
+                install_dir, hub_python, serena, cfg,
+                installed_codex_transport=_canonical_previous_codex_transport(prior_codex_transport),
+            )
     except Exception as exc:
         agent_config_error = str(exc)
         log(f"WARNING: agent configuration was incomplete: {exc}")

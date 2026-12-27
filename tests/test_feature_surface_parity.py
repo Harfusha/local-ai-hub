@@ -33,6 +33,9 @@ def _config(*, agent_os: bool = True, work_orchestrator: bool = False, speculati
         },
         "server": {"auto_start_ollama": False},
         "ollama": {"enabled": True},
+        # The enabled-surface fixture represents an explicit configured
+        # foreground and independent specialist, not an empty stock install.
+        "models": {"primary": "fixture-text", "vision": "fixture-image"},
         "commands": {"enabled": True},
         "coord": {"enabled": True},
         "work_orchestrator": {"enabled": work_orchestrator},
@@ -59,7 +62,7 @@ def test_enabled_agent_os_and_tool_actions_are_discoverable():
     assert "Skip routine solo edits" in skill
     assert "verify_completion" in skill
     assert "Agent OS trigger and lifecycle" in references["tools.md"]
-    assert "Use `local_ai_coord` for requested tracking, cross-owner coordination, or formal acceptance" in references["multi-agent.md"]
+    assert "Use `local_ai_coord` when work needs tracking, cross-owner coordination, or formal acceptance" in references["multi-agent.md"]
     assert "ordinary multi-step solo work needs no task lifecycle" in references["multi-agent.md"]
     assert "create an Agent OS task" in schemas["local_ai_coord"]["description"]
     for semantic_action in ("delegate", "reason", "second_opinion", "compress"):
@@ -152,18 +155,25 @@ def test_profile_contract_matches_generated_action_surfaces(profile):
     assert repo == set(features.supported_repo_actions())
     assert work == set(features.supported_work_actions())
 
-    # Discovery follows configured capabilities; actual resource admission is
-    # performed for the selected request on every hardware profile.
-    review = features.repo and features.tasks
-    complex_tasks = features.tasks
-    whole_work = features.bounded_work_enabled
+    # The explicit text role is usable for bounded assistance on every tier,
+    # while unconstrained semantic/code/work actions need a complex-capable
+    # profile. AST review itself remains deterministic on every tier.
+    complex_tasks = profile in {"balanced", "medium", "high", "max"}
+    review = complex_tasks
+    whole_work = complex_tasks
+    assert features.tasks and features.has_any_model() and features.search_summaries
+    assert features.complex_text_enabled is complex_tasks
+    assert features.bounded_work_enabled is whole_work
+    assert "assist" in task
+    assert ("vision" in task) is complex_tasks
     for action in ("review", "explore"):
         assert (action in task) == review
     for action in ("delegate", "reason", "second_opinion", "complete_code", "scaffold"):
         assert (action in task) == complex_tasks
     for action in ("delegate", "solve"):
         assert (action in repo) == complex_tasks
-    assert ("review_diff" in repo) == review
+    assert "review_diff" in repo
+    assert ("review_diff" in jobs["enum"]) is complex_tasks
     assert {"transcribe", "browser", "status", "cancel", "compress"}.issubset(task)
     assert {"search", "context", "deterministic"}.issubset(repo)
     assert {"status", "wait", "get", "cancel"}.issubset(work)
@@ -173,8 +183,8 @@ def test_profile_contract_matches_generated_action_surfaces(profile):
     assert ('local_ai_task(action="review"' in skill) == review
     assert ('local_ai_task(action="reason"' in skill) == complex_tasks
     assert ("complete_code" in tools) == complex_tasks
-    assert ("summarize_results" in policy) == review
-    assert ("summarize_results" in skill) == review
+    assert "summarize_results" in policy
+    assert "summarize_results" in skill
 
 
 def test_whole_task_tool_obeys_its_feature_gate():
@@ -205,14 +215,15 @@ def test_whole_task_tool_obeys_its_feature_gate():
 def test_external_llama_auto_on_nvidia_exposes_generated_model_tools(monkeypatch):
     cfg = _config(work_orchestrator=True)
     cfg["ollama"] = {"enabled": False}
-    cfg["_hardware"] = {"gpus": [{"vendor": "nvidia", "integrated": False}]}
+    cfg["_hardware"] = {"profile": "high", "ram": {"total_gb": 32},
+                        "gpus": [{"vendor": "nvidia", "integrated": False, "vram_mb": 16384}]}
     cfg["models"] = {"fast_code": "example"}
     cfg["llama_cpp"] = {
         "mode": "auto", "models": {"example": {"url": "http://127.0.0.1:12438"}},
     }
     schemas = generate_mcp_tool_schemas(cfg)
-    assert "local_ai_task" in schemas
-    assert "local_ai_work" in schemas
+    assert {"assist", "reason"} <= set(_actions(schemas["local_ai_task"]))
+    assert "submit" in _actions(schemas["local_ai_work"])
     monkeypatch.setattr(local_ai_mcp, "FEATURES", FeatureSet.from_config(cfg))
     assert "Local inference is disabled" not in local_ai_mcp._desc_task()
 
@@ -307,6 +318,30 @@ def test_fresh_profile_does_not_advertise_unmapped_native_roles(profile, vram, t
         assert cfg["background_gpu"]["cpu_fallback_enabled"] is True
 
 
+@pytest.mark.parametrize(("url", "available"), [
+    ("http://127.0.0.1:12438", True),
+    ("http://[::1]:12438/", True),
+    ("", False),
+    ("https://example.com", False),
+    ("http://localhost:bad", False),
+    ("http://[::1", False),
+    ("http://localhost:0", False),
+    ("http://user@localhost", False),
+    ("http://localhost/api", False),
+])
+def test_native_route_capabilities_match_router_url_admission(url, available):
+    from local_ai_hub.llama_cpp import LlamaCppRouter
+
+    cfg = {"ollama": {"enabled": False}, "models": {"fast_code": "selected", "vision": "selected"},
+           "hardware": {"profile": "high"},
+           "llama_cpp": {"mode": "auto", "models": {"selected": {"url": url}}}}
+    features = FeatureSet(cfg)
+    assert (LlamaCppRouter(cfg)._entry("selected") is not None) is available
+    assert features.llama_cpp is available
+    assert features.tasks is available
+    assert features.vision is available
+
+
 def test_native_route_identity_and_explicit_vision_capability():
     cfg = {"hardware":{"profile":"high"}, "ollama":{"enabled":False},
            "models":{"fast_code":"selected","vision":"image"},
@@ -320,7 +355,7 @@ def test_native_route_identity_and_explicit_vision_capability():
     assert not FeatureSet(cfg).tasks
     cfg["llama_cpp"].update(mode="on", managed_with_ollama=False)
     assert not FeatureSet(cfg).tasks
-    cfg["basalt"] = {"enabled":True,"models":{"selected":{"pack":"C:/models/text.basalt"},
+    cfg["basalt"] = {"enabled":True,"alias":"fixture","executable":"engine.exe","python":"python.exe","models":{"selected":{"pack":"C:/models/text.basalt"},
                                                        "image":{"pack":"C:/models/image.basalt"}}}
     cfg["_hardware"] = {"profile":"high","basalt":{"compatible":True,"candidate":{"pack":"theoretical"}}}
     assert FeatureSet(cfg).tasks and not FeatureSet(cfg).vision
@@ -328,12 +363,18 @@ def test_native_route_identity_and_explicit_vision_capability():
     assert FeatureSet(cfg).vision
 
 
-@pytest.mark.parametrize("role", ["opencode", "draft_code"])
-def test_selected_text_role_is_not_hidden_by_unrelated_feature_gate(role):
+@pytest.mark.parametrize("role,foreground", [("opencode", True), ("draft_code", False), ("background_code", False)])
+def test_selected_foreground_route_not_confused_with_auxiliary_roles(role, foreground):
     cfg = {"hardware": {"profile": "high"}, "ollama": {"enabled": False},
            "models": {role: "selected"}, "llama_cpp": {"mode": "auto", "models": {
                "selected": {"url": "http://127.0.0.1:12438"}}}}
-    assert FeatureSet(cfg).tasks
+    fs = FeatureSet(cfg)
+    assert fs.tasks is foreground
+    assert fs.has_any_model() is foreground
+    assert ("assist" in fs.supported_task_actions()) is foreground
+    assert ("reason" in fs.supported_task_actions()) is foreground
+    # A draft alone is not the primary/fast role that the speculative draft
+    # service needs for the actual result, even if a provider maps that draft.
     cfg["models"][role] = "unavailable"
     assert not FeatureSet(cfg).tasks
 
@@ -378,7 +419,7 @@ def test_exclusive_managed_cuda_vision_requires_pinned_projector_declaration(tmp
     if projector == "absent":
         # Valid explicit Basalt image routing retains precedence over a native
         # text-only declaration. A text-only Basalt route is still not vision.
-        cfg["basalt"] = {"enabled": True, "models": {"fixture": {"pack": "C:/models/image.basalt"}}}
+        cfg["basalt"] = {"enabled": True, "alias": "fixture", "executable": "engine.exe", "python": "python.exe", "models": {"fixture": {"pack": "C:/models/image.basalt"}}}
         cfg["_hardware"] = {"profile": "high", "basalt": {"compatible": True, "candidate": {"pack": "theoretical"}}}
         assert not FeatureSet(cfg).vision
         cfg["basalt"]["models"]["fixture"]["allow_images"] = True
@@ -402,9 +443,12 @@ def test_async_submit_retry_projection_requires_a_legal_configured_job(flags, li
     cfg = {"hardware": {"profile": "high"}, "ollama": {"enabled": True}, "models": {"fast_code": "fixture"},
            "features": {"tasks": True, "local_models": False, "rag": False, "commands": False, **flags},
            "speculative_lint": {"enabled": lint}, "async_jobs": {"enabled": async_enabled}}
-    # Routing, compression and AST diff review can run without a text model.
-    expected = expected | {"compress", "route", "review_diff"}
+    # Routing and compression have deterministic paths. The generic async
+    # review_diff job does not carry an AST-only constraint; direct review
+    # with mode=ast remains available via the repository selector.
+    expected = expected | {"compress", "route"}
     fs = FeatureSet(cfg)
+    assert "review_diff" in fs.supported_repo_actions()
     assert {kind for kind in AsyncJobManager.ACTIONS if fs.async_job_action_enabled(kind)} == expected
     # The same per-kind admission is called by new jobs and safe retry.
     fake_manager = SimpleNamespace(config=cfg)
@@ -434,7 +478,7 @@ def test_async_submit_retry_projection_requires_a_legal_configured_job(flags, li
     ("external", {"local_models": False}, "high", False),
     ("external", {"tasks": False}, "high", False),
     ("external", {"vision": False}, "high", False),
-    ("external", {}, "low", True),
+    ("external", {}, "low", False),
     ("unmapped", {}, "high", False),
     ("managed_unpinned", {}, "high", False),
     ("basalt_text", {}, "high", False),
@@ -461,7 +505,7 @@ def test_specialist_vision_only_route_independent_of_text_role(route, flags, pro
         if route == "managed_pinned":
             cfg["llama_cpp"]["models"]["image"]["mmproj_sha256"] = "b" * 64
     elif route.startswith("basalt_"):
-        cfg["basalt"] = {"enabled": True, "models": {"image": {
+        cfg["basalt"] = {"enabled": True, "alias": "fixture", "executable": "engine.exe", "python": "python.exe", "models": {"image": {
             "pack": "fixture.basalt", "allow_images": route == "basalt_vision",
         }}}
         cfg["_hardware"] = {"profile": profile, "basalt": {

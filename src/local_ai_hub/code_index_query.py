@@ -27,9 +27,14 @@ class CodeIndexQueryMixin:
     def _query_terms(query: str) -> list[str]:
         return [t.lower() for t in tokenize_query_terms(query, min_len=2, max_terms=16)]
 
-    def _candidate_freshness(self, root: str, paths: list[str], *, content_hash: bool = True) -> dict[str, Any]:
+    def _candidate_freshness(
+        self, root: str, paths: list[str], *, content_hash: bool = True,
+        indexed_source_hashes: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         unique_paths = list(dict.fromkeys(self._norm_rel(path) for path in paths if path))
         if not unique_paths:
+            if indexed_source_hashes is not None:
+                indexed_source_hashes.clear()
             return {"status": "no_candidates", "scope": "returned_symbol_candidates", "checked_paths": 0, "stale_paths": [], "unknown_paths": [], "complete": False}
         resolved_root = canonical_root(root)
         try:
@@ -46,6 +51,8 @@ class CodeIndexQueryMixin:
             file_stats = {str(row["path"]): (row["mtime_ns"], row["size_bytes"]) for row in rows}
             file_analyzers = {str(row["path"]): str(row["analyzer_version"] or "") for row in rows}
         except sqlite3.DatabaseError:
+            if indexed_source_hashes is not None:
+                indexed_source_hashes.clear()
             return {"status": "verification_failed", "scope": "returned_symbol_candidates", "checked_paths": 0, "stale_paths": [], "unknown_paths": unique_paths[:64], "complete": False}
 
         reader = getattr(self.repo_tools, "_read_snapshot", None)
@@ -91,6 +98,13 @@ class CodeIndexQueryMixin:
                 unknown.append(rel_path)
                 continue
             (verified if str(current_hash) == indexed_hash else stale).append(rel_path)
+        if indexed_source_hashes is not None:
+            # Intersect the earlier symbol snapshot's digest with this later
+            # current-file metadata observation; never substitute a newer digest.
+            verified_set = set(verified)
+            for path in tuple(indexed_source_hashes):
+                if path not in verified_set or indexed_source_hashes[path] != file_hashes.get(path):
+                    indexed_source_hashes.pop(path)
         status = ("stale_candidates" if stale else
                   ("verified_current_candidates" if content_hash else "stat_current_candidates")
                   if len(verified) == len(unique_paths) else "verification_incomplete")
@@ -105,10 +119,14 @@ class CodeIndexQueryMixin:
             "verification": "content_hash" if content_hash else "mtime_ns_and_size",
         }
 
-    def _apply_query_freshness(self, result: dict[str, Any], *, verify_content: bool) -> dict[str, Any]:
+    def _apply_query_freshness(
+        self, result: dict[str, Any], *, verify_content: bool,
+        indexed_source_hashes: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         paths = list(dict.fromkeys(str(item["path"]) for item in result.get("symbols", []) if item.get("path")))
         root = str(result["root"])
-        freshness = self._candidate_freshness(root, paths, content_hash=verify_content)
+        freshness_options = {"indexed_source_hashes": indexed_source_hashes} if indexed_source_hashes is not None else {}
+        freshness = self._candidate_freshness(root, paths, content_hash=verify_content, **freshness_options)
         status = freshness.get("status")
         current = status in {"verified_current_candidates", "stat_current_candidates"}
         result["freshness"] = freshness
@@ -203,12 +221,15 @@ class CodeIndexQueryMixin:
         offset: int = 0,
         *,
         verify_freshness: bool = False,
+        _indexed_source_hashes: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Search the built-in symbol index without requiring an external model.
 
         The endpoint intentionally returns compact symbol metadata. Agents can follow
         with ``find_symbol``/``inspect_symbol`` when source bodies are actually needed.
         """
+        if _indexed_source_hashes is not None:
+            _indexed_source_hashes.clear()
         bounds_error = pagination_bounds_error(limit, offset)
         if bounds_error:
             return {
@@ -253,7 +274,8 @@ class CodeIndexQueryMixin:
             "root": resolved_root, "query": query, "terms": terms, "limit": limit, "offset": offset,
             "generation": cache_generation,
         })
-        cached = None if verify_freshness or eviction_coverage is not None else self._query_l1.get(cache_key)
+        # Cached symbols do not carry the matching snapshot's file digest.
+        cached = None if verify_freshness or eviction_coverage is not None or _indexed_source_hashes is not None else self._query_l1.get(cache_key)
         if isinstance(cached, dict):
             return self._apply_query_freshness(copy.deepcopy(cached), verify_content=False)
 
@@ -397,6 +419,14 @@ class CodeIndexQueryMixin:
                     "JOIN symbol_trigram_paths AS paths ON paths.id=registration.path_id " \
                     "WHERE registration.symbol_rowid=symbols.rowid AND paths.root=symbols.root AND paths.path=symbols.path " \
                     "AND registration.field='tool_entrypoint' AND registration.gram='too') THEN 40.0 ELSE 0.0 END)"
+            inline_columns = (
+                ",indexed_file.content_hash AS _inline_content_hash,indexed_file.analyzer_version AS _inline_analyzer"
+                if _indexed_source_hashes is not None else ""
+            )
+            inline_join = (
+                " LEFT JOIN files AS indexed_file ON indexed_file.root=symbols.root AND indexed_file.path=symbols.path"
+                if _indexed_source_hashes is not None else ""
+            )
             sql = (
                 "WITH scored AS MATERIALIZED ("
                 "SELECT rowid AS _rowid," + score_sql + " AS _score "
@@ -411,8 +441,8 @@ class CodeIndexQueryMixin:
                 "LIMIT ? OFFSET ?) "
                 "SELECT symbols.path,symbols.name,symbols.kind,symbols.line,symbols.end_line,"
                 "symbols.container,symbols.name_path,symbols.signature,symbols.access,symbols.docstring,"
-                "page._score,page._present,stats._total_matches FROM stats "
-                "LEFT JOIN page ON 1=1 LEFT JOIN symbols ON symbols.rowid=page._rowid"
+                "page._score,page._present,stats._total_matches" + inline_columns + " FROM stats "
+                "LEFT JOIN page ON 1=1 LEFT JOIN symbols ON symbols.rowid=page._rowid" + inline_join
             )
             rows = con.execute(sql, [*candidate_args, limit, offset]).fetchall()
             indexed_files_present = None
@@ -422,6 +452,14 @@ class CodeIndexQueryMixin:
                 ).fetchone() is not None
         total_matches = int(rows[0]["_total_matches"]) if rows else 0
         rows = [row for row in rows if row["_present"] is not None]
+        if _indexed_source_hashes is not None:
+            # The digest and symbol coordinates came from one SQLite snapshot.
+            # Return it only through the request-local internal mapping.
+            for row in rows[:5]:
+                digest = row["_inline_content_hash"]
+                if (row["_inline_analyzer"] == _PARSER_ANALYZER_VERSION and isinstance(digest, str)
+                        and len(digest) == 64 and all(char in "0123456789abcdef" for char in digest)):
+                    _indexed_source_hashes[str(row["path"])] = digest
         candidate_truncated = False
         candidate_limit = None
 
@@ -499,8 +537,11 @@ class CodeIndexQueryMixin:
         }
         if eviction_coverage is not None:
             out["coverage"].update(eviction_coverage)
-        self._apply_query_freshness(out, verify_content=verify_freshness)
-        if not verify_freshness and eviction_coverage is None:
+        freshness_options = {"indexed_source_hashes": _indexed_source_hashes} if _indexed_source_hashes is not None else {}
+        self._apply_query_freshness(out, verify_content=verify_freshness, **freshness_options)
+        if not verify_freshness and eviction_coverage is None and _indexed_source_hashes is None:
+            # Inline callers decorate their reply with code. Keep their mutable
+            # result out of the ordinary metadata cache.
             self._query_l1.set(cache_key, out)
         return out
 

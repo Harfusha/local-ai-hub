@@ -45,6 +45,7 @@ _HEADER_PREFIX_MAP: dict[str, str] = {
     "copilot":     "vscode",
     "gemini":      "gemini_cli",
     "gemini_cli":  "gemini_cli",
+    "generic_mcp": "generic_mcp",
 }
 
 

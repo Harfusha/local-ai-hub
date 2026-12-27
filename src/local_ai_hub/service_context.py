@@ -85,6 +85,14 @@ def _relevance_degraded(reason: str) -> dict[str, Any]:
 
 class ServiceContextMixin:
     def _bounded_warm_relevance(self, compute: Any) -> dict[str, Any]:
+        from .client import CURRENT_REQUEST_CANCEL_EVENT
+
+        request_event = CURRENT_REQUEST_CANCEL_EVENT.get()
+        # The MCP transport owns a plain threading.Event. Only observe that
+        # cheap flag from this caller; linked job callbacks may block on SQLite.
+        transport_cancel = request_event if type(request_event) is threading.Event else None
+        if transport_cancel is not None and transport_cancel.is_set():
+            return {**_relevance_degraded("cancelled"), "cancelled": True}
         deadline = MonotonicDeadline(_WARM_RELEVANCE_TIMEOUT_SECONDS)
         parent = current_deadline()
         if parent is not None and parent.deadline < deadline.deadline:
@@ -101,18 +109,41 @@ class ServiceContextMixin:
         stop = threading.Event()
         cancellation = resolve_request_cancel_event(stop) or stop
         done = threading.Event()
+        cancellation_observed = threading.Event()
         result: dict[str, Any] = {}
         timings = ResidentRelevanceTimings()
+
+        def worker_cancelled() -> bool:
+            if stop.is_set():
+                return True
+            if not cancellation.is_set():
+                # A linked callback can have blocked past the caller's stop.
+                return stop.is_set()
+            if not stop.is_set():
+                cancellation_observed.set()
+            return True
+
+        def caller_cancelled() -> bool:
+            return cancellation_observed.is_set() or (
+                transport_cancel is not None and transport_cancel.is_set()
+            )
+
+        def worker_may_continue() -> bool:
+            if deadline.is_expired or worker_cancelled():
+                return False
+            # The linked callback itself may have consumed the remaining time.
+            return not stop.is_set() and not deadline.is_expired
 
         def run() -> None:
             try:
                 with resident_relevance_deadline_scope(deadline, timings=timings), resident_relevance_stage("worker"):
-                    if not deadline.is_expired and not cancellation.is_set():
+                    if worker_may_continue():
                         value = compute(deadline, cancellation)
-                        if not deadline.is_expired and not cancellation.is_set():
+                        if worker_may_continue():
                             result.update(value)
             except Exception:
-                result.update(_relevance_degraded("model_error"))
+                if worker_may_continue():
+                    result.update(_relevance_degraded("model_error"))
             finally:
                 with state["lock"]:
                     state["warm_inflight"] = False
@@ -125,15 +156,22 @@ class ServiceContextMixin:
             with state["lock"]:
                 state["warm_inflight"] = False
             return _relevance_degraded("model_error")
-        # A stuck provider or OS lock cannot hold the caller beyond its deadline.
-        # The single worker stays occupied until it really exits; nothing queues.
-        while not deadline.is_expired:
-            if done.wait(deadline.remaining_seconds):
-                if not deadline.is_expired and not stop.is_set():
+        # A stuck provider or OS lock cannot hold a cancelled transport caller
+        # until the deadline. The single worker remains occupied until it exits.
+        # Without a plain transport event preserve the full deadline wait; do
+        # not poll a linked async-job cancellation callback on the caller thread.
+        while not deadline.is_expired and not caller_cancelled():
+            wait_for = deadline.remaining_seconds
+            if transport_cancel is not None:
+                wait_for = min(wait_for, 0.05)
+            if done.wait(wait_for):
+                if not deadline.is_expired and not stop.is_set() and not caller_cancelled():
                     return {**(result or _relevance_degraded("backend_timeout")), "relevance_timing": timings.snapshot()}
                 break
+        cancelled = caller_cancelled()
         stop.set()
-        return {**_relevance_degraded("backend_timeout"), "relevance_timing": timings.snapshot()}
+        return {**_relevance_degraded("cancelled" if cancelled else "backend_timeout"),
+                **({"cancelled": True} if cancelled else {}), "relevance_timing": timings.snapshot()}
 
     @staticmethod
     def _adaptive_label(value: Any, limit: int = 160) -> str:
@@ -151,9 +189,14 @@ class ServiceContextMixin:
             value = getattr(store, name, "") if store is not None else ""
             if callable(value):
                 try:
-                    value = value(request.root)
+                    import inspect
+                    inspect.signature(value).bind(request.root)
                 except TypeError:
                     value = value()
+                except (ValueError, AttributeError):
+                    value = value(request.root)
+                else:
+                    value = value(request.root)
             if value:
                 return str(value)[:200]
         return ""
@@ -238,7 +281,8 @@ class ServiceContextMixin:
             models = getattr(self, "config", {}).get("models", {})
             models = models if isinstance(models, dict) else {}
             selected = explicit_relevance_model(getattr(self, "config", {}))
-            model = selected or models.get("primary") or models.get("fast_code") or models.get("general")
+            from .model_policy import context_relevance_model
+            model = context_relevance_model(getattr(self, "config", {}))
             configured_basalt = isinstance(model, str) and model in configured_basalt_model_ids(getattr(self, "config", {}))
             warm = selected == model and configured_basalt
             projector = getattr(guard, "structured_evidence", None)
@@ -736,7 +780,9 @@ class ServiceContextMixin:
 
     def fast_context(self, request: ContextRequest) -> dict[str, Any]:
         from .service_hybrid_context import fast_context as _impl_fast_context
-        return _impl_fast_context(self, request.root, request.task_id, request.token_budget)
+        return _impl_fast_context(
+            self, request.root, request.task_id if request.query is None else request.query, request.token_budget,
+        )
 
     def _hybrid_context(self, *args: Any, **kwargs: Any) -> Any:
         from .service_hybrid_context import _hybrid_context as _impl_hybrid_context
@@ -894,6 +940,7 @@ class ServiceContextMixin:
         if isinstance(explicit_model, str) and explicit_model.strip():
             payload["model"] = explicit_model
         laya_model_route: str | None = None
+        target_role: str | None = None
         if verified_laya_evidence_ids and laya_ready:
             available_routes = getattr(self, "_available_laya_model_route_options", None)
             evaluate_laya = getattr(self, "evaluate_laya_advisory", None)
@@ -904,11 +951,8 @@ class ServiceContextMixin:
                     )
                     task_type = str(initial_route.get("task_type", "general"))
                     complexity = str(initial_route.get("complexity", "fast"))
-                    current_role = (
-                        "heavy_code" if complexity == "heavy" else "fast_code"
-                    ) if task_type in {"code", "review"} else (
-                        "reasoning" if complexity == "heavy" else "heavy_code"
-                    ) if task_type == "reasoning" else "general"
+                    from .router import foreground_route_role
+                    current_role = foreground_route_role(initial_route)
                     project_context, _, _, _ = self._resolve_local_task_project(root)
                     project_settings = project_context.settings if project_context is not None else None
                     verified_routes = available_routes(current_role, project_settings=project_settings)
@@ -969,6 +1013,7 @@ class ServiceContextMixin:
         result = self.delegate(
             payload,
             laya_checked=True,
+            **({"advisory_execution_role": target_role} if laya_model_route is not None and target_role else {}),
             **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
         if laya_model_route is not None:

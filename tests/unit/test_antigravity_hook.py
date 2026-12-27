@@ -93,6 +93,29 @@ def test_antigravity_session_start_does_not_contact_hub(monkeypatch):
     msg = res["injectSteps"][0]["systemMessage"]["systemMessage"]
     assert "local-ai-orchestrator" in msg
     assert "Active Local AI Hub task" not in msg
+    assert 'ServerName="local-ai-hub_local-ai"' in msg
+    assert 'ToolName="<advertised tool>"' in msg
+    assert 'ToolName="local_ai_repo"' not in msg
+
+
+@pytest.mark.parametrize("body", ["x" * 70000, "ž" * 40000])
+def test_antigravity_session_start_skips_oversized_input(body, monkeypatch, capsys):
+    import io
+    import json
+    import sys
+
+    event = {"workspacePaths": ["C:/fixture"], "lastUserInput": body}
+    observed = []
+
+    class BoundedInput(io.StringIO):
+        def read(self, size=-1):
+            observed.append(size)
+            return super().read(size)
+
+    monkeypatch.setattr(sys, "stdin", BoundedInput(json.dumps(event, ensure_ascii=False)))
+    assert antigravity_hook.main(["SessionStart"]) == 0
+    assert observed == [65537]
+    assert json.loads(capsys.readouterr().out) == {}
 
 
 def test_antigravity_local_edits_do_not_require_review_or_tests(tmp_path, monkeypatch):

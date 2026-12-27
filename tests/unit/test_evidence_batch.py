@@ -43,7 +43,7 @@ def test_context_pack_batches_evidence_fetches_without_single_get():
             self.code_index = None
 
         def query(self, _root, _query, *, limit):
-            return {"evidence": [
+            return {"success": True, "evidence": [
                 {"evidence_id": "E1", "path": "module.py"},
                 {"evidence_id": "E2", "path": "module.py"},
             ]}
@@ -291,7 +291,7 @@ def test_context_pack_uses_batched_evidence_fetch(tmp_path, monkeypatch):
 
     monkeypatch.setattr(store, "get_many", tracked_get_many)
     engine = SimpleNamespace(
-        query=lambda *_args, **_kwargs: {"evidence": [{"evidence_id": eid} for eid in ids]},
+        query=lambda *_args, **_kwargs: {"success": True, "evidence": [{"evidence_id": eid} for eid in ids]},
         render_answer=lambda *_args, **_kwargs: "facts",
         evidence=store,
         code_index=None,
@@ -317,9 +317,9 @@ def test_exact_evidence_batches_persistence_and_keeps_exact_items(tmp_path, monk
     batch_calls = []
     original_put_many = store.put_many
 
-    def tracked_put_many(batch_root, items):
+    def tracked_put_many(batch_root, items, *, source_code=None):
         batch_calls.append([item["path"] for item in items])
-        return original_put_many(batch_root, items)
+        return original_put_many(batch_root, items, source_code=source_code)
 
     def unexpected_put(*_args, **_kwargs):
         raise AssertionError("exact evidence should use the batch writer")

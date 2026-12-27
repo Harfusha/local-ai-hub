@@ -537,6 +537,199 @@ def _mcp_bounded_error(value: dict[str, Any], requested: int, *, include_budget:
                         return content, trial
     return None
 
+def _evidence_page_wire(value: dict[str, Any], requested: int, *, enabled: bool,
+                        include_budget: bool) -> Any:
+    """Emit the same exact stored evidence receipt in both MCP channels.
+
+    Single pages can continue at a real character offset; multi-slice requests
+    have no per-slice continuation contract and must fit intact or be rejected.
+    """
+    services_module = _get_services_module()
+    from .mcp_response_budget import EVIDENCE_PAGE_FIELDS
+
+    page = {key: value[key] for key in EVIDENCE_PAGE_FIELDS if key in value}
+    if isinstance(value.get("request_id"), str):
+        page["request_id"] = value["request_id"]
+
+    def emit(candidate: dict[str, Any], *, rejection: bool = False) -> Any:
+        if include_budget and enabled:
+            candidate["response_budget"] = {
+                "requested_tokens": requested, "returned_tokens": 0,
+                **({"rejected": True} if rejection else
+                   {"truncated": candidate.get("truncated") is True}),
+                "unit": "estimated_tokens",
+            }
+            for _ in range(16):
+                measured = services_module.json_tokens(services_module._mcp_wire_view(candidate, structured=True))
+                if candidate["response_budget"]["returned_tokens"] == measured:
+                    break
+                candidate["response_budget"]["returned_tokens"] = measured
+        wire = services_module._mcp_wire_view(candidate, structured=True)
+        if enabled and services_module.json_tokens(wire) > requested:
+            return None
+        return [services_module.mcp_types.TextContent(type="text", text=wire["content"][0]["text"])], candidate
+
+    complete = emit(page.copy())
+    if complete is not None:
+        return complete
+    source_text, offset = page.get("text"), page.get("offset")
+    if isinstance(source_text, str) and type(offset) is int and offset >= 0:
+        low, high, best = 1, len(source_text) - 1, None
+        while low <= high:
+            chars = (low + high) // 2
+            candidate = {**page, "text": source_text[:chars], "next_offset": offset + chars,
+                         "truncated": True, "partial": True, "complete": False,
+                         "has_more": True, "budget_limited": True}
+            fitted = emit(candidate)
+            if fitted is None:
+                high = chars - 1
+            else:
+                best = fitted
+                low = chars + 1
+        if best is not None:
+            return best
+    rejection = {
+        "success": False, "status_code": 413, "terminal": True, "retryable": False,
+        "error": "Evidence page exceeds response budget; reduce max_chars or increase max_response_tokens",
+        "evidence_id": page["evidence_id"],
+    }
+    fitted = emit(rejection.copy(), rejection=True)
+    if fitted is not None:
+        return fitted
+    # A supported minimum quota must still communicate the typed failure.
+    # Diagnostics and receipt identity may not fit in the rejection; never
+    # replace it with a successful but incomplete evidence claim.
+    rejection["error"] = "Evidence page exceeds response budget"
+    rejection.pop("evidence_id")
+    return [services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps(rejection))], rejection
+
+
+def _structural_page_wire(value: dict[str, Any], requested: int, *, enabled: bool,
+                          include_budget: bool) -> Any:
+    """Emit the complete scanner receipt or a typed same-page budget failure."""
+    services_module = _get_services_module()
+    from .structural_page_contract import STRUCTURAL_PAGE_FIELDS, invalid_structural_page, valid_structural_page
+
+    def emit(candidate: dict[str, Any], *, rejection: bool = False) -> Any:
+        if include_budget and enabled:
+            candidate["response_budget"] = {
+                "requested_tokens": requested, "returned_tokens": 0,
+                **({"rejected": True} if rejection else
+                   {"truncated": candidate.get("truncated") is True}),
+                "unit": "estimated_tokens",
+            }
+            for _ in range(16):
+                measured = services_module.json_tokens(services_module._mcp_wire_view(candidate, structured=True))
+                if candidate["response_budget"]["returned_tokens"] == measured:
+                    break
+                candidate["response_budget"]["returned_tokens"] = measured
+        wire = services_module._mcp_wire_view(candidate, structured=True)
+        if enabled and services_module.json_tokens(wire) > requested:
+            return None
+        return [services_module.mcp_types.TextContent(type="text", text=wire["content"][0]["text"])], candidate
+
+    if valid_structural_page(value):
+        page = {key: value[key] for key in STRUCTURAL_PAGE_FIELDS}
+        if isinstance(value.get("request_id"), str):
+            page["request_id"] = value["request_id"]
+        fitted = emit(page)
+        if fitted is not None:
+            return fitted
+        rejection = {
+            "success": False, "status_code": 413, "terminal": True, "retryable": False,
+            "error": "Structural page exceeds response budget; retry the same page with smaller max_results or larger max_response_tokens",
+        }
+    else:
+        rejection = invalid_structural_page()
+    fitted = emit(rejection.copy(), rejection=True)
+    if fitted is not None:
+        return fitted
+    # Even at the protocol's minimum supported quota, preserve the failure
+    # status; neither a partial set of matches nor an invented cursor is safe.
+    if rejection["status_code"] == 413:
+        rejection["error"] = "Structural page exceeds budget; retry same page with smaller max_results"
+    return [services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps(rejection))], rejection
+
+
+def _api_spec_page_wire(value: dict[str, Any], requested: int, *, enabled: bool,
+                        include_budget: bool) -> Any:
+    """Fit whole endpoint rows from the exact retained snapshot and cursor."""
+    services_module = _get_services_module()
+    from .api_spec_page import api_spec_page_prefix, invalid_api_spec_page, valid_api_spec_page
+
+    def emit(page: dict[str, Any], *, structured_only: bool = False) -> Any:
+        def view() -> dict[str, Any]:
+            wire = services_module._mcp_wire_view(page, structured=True)
+            if structured_only:
+                # Preserve the established API-spec companion when even one
+                # exact mirrored row cannot fit. structuredContent is complete.
+                wire["content"] = [{"type": "text", "text": "API endpoints; see structuredContent."}]
+            return wire
+        if enabled and include_budget:
+            page["response_budget"] = {"requested_tokens": requested, "returned_tokens": 0,
+                                       "truncated": page["truncated"], "unit": "estimated_tokens"}
+            for _ in range(16):
+                measured = services_module.json_tokens(view())
+                if page["response_budget"]["returned_tokens"] == measured:
+                    break
+                page["response_budget"]["returned_tokens"] = measured
+        wire = view()
+        if enabled and services_module.json_tokens(wire) > requested:
+            return None
+        return [services_module.mcp_types.TextContent(type="text", text=wire["content"][0]["text"])], page
+
+    if valid_api_spec_page(value):
+        count = len(value["endpoints"])
+        full = emit(api_spec_page_prefix(value, count, omit_paths=False))
+        if full is not None:
+            return full
+        if not value["paths_omitted"]:
+            compact = emit(api_spec_page_prefix(value, count, omit_paths=True))
+            if compact is not None:
+                return compact
+        # All shorter candidates omit the duplicate paths map and have a
+        # monotone whole-row prefix. Only an actually retained snapshot can
+        # safely resume the omitted rows.
+        if value["snapshot_retained"]:
+            low, high, best = 1, count - 1, None
+            while low <= high:
+                middle = (low + high) // 2
+                fitted = emit(api_spec_page_prefix(value, middle, omit_paths=True))
+                if fitted is None:
+                    high = middle - 1
+                else:
+                    best = fitted
+                    low = middle + 1
+            if best is not None:
+                return best
+        # No mirrored row fits. The existing API-spec compact companion can
+        # still deliver a complete structured page without lying in text.
+        full = emit(api_spec_page_prefix(value, count, omit_paths=True), structured_only=True)
+        if full is not None:
+            return full
+        if value["snapshot_retained"]:
+            low, high, best = 1, count - 1, None
+            while low <= high:
+                middle = (low + high) // 2
+                fitted = emit(api_spec_page_prefix(value, middle, omit_paths=True), structured_only=True)
+                if fitted is None:
+                    high = middle - 1
+                else:
+                    best = fitted
+                    low = middle + 1
+            if best is not None:
+                return best
+        failure = {"success": False, "status_code": 413, "terminal": True, "retryable": False,
+                   "error": "API specification page exceeds response budget; retry the same page with smaller limit or larger budget"}
+    else:
+        failure = invalid_api_spec_page()
+    bounded = services_module._mcp_bounded_error(failure, requested, include_budget=include_budget and enabled)
+    if bounded is not None:
+        return bounded
+    failure["error"] = "API specification page cannot be delivered"
+    return [services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps(failure))], failure
+
+
 def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any:
     services_module = _get_services_module()
     if services_module._explicit_budget_rejection(arguments) is not None:
@@ -610,6 +803,15 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
     detail_checker = getattr(services_module, "agent_diagnostics_enabled", None)
     detail_enabled = bool(detail_checker and detail_checker(services_module.CFG, arguments))
     budget_enabled = services_module.agent_response_budget_enabled(arguments, detail_enabled)
+    from .mcp_response_budget import is_evidence_page
+    from .structural_page_contract import is_structural_page
+    from .api_spec_page import is_api_spec_page
+    if is_api_spec_page(value, name, arguments.get("action")):
+        return _api_spec_page_wire(value, requested, enabled=enabled, include_budget=budget_enabled)
+    if is_evidence_page(value, name, arguments.get("action")):
+        return _evidence_page_wire(value, requested, enabled=enabled, include_budget=budget_enabled)
+    if is_structural_page(value, name, arguments.get("action")):
+        return _structural_page_wire(value, requested, enabled=enabled, include_budget=budget_enabled)
     if not enabled:
         if (name == "local_ai_coord" and action == "plan_catalog" and isinstance(value, dict)
                 and isinstance(value.get("projects"), list)):
@@ -619,54 +821,6 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
                 if isinstance(row, dict) else row for row in value["projects"]
             ]}
         return ([services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps(value))], value)
-
-    if (name == "local_ai_repo" and action == "api_spec"
-            and isinstance(value, dict) and value.get("success") is True
-            and isinstance(value.get("endpoints"), list)
-            and type(value.get("total_endpoints")) is int
-            and (value.get("paths_omitted") is True
-                 or services_module.json_tokens(services_module._mcp_wire_view(value, structured=True)) > requested)):
-        # Preserve a useful endpoint prefix and its total in the final wire
-        # envelope. Generic compaction can otherwise leave only success=true.
-        endpoints = value["endpoints"]
-        def endpoint_ack(count: int) -> tuple[Any, dict[str, Any]] | None:
-            candidate = {
-                "success": True, "total_endpoints": value["total_endpoints"],
-                "endpoints": endpoints[:count], "paths_omitted": True,
-                "truncated": bool(value.get("truncated") or count < len(endpoints)),
-                "response_budget": {"requested_tokens": requested, "returned_tokens": 0, "truncated": True},
-            }
-            for _ in range(16):
-                wire = services_module._mcp_wire_view(candidate, structured=True)
-                wire["content"] = [{"type": "text", "text": "API endpoints; see structuredContent."}]
-                measured = services_module.json_tokens(wire)
-                if measured > requested:
-                    return None
-                if candidate["response_budget"]["returned_tokens"] == measured:
-                    return [services_module.mcp_types.TextContent(
-                        type="text", text="API endpoints; see structuredContent.",
-                    )], candidate
-                candidate["response_budget"]["returned_tokens"] = measured
-            return None
-
-        low, high, best = 1, len(endpoints), None
-        while low <= high:
-            middle = (low + high) // 2
-            fitted = endpoint_ack(middle)
-            if fitted is None:
-                high = middle - 1
-            else:
-                best = fitted
-                low = middle + 1
-        if best is not None:
-            return best
-        if not endpoints and value["total_endpoints"] == 0:
-            empty = endpoint_ack(0)
-            if empty is not None:
-                return empty
-        return ([services_module.mcp_types.TextContent(type="text", text="API endpoint evidence exceeds the response budget.")],
-                {"success": False, "terminal": True, "retryable": False,
-                 "error": "API endpoint evidence exceeds the response budget."})
 
     if (requested < 512 and name == "local_ai_work" and action == "submit"
             and isinstance(value, dict) and isinstance(value.get("success"), bool)
@@ -823,7 +977,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
         *(services_module._CONTEXT_PROTECTED_KEYS if action in {"context", "context_compile"} else ()),
         *(services_module._STATUS_PROTECTED_KEYS if name == "local_ai_status" else ()),
     )
-    if name == "local_ai_artifact" and action == "source":
+    if name in {"local_ai_artifact", "local_ai_repo"} and action == "source":
         from .source_slice import SOURCE_SLICE_FIELDS
         protected = (*protected, *SOURCE_SLICE_FIELDS)
     if name == "local_ai_repo" and action in {"security_audit", "secret_scan"}:
@@ -911,7 +1065,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
                 "terminal": True, "retryable": False,
             }, requested, include_budget=True)
 
-        summary_fields = frozenset({
+        project_summary_fields = frozenset({
             "root", "project", "workspace", "root_available", "content_state", "content_ready",
             "content_coverage", "is_worktree", "status", "index_status", "phase", "paused", "waiting",
             "error_class", "error_code", "error_age_seconds", "recovery_action", "retry_after",
@@ -929,23 +1083,116 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
         def compact_project(row: Any) -> Any:
             if not isinstance(row, dict):
                 return row
-            compact = {key: item for key, item in row.items() if key in summary_fields}
+            compact = {key: item for key, item in row.items() if key in project_summary_fields}
             detail = row.get("active_detail")
             if isinstance(detail, str) and detail:
                 compact["active_detail"] = detail[:256]
             return compact
 
-        def projects_page(count: int, rows: list[Any] | None = None, *, compact: bool = False) -> Any:
+        def project_page_summaries(candidate: dict[str, Any], count: int) -> None:
+            # The MCP budget may shorten an HTTP page again. Summaries must
+            # describe the returned rows, including when those rows are compacted.
+            selected = projects[:count]
+            valid = all(isinstance(row, dict) and isinstance(row.get("status"), str) for row in selected)
+            counts: dict[str, int] = {}
+            if valid:
+                for row in selected:
+                    state = row["status"]
+                    counts[state] = counts.get(state, 0) + 1
+            if "status_counts" in candidate:
+                candidate["status_counts"] = counts if valid else None
+            if "queue_summary" in candidate:
+                required = ("paused", "waiting", "retry_in_seconds", "next_check_in_seconds")
+                if valid and all(all(key in row for key in required) for row in selected):
+                    candidate["queue_summary"] = {
+                        "scope": "page", "registered_projects": count,
+                        "queued_projects": sum(r["status"] == "queued" and not r["paused"] for r in selected),
+                        "running_slots": sum(r["status"] == "running" and not r["paused"] for r in selected),
+                        "waiting_projects": sum(r["status"] == "waiting" and not r["paused"] for r in selected),
+                        "waiting_indicator_projects": sum(bool(r["waiting"]) for r in selected),
+                        "paused_projects": sum(bool(r["paused"]) for r in selected),
+                        "error_projects": counts.get("error", 0),
+                        "retry_cooldown_projects": sum(not r["paused"] and (r["retry_in_seconds"] or 0) > 0 for r in selected),
+                        "recheck_scheduled_projects": sum(not r["paused"] and (r["next_check_in_seconds"] or 0) > 0 for r in selected),
+                    }
+                else:
+                    candidate["queue_summary"] = None
+            if isinstance(candidate.get("activity_snapshot"), dict):
+                activity = dict(candidate["activity_snapshot"])
+                observed = activity.get("state") == "observed" and all(
+                    isinstance(row, dict) and isinstance(row.get("step_activity"), dict)
+                    and isinstance(row["step_activity"].get("state"), str) for row in selected
+                )
+                activity.update(
+                    state="observed" if observed else "unknown",
+                    sampled_at=activity.get("sampled_at") if observed else None,
+                    executing_projects=sum(r["step_activity"]["state"] == "executing" for r in selected) if observed else None,
+                    reserved_projects=sum(r["step_activity"]["state"] == "reserved" for r in selected) if observed else None,
+                )
+                candidate["activity_snapshot"] = activity
+            if isinstance(candidate.get("registered_content_summary"), dict):
+                from .preprocess_status import _registered_content_summary
+
+                try:
+                    candidate["registered_content_summary"] = _registered_content_summary(selected, scope="page")
+                except (KeyError, TypeError, ValueError):
+                    candidate["registered_content_summary"] = None
+            for key, field, target in (("content_ready_projects", "content_ready", True),
+                                       ("empty_projects", "content_state", "empty"),
+                                       ("metadata_only_aliases", "content_state", "metadata_only_alias")):
+                if key in candidate:
+                    candidate[key] = (sum(row[field] == target for row in selected)
+                                      if all(isinstance(row, dict) and field in row for row in selected) else None)
+
+        # Whole-server-page aggregates may not survive a shortened wire page.
+        aggregate_fields = {
+            "status_counts", "activity_snapshot", "queue_summary",
+            "registered_content_summary", "content_ready_projects",
+            "empty_projects", "metadata_only_aliases",
+        }
+        has_summary = bool(aggregate_fields.intersection(value))
+
+        def projects_page(count: int, rows: list[Any] | None = None, *,
+                          include_summary: bool, compact: bool = False,
+                          minimal: bool = False, quota: int = requested) -> tuple[Any, int]:
             rows = projects if rows is None else rows
-            candidate = {key: item for key, item in value.items()
-                         if key not in {"projects", "response_budget", "token_efficiency"}}
-            more = count < len(rows) or value.get("next_offset") is not None
+            omitted = has_summary and not include_summary
+            excluded = {"projects", "response_budget", "token_efficiency"}
+            if omitted:
+                excluded.update(aggregate_fields)
+            if minimal:
+                # The final compact fallback preserves the page identity and
+                # cursor; omitted optional totals must never look like zero.
+                fields = {"success", "scope", "inventory_revision", "revision_scope",
+                          "registered_count", "invalid_count", "total_projects", "offset",
+                          "next_offset", "summary_scope", "summary_omitted"}
+                candidate = {key: item for key, item in value.items() if key in fields}
+                candidate["summary_fields_omitted"] = True
+            else:
+                candidate = {key: item for key, item in value.items() if key not in excluded}
+            more = count < len(projects) or value.get("next_offset") is not None
             candidate.update(projects=rows[:count], next_offset=offset + count if more else None)
-            if compact:
+            if include_summary and count < len(projects):
+                try:
+                    project_page_summaries(candidate, count)
+                except (KeyError, TypeError, ValueError):
+                    for key in aggregate_fields:
+                        candidate.pop(key, None)
+                    omitted = has_summary
+            if omitted:
+                candidate.update(summary_scope="omitted_for_wire_budget", summary_omitted=True)
+            if compact or minimal:
                 candidate["project_detail_level"] = "summary"
+            prior_budget = value.get("response_budget")
+            truncated = (count < len(projects) or omitted or minimal
+                         or (compact and any(rows[i] != projects[i] for i in range(count)))
+                         or value.get("truncated") is True
+                         or (isinstance(prior_budget, dict) and prior_budget.get("truncated") is True))
+            if truncated:
+                candidate["truncated"] = True
             candidate["response_budget"] = {
-                "requested_tokens": requested, "returned_tokens": 0,
-                "truncated": count < len(rows), "unit": "estimated_tokens",
+                "requested_tokens": quota, "returned_tokens": 0,
+                "truncated": truncated, "unit": "estimated_tokens",
                 **({"original_tokens": original_tokens} if detail_enabled else {}),
             }
             for _ in range(16):
@@ -954,40 +1201,90 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
                 if candidate["response_budget"]["returned_tokens"] == returned:
                     break
                 candidate["response_budget"]["returned_tokens"] = returned
-            if services_module.json_tokens(wire) <= requested:
-                return [services_module.mcp_types.TextContent(type="text", text=wire["content"][0]["text"])], candidate
-            return None
+            wire = services_module._mcp_wire_view(candidate, structured=True)
+            measured = services_module.json_tokens(wire)
+            if measured <= quota:
+                return ([services_module.mcp_types.TextContent(type="text", text=wire["content"][0]["text"])], candidate), measured
+            return None, measured
 
-        low, high = (1 if projects else 0), len(projects)
-        best = None
-        while low <= high:
-            count = (low + high) // 2
-            fitted = projects_page(count, projects)
-            if fitted is None:
-                high = count - 1
-            else:
-                best = fitted
-                low = count + 1
+        def fit_prefix(rows: list[Any], *, upper: int, compact: bool = False,
+                       minimal: bool = False) -> tuple[Any, int, int]:
+            low, high = (1 if rows else 0), upper
+            best, best_count, required = None, 0, 0
+            while low <= high:
+                count = (low + high) // 2
+                fitted, measured = projects_page(count, rows, include_summary=False,
+                                                 compact=compact, minimal=minimal)
+                if fitted is None:
+                    required = measured
+                    high = count - 1
+                else:
+                    best, best_count = fitted, count
+                    low = count + 1
+            return best, best_count, required
+
+        # Preserve the full server page whenever possible. Then prefer intact
+        # complete rows and continuation over redundant aggregate metadata.
+        full, required = projects_page(len(projects), include_summary=True)
+        if full is not None:
+            return full
+        if has_summary:
+            rows_only, required = projects_page(len(projects), include_summary=False)
+            if rows_only is not None:
+                return rows_only
+        best, _, _ = fit_prefix(projects, upper=len(projects) - 1)
         if best is not None:
             return best
+
+        # Preserve the local explicitly labeled compact fallback, but only
+        # after no intact complete row fits. Do not retain full-page totals on
+        # a shortened prefix; recompute truthful summaries from that prefix.
         compact_projects = [compact_project(row) for row in projects]
-        low, high = (1 if compact_projects else 0), len(compact_projects)
-        best = None
-        while low <= high:
-            count = (low + high) // 2
-            fitted = projects_page(count, compact_projects, compact=True)
-            if fitted is None:
-                high = count - 1
-            else:
-                best = fitted
-                low = count + 1
+        if compact_projects != projects:
+            best, count, _ = fit_prefix(compact_projects, upper=len(compact_projects), compact=True)
+            if best is not None:
+                if has_summary:
+                    with_summary, _ = projects_page(count, compact_projects, include_summary=True, compact=True)
+                    if with_summary is not None:
+                        return with_summary
+                return best
+
+        essential = frozenset({
+            "root", "project", "workspace", "root_available", "status", "phase", "paused", "waiting",
+            "error_class", "error_code", "recovery_action", "waiting_reason", "retry_in_seconds",
+            "phase_progress_pct", "overall_progress_pct", "index_progress_pct", "phase_progress_measured",
+            "files", "hashed_files", "file_cards", "code_index_files", "rag_files", "rag_indexed_files",
+            "rag_chunked_files", "rag_chunks", "content_state", "content_ready",
+        })
+        minimal_projects = [
+            {key: (item[:128] if key == "waiting_reason" and isinstance(item, str) else item)
+             for key, item in row.items() if key in essential}
+            if isinstance(row, dict) else row for row in projects
+        ]
+        best, _, _ = fit_prefix(minimal_projects, upper=len(minimal_projects), minimal=True)
         if best is not None:
             return best
-        return services_module._mcp_bounded_error({
-            "success": False, "error": "A complete project entry exceeds the response budget",
-            "next_action": "request_smaller_limit_or_larger_response_budget",
+        # Calibrate the minimum actual fallback including the new budget's
+        # digit width, rather than suggesting a quota that cannot fit.
+        count = 1 if projects else 0
+        _, required = projects_page(count, minimal_projects, include_summary=False, minimal=True)
+        for _ in range(3):
+            _fitted, measured = projects_page(count, minimal_projects, include_summary=False, minimal=True, quota=required)
+            if measured <= required:
+                break
+            required = measured
+        rejection = {
+            "success": False, "status_code": 413, "error_code": "response_budget_too_small",
+            "error": "A complete project inventory entry exceeds the response budget",
+            "required_tokens": required,
+            "next_action": "request_larger_response_budget",
             "terminal": True, "retryable": False,
-        }, requested, include_budget=True)
+        }
+        # Preserve actionable error in the text channel too, when it fits.
+        wire = services_module._mcp_wire_view(rejection, structured=True)
+        if services_module.json_tokens(wire) <= requested:
+            return [services_module.mcp_types.TextContent(type="text", text=wire["content"][0]["text"])], rejection
+        return services_module._mcp_bounded_error(rejection, requested, include_budget=True)
 
     if (name == "local_ai_coord" and action == "plan_catalog"
             and isinstance(value, dict) and value.get("success") is True):
@@ -1343,10 +1640,14 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
             if isinstance(value.get("response_budget"), dict) else False,
             "unit": "estimated_tokens",
         }
+        from .token_accounting import _projection_raw_tokens
+
+        raw_tokens = _projection_raw_tokens(value)
         fitted_page = None
         for count in range(len(items), -1, -1):
             candidate = services_module._normalize_deterministic(services_module.account_projection(
                 value, services_module._relation_page_with_prefix(value, value, relation_page_key, items, count),
+                _raw_tokens=raw_tokens,
             ))
             candidate["response_budget"] = dict(outer_metadata)
             for _ in range(16):
@@ -1486,7 +1787,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
                 value.get("findings_truncated") is True
                 or returned_count < len(value["findings"])
             )
-        if name == "local_ai_artifact" and action == "source" and isinstance(value, dict) and value.get("success") is True:
+        if name in {"local_ai_artifact", "local_ai_repo"} and action == "source" and isinstance(value, dict) and value.get("success") is True:
             if isinstance(candidate, dict) and candidate.get("success") is True and any(candidate.get(key) != value.get(key) for key in SOURCE_SLICE_FIELDS):
                 candidate = {
                     "success": False, "status_code": 413, "terminal": True, "retryable": False,
@@ -1736,6 +2037,16 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
                     payload.setdefault("required_tokens", required)
         return payload
 
+    from .mcp_response_budget import is_evidence_page
+    from .structural_page_contract import is_structural_page
+    from .api_spec_page import is_api_spec_page
+    if (is_evidence_page(value, name, arguments.get("action"))
+            or is_structural_page(value, name, arguments.get("action"))
+            or is_api_spec_page(value, name, arguments.get("action"))):
+        # The receipt-specific fitter already produces the exact mirrored
+        # wire; generic artifact finalization must not project it again.
+        return services_module._build_mcp_budget_payload(name, arguments, value)
+
     learning_field = ({
         "candidate_create": "candidate", "candidate_advance": "candidate", "candidate_promote": "decision",
     }.get(arguments.get("action")) if name == "local_ai_task" else None)
@@ -1821,7 +2132,7 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
                         type="text", text=services_module.json_dumps(safe_text),
                     )]
         if (not budget_enabled
-                and not (name == "local_ai_artifact" and arguments.get("action") == "source")):
+                and not (name in {"local_ai_artifact", "local_ai_repo"} and arguments.get("action") == "source")):
             for index, content in enumerate(contents):
                 try:
                     text_value = services_module.json.loads(content.text)
@@ -1986,12 +2297,12 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
         return content, best
 
     def source_slice_prefix() -> Any:
-        if (name != "local_ai_artifact" or arguments.get("action") != "source"
+        if (name not in {"local_ai_artifact", "local_ai_repo"} or arguments.get("action") != "source"
                 or not isinstance(value, dict) or value.get("success") is not True
                 or not isinstance(value.get("text"), str)
                 or isinstance(value.get("offset"), bool) or not isinstance(value.get("offset"), int)):
             return None
-        from .source_slice import SOURCE_SLICE_FIELDS
+        from .source_slice import source_page_prefix
         offset, source_text = value["offset"], value["text"]
         requested, _profile, _reuse_key, enabled = services_module._response_budget("artifact", {
             "max_response_tokens": arguments.get("max_response_tokens", 0),
@@ -2031,18 +2342,9 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
         low, high, best = 1, len(source_text), None
         while low <= high:
             chars = (low + high) // 2
-            prefix = source_text[:chars]
-            truncated = bool(value.get("truncated") or chars < len(source_text) or value.get("next_offset") is not None)
-            candidate = {"success": True, **{key: value[key] for key in SOURCE_SLICE_FIELDS if key in value}}
-            candidate.update(
-                text=prefix,
-                line_end=value["line_end"] - max(0, len(source_text.splitlines()) - len(prefix.splitlines())),
-                next_offset=offset + chars if truncated else value.get("next_offset"),
-                truncated=truncated,
-                complete=not truncated,
-                response_budget={"requested_tokens": requested, "returned_tokens": 0,
-                                 "unit": "estimated_tokens"},
-            )
+            candidate = {"success": True, **source_page_prefix(value, chars),
+                         "response_budget": {"requested_tokens": requested, "returned_tokens": 0,
+                                             "unit": "estimated_tokens"}}
             for _ in range(16):
                 returned = services_module.json_tokens(wire_view(candidate))
                 candidate["response_budget"]["returned_tokens"] = returned
@@ -2161,18 +2463,16 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
                 "success": False, "terminal": True, "retryable": False, "status_code": 413,
                 "error": "Business logic and citations exceed the response budget.",
             }))
-    if (name == "local_ai_artifact" and arguments.get("action") == "source"
+    if (name in {"local_ai_artifact", "local_ai_repo"} and arguments.get("action") == "source"
             and isinstance(value, dict) and value.get("success") is True
             and isinstance(value.get("text"), str)):
-        from .source_slice import SOURCE_SLICE_FIELDS
+        from .source_slice import source_page_prefix
         returned_text = structured.get("text") if isinstance(structured, dict) else None
-        if (not isinstance(structured, dict) or structured.get("success") is not True
-                or not isinstance(returned_text, str) or not value["text"].startswith(returned_text)
-                or any(structured.get(key) != value.get(key) for key in SOURCE_SLICE_FIELDS
-                       if key not in {"text", "line_end", "truncated", "complete", "next_offset"})
-                or (returned_text == value["text"] and structured.get("next_offset") != value.get("next_offset"))
-                or (returned_text != value["text"]
-                    and structured.get("next_offset") != structured.get("offset", 0) + len(returned_text))):
+        valid_prefix = (isinstance(returned_text, str) and value["text"].startswith(returned_text)
+                        and (not value["text"] or bool(returned_text)))
+        if (not isinstance(structured, dict) or structured.get("success") is not True or not valid_prefix
+                or any(key not in structured or structured[key] != item
+                       for key, item in source_page_prefix(value, len(returned_text)).items())):
             partial_source = source_slice_prefix()
             if partial_source is not None:
                 return partial_source
@@ -2401,6 +2701,14 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
     services_module._restore_checkpoint_projection_fields(checkpoint_source, safe)
     def restore_wire_fields(source: dict[str, Any], target: dict[str, Any]) -> None:
         hide_response_budget(target)
+        if (name in {"local_ai_artifact", "local_ai_repo"} and arguments.get("action") == "source"
+                and source.get("success") is True and source.get("action") == "source"):
+            from .source_slice import SOURCE_SLICE_FIELDS
+            target.update({key: source[key] for key in SOURCE_SLICE_FIELDS if key in source})
+        if name == "local_ai_repo" and arguments.get("action") == "search" and source.get("success") is True:
+            from .mcp_response_budget import restore_search_page_metadata
+
+            restore_search_page_metadata(source, target)
         if name == "local_ai_repo" and arguments.get("action") == "review_diff":
             digest = source.get("review_source_sha256")
             if isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
@@ -2452,7 +2760,7 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
     if isinstance(safe, dict):
         restore_wire_fields(structured, safe)
     if (not budget_enabled
-            and not (name == "local_ai_artifact" and arguments.get("action") == "source")):
+            and not (name in {"local_ai_artifact", "local_ai_repo"} and arguments.get("action") == "source")):
         for index, content in enumerate(contents):
             try:
                 text_value = services_module.json.loads(content.text)
@@ -2464,7 +2772,12 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
                     type="text", text=services_module.json_dumps(clean_text),
                 )
     try:
-        text_value = services_module.json.loads(contents[0].text) if len(contents) == 1 else None
+        raw_source_text = (
+            name in {"local_ai_artifact", "local_ai_repo"} and arguments.get("action") == "source"
+            and structured.get("success") is True and len(contents) == 1
+            and contents[0].text == structured.get("text")
+        )
+        text_value = services_module.json.loads(contents[0].text) if len(contents) == 1 and not raw_source_text else None
         if isinstance(text_value, dict):
             text_safe = (
                 services_module._task_private_state_projection(text_value)
@@ -2582,7 +2895,10 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
                             type="text", text=services_module.json_dumps(safe_text),
                         )]
                 structured_value = safe_value
-        active_adapter = services_module.ClientRegistry.get(agent_header=services_module.os.environ.get("LOCAL_AI_AGENT"))
+        active_adapter = (
+            services_module._client_adapter if getattr(services_module, "_SHARED_HTTP_TRANSPORT", False)
+            else services_module.ClientRegistry.get(agent_header=services_module.os.environ.get("LOCAL_AI_AGENT"))
+        )
         if active_adapter.capabilities.prompt_cache_shield:
             if structured_value is not None:
                 normalized = active_adapter.normalize_for_cache(structured_value)
@@ -2637,13 +2953,21 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
         budget = candidate_value.get("response_budget") if isinstance(candidate_value, dict) else None
         if isinstance(budget, dict):
             text_payloads = []
-            for index, content in enumerate(contents):
-                try:
-                    payload = services_module.json.loads(content.text)
-                except (AttributeError, TypeError, ValueError):
-                    continue
-                if isinstance(payload, dict) and isinstance(payload.get("response_budget"), dict):
-                    text_payloads.append((index, payload))
+            raw_source_text = (
+                name in {"local_ai_artifact", "local_ai_repo"} and arguments.get("action") == "source"
+                and candidate_value.get("success") is True and len(contents) == 1
+                and contents[0].text == candidate_value.get("text")
+            )
+            # A source file may itself contain a response_budget JSON key.
+            # Only mutate actual mirrored protocol envelopes, never file text.
+            if not raw_source_text:
+                for index, content in enumerate(contents):
+                    try:
+                        payload = services_module.json.loads(content.text)
+                    except (AttributeError, TypeError, ValueError):
+                        continue
+                    if isinstance(payload, dict) and isinstance(payload.get("response_budget"), dict):
+                        text_payloads.append((index, payload))
             for _ in range(16):
                 returned = services_module.json_tokens(emitted_response)
                 budget["returned_tokens"] = returned

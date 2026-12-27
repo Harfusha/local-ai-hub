@@ -21,11 +21,11 @@ def _read_mode_in_fresh_process(state_dir, connection):
 def test_preprocessing_mode_requires_live_hub(monkeypatch, tmp_path):
     class OfflineClient:
         def __init__(self, **kwargs):
-            pass
+            self.config = {"server": {"state_dir": str(tmp_path)}}
         def _online(self, timeout=None):
             return False
     monkeypatch.setattr(hubctl, "HubClient", OfflineClient)
-    monkeypatch.setattr(hubctl, "load_config", lambda _path: {"server": {"state_dir": str(tmp_path)}})
+    monkeypatch.setattr(hubctl, "load_config", lambda *_args, **_kwargs: pytest.fail("unexpected config reread"))
     assert "preprocessing" in hubctl.ACTIVITY_MODES
     result = hubctl._activity_mode_request("preprocessing", config_path="unused")
     assert result["success"] is False
@@ -38,14 +38,10 @@ def test_preprocessing_mode_reports_incomplete_start():
 
 
 def test_pause_and_resume_persist_offline_when_hub_is_unavailable(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(
-        hubctl,
-        "load_config",
-        lambda _path=None: {"server": {"state_dir": str(tmp_path)}},
-    )
+    monkeypatch.setattr(hubctl, "load_config", lambda *_args, **_kwargs: pytest.fail("unexpected config reread"))
     class OfflineClient:
         def __init__(self, **_kwargs):
-            pass
+            self.config = {"server": {"state_dir": str(tmp_path)}}
 
         def _online(self, timeout=None):
             return False
@@ -76,16 +72,13 @@ def test_pause_and_resume_persist_offline_when_hub_is_unavailable(monkeypatch, t
 def test_mode_command_persists_any_mode_when_hub_is_offline(
     monkeypatch, tmp_path, capsys, mode
 ):
-    monkeypatch.setattr(
-        hubctl,
-        "load_config",
-        lambda _path=None: {"server": {"state_dir": str(tmp_path)}},
-    )
+    monkeypatch.setattr(hubctl, "load_config", lambda *_args, **_kwargs: pytest.fail("unexpected config reread"))
     constructors = []
 
     class OfflineClient:
         def __init__(self, **_kwargs):
             constructors.append(_kwargs)
+            self.config = {"server": {"state_dir": str(tmp_path)}}
 
         def _online(self, timeout=None):
             return False
@@ -109,15 +102,11 @@ def test_mode_command_persists_any_mode_when_hub_is_offline(
 
 
 def test_offline_hubctl_mode_survives_fresh_process_restart(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(
-        hubctl,
-        "load_config",
-        lambda _path=None: {"server": {"state_dir": str(tmp_path)}},
-    )
+    monkeypatch.setattr(hubctl, "load_config", lambda *_args, **_kwargs: pytest.fail("unexpected config reread"))
 
     class OfflineClient:
         def __init__(self, **_kwargs):
-            pass
+            self.config = {"server": {"state_dir": str(tmp_path)}}
 
         def _online(self, timeout=None):
             return False
@@ -152,6 +141,59 @@ def test_offline_hubctl_mode_survives_fresh_process_restart(monkeypatch, tmp_pat
 
     assert child.exitcode == 0
     assert snapshot == ("gaming", result["revision"], False)
+
+
+@pytest.mark.parametrize("requested", [None, "active", "gaming", "maintenance", "preprocessing"])
+def test_mode_uses_the_same_deferred_config_snapshot_as_actual_client(monkeypatch, tmp_path, requested):
+    from pathlib import Path
+    from local_ai_hub import client as client_module
+
+    original = client_module.load_config
+    state = tmp_path / "original-state"
+    replacement = tmp_path / "replacement-state"
+    config_path = tmp_path / "config.toml"
+
+    def write_config(state_path):
+        config_path.write_text(
+            '[local_ai_hub]\nconfig_schema_version=1\n'
+            '[hardware]\nprofile="high"\n'
+            '[server]\nstate_dir=' + json.dumps(str(state_path)) + '\n',
+            encoding="utf-8",
+        )
+
+    write_config(state)
+    calls = []
+
+    def config_read(path, **kwargs):
+        calls.append((Path(path), kwargs))
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(client_module, "load_config", config_read)
+    # A config replacement after the already bound endpoint observation
+    # must not silently retarget this offline request. The next invocation
+    # can observe the replacement normally.
+    def offline(self, timeout=None):
+        assert self.auto_start is False
+        write_config(replacement)
+        return False
+
+    monkeypatch.setattr(client_module.HubClient, "_online", offline)
+    monkeypatch.setattr(hubctl, "load_config", lambda *_args, **_kwargs: pytest.fail("unexpected config reread"))
+    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", lambda *_args, **_kwargs: pytest.fail("hardware probe"))
+    monkeypatch.setattr("local_ai_hub.model_capability_matrix.load_capability_evidence",
+                        lambda *_args, **_kwargs: pytest.fail("evidence read"))
+    result = hubctl._activity_mode_request(requested, config_path=str(config_path))
+    assert calls == [(config_path, {"probe_hardware": False, "include_capability_evidence": False})]
+    assert not replacement.exists()
+    if requested == "preprocessing":
+        assert result["success"] is False
+        assert not state.exists()
+    else:
+        assert result["success"] is True and result["server_status"] == "offline"
+        assert result["mode"] == (requested or "active")
+        assert load_operational_mode(state).mode == (requested or "active")
+        if requested is None:
+            assert not state.exists()  # a read did not create state
 
 
 def test_mode_command_routes_live_transition_through_mode_api(

@@ -106,7 +106,7 @@ def test_lost_watch_event_during_inventory_remains_pending_until_next_step(tmp_p
 
     def request_overflow_during_scan(*args, **kwargs):
         result = original_inventory(*args, **kwargs)
-        assert prep.request_project_inventory(str(root))
+        assert prep.request_project_inventory(str(root), content_recheck=True)
         return result
 
     repo.file_inventory = request_overflow_during_scan
@@ -118,7 +118,8 @@ def test_lost_watch_event_during_inventory_remains_pending_until_next_step(tmp_p
         after_scan = dict(con.execute("SELECT * FROM projects WHERE root=?", (str(root.resolve()),)).fetchone())
     assert after_scan["inventory_request_generation"] == 1
     assert after_scan["inventory_completed_generation"] == 0
-    assert after_scan["force_refresh"] == 1
+    assert after_scan["inventory_content_recheck_generation"] == 1
+    assert after_scan["force_refresh"] == 0
 
     assert prep._step(after_scan)
     with closing(prep._connect()) as con:
@@ -213,14 +214,14 @@ def test_production_watcher_lost_event_requests_root_inventory(tmp_path: Path, m
 
     with closing(prep._connect()) as con:
         row = con.execute(
-            "SELECT inventory_request_generation,inventory_completed_generation,retry_after "
+            "SELECT inventory_request_generation,inventory_completed_generation,retry_after,inventory_content_recheck_generation "
             "FROM projects WHERE root=?", (str(root.resolve()),),
         ).fetchone()
     # Attaching the watch can independently request an initial inventory.
     assert len(event_generations) == 1
     before, after = event_generations[0]
     assert after == before + 1
-    assert row[0] >= after and tuple(row)[1:] == (0, 0)
+    assert row[0] >= after and tuple(row)[1:] == (0, 0, after)
 
 
 def test_lost_watch_event_does_not_unpause_project(tmp_path: Path) -> None:
@@ -235,13 +236,13 @@ def test_lost_watch_event_does_not_unpause_project(tmp_path: Path) -> None:
     prep.register(str(root))
     prep._set_project(str(root), status="paused", paused=1)
 
-    assert prep.request_project_inventory(str(root))
+    assert prep.request_project_inventory(str(root), content_recheck=True)
     with closing(prep._connect()) as con:
         row = con.execute(
-            "SELECT status,phase,paused,inventory_request_generation FROM projects WHERE root=?",
+            "SELECT status,phase,paused,inventory_request_generation,inventory_content_recheck_generation FROM projects WHERE root=?",
             (str(root.resolve()),),
         ).fetchone()
-    assert tuple(row) == ("paused", "inventory", 1, 0)
+    assert tuple(row) == ("paused", "inventory", 1, 0, 0)
 
 
 def test_lost_watch_request_retries_after_writer_failure(tmp_path: Path) -> None:
@@ -265,18 +266,19 @@ def test_lost_watch_request_retries_after_writer_failure(tmp_path: Path) -> None
         return write_retry(operation, **kwargs)
 
     prep._write_retry = fail_once
-    assert not prep.request_project_inventory(str(root))
+    assert not prep.request_project_inventory(str(root), content_recheck=True)
     assert prep._pending_inventory_requests[str(root.resolve())] == 1
+    assert prep._pending_inventory_rechecks[str(root.resolve())] == 1
 
     prep._write_retry = write_retry
     prep._next_cpu_project()
 
     with closing(prep._connect()) as con:
         row = con.execute(
-            "SELECT inventory_request_generation,inventory_completed_generation,force_refresh "
+            "SELECT inventory_request_generation,inventory_completed_generation,force_refresh,inventory_content_recheck_generation "
             "FROM projects WHERE root=?", (str(root.resolve()),),
         ).fetchone()
-    assert tuple(row) == (1, 0, 1)
+    assert tuple(row) == (1, 0, 0, 1)
     assert str(root.resolve()) not in prep._pending_inventory_requests
 
 

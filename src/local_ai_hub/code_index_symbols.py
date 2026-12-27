@@ -591,7 +591,7 @@ class CodeIndexSymbolMixin:
             or any(marker in stem for marker in ("_test", ".test", "_spec", ".spec"))
         )
 
-    def file_summary(self, root: str, path: str, limit: int = 80) -> dict[str, Any]:
+    def file_summary(self, root: str, path: str, limit: int = 80, *, expected_hash: str | None = None) -> dict[str, Any]:
         """Return compact pre-indexed facts for one file without reopening source text."""
         resolved_root = canonical_root(root)
         eviction_coverage = self._eviction_coverage(resolved_root)
@@ -599,10 +599,15 @@ class CodeIndexSymbolMixin:
         limit = max(1, min(int(limit), 250))
         try:
             with self._lock, closing(self._connect()) as con:
+                if expected_hash is not None:
+                    con.execute("BEGIN")
                 file_row = con.execute(
                     f"SELECT content_hash,language,updated_at FROM files WHERE root=? AND path=? AND {_root_archive_path_sql('path')}",
                     (resolved_root, norm_path),
                 ).fetchone()
+                if expected_hash is not None and (not expected_hash or file_row is None or file_row["content_hash"] != expected_hash):
+                    return {"success": False, "root": resolved_root, "path": norm_path,
+                            "error_code": "code_index_source_digest_unverified"}
                 symbols = [dict(r) for r in con.execute(
                     f"SELECT name,kind,line,end_line,container,name_path,signature,access,docstring "
                     f"FROM symbols WHERE root=? AND path=? AND {_root_archive_path_sql('path')} ORDER BY line LIMIT ?",

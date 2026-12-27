@@ -3,13 +3,28 @@ from __future__ import annotations
 from typing import Any, Literal, TypeAlias
 
 from local_ai_hub.delivery import default_http_delivery
-from local_ai_hub.operation_contracts import REPO_PHASES, execution_budget_argument_error, operation_actions
+from local_ai_hub.operation_contracts import REPO_PHASES, batch_replace_request_error, execution_budget_argument_error, operation_actions, review_diff_mode_argument_error
 
 
 from .preprocess_project_page import validate_preprocess_projects_page as _preprocess_projects_page
 
 RepoAction: TypeAlias = Literal.__getitem__(operation_actions("local_ai_repo", None))
 RepoPhase: TypeAlias = Literal.__getitem__(REPO_PHASES)
+
+
+def _bounded_affected_tests_response(result: Any) -> Any:
+    if not isinstance(result, dict):
+        return result
+    projected = dict(result)
+    for key in ("test_files", "excluded_incompatible_tests"):
+        values = projected.get(key)
+        if isinstance(values, list) and len(values) > 8:
+            projected[key] = values[:8]
+            projected[f"{key}_omitted_count"] = len(values) - 8
+            projected["response_truncated"] = True
+            projected["selection_complete"] = False
+            projected.pop("suggested_command", None)
+    return projected
 
 def _local_ai_repo_impl(
     action: RepoAction,
@@ -149,9 +164,17 @@ def _local_ai_repo_impl(
                 "unsupported": True, "error_code": "capability_feature_disabled"}
     if template_only and action != "generate_tests":
         return services_module.contract_error("template_only is only valid for action='generate_tests'")
+    if action == "review_diff":
+        review_mode = "adaptive" if mode is None else mode
+        error = review_diff_mode_argument_error(review_mode, task)
+        if error:
+            return services_module.contract_error(error)
+        if review_mode != "ast" and not services_module.FEATURES.complex_text_enabled:
+            return {**services_module.contract_error("Model-backed review_diff is disabled for this profile; use mode='ast' or native review", status_code=403),
+                    "unsupported": True, "error_code": "capability_feature_disabled", "operation_not_started": True}
     if action == "generate_tests" and not template_only and not services_module.FEATURES.operation_enabled("local_ai_repo", action):
-        return {**services_module.contract_error("Model-backed test generation is disabled", status_code=403),
-                "unsupported": True, "error_code": "capability_feature_disabled"}
+        return {**services_module.contract_error("Model-backed test generation is disabled; use template_only=true or native tests", status_code=403),
+                "unsupported": True, "error_code": "capability_feature_disabled", "operation_not_started": True}
     from .agent_consistency import normalize_context_phase
     try:
         phase = normalize_context_phase(phase)
@@ -230,7 +253,7 @@ def _local_ai_repo_impl(
     until = "" if until is None else until
     days = 30 if days is None else days
     explicit_limit = limit is not None
-    default_limit = 4 if action in {"knowledge_query", "preprocess_status"} else 100 if action == "reachability_dead_code" else 20 if action == "hotspots" else 24
+    default_limit = 4 if action in {"knowledge_query", "preprocess_status"} else 100 if action == "reachability_dead_code" else 50 if action in {"dead_code", "api_spec"} else 20 if action == "hotspots" else 24
     limit = default_limit if limit is None else limit
     for numeric_name, numeric_value in (
         ("max_tokens", max_tokens),
@@ -334,6 +357,28 @@ def _local_ai_repo_impl(
         candidate = services_module.Path(root).expanduser()
         if not candidate.is_absolute():
             return {"success": False, "error": "Preprocessing requires an explicit absolute stable project root; do not use MCP process cwd"}
+    elif action == "source":
+        # This action reads locally rather than through an authorized HTTP
+        # handler. Bind the original root under the same policy before any read.
+        from .repository_scope import RepositoryScopeError
+        from .source_slice import authorize_source_root, source_scope_error
+        try:
+            source_root = authorize_source_root(services_module.CFG, root)
+        except RepositoryScopeError as exc:
+            return source_scope_error(exc)
+        root = str(source_root.path)
+    elif action == "api_spec":
+        # Never use the generic cwd fallback when a snapshot root cannot be
+        # resolved. The HTTP server remains the root authorization authority.
+        explicit_root = str(root or "").strip()
+        if "\x00" in explicit_root or not services_module.is_rooted_path(explicit_root):
+            return services_module.contract_error("API specification requires an explicit absolute repository root")
+        try:
+            candidate = services_module.Path(explicit_root)
+            root = (services_module.canonical_root(candidate) if candidate.is_absolute()
+                    else explicit_root.replace("\\", "/"))
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return services_module.contract_error("API specification repository root cannot be resolved")
     elif action == "review_diff" and isinstance(diff, str) and diff.strip() and root in ("", "."):
         # A supplied diff does not require the MCP process working directory.
         pass
@@ -384,15 +429,14 @@ def _local_ai_repo_impl(
                 "feature": "batch_replacement",
                 "error": "batch replacement is disabled (features.batch_replacement=false)",
             }
-        if not isinstance(edits, list) or not edits:
-            return {"success": False, "error": "batch_replace requires a non-empty edits list"}
-        if (owner is None) != (lease_id is None):
-            return {"success": False, "error": "owner and lease_id must be supplied together"}
-        if owner is not None and (
-            not isinstance(owner, str) or not owner or owner != owner.strip() or "\x00" in owner
-            or not isinstance(lease_id, str) or not lease_id or lease_id != lease_id.strip() or "\x00" in lease_id
-        ):
-            return {"success": False, "error": "owner and lease_id must be non-empty canonical strings"}
+        error = batch_replace_request_error({
+            "edits": edits, "dry_run": dry_run,
+            **({"owner": owner} if owner is not None else {}),
+            **({"lease_id": lease_id} if lease_id is not None else {}),
+            **({"staged": staged} if staged else {}),
+        })
+        if error:
+            return services_module.contract_error(error)
         return services_module._compact(_post("/api/code/batch_replace", {
             "root": root, "edits": edits, "dry_run": dry_run,
             **({"owner": owner, "lease_id": lease_id} if owner is not None and lease_id is not None else {}),
@@ -732,8 +776,12 @@ def _local_ai_repo_impl(
         paths_arg = list(dict.fromkeys(([path] if path else []) + (changed_paths or [])))
         if not path and changed_paths is None:
             paths_arg = None
-        return services_module._compact(_post("/api/repo/affected_tests", {"root": root, "paths": paths_arg, "base": base}, timeout=services_module._timeout("quick")), "architecture", extra_fields=[
-            "selection_complete", "requires_multiple_runners", "excluded_incompatible_tests",
+        result = _post("/api/repo/affected_tests", {"root": root, "paths": paths_arg, "base": base}, timeout=services_module._timeout("quick"))
+        if response_profile not in {"standard", "dense", "debug"}:
+            result = _bounded_affected_tests_response(result)
+        return services_module._compact(result, "architecture", extra_fields=[
+            "selection_complete", "requires_multiple_runners", "excluded_incompatible_tests", "response_truncated",
+            "test_files_omitted_count", "excluded_incompatible_tests_omitted_count",
         ])
     if action == "topology":
         return services_module._compact(_post("/api/repo/topology", {"root": root}, timeout=services_module._timeout("quick")), "topology")
@@ -870,57 +918,20 @@ def _local_ai_repo_impl(
 
         step_schema = services_module._repo_pipeline_step_contract()
         step_actions = set(step_schema["properties"]["action"].get("enum", []))
+        # Parent parameters are response controls only. Required action
+        # inputs live in each step, with the explicit parent root default
+        # resolved during the same validation used for dispatch.
         parent_params: dict[str, services_module.Any] = {
-            "root": root,
-            "query": query,
-            "diff": diff,
-            "task": task,
-            "workspace": workspace,
-            "path": path,
-            "base": base,
-            "staged": staged,
-            "dry_run": dry_run,
-            "max_tokens": max_tokens,
-            "evidence": evidence,
-            "mode": mode,
-            "relation": relation,
-            "language": language,
-            "profile": profile,
-            "task_id": task_id,
-            "include_code": include_code,
-            "include_tests": include_tests,
-            "edits": edits,
-            "extra_fields": extra_fields,
             "max_response_tokens": max_response_tokens,
             "response_profile": response_profile,
             "reuse_key": reuse_key,
-            "include_diagnostics": include_diagnostics,
-            "clone_id": clone_id,
-            "worktree_id": worktree_id,
-            "branch": branch,
-            "repository_id": repository_id,
-            "session_id": session_id,
-            "repository_revision": repository_revision,
-            "changed_paths": changed_paths,
-            "phase": phase,
-            "focus": focus,
-            "preload_profile": preload_profile,
-            "guarded": guarded,
-            "since_hash": since_hash,
-            "approval": approval,
-            "override_reason": override_reason,
-            "token_budget": token_budget,
-            "is_worktree": is_worktree,
-            "parent_root": parent_root,
-            "path_hints": path_hints,
-            "directory_hints": directory_hints,
-            "exclude_paths": exclude_paths,
-            "force_include_paths": force_include_paths,
+            "extra_fields": extra_fields,
         }
 
         def _exec_step(index: int, raw_step: services_module.Any) -> dict[str, services_module.Any]:
             step, validation_error = services_module.validate_repo_pipeline_step(
-                raw_step, index=index, step_schema=step_schema, features=services_module.FEATURES
+                raw_step, index=index, step_schema=step_schema, features=services_module.FEATURES,
+                default_root=root,
             )
             raw_action = raw_step.get("action", "") if isinstance(raw_step, services_module.Mapping) else ""
             step_action = raw_action[:128] if isinstance(raw_action, str) else ""
@@ -1006,13 +1017,13 @@ def _local_ai_repo_impl(
     cross_roots = [root]
     if project_roots is not None:
         if action not in {"cross_project_graph", "cross_project_symbols", "cross_project_impact"}:
-            return {"success": False, "error": "project_roots requires a cross-project action", "terminal": True, "retryable": False}
+            return services_module.contract_error("project_roots requires a cross-project action")
         if (not isinstance(project_roots, list) or not 1 <= len(project_roots) <= 128
                 or any(not isinstance(item, str) or not services_module.is_rooted_path(item.strip()) for item in project_roots)):
-            return {"success": False, "error": "project_roots must contain absolute project paths", "terminal": True, "retryable": False}
+            return services_module.contract_error("project_roots must contain absolute project paths")
         cross_roots = [services_module._client_root(item.strip()) for item in project_roots]
         if len(set(cross_roots)) != len(cross_roots) or root not in cross_roots:
-            return {"success": False, "error": "project_roots must be unique and include root", "terminal": True, "retryable": False}
+            return services_module.contract_error("project_roots must be unique and include root")
     if action == "cross_project_graph":
         return services_module._compact(_post("/api/cross_project_graph", {"roots": cross_roots}, timeout=services_module._timeout("quick")), "architecture")
     if action == "cross_project_symbols":
@@ -1020,7 +1031,7 @@ def _local_ai_repo_impl(
     if action == "cross_project_impact":
         return services_module._compact(_post("/api/cross_project_impact", {"roots": cross_roots, "symbol": query}, timeout=services_module._timeout("quick")), "impact")
     if action in {"call_graph_diff", "semantic_diff"}:
-        if action == "semantic_diff" and (old_code is not None or new_code is not None):
+        if action == "semantic_diff":
             if old_code is None or new_code is None:
                 return services_module.contract_error("semantic_diff requires both old_code and new_code")
             return services_module._compact(_post("/api/repo/call_graph_diff", {
@@ -1104,8 +1115,10 @@ def _local_ai_repo_impl(
             "root": root, "symbol": target_sym, "path": path, "depth": depth or 1, "limit": limit or 50,
         }, timeout=services_module._timeout("quick")), "architecture")
     if action == "dead_code":
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+            return services_module.contract_error("dead_code limit must be an integer from 1 to 200")
         return services_module._compact(_post("/api/repo/dead_code", {
-            "root": root, "limit": max_tokens or 50,
+            "root": root, "limit": limit,
         }, timeout=services_module._timeout("quick")), "architecture")
     if action == "secret_scan":
         if not isinstance(staged, bool):
@@ -1144,36 +1157,33 @@ def _local_ai_repo_impl(
             "include_tests": bool(include_tests),
         }, timeout=services_module._timeout("quick")), "complexity")
     if action == "api_spec":
+        from .api_spec_page import (api_spec_paging_error, api_spec_page_prefix,
+                                    invalid_api_spec_page, valid_api_spec_page)
+        from .api_spec_extraction import _api_spec_framework_name
+        from .process_utils import canonical_path
+
+        error = api_spec_paging_error(limit, offset, expected_revision)
+        try:
+            framework = _api_spec_framework_name(query or None)
+        except ValueError as exc:
+            error = str(exc)
+        if error:
+            return services_module.contract_error(error)
         result = _post("/api/repo/api_spec", {
-            "root": root, "framework": query or None,
+            "root": root, "framework": framework, "limit": limit,
+            "offset": offset, "expected_revision": expected_revision,
         }, timeout=services_module._timeout("quick"))
-        if (isinstance(result, dict) and result.get("success") is True
-                and isinstance(result.get("endpoints"), list)
-                and isinstance(result.get("paths"), dict)
-                and services_module.json_tokens(result) > max(0, (max_response_tokens or 8192) // 2 - 256)):
-            # The OpenAPI paths map duplicates the endpoint inventory and can
-            # exhaust the budget before even the count reaches the caller.
-            # Keep one useful representation and explicitly report omission.
-            result = dict(result)
-            result["paths_omitted"] = bool(result.pop("paths"))
-        if (isinstance(result, dict) and result.get("success") is True
-                and isinstance(result.get("endpoints"), list) and len(result["endpoints"]) > 50):
-            result = {**result, "truncated": True}
-        was_truncated = isinstance(result, dict) and result.get("truncated") is True
-        compacted = services_module._compact(result, "architecture")
-        if (isinstance(result, dict) and result.get("success") is True
-                and isinstance(result.get("endpoints"), list)
-                and isinstance(compacted, dict) and compacted.get("success") is True
-                and (compacted.get("total_endpoints") != result.get("total_endpoints")
-                     or (result["endpoints"] and not compacted.get("endpoints")))):
-            return {
-                "success": False, "status_code": 413, "terminal": True, "retryable": False,
-                "error_code": "request_larger_response_budget",
-                "error": "api_spec cannot fit endpoint evidence in the requested response budget",
-            }
-        if was_truncated and isinstance(compacted, dict) and compacted.get("success") is True:
-            compacted["truncated"] = True
-        return compacted
+        if isinstance(result, dict) and result.get("success") is True:
+            if (not valid_api_spec_page(result) or canonical_path(result["root"]) != canonical_path(root)
+                    or result["framework"] != framework or result["offset"] != offset
+                    or result["limit"] != limit or (expected_revision is not None
+                        and result["inventory_revision"] != expected_revision)):
+                return invalid_api_spec_page()
+            # Keep complete endpoint rows and snapshot metadata. The final
+            # wire owns the response quota and can advance only a fitted prefix.
+            page = api_spec_page_prefix(result, len(result["endpoints"]), omit_paths=False)
+            return services_module._normalize_deterministic(services_module.account_projection(result, page))
+        return services_module._compact(result, "architecture")
     if action == "dependency_slice":
         return services_module._compact(_post("/api/repo/dependency_slice", {
             "root": root, "symbol": query, "path": path or None, "depth": depth if depth is not None else max(1, min(max_tokens or 2, 5)),
@@ -1200,7 +1210,7 @@ def _local_ai_repo_impl(
             "inventory_revision", "revision_scope",
         ])
     if action == "context_budget":
-        files_arg = [path] if path else ([query] if query and not query.startswith("-") else [])
+        files_arg = [path] if path else []
         return services_module._compact(_post("/api/repo/context_budget", {
             "root": root, "files": files_arg, "max_tokens": max_tokens or 4000,
         }, timeout=services_module._timeout("quick")), "architecture", extra_fields=[
@@ -1212,11 +1222,13 @@ def _local_ai_repo_impl(
         from .source_slice import read_source_query_slice, read_source_slice
         eff_start = start_line if start_line > 1 else line_start
         eff_end = end_line if end_line > 0 else line_end
-        target_root = services_module.Path(root or services_module._workspace)
+        target_root = source_root
         char_limit = max_chars if max_chars is not None else (max_tokens or 4000)
         if source_offset and query and eff_start <= 1 and eff_end <= 0:
             return services_module.contract_error("source continuation requires the original line range")
-        if query and eff_start <= 1 and eff_end <= 0 and max_chars is None:
+        if query and eff_start <= 1 and eff_end <= 0:
+            # The explicit response character bound is not a line-range
+            # selector. Keep the requested literal-centered source lookup.
             slice_res = read_source_query_slice(target_root, path or "", query=query, max_chars=char_limit,
                                                 expected_file_sha256=expected_file_sha256)
         else:
@@ -1392,7 +1404,7 @@ def local_ai_repo(
     publish_task_products: bool | None = None,
     template_only: bool = False,
 ) -> dict[str, Any]:
-    """MCP public tool entrypoint. Primary bounded repository worker. For simple fact/location questions, use one concise `context` query for natural language, `search` for a known filename/term, or `code_index` for a known symbol. These lookup actions default to compact output; an explicit `response_profile` overrides that default. Stop when source-backed evidence answers the question; inspect only the exact candidate path if needed. Avoid generic one-word searches, repeated retrieval layers, unrelated call sites, and language-specific actions unsupported by the project."""
+    """MCP public tool entrypoint. Primary bounded repository worker. For simple fact/location questions, use one concise `context` query for natural language, `search` for a known filename/term, or `code_index` for a known symbol. These lookup actions default to compact output; an explicit `response_profile` overrides that default. For `search`, `path` is an advisory ranking hint and may return other files. Use `local_ai_artifact` with `action=source` for an exact file slice. Stop when source-backed evidence answers the question; inspect only the exact candidate path if needed. Avoid generic one-word searches, repeated retrieval layers, unrelated call sites, and language-specific actions unsupported by the project."""
     from . import mcp_server as services_module
     forward: dict[str, services_module.Any] = {}
     context_controls = {
@@ -1403,18 +1415,30 @@ def local_ai_repo(
     }
     resolved_action = action
     if project_roots is not None and resolved_action not in {"cross_project_graph", "cross_project_symbols", "cross_project_impact"}:
-        return {"success": False, "error": "project_roots requires a cross-project action", "terminal": True, "retryable": False}
+        return services_module.contract_error("project_roots requires a cross-project action")
     if not isinstance(resolved_action, str) or resolved_action not in services_module.operation_actions("local_ai_repo", services_module.FEATURES):
         return services_module._invalid_action(
             "local_ai_repo", resolved_action, services_module.operation_actions("local_ai_repo", services_module.FEATURES),
             "Use a canonical advertised repository action.",
         )
+    if resolved_action == "batch_replace" and staged:
+        return services_module.contract_error("staged is retired for batch_replace; use dry_run=true to preview")
     if mode is None:
         mode = "summary" if resolved_action == "split_changes" else "adaptive"
     if publish_task_products is not None and resolved_action != "solve":
         return services_module.contract_error("publish_task_products is only valid for action='solve'")
     if evidence_gaps is not None and resolved_action != "solve":
         return services_module.contract_error("evidence_gaps is only valid for action='solve'")
+    if resolved_action == "dead_code" and max_tokens is not None:
+        return services_module.contract_error("dead_code max_tokens selector is retired; use limit=1..200")
+    if resolved_action == "context_budget" and query:
+        return services_module.contract_error("context_budget query selector is retired; use path")
+    if resolved_action == "semantic_diff" and diff is not None:
+        return services_module.contract_error("semantic_diff diff selector is retired; use call_graph_diff for a repository diff")
+    if resolved_action == "call_graph_diff" and (old_code is not None or new_code is not None):
+        return services_module.contract_error("call_graph_diff does not accept a source pair; use semantic_diff")
+    if resolved_action == "cross_project_graph" and query:
+        return services_module.contract_error("cross_project_graph does not accept query; use cross_project_symbols")
     scoped_validation = services_module.validate_operation_arguments(
         "local_ai_repo", resolved_action,
         services_module._repo_validation_arguments(resolved_action, locals()),

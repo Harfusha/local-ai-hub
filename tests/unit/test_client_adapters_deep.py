@@ -97,7 +97,7 @@ def test_vscode_mcp_config():
 def test_gemini_cli_capabilities():
     adapter = get_adapter("gemini_cli")
     assert isinstance(adapter, GeminiCliAdapter)
-    assert adapter.capabilities.hook_support.value == "session_tool"
+    assert adapter.capabilities.hook_support.value == "session_start"
 
 
 def test_adapter_capability_reports():
@@ -106,12 +106,12 @@ def test_adapter_capability_reports():
         "antigravity": ["SessionStart"],
         "codex": ["SessionStart", "SubagentStart"],
         "claude": ["SessionStart", "SubagentStart"],
-        "opencode": ["context", "execute.after", "permission.evaluate"],
-        "cursor": ["sessionStart"],
+        "opencode": ["context", "execute.before", "http.request"],
+        "cursor": [],
         "windsurf": [],
         "devin": [],
-        "vscode": ["sessionStart", "preToolUse", "postToolUse"],
-        "gemini_cli": ["SessionStart", "BeforeAgent", "BeforeTool", "AfterTool"],
+        "vscode": ["sessionStart"],
+        "gemini_cli": ["SessionStart"],
     }
     for client_id in expected_hook_events:
         adapter = get_adapter(client_id)

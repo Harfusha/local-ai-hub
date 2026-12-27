@@ -731,7 +731,12 @@ class DeterministicIndexMixin:
                     self._bump_generation(con, root_s)
             return {"success": True, "deleted": True}
         digest, lines = self.repo_tools._read_snapshot(target)
-        content_hash = content_hash or digest
+        if content_hash and content_hash != digest:
+            # Never label newly read facts with an unrelated inventory digest.
+            return {"success": False, "error_code": "source_digest_mismatch",
+                    "error": "source changed before deterministic indexing", "path": path,
+                    "operation_not_started": True}
+        content_hash = digest
         with self._lock, closing(self._connect()) as con:
             row = con.execute("SELECT content_hash FROM files WHERE root=? AND path=?", (root_s, path)).fetchone()
             if row and str(row[0]) == str(content_hash):
@@ -798,8 +803,14 @@ class DeterministicIndexMixin:
                     (root_s, *batch),
                 ).fetchall())
 
-        candidates: list[tuple[str, str, str, list[str]]] = []
+        # A supplied digest can reuse a previously observed fact object without
+        # reading source. Retain that exact object for this request, including
+        # a valid empty list, rather than representing absent source as [].
+        candidates: list[tuple[str, str, str, list[str] | None]] = []
+        observed_blobs: dict[tuple[str, str], list[dict[str, Any]] | None] = {}
+        blob_map: dict[tuple[str, str], list[dict[str, Any]]] = {}
         cached = failed = 0
+        stale_paths: list[str] = []
         for path, supplied_hash in normalized:
             target = (base / path).resolve(strict=False)
             try:
@@ -815,21 +826,31 @@ class DeterministicIndexMixin:
                     continue
                 # Clean worktrees can reuse extracted facts by content identity
                 # without reopening the same source bytes.
-                if self._fact_blob_get(supplied_hash, language) is not None:
-                    candidates.append((path, supplied_hash, language, []))
+                key = (supplied_hash, language)
+                if key not in observed_blobs:
+                    observed_blobs[key] = self._fact_blob_get(supplied_hash, language)
+                facts = observed_blobs[key]
+                if facts is not None:
+                    blob_map[key] = facts
+                    candidates.append((path, supplied_hash, language, None))
                     continue
             try:
                 digest, lines = self.repo_tools._read_snapshot(target)
             except Exception:
                 failed += 1; continue
-            content_hash = supplied_hash or digest
+            if supplied_hash and supplied_hash != digest:
+                # The exact read digest, not a stale inventory label, owns the
+                # shared fact blob. Leave this ref for a fresh hash checkpoint.
+                failed += 1
+                stale_paths.append(path)
+                continue
+            content_hash = digest
             if existing.get(path) == content_hash:
                 cached += 1; continue
             candidates.append((path, content_hash, language, lines))
 
-        blob_map: dict[tuple[str, str], list[dict[str, Any]]] = {}
-        if candidates:
-            pairs = list(dict.fromkeys((h, lang) for _, h, lang, _ in candidates))
+        pairs = list(dict.fromkeys((h, lang) for _, h, lang, _ in candidates if (h, lang) not in blob_map))
+        if pairs:
             try:
                 with self._lock, closing(self._connect()) as con:
                     rows = []
@@ -841,12 +862,16 @@ class DeterministicIndexMixin:
                             f"SELECT content_hash,language,facts_json FROM fact_blobs WHERE analyzer_version=? AND ({clauses})",
                             (__version__, *params),
                         ).fetchall())
+                loaded_blobs = {}
                 for row in rows:
                     value = json.loads(str(row[2]))
                     if isinstance(value, list):
-                        blob_map[(str(row[0]), str(row[1]))] = value
+                        loaded_blobs[(str(row[0]), str(row[1]))] = value
+                blob_map.update(loaded_blobs)
             except Exception:
-                blob_map = {}
+                # The unresolved bulk read is independent of observed hits.
+                # Keep the latter even if persistent storage is unavailable.
+                pass
 
         parsed_rows: list[tuple[str, str, str, list[dict[str, Any]]]] = []
         blob_rows: list[tuple[Any, ...]] = []
@@ -854,6 +879,11 @@ class DeterministicIndexMixin:
         for path, content_hash, language, lines in candidates:
             facts = blob_map.get((content_hash, language))
             if facts is None:
+                if lines is None:
+                    # No source read and no retained fact object cannot prove
+                    # even empty facts. Never populate the shared cache here.
+                    failed += 1
+                    continue
                 facts = self._extract_source_facts(path, "\n".join(lines))
                 blob_rows.append((content_hash, __version__, language, json_dumps(facts, ensure_ascii=False, separators=(",", ":")), now))
             else:
@@ -900,5 +930,7 @@ class DeterministicIndexMixin:
             self._stats["files_parsed"] += len(parsed_rows)
             self._stats["facts_extracted"] += sum(len(x[3]) for x in parsed_rows)
             self._stats["fact_blob_misses"] += len(blob_rows)
-        return {"success": True, "updated": len(parsed_rows), "cached": cached, "failed": failed, "fact_blob_hits": len(parsed_rows)-len(blob_rows)}
+        return {"success": True, "updated": len(parsed_rows), "cached": cached, "failed": failed,
+                "fact_blob_hits": len(parsed_rows)-len(blob_rows),
+                **({"source_digest_mismatch_paths": list(dict.fromkeys(stale_paths))} if stale_paths else {})}
 

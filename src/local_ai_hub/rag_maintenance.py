@@ -46,6 +46,10 @@ class _RAGDeletedPathChanged(RuntimeError):
         super().__init__("RAG path reappeared or changed before deletion")
 
 
+class _RAGDeletionOwnershipConflict(RuntimeError):
+    pass
+
+
 class RAGMaintenanceMixin:
     def prune_missing(
         self, root: str, workspace: str, current_paths: list[str], *,
@@ -327,14 +331,34 @@ class RAGMaintenanceMixin:
         paths: list[str],
         should_yield: Any | None = None,
         content_overrides: dict[str, str] | None = None,
+        expected_source_sha256: dict[str, str] | None = None,
         document_languages: dict[str, str | None] | None = None,
         deleted_paths: list[str] | None = None,
+        _invalidated_sources: dict[str, str] | None = None,
         _space_override: str | None = None, _identity_retry: bool = False,
     ) -> dict[str, Any]:
         """Index only explicitly dirty paths supplied by Local AI preprocessing.
 
         This avoids repeatedly walking a cold repository for each micro-step.
         """
+        if type(expected_source_sha256) is dict and type(paths) is list:
+            # Keep the qualified request's path/digest binding local throughout
+            # embedding waits and the existing one-time identity retry.
+            expected_source_sha256 = dict(expected_source_sha256)
+            paths = list(paths)
+        if expected_source_sha256 is not None and (
+            type(expected_source_sha256) is not dict or type(paths) is not list
+            or any(type(path) is not str or "\0" in path or "\\" in path
+                   or path.startswith("/") or path[:2].endswith(":")
+                   or any(part in {"", ".", ".."} for part in path.split("/")) for path in paths)
+            or len(set(paths)) != len(paths)
+            or set(expected_source_sha256) != set(paths)
+            or any(type(value) is not str or re.fullmatch(r"[0-9a-f]{64}", value) is None
+                   for value in expected_source_sha256.values())
+        ):
+            return {"success": False, "workspace": workspace,
+                    "error_code": "invalid_inventory_source_binding",
+                    "operation_not_started": True, "retryable": False, "terminal": True}
         structural_identity = getattr(self, "_managed_structural_identity", None)
         structural = structural_identity is not None
         if structural:
@@ -347,8 +371,12 @@ class RAGMaintenanceMixin:
             document_languages = self._document_languages(root_path, document_languages)
         except ValueError as exc:
             return {"success": False, "error_code": "invalid_document_language", "error": str(exc), "terminal": True, "retryable": False}
+        invalidated_sources = _invalidated_sources or {}
+        if any(type(path) is not str or kind not in {"escaped", "directory"}
+               for path, kind in invalidated_sources.items()):
+            return {"success": False, "error_code": "invalid_deleted_path", "terminal": True, "retryable": False}
         requested_deleted: list[str] = []
-        for raw_path in deleted_paths or []:
+        for raw_path in [*(deleted_paths or []), *invalidated_sources]:
             if type(raw_path) is not str or not raw_path.strip() or "\0" in raw_path:
                 return {"success": False, "error_code": "invalid_deleted_path", "error": "deleted paths must be root-relative paths", "terminal": True, "retryable": False}
             relative = raw_path.replace("\\", "/")
@@ -356,10 +384,11 @@ class RAGMaintenanceMixin:
             if (relative.startswith("/") or relative[:2].endswith(":")
                     or any(part in {"", ".", ".."} for part in parts)):
                 return {"success": False, "error_code": "invalid_deleted_path", "error": "deleted paths must be normalized root-relative paths", "terminal": True, "retryable": False}
-            try:
-                (root_path / Path(*parts)).resolve(strict=False).relative_to(root_path)
-            except (OSError, RuntimeError, ValueError):
-                return {"success": False, "error_code": "invalid_deleted_path", "error": "deleted path escapes the authorized root", "terminal": True, "retryable": False}
+            if relative not in invalidated_sources:
+                try:
+                    (root_path / Path(*parts)).resolve(strict=False).relative_to(root_path)
+                except (OSError, RuntimeError, ValueError):
+                    return {"success": False, "error_code": "invalid_deleted_path", "error": "deleted path escapes the authorized root", "terminal": True, "retryable": False}
             requested_deleted.append("/".join(parts))
         requested_deleted = sorted(set(requested_deleted))
         project_context = self.project_context(root_path)
@@ -483,6 +512,7 @@ class RAGMaintenanceMixin:
             file_data: list[dict[str, Any]] = []
             policy_deleted: set[str] = set()
             read_uncertain_paths: set[str] = set()
+            inventory_stale_paths: set[str] = set()
             ignored_dirs = {
                 str(name).lower() for name in self.config.get("rag", {}).get("ignore_dirs", [])
             }
@@ -553,6 +583,14 @@ class RAGMaintenanceMixin:
                     if raw is None:
                         read_uncertain_paths.add(rel)
                         continue
+                    # The expected inventory witness replaces the earlier
+                    # preprocessor source read; use these exact bounded bytes.
+                    inventory_sha = (hashlib.sha256(raw).hexdigest()
+                                     if expected_source_sha256 is not None else None)
+                    if (inventory_sha is not None and inventory_sha != expected_source_sha256.get(rel)):
+                        inventory_stale_paths.add(rel)
+                        read_uncertain_paths.add(rel)
+                        continue
                     if structural:
                         try:
                             raw.decode("utf-8", errors="strict")
@@ -600,6 +638,7 @@ class RAGMaintenanceMixin:
                         "chunks": chunks, "max_bytes": max_bytes, "language": language,
                         "route": route, "route_id": route_id,
                         "provenance_changed": language != stored_language or route_id != stored_route_id,
+                        "inventory_source_sha256": inventory_sha,
                         **structural_fields,
                     })
                 except EmbeddingChunkContractUnavailable as exc:
@@ -676,6 +715,8 @@ class RAGMaintenanceMixin:
                     "embedding_space_resolved": embedding_space_resolved,
                     "processed_paths": [], "embedded_chunks": 0, "reused_chunks": 0,
                     "read_uncertain_paths": sorted(read_uncertain_paths),
+                    **({"inventory_stale_paths": sorted(inventory_stale_paths), "processed_source_sha256": {}}
+                       if expected_source_sha256 is not None else {}),
                 }
 
             # 2. Bulk load existing chunks
@@ -988,7 +1029,9 @@ class RAGMaintenanceMixin:
                                 return self.index_paths_step(
                                     str(root_path), workspace=workspace, paths=paths,
                                     should_yield=should_yield, content_overrides=content_overrides,
+                                    expected_source_sha256=expected_source_sha256,
                                     document_languages=document_languages, deleted_paths=deleted_paths,
+                                    _invalidated_sources=invalidated_sources,
                                     _space_override=current_space, _identity_retry=True,
                                 )
                             return {
@@ -1011,7 +1054,9 @@ class RAGMaintenanceMixin:
                                     return self.index_paths_step(
                                         str(root_path), workspace=workspace, paths=paths,
                                         should_yield=should_yield, content_overrides=content_overrides,
+                                        expected_source_sha256=expected_source_sha256,
                                         document_languages=document_languages, deleted_paths=deleted_paths,
+                                        _invalidated_sources=invalidated_sources,
                                         _space_override=current_space, _identity_retry=True,
                                     )
                                 embedding_space = batch_embedding_space
@@ -1065,6 +1110,22 @@ class RAGMaintenanceMixin:
 
             # Re-validate after each SQLite busy/backoff, not merely after
             # embeddings: an editor may have changed the file during retry.
+            def assert_deleted_source_unchanged(rel: str) -> None:
+                if rel in invalidated_sources:
+                    # Only database rows are removed. Never read an escaped
+                    # target, and require the same classification at commit.
+                    from .preprocess import checked_relative_source
+                    if checked_relative_source(root_path, rel) == invalidated_sources[rel]:
+                        return
+                    raise _RAGDeletedPathChanged(rel)
+                try:
+                    (root_path / rel).lstat()
+                except FileNotFoundError:
+                    return
+                except OSError as exc:
+                    raise _RAGDeletedPathChanged(rel) from exc
+                raise _RAGDeletedPathChanged(rel)
+
             def assert_current_sources() -> None:
                 if structural:
                     stale = []
@@ -1086,18 +1147,14 @@ class RAGMaintenanceMixin:
                             expected_size=int(item["stat"].st_size),
                             expected_mtime_ns=int(item["stat"].st_mtime_ns),
                             max_bytes=int(item["max_bytes"]),
+                            **({"expected_sha256": item["inventory_source_sha256"]}
+                               if expected_source_sha256 is not None else {}),
                         )
                     )
                 if stale_sources:
                     raise _RAGSourceChangedBeforePublish(stale_sources)
                 for rel in requested_deleted:
-                    try:
-                        (root_path / rel).lstat()
-                    except FileNotFoundError:
-                        continue
-                    except OSError as exc:
-                        raise _RAGDeletedPathChanged(rel) from exc
-                    raise _RAGDeletedPathChanged(rel)
+                    assert_deleted_source_unchanged(rel)
 
             # 5. Bulk SQLite transaction
             chunks_to_insert: list[tuple[Any, ...]] = []
@@ -1145,15 +1202,17 @@ class RAGMaintenanceMixin:
                         ) if current else None
                         if current_identity != old_provenance.get(rel):
                             raise _RAGDeletedPathChanged(rel)
-                        if rel not in requested_deleted:
-                            continue
-                        try:
-                            (root_path / rel).lstat()
-                        except FileNotFoundError:
-                            continue
-                        except OSError as exc:
-                            raise _RAGDeletedPathChanged(rel) from exc
-                        raise _RAGDeletedPathChanged(rel)
+                        if rel in requested_deleted:
+                            assert_deleted_source_unchanged(rel)
+                            foreign_owner = con.execute(
+                                "SELECT 1 FROM project_file_owners WHERE workspace=? AND path=? AND root<>? LIMIT 1",
+                                (workspace, rel, str(root_path)),
+                            ).fetchone()
+                            document_owner = con.execute(
+                                "SELECT 1 FROM rag_documents WHERE workspace=? AND path=? LIMIT 1", (workspace, rel),
+                            ).fetchone()
+                            if foreign_owner or document_owner:
+                                raise _RAGDeletionOwnershipConflict(rel)
                     fts_exists = con.execute(
                         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunk_fts'"
                     ).fetchone()
@@ -1331,6 +1390,12 @@ class RAGMaintenanceMixin:
                     "error": str(exc), "stale_language_paths": exc.paths,
                     "retryable": False, "terminal": True,
                 }
+            except _RAGDeletionOwnershipConflict:
+                return {
+                    "success": False, "workspace": workspace, "error_code": "rag_path_ownership_conflict",
+                    "error": "RAG path belongs to another source; existing rows were preserved",
+                    "retryable": False, "terminal": True,
+                }
             except _RAGDeletedPathChanged as exc:
                 return {
                     "success": False, "workspace": workspace,
@@ -1383,7 +1448,11 @@ class RAGMaintenanceMixin:
             "policy_deleted_paths": sorted(policy_deleted),
             "read_uncertain_paths": sorted(read_uncertain_paths),
             "reindex_required": chunker_reindex_required,
-            **({"processed_source_sha256": {item["rel"]: item["structural_source_sha256"] for item in file_data}}
-               if structural else {}),
+            **({"processed_source_sha256": {
+                    item["rel"]: item["structural_source_sha256"] if structural else item["inventory_source_sha256"]
+                    for item in file_data}}
+               if structural or expected_source_sha256 is not None else {}),
+            **({"inventory_stale_paths": sorted(inventory_stale_paths)}
+               if expected_source_sha256 is not None else {}),
         }
 

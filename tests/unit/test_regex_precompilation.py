@@ -1,4 +1,5 @@
 import ast
+import hashlib
 from pathlib import Path
 
 from local_ai_hub.deterministic import DeterministicEngine
@@ -41,8 +42,11 @@ def test_static_regexes_are_not_compiled_inside_parser_functions() -> None:
 def test_regex_backed_parser_fixtures_keep_their_facts(tmp_path: Path) -> None:
     class SnapshotReader:
         @staticmethod
-        def _read_snapshot(path: Path):
-            return "fixture", path.read_text(encoding="utf-8").splitlines()
+        def _read_snapshot(path: Path, *, max_bytes: int | None = None):
+            raw = path.read_bytes()
+            if max_bytes is not None and len(raw) > max_bytes:
+                raise ValueError("fixture source exceeds bound")
+            return hashlib.sha256(raw).hexdigest(), raw.decode("utf-8").splitlines()
 
         @staticmethod
         def iter_files(root: str):
@@ -74,7 +78,7 @@ def test_regex_backed_parser_fixtures_keep_their_facts(tmp_path: Path) -> None:
 
     manifest = tmp_path / "package.json"
     manifest.write_text('{"dependencies":{"fastify":"^5.0.0"}}', encoding="utf-8")
-    dependencies, _scripts = engine._parse_manifest(manifest, "package.json")
+    dependencies, _scripts = engine._parse_manifest(manifest, "package.json", hashlib.sha256(manifest.read_bytes()).hexdigest())
     assert ("fastify", "^5.0.0", "dependencies") in dependencies
 
     api_root = tmp_path / "api"

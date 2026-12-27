@@ -754,6 +754,10 @@ def forward_hub_chat(
         "Content-Length": str(len(body)),
         "Connection": "close",
         "Accept": "application/json, text/event-stream",
+        # The managed launcher declares these for its provider. Reapply the
+        # fixed host-owned identity/policy rather than forwarding client headers.
+        "X-LocalAI-Agent": "opencode",
+        "X-LocalAI-Cancel-On-Disconnect": "1",
     }
     if api_token is not None:
         headers["Authorization"] = f"Bearer {api_token}"
@@ -949,6 +953,18 @@ def _call_local_ai_repo_status(repository_root: str) -> dict[str, Any]:
     return local_ai_repo(action="git_status", root=repository_root)
 
 
+class _PipeClientTransportError(BrokenPipeError):
+    """The individual named-pipe connection ended; the listener may rearm."""
+
+
+class _PipeClientTimeout(TimeoutError):
+    """An accepted client's bounded pipe I/O expired."""
+
+
+class _PipeBackendTransportError(OSError):
+    """The fixed Hub HTTP forward failed; no response or replay is promised."""
+
+
 class WindowsOpenCodePipeListener:
     """One-request Windows listener bound to an AppContainer and logon session.
 
@@ -1043,9 +1059,10 @@ class WindowsOpenCodePipeListener:
         self._serve_error = None
         while not self._stop_event.is_set():
             try:
-                self.serve_once()
-            except BrokenPipeError:
-                # A disconnected client invalidates this pipe instance, not the listener.
+                self.serve_once(wait_for_client=True)
+            except (BrokenPipeError, _PipeClientTimeout, _PipeBackendTransportError):
+                # A disconnected/expired client or unreachable fixed backend
+                # invalidates this transaction, not the listener. Never replay it.
                 if self._stop_event.is_set():
                     return
             except Exception as exc:
@@ -1054,8 +1071,12 @@ class WindowsOpenCodePipeListener:
                 self._serve_error = exc
                 raise
 
-    def serve_once(self) -> None:
-        """Accept, authenticate, forward, frame and acknowledge one request."""
+    def serve_once(self, *, wait_for_client: bool = False) -> None:
+        """Accept, authenticate, forward, frame and acknowledge one request.
+
+        The owning continuous listener waits for an idle client indefinitely;
+        explicitly one-shot callers retain their original bounded accept.
+        """
         if __import__("sys").platform != "win32":
             raise OSError("OpenCode named-pipe listener requires Windows")
         import win32api
@@ -1111,22 +1132,34 @@ class WindowsOpenCodePipeListener:
             operation.hEvent = event
             return operation, event
 
+        def raise_pipe_io_error(error: int) -> None:
+            # Win32 disconnect codes for a particular pipe instance only.
+            if error in {109, 232, 233}:  # BROKEN_PIPE, NO_DATA, PIPE_NOT_CONNECTED
+                raise _PipeClientTransportError("named-pipe client disconnected")
+            raise ctypes.WinError(error)
+
         def wait_overlapped(operation, event, operation_name: str) -> int:
             deadline = client_deadline[0]
-            remaining = self.io_timeout if deadline is None else deadline - time.monotonic()
-            timeout_ms = max(0, int(remaining * 1000))
+            # An idle listener has no client I/O budget yet. stop() still
+            # interrupts the pending overlapped accept through CancelIoEx.
+            if deadline is None:
+                timeout_ms = 0xFFFFFFFF if wait_for_client else max(0, int(self.io_timeout * 1000))
+            else:
+                timeout_ms = max(0, int((deadline - time.monotonic()) * 1000))
             result = kernel32.WaitForSingleObject(event, timeout_ms)
             if result == 258:  # WAIT_TIMEOUT
                 kernel32.CancelIoEx(pipe_handle, ctypes.byref(operation))
                 kernel32.WaitForSingleObject(event, 0xFFFFFFFF)
-                raise TimeoutError(f"{operation_name} timed out")
+                if deadline is None:
+                    raise TimeoutError(f"{operation_name} timed out")
+                raise _PipeClientTimeout(f"{operation_name} timed out")
             if result != 0:  # WAIT_OBJECT_0
                 raise ctypes.WinError(ctypes.get_last_error())
             transferred = wintypes.DWORD(0)
             if not kernel32.GetOverlappedResult(
                 pipe_handle, ctypes.byref(operation), ctypes.byref(transferred), False
             ):
-                raise ctypes.WinError(ctypes.get_last_error())
+                raise_pipe_io_error(ctypes.get_last_error())
             return transferred.value
 
         try:
@@ -1144,7 +1177,7 @@ class WindowsOpenCodePipeListener:
                         kernel32.CancelIoEx(pipe_handle, None)
                     wait_overlapped(operation, event, "named-pipe connection")
                 elif not connected:
-                    raise ctypes.WinError(error)
+                    raise_pipe_io_error(error)
             finally:
                 win32api.CloseHandle(event)
             self.pipe_ready.set()
@@ -1164,9 +1197,9 @@ class WindowsOpenCodePipeListener:
                     if not complete and error == 997:
                         transferred.value = wait_overlapped(operation, event, "named-pipe read")
                     elif not complete:
-                        raise ctypes.WinError(error)
+                        raise_pipe_io_error(error)
                     if transferred.value == 0:
-                        raise ConnectionError("named-pipe client disconnected")
+                        raise _PipeClientTransportError("named-pipe client disconnected")
                     return buffer.raw[:transferred.value]
                 finally:
                     win32api.CloseHandle(event)
@@ -1220,9 +1253,9 @@ class WindowsOpenCodePipeListener:
                         if not complete and error == 997:
                             transferred.value = wait_overlapped(operation, event, "named-pipe write")
                         elif not complete:
-                            raise ctypes.WinError(error)
+                            raise_pipe_io_error(error)
                         if transferred.value == 0:
-                            raise ConnectionError("named-pipe client closed while receiving a response")
+                            raise _PipeClientTransportError("named-pipe client closed while receiving a response")
                         offset += transferred.value
                     finally:
                         win32api.CloseHandle(event)
@@ -1250,16 +1283,22 @@ class WindowsOpenCodePipeListener:
                         raise ValueError("MCP response exceeds the permitted length")
             elif request_line == b"GET /api/live/status?light=1 HTTP/1.1":
                 parse_hub_status_request(request)
-                status, content_type, response_body = forward_hub_status(
-                    hub_port=self.hub_port, api_token=self.hub_api_token,
-                    timeout=min(self.io_timeout, 5.0),
-                )
+                try:
+                    status, content_type, response_body = forward_hub_status(
+                        hub_port=self.hub_port, api_token=self.hub_api_token,
+                        timeout=min(self.io_timeout, 5.0),
+                    )
+                except (OSError, http.client.HTTPException) as exc:
+                    raise _PipeBackendTransportError("fixed Hub status response unavailable") from exc
             else:
                 body = parse_hub_chat_request(request)
-                status, content_type, response_body = forward_hub_chat(
-                    body, hub_port=self.hub_port, api_token=self.hub_api_token,
-                    repository_root=self.repository_root, timeout=self.io_timeout
-                )
+                try:
+                    status, content_type, response_body = forward_hub_chat(
+                        body, hub_port=self.hub_port, api_token=self.hub_api_token,
+                        repository_root=self.repository_root, timeout=self.io_timeout
+                    )
+                except (OSError, http.client.HTTPException) as exc:
+                    raise _PipeBackendTransportError("fixed Hub chat response unavailable; outcome may be unknown") from exc
             for frame in frame_http_response(status, content_type, response_body):
                 write_all(frame)
             if read_exact(1) != b"\x06":

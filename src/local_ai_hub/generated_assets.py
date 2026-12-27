@@ -81,7 +81,8 @@ def generation_matches(root: Path, generation_id: str) -> bool:
 
 def validate_payload_replacement(root: Path, incoming_root: Path,
                                  replaced_roots: set[str] | frozenset[str] | tuple[str, ...], *,
-                                 incoming_verified: bool = False) -> None:
+                                 incoming_verified: bool = False,
+                                 legacy_preimages: Mapping[str, bytes] | None = None) -> None:
     """Refuse payload swaps that would overwrite edited generated assets.
 
     Existing bytes must still match their recorded generation. A different
@@ -89,10 +90,15 @@ def validate_payload_replacement(root: Path, incoming_root: Path,
     """
     root = Path(root).absolute()
     incoming_root = Path(incoming_root).absolute()
+    legacy_preimages = dict(legacy_preimages or {})
     if root.resolve() == incoming_root.resolve():
+        if legacy_preimages:
+            raise ValueError("One-time Codex transport migration requires a distinct incoming payload")
         return
     manifest_path = _regular_target(root, GENERATION_MANIFEST)
     if not manifest_path.exists():
+        if legacy_preimages:
+            raise ValueError("One-time Codex transport migration requires an owned generation")
         return
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -111,6 +117,22 @@ def validate_payload_replacement(root: Path, incoming_root: Path,
         raise ValueError("managed generation manifest is invalid; payload update refused")
 
     roots = set(replaced_roots)
+    if legacy_preimages:
+        legacy_manifest = "plugins/codex/local-ai-hub/mcp.json"
+        legacy_marker = "plugins/codex/local-ai-hub/capability-generation.json"
+        if (not incoming_verified or "plugins" not in roots
+                or set(legacy_preimages) != {legacy_manifest, legacy_marker}
+                or legacy_marker not in files or legacy_manifest in files
+                or any(not isinstance(content, bytes) for content in legacy_preimages.values())):
+            raise ValueError("Invalid one-time Codex transport migration proof")
+        # Setup's migration verifies the prior marker identity and both old contents.
+        # Recheck their exact preimages before EACH payload swap, not only the old
+        # globally-owned marker. This cannot authorize any other conflicting file.
+        for name, expected_content in legacy_preimages.items():
+            target = _regular_target(root, name)
+            shipped = _regular_target(incoming_root, name)
+            if not target.is_file() or not shipped.is_file() or target.read_bytes() != expected_content:
+                raise ValueError(f"Codex transport migration preimage changed: {name}")
     for name, digest in files.items():
         relative = PurePosixPath(name) if isinstance(name, str) else PurePosixPath(".")
         if (not isinstance(name, str) or not name or "\\" in name
@@ -131,6 +153,8 @@ def validate_payload_replacement(root: Path, incoming_root: Path,
             continue
         if (incoming_verified and current_bytes is not None
                 and hashlib.sha256(current_bytes).hexdigest() == digest):
+            continue
+        if name in legacy_preimages and current_bytes == legacy_preimages[name]:
             continue
         raise ValueError(f"managed generation conflict: {name}")
 

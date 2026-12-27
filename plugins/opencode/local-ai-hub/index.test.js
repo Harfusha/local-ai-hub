@@ -2,19 +2,61 @@ import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 import path from "node:path"
 import test from "node:test"
-import plugin, { appendHubContextGuidance, appendPostEditContext, appendProactivePlanContext, makeOpenCodeContextHook, openCodeSessionMeta, openManagedMcpPipe, openMcp, opencodeEditedPath, opencodeMcpCallParams, opencodePermissionCommand, opencodePreToolTarget, routeHubAutoModelRequest, routeHubModelRequest, selectHubTools, selectManagedHubTools, usesManagedMcpPipe, usesNativeMcp } from "./index.js"
+import plugin, { appendHubContextGuidance, makeOpenCodeContextHook, openCodeSessionMeta, initializeMcpClient, openManagedMcpPipe, openMcp, opencodeEditedPath, opencodeMcpCallParams, routeHubAutoModelRequest, routeHubModelRequest, selectHubTools, selectManagedHubTools, usesManagedMcpPipe, usesNativeMcp } from "./index.js"
 
 const coreTools = ["local_ai_status", "local_ai_repo", "local_ai_task", "local_ai_coord", "local_ai_artifact", "local_ai_rag"]
 const tool = name => ({ name, description: name, inputSchema: { type: "object" } })
 const repositoryRoot = path.resolve("repo")
 const editedFile = path.join(repositoryRoot, "file.py")
 
-test("OpenCode exposes local work only when the live Hub schema advertises it", () => {
-  const coreCatalog = coreTools.map(tool)
-  const fullCatalog = [...coreCatalog, tool("local_ai_work")]
-  assert.deepEqual(selectHubTools(coreCatalog).map(item => item.name), coreTools)
-  assert.deepEqual(selectHubTools(fullCatalog).map(item => item.name), [...coreTools, "local_ai_work"])
-  assert.throws(() => selectHubTools(coreCatalog.slice(1)), /missing a core tool/)
+test("OpenCode preserves every nonempty advertised Hub subset without inventing a required tool", () => {
+  const full = [...coreTools, "local_ai_work"].map(tool)
+  for (let mask = 1; mask < 1 << full.length; mask++) {
+    const expected = full.filter((_item, index) => mask & (1 << index)).reverse()
+    assert.deepEqual(selectHubTools([tool("unrelated"), ...expected]), expected)
+  }
+  assert.throws(() => selectHubTools(null), /invalid Local AI Hub MCP catalog/)
+  assert.throws(() => selectHubTools([]), /advertised no supported tools/)
+  assert.throws(() => selectHubTools([tool("unrelated")]), /advertised no supported tools/)
+})
+
+test("OpenCode stdio setup registers only a lean wire catalog and does not request another tool", async t => {
+  const { default: childProcess } = await import("node:child_process")
+  const { syncBuiltinESMExports } = await import("node:module")
+  const methods = [], registered = [], hooks = {}
+  const catalog = [{ ...tool("local_ai_repo"), inputSchema: {
+    type: "object", properties: { action: { enum: ["git_status"] } },
+  } }, tool("local_ai_artifact"), tool("unrelated")]
+  const pipe = () => Object.assign(new EventEmitter(), { resume() {}, destroy() {} })
+  const child = Object.assign(new EventEmitter(), { stdin: pipe(), stdout: pipe(), stderr: pipe(), kill() {} })
+  child.stdin.write = frame => {
+    const { method, id } = JSON.parse(frame)
+    methods.push(method)
+    if (method === "notifications/initialized") return true
+    const result = method === "initialize" ? { protocolVersion: "2025-03-26" } : { tools: catalog }
+    queueMicrotask(() => child.stdout.emit("data", Buffer.from(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n")))
+    return true
+  }
+  const spawn = t.mock.method(childProcess, "spawn", () => child)
+  syncBuiltinESMExports()
+  let dispose
+  try {
+    dispose = await plugin.setup({
+      options: { server: { command: [process.execPath, "-m", "local_ai_hub.mcp_server"], cwd: repositoryRoot, environment: {} } },
+      session: { hook: async (name, fn) => { hooks[name] = fn } },
+      tool: { register: row => registered.push(row) },
+    })
+    assert.deepEqual(registered.map(row => row.name), ["local_ai_repo", "local_ai_artifact"])
+    const event = { system: [], tools: Object.fromEntries(registered.map(row => [row.name, { name: row.name, inputSchema: row.parameters }])) }
+    await hooks.context(event)
+    assert.equal(event.system.length, 1)
+    assert.match(event.system[0].text, /\(git_status\)/)
+    assert.doesNotMatch(event.system[0].text, /local_ai_(rag|work|task|coord|artifact)|search|code_index|receipt/)
+    assert.equal(spawn.mock.callCount(), 1)
+    assert.deepEqual(methods, ["initialize", "notifications/initialized", "tools/list"])
+  } finally {
+    try { await dispose?.() } finally { spawn.mock.restore(); syncBuiltinESMExports() }
+  }
 })
 
 test("OpenCode extension leaves Hub tool transport to the native MCP client when configured", () => {
@@ -304,6 +346,102 @@ test("managed MCP pipe retries pre-connect pipe races, then completes one authen
   pipe.stop()
 })
 
+test("managed discovery waits for the exact initialized notification acknowledgement", async () => {
+  const server = {
+    transport: "managed_pipe",
+    environment: {
+      LOCAL_AI_PIPE_NAME: String.raw`\\.\pipe\lah-opencode-${"d".repeat(32)}`,
+      LOCAL_AI_PIPE_SECRET: "ab".repeat(32),
+    },
+  }
+  for (const failAck of [false, true]) {
+    const methods = []
+    let ack
+    let ackReady
+    const notificationPending = new Promise(resolve => { ackReady = resolve })
+    class PipeSocket extends EventEmitter {
+      destroyed = false
+      method = ""
+      write(data, callback) {
+        if (data.length === 1 && data[0] === 6) {
+          if (this.method === "notifications/initialized") {
+            ack = callback
+            ackReady()
+          } else callback?.()
+          return true
+        }
+        const wire = data.subarray(32)
+        const message = JSON.parse(wire.subarray(wire.indexOf("\r\n\r\n") + 4).toString("utf8"))
+        this.method = message.method
+        methods.push(message.method)
+        let response
+        if (message.method === "notifications/initialized") {
+          assert.equal(Object.hasOwn(message, "id"), false)
+          response = Buffer.from("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+        } else {
+          const result = message.method === "initialize" ? { protocolVersion: "2025-03-26" } : { tools: [] }
+          const body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }))
+          response = Buffer.concat([Buffer.from(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n`), body])
+        }
+        const frame = Buffer.alloc(response.length + 4)
+        frame.writeUInt32BE(response.length, 0)
+        response.copy(frame, 4)
+        queueMicrotask(() => this.emit("data", Buffer.concat([frame, Buffer.alloc(4)])))
+        return true
+      }
+      end() { queueMicrotask(() => this.emit("close")) }
+      destroy() { this.destroyed = true; queueMicrotask(() => this.emit("close")) }
+    }
+    const pipe = openManagedMcpPipe(server, { connectPipe: () => {
+      const socket = new PipeSocket()
+      queueMicrotask(() => socket.emit("connect"))
+      return socket
+    } })
+    try {
+      const discovery = initializeMcpClient(pipe, { name: "synthetic", version: "1" })
+        .then(() => pipe.request("tools/list", {}))
+      // Register rejection early even if the notification fails synchronously.
+      const outcome = discovery.then(value => ({ value }), error => ({ error }))
+      await notificationPending
+      await new Promise(resolve => setImmediate(resolve))
+      assert.deepEqual(methods, ["initialize", "notifications/initialized"])
+      ack(failAck ? new Error("synthetic acknowledgement failure") : undefined)
+      const result = await outcome
+      if (failAck) {
+        assert.match(result.error?.message, /response acknowledgement failed/)
+        assert.deepEqual(methods, ["initialize", "notifications/initialized"])
+      } else {
+        assert.deepEqual(result.value, { tools: [] })
+        assert.deepEqual(methods, ["initialize", "notifications/initialized", "tools/list"])
+      }
+    } finally { pipe.stop() }
+  }
+})
+
+test("MCP discovery does not replay a failed initialize or negotiate a different version", async () => {
+  for (const outcome of [new Error("synthetic initialize timeout"), { protocolVersion: "wrong" }]) {
+    const calls = []
+    const mcp = {
+      async request(method) { calls.push(method); if (outcome instanceof Error) throw outcome; return outcome },
+      notify(method) { calls.push(method) },
+    }
+    await assert.rejects(initializeMcpClient(mcp, { name: "synthetic", version: "1" }),
+      outcome instanceof Error ? /initialize timeout/ : /protocol negotiation failed/)
+    assert.deepEqual(calls, ["initialize"])
+  }
+})
+
+test("MCP discovery keeps stdio notification order and client metadata", async () => {
+  const calls = []
+  const info = { name: "synthetic", version: "1" }
+  const mcp = {
+    async request(method, params) { calls.push([method, params]); return { protocolVersion: "2025-03-26" } },
+    notify(method) { calls.push([method]) },
+  }
+  await initializeMcpClient(mcp, info)
+  assert.deepEqual(calls, [["initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: info }], ["notifications/initialized"]])
+})
+
 test("managed MCP pipe never retries after request bytes may have been sent", async () => {
   const server = {
     transport: "managed_pipe",
@@ -382,59 +520,83 @@ test("OpenCode static hook accepts only bounded absolute edit paths", () => {
   assert.equal(opencodeEditedPath("edit", { filePath: path.join(repositoryRoot, "a".repeat(4100)) }), null)
 })
 
-test("OpenCode static findings append as tool context only", () => {
-  const event = { result: { content: [{ type: "text", text: "updated" }], metadata: { preserved: true } } }
-  assert.equal(appendPostEditContext(event, "syntax error"), true)
-  assert.equal(event.result.content.at(-1).text, "Local AI Hub static check: syntax error")
-  assert.deepEqual(event.result.metadata, { preserved: true })
-  assert.equal(appendPostEditContext({ result: { output: "updated" } }, "warning"), false)
-})
+const repoSchema = actions => ({ inputSchema: { type: "object", properties: { action: { enum: actions } } } })
 
-test("OpenCode permission command checks every bounded shell resource", () => {
-  assert.equal(opencodePermissionCommand({ action: "shell", resources: ["git status", "python -m pytest -q"] }), "git status\npython -m pytest -q")
-  assert.equal(opencodePermissionCommand({ action: "shell", resources: ["git status", "x".repeat(4100)] }), null)
-  assert.equal(opencodePermissionCommand({ action: "edit", resources: ["file.py"] }), null)
-})
-
-test("OpenCode adds Laya guidance only when Hub tools are available", () => {
-  const event = { system: [{ type: "text", text: "existing system" }], tools: { local_ai_repo: {} } }
+test("OpenCode recommends only direct exact advertised repository actions, not mandatory receipts", () => {
+  const unrelated = { type: "text", get text() { throw new Error("never inspect unrelated system text") } }
+  const event = { system: [unrelated], tools: { local_ai_repo: repoSchema(["code_index", "git_status"]) } }
   assert.equal(appendHubContextGuidance(event), true)
-  assert.match(event.system.at(-1).text, /Laya output as advisory/)
-  assert.match(event.system.at(-1).text, /host permissions/)
+  assert.match(event.system[1].text, /code_index, git_status/)
+  assert.doesNotMatch(event.system[1].text, /search|context,|Laya|receipt|local_ai_(coord|artifact)/i)
   assert.equal(appendHubContextGuidance(event), false)
-  assert.equal(appendHubContextGuidance({ system: [], tools: { read: {} } }), false)
-})
-
-test("OpenCode explains Hub Code Mode namespace when native MCP is compressed", () => {
-  const event = { system: [{ type: "text", text: "existing system" }], tools: { execute: { description: "Execute code" } } }
+  event.tools = { local_ai_repo: repoSchema(["search"]) }
   assert.equal(appendHubContextGuidance(event), true)
-  assert.match(event.system.at(-1).text, /await search\(/)
-  assert.match(event.system.at(-1).text, /top-level `await search/)
-  assert.match(event.system.at(-1).text, /never call `tools\.search`/)
-  assert.match(event.system.at(-1).text, /tools\["local-ai-hub"\]\.local_ai_repo/)
-  assert.match(event.system.at(-1).text, /structuredContent/)
-  assert.match(event.system.at(-1).text, /first_result_path/)
-  assert.match(event.system.at(-1).text, /Do not stringify full Hub tool results/)
-  assert.match(event.system.at(-1).text, /action: ["']search["']/)
-  assert.match(event.system.at(-1).text, /do not guess underscore namespaces or use .*list_mcp_resources/i)
-})
-
-test("OpenCode proactive plan context injects active project context into system", () => {
-  const event = { system: [{ type: "text", text: "base system" }] }
-  assert.equal(appendProactivePlanContext(event, "Local AI Hub Proactive Context: active plan"), true)
   assert.equal(event.system.length, 2)
-  assert.equal(event.system.at(-1).text, "Local AI Hub Proactive Context: active plan")
-  assert.equal(appendProactivePlanContext(event, "Local AI Hub Proactive Context: active plan"), false)
-  assert.equal(appendProactivePlanContext(null, "plan"), false)
-  assert.equal(appendProactivePlanContext(event, ""), false)
+  assert.match(event.system[1].text, /\(search\)/)
+  assert.doesNotMatch(event.system[1].text, /code_index|git_status/)
+  event.tools = { local_ai_status: {} }
+  assert.equal(appendHubContextGuidance(event), true)
+  assert.deepEqual(event.system, [unrelated])
+  event.tools = { local_ai_repo: repoSchema(["context"]) }
+  assert.equal(appendHubContextGuidance(event), true)
+  event.system[1].text = "host replaced this fragment"
+  event.tools = {}
+  assert.equal(appendHubContextGuidance(event), false)
+  assert.equal(event.system[1].text, "host replaced this fragment")
 })
 
-test("OpenCode pre-tool target extracts shell command and bounded edit file paths", () => {
-  assert.deepEqual(opencodePreToolTarget("bash", { command: "python -m pytest -q" }), { type: "command", target: "python -m pytest -q" })
-  assert.deepEqual(opencodePreToolTarget("shell", { cmd: "git status" }), { type: "command", target: "git status" })
-  assert.deepEqual(opencodePreToolTarget("edit", { filePath: editedFile }), { type: "file", target: editedFile })
-  assert.equal(opencodePreToolTarget("edit", { filePath: "relative.py" }), null)
-  assert.equal(opencodePreToolTarget("read", { filePath: editedFile }), null)
-  assert.equal(opencodePreToolTarget("bash", { command: "" }), null)
-  assert.equal(opencodePreToolTarget("bash", { command: "a".repeat(5000) }), null)
+test("OpenCode does not infer a Hub from unrelated execute or names containing a substring", () => {
+  for (const tools of [
+    { execute: {} }, { abc_local_ai_repo: {} }, { local_ai_repo: null },
+    { local_ai_repo: { name: "unrelated" } }, Object.create({ local_ai_repo: {} }),
+    { local_ai_repo: repoSchema([]) }, { local_ai_repo: repoSchema(["unrelated"]) },
+  ]) assert.equal(appendHubContextGuidance({ system: [], tools }), false)
+  const event = { system: [], tools: { local_ai_repo: {} } }
+  assert.equal(appendHubContextGuidance(event), true)
+  assert.match(event.system[0].text, /only when its current schema offers a fitting read/)
+  assert.doesNotMatch(event.system[0].text, /\b(search|code_index|git_status)\b/)
+})
+
+test("configured native OpenCode Code Mode suggests conditional discovery, never assumes connection", () => {
+  const event = { system: [], tools: { execute: {} } }
+  assert.equal(appendHubContextGuidance(event, {nativeMcp: true}), false)
+  const server = {nativeMcp: true, command: [process.execPath, "-m", "local_ai_hub.mcp_server"]}
+  assert.equal(appendHubContextGuidance(event, server), true)
+  assert.match(event.system[0].text, /top-level `await search\(/)
+  assert.match(event.system[0].text, /only if discovered/i)
+  assert.doesNotMatch(event.system[0].text, /tools\["local-ai-hub"\]|local_ai_coord|receipt/)
+  assert.equal(appendHubContextGuidance(event, server), false)
+  assert.equal(appendHubContextGuidance(event, {nativeMcp: false}), true)
+  assert.deepEqual(event.system, [])
+})
+
+test("ordinary context assembly never launches a per-turn process or inspects a prompt", async () => {
+  const never = () => { throw new Error("context must not need project, process, or user content") }
+  const server = Object.defineProperty({}, "command", { get: never })
+  const ctx = Object.defineProperty({}, "location", { get: never })
+  const event = Object.defineProperty({ system: [], tools: { local_ai_repo: {} } }, "messages", { get: never })
+  const hook = makeOpenCodeContextHook(ctx, server)
+  await hook(event); await hook(event)
+  assert.equal(event.system.length, 1)
+  assert.match(event.system[0].text, /Local AI Hub guidance:/)
+})
+
+test("only effective pre-edit callback remains; shell permission and contents stay with host", async () => {
+  const hooks = new Map(), disposed = []
+  const register = prefix => async (name, fn) => {
+    hooks.set(prefix + name, fn)
+    return { dispose() { disposed.push(prefix + name) } }
+  }
+  const server = { nativeMcp: true }
+  const cleanup = await plugin.setup({
+    options: { server }, location: { project: { canonical: repositoryRoot } },
+    session: { hook: register("session.") }, tool: { hook: register("tool.") },
+    permission: { hook: register("permission.") },
+  })
+  assert.deepEqual([...hooks.keys()].sort(), ["session.context", "tool.execute.before"])
+  await hooks.get("tool.execute.before")({
+    tool: "shell", get input() { throw new Error("shell commands are not hook telemetry") }
+  })
+  await cleanup()
+  assert.deepEqual([...disposed].sort(), ["session.context", "tool.execute.before"])
 })

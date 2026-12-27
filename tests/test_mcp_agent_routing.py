@@ -45,25 +45,33 @@ def _call_task_with_qualified_action(monkeypatch, action: str, **payload):
     ))[1]
 
 
+def _configured_transport_features(profile="high"):
+    # Declared fixture routes, not evidence that a provider or model is loaded.
+    return {
+        "hardware": {"profile": profile}, "_hardware": {"profile": profile, "inventory_deferred": True},
+        "features": {"repo": True, "tasks": True, "vision": True, "local_models": True,
+                     "local_semantic_analysis": False, "work_orchestrator": True},
+        "ollama": {"enabled": True},
+        "models": {"fast_code": "test-model", "general": "test-model", "vision": "test-vision"},
+        "ollama_subagents": {"enabled": True, "profiles": {"qwen-explorer": {"model": "test-model"}}},
+        "automation": {"enabled": True}, "_execution_manifest": None, "_assist_manifest": {},
+    }
+
+
 @pytest.fixture(autouse=True)
 def isolated_profile_catalog(monkeypatch):
     from local_ai_hub.operational_mode import OperationalModeSnapshot
     monkeypatch.setattr(local_ai_mcp, "load_operational_mode", lambda _: OperationalModeSnapshot("active", 0, None))
-    config = {key: value for key, value in local_ai_mcp.CFG.items() if key not in {"_defaults_path", "_config_path", "_runtime_override_path"}}
+    config = {key: value for key, value in local_ai_mcp.CFG.items() if key not in {
+        "_defaults_path", "_config_path", "_runtime_override_path", "_assist_evidence_path"}}
+    declared = _configured_transport_features()
+    config.update(declared)
     config["debug_traces"] = {"enabled": True}
     monkeypatch.setattr(local_ai_mcp, "CFG", config)
-    # These are transport/catalog tests with stubbed providers. Installed
-    # qualification admission is covered separately with schema-v2 evidence.
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "execution_manifest", None)
-    # Routing tests must not inherit a developer's disabled installed profiles or backend.
-    monkeypatch.setattr(local_ai_mcp, 'PROFILE_CATALOG', local_ai_mcp.OllamaSubagentCatalog({}))
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "tasks", True)
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "vision", True)
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "hardware_profile", "high")
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "bounded_work_enabled", True)
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "code_generation_enabled", True)
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "automation_enabled", True)
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "has_any_model", lambda: True)
+    # Use the real configured surface instead of independently patching flags
+    # that cannot coexist on a low or model-unconfigured machine.
+    monkeypatch.setattr(local_ai_mcp, "FEATURES", FeatureSet(config))
+    monkeypatch.setattr(local_ai_mcp, "PROFILE_CATALOG", local_ai_mcp.OllamaSubagentCatalog(config))
     # Keep async accounting off: CLIENT.post spies in this module capture routing endpoints.
     monkeypatch.setattr(local_ai_mcp._ACCOUNTING_REPORTER, "record", lambda _event: None)
 
@@ -113,10 +121,11 @@ def test_repository_search_defaults_by_query_and_allows_explicit_hybrid(monkeypa
     assert [request["search_mode"] for request in requests] == ["hybrid", "lexical", "hybrid"]
 
 
-def test_low_profile_can_submit_bounded_local_work_without_model_qualification(monkeypatch) -> None:
+def test_balanced_profile_can_submit_bounded_local_work_without_model_qualification(monkeypatch) -> None:
     calls = []
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "work_orchestrator", True)
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "bounded_work_enabled", True)
+    monkeypatch.setattr(local_ai_mcp, "FEATURES", FeatureSet(_configured_transport_features("balanced")))
+    assert local_ai_mcp.FEATURES.bounded_work_enabled is True
+    assert local_ai_mcp.FEATURES.execution_manifest is None
     monkeypatch.setattr(local_ai_mcp.CLIENT, "post", lambda path, payload, **kwargs: calls.append((path, payload)) or {"success": True, "status": "queued"})
 
     result = local_ai_mcp.local_ai_work(action="submit", mode="bounded", root=str(ROOT), task="summarize the project")
@@ -172,7 +181,7 @@ def test_direct_repository_advisory_dispatches_without_semantic_feature_flag(mon
 
 
 def test_status_exposes_profile_capability_reasons_without_model_inference(monkeypatch) -> None:
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "hardware_profile", "low")
+    monkeypatch.setattr(local_ai_mcp, "FEATURES", FeatureSet(_configured_transport_features("low")))
     monkeypatch.setattr(local_ai_mcp.CLIENT, "get", lambda path, **kwargs: {
         "hub_online": True, "version": "test", "ollama_online": True,
         "gpu_admission_state": "external_reservation",
@@ -190,9 +199,10 @@ def test_status_exposes_profile_capability_reasons_without_model_inference(monke
     assert result["hardware_profile"] == "low"
     assert result["capabilities"]["search_summaries"]["available"] is True
     assert "reason" not in result["capabilities"]["search_summaries"]
-    assert result["capabilities"]["bounded_local_work"]["available"] is True
+    assert result["capabilities"]["bounded_local_work"]["available"] is False
     assert result["capabilities"]["bounded_local_work"]["state"] == "grey"
-    assert result["capabilities"]["bounded_local_work"]["operational_state"] == "available"
+    assert result["capabilities"]["bounded_local_work"]["operational_state"] == "feature_disabled"
+    assert result["capabilities"]["bounded_local_work"]["reason"] == "hardware_profile_below_minimum"
     assert result["gpu_admission_state"] == "external_reservation"
     assert result["vram_telemetry"] == {
         "available": False,
@@ -701,8 +711,8 @@ def test_search_ai_summary_does_not_return_truncated_text_as_usable(monkeypatch)
     assert result["ai_summary_citation_validation"] == {"status": "not_checked", "reason": "summary_truncated"}
 
 
-def test_low_profile_allows_direct_semantic_reasoning_without_running_a_model(monkeypatch) -> None:
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "hardware_profile", "low")
+def test_low_profile_rejects_complex_reasoning_before_dispatch(monkeypatch) -> None:
+    monkeypatch.setattr(local_ai_mcp, "FEATURES", FeatureSet(_configured_transport_features("low")))
     calls = []
     monkeypatch.setattr(local_ai_mcp.CLIENT, "post", lambda path, payload, **kwargs: (
         calls.append((path, payload))
@@ -711,8 +721,45 @@ def test_low_profile_allows_direct_semantic_reasoning_without_running_a_model(mo
 
     result = local_ai_mcp.local_ai_task(action="reason", problem="Analyze this")
 
-    assert result["success"] is True
-    assert calls and calls[0][0] == "/api/reason"
+    assert result["success"] is False
+    assert "reason" not in local_ai_mcp.FEATURES.supported_task_actions()
+    assert "assist" in local_ai_mcp.FEATURES.supported_task_actions()
+    assert calls == []
+
+
+@pytest.mark.parametrize("profile,configured", [("low", True), ("high", False)])
+def test_static_profile_gates_complex_and_preserves_actual_cheap_routes(monkeypatch, profile, configured):
+    cfg = _configured_transport_features(profile)
+    if not configured:
+        cfg["models"] = {"fast_code": "", "general": "", "vision": ""}
+    features = FeatureSet(cfg)
+    monkeypatch.setattr(local_ai_mcp, "FEATURES", features)
+    assert features.complex_text_enabled is False
+    calls = []
+    def post(path, payload, **_kwargs):
+        calls.append((path,payload))
+        return {"success": True, "complete": True, "result": {"label": "ERROR"}}
+    monkeypatch.setattr(local_ai_mcp.CLIENT, "post", post)
+    for result in (
+        local_ai_mcp.local_ai_task(action="reason", problem="Explain"),
+        local_ai_mcp.local_ai_repo(action="delegate", root=str(ROOT), task="Explain"),
+        local_ai_mcp.local_ai_repo(action="solve", root=str(ROOT), task="Explain"),
+        local_ai_mcp.local_ai_work(action="submit", root=str(ROOT), task="Explain", mode="bounded"),
+    ):
+        assert result["success"] is False, result
+    for action, kwargs in (("review_diff", {}), ("generate_tests", {"path":"fixture.py", "query":"function"})):
+        denied = local_ai_mcp.local_ai_repo(action=action, root=str(ROOT), **kwargs)
+        assert denied["success"] is False and denied["status_code"] == 403, denied
+        assert denied["operation_not_started"] is True
+    assert calls == []
+    assert local_ai_mcp.local_ai_repo(action="review_diff", root=str(ROOT), mode="ast")["success"] is True
+    assert local_ai_mcp.local_ai_repo(action="generate_tests", root=str(ROOT), path="fixture.py",
+                                    query="function", template_only=True)["success"] is True
+    assist = local_ai_mcp.local_ai_task(action="assist", task_kind="classify", purpose="log_level",
+                                      text="ERROR example", labels=["ERROR", "INFO"], max_tokens=128)
+    assert assist["success"] is configured
+    assert [path for path, _ in calls] == ["/api/review/diff", "/api/generate_tests"] + (["/api/assist"] if configured else [])
+    assert calls[0][1]["mode"] == "ast" and calls[1][1]["template_only"] is True
 
 
 def test_coord_description_and_prompts_expose_plan_workflow() -> None:
@@ -798,7 +845,7 @@ def test_live_mcp_catalog_uses_feature_specific_batch_schema(tmp_path: Path, ena
         f'[hardware]\nprofile = "{"balanced" if enabled else "low"}"\n\n'
         f'[features]\nbatch_replacement = {str(enabled).lower()}\nlocal_semantic_analysis = {str(enabled).lower()}\n\n'
         '[server]\nstate_dir = ' + json.dumps(state_dir.as_posix()) + '\n'
-        'auto_start_ollama = true\n\n[models]\nfast_code = "test-model"\n',
+        'auto_start_ollama = false\n\n[ollama]\nenabled = true\n\n[models]\nfast_code = "test-model"\ngeneral = "test-model"\n',
         encoding="utf-8",
     )
     env = os.environ.copy()
@@ -821,7 +868,8 @@ repo = tools["local_ai_repo"]
 properties = repo.parameters["properties"]
 review_capability = mcp_server.FEATURES.capability_status()["repository_review"]
 review_available = "review_diff" in properties["action"].get("enum", [])
-assert review_available is review_capability["available"]
+assert review_available is True  # Explicit deterministic mode=ast remains offered.
+assert review_capability["available"] is (mcp_server.FEATURES.hardware_profile != "low")
 print(json.dumps({
     "state_dir": mcp_server.CFG["server"]["state_dir"],
     "profile": mcp_server.FEATURES.hardware_profile,
@@ -845,10 +893,10 @@ print(json.dumps({
     assert ("batch_replace" in catalog["actions"]) is enabled
     review = catalog["repository_review"]
     assert "review_diff" in schema["action"].get("enum", [])
-    assert review["available"] is True
-    assert review["operational_state"] == "available"
+    assert review["available"] is enabled
+    assert review["operational_state"] == ("available" if enabled else "feature_disabled")
     assert "qualified" not in review
-    assert review["reason"] is None
+    assert review["reason"] == (None if enabled else "hardware_profile_below_minimum")
     assert review["feature_gate"] is None
     assert "quality_gate" not in review
     assert review["provider_readiness"] == "not_checked"
@@ -1466,7 +1514,7 @@ def test_local_ai_repo_forwards_explicit_batch_replace_dry_run(monkeypatch) -> N
     assert "staged" not in captured
 
 
-def test_local_ai_repo_batch_replace_does_not_use_staged_as_dry_run(monkeypatch) -> None:
+def test_local_ai_repo_batch_replace_rejects_retired_staged(monkeypatch) -> None:
     monkeypatch.setattr(local_ai_mcp, "FEATURES", FeatureSet({"features": {"repo": True, "batch_replacement": True}}))
     captured = {}
     edits = [{"path": "example.py", "old": "before", "new": "after"}]
@@ -1483,9 +1531,10 @@ def test_local_ai_repo_batch_replace_does_not_use_staged_as_dry_run(monkeypatch)
         staged=True,
     )
 
-    assert result["success"] is True
-    assert captured["dry_run"] is False
-    assert "staged" not in captured
+    assert result["success"] is False
+    assert result["status_code"] == 400
+    assert "dry_run" in result["error"]
+    assert captured == {}
 
 
 def test_local_ai_repo_batch_replacements_require_explicit_edits(monkeypatch) -> None:
@@ -1703,8 +1752,11 @@ def test_mcp_vision_preserves_scheduler_timeout_state(monkeypatch, running, opti
         status, response = _api_result_http_response(failure)
         raise HTTPError(path, status, "timeout", {}, BytesIO(json.dumps(response).encode()))
 
-    monkeypatch.setattr(local_ai_mcp.CLIENT, "_terminal_preflight", lambda *_args: None)
-    monkeypatch.setattr(local_ai_mcp.CLIENT, "_open", open_request)
+    # The adapter delegates these transport internals to its owned HubClient;
+    # patch the true owner so teardown restores the bound methods correctly.
+    client = local_ai_mcp.CLIENT._client
+    monkeypatch.setattr(client, "_terminal_preflight", lambda *_args: None)
+    monkeypatch.setattr(client, "_open", open_request)
     result = _call_vision_tool(monkeypatch, **options)
     assert calls == [("POST", "/api/task/vision")]
     assert result["status_code"] == 504 and result["timed_out"] is True
@@ -1822,7 +1874,7 @@ def test_second_opinion_keeps_its_projection_kind(monkeypatch) -> None:
 
 
 def test_invalid_ollama_profile_returns_structured_error() -> None:
-    result = local_ai_mcp.local_ai_task(action="delegate", profile="writer", task="x")
+    result = local_ai_mcp.local_ai_task(action="delegate", profile="writer", task="x", root=str(ROOT))
 
     assert result["success"] is False
     assert result["unsupported"] is True
@@ -2111,8 +2163,15 @@ def test_agent_output_cannot_enable_diagnostics_via_extra_fields(monkeypatch) ->
 
 def test_operational_mode_keeps_bounded_repo_search_available() -> None:
     assert local_ai_mcp._classify_mcp_operation(
-        "local_ai_repo", {"action": "search"}
+        "local_ai_repo", {"action": "search", "query": "repo_search", "search_mode": "lexical"}
     ) == ("search", False)
+    assert local_ai_mcp._classify_mcp_operation(
+        "local_ai_repo", {"action": "search", "query": "repo_search", "search_mode": "hybrid"}
+    ) == ("search", True)
+    assert local_ai_mcp._classify_mcp_operation(
+        "local_ai_repo", {"action": "search", "query": "repo_search", "search_mode": "lexical", "summarize_results": True}
+    ) == ("search", True)
+    assert local_ai_mcp._classify_mcp_operation("local_ai_repo", {"action": "search"}) == ("search", True)
     assert local_ai_mcp._classify_mcp_operation(
         "local_ai_repo", {"action": "context"}
     ) == ("context", True)

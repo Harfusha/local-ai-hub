@@ -14,6 +14,16 @@ def page_for(rows, offset, limit):
             "total_projects": len(rows), "offset": offset, "next_offset": end if end < len(rows) else None}
 
 
+def test_inventory_rejects_inconsistent_registration_counts():
+    page = page_for([{"root": "C:/project", "status": "ready"}], 0, 100)
+    assert _preprocess_projects_page({**page, "registered_count": 3, "invalid_count": 2}, 0, 100, None)["success"]
+    for counts in ({"registered_count": 3}, {"invalid_count": 2},
+                   {"registered_count": 3, "invalid_count": 1},
+                   {"registered_count": True, "invalid_count": 0},
+                   {"registered_count": 0, "invalid_count": -1}):
+        assert _preprocess_projects_page({**page, **counts}, 0, 100, None)["error_code"] == "invalid_inventory_summary"
+
+
 def test_all_projects_status_pages_and_fences_inventory(monkeypatch):
     calls = []
     rows = [{"root": f"C:/projects/{i:02}", "status": "waiting"} for i in range(35)]
@@ -94,6 +104,60 @@ def test_project_inventory_wire_budget_preserves_continuation():
     assert json_tokens(_mcp_wire_view(projected, structured=True)) <= 1200
     rest = _preprocess_projects_page(page_for(rows, count, 12), count, 12, projected["inventory_revision"])
     assert projected["projects"] + rest["projects"] == rows
+
+
+def test_realistic_project_summary_fits_tight_wire_budget():
+    from local_ai_hub.mcp_wire import _mcp_budget_payload, _mcp_wire_view
+    from local_ai_hub.token_accounting import json_tokens
+
+    row = {
+        "root": "C:/projects/example", "project": "example", "workspace": "example",
+        "status": "waiting", "phase": "file_cards", "paused": False, "waiting": True,
+        "index_progress_pct": 75, "rag_indexed_files": 12, "rag_chunked_files": 9, "rag_chunks": 34,
+        "error_code": "backend_outcome_unknown", "recovery_action": "inspect_unknown_outcome",
+        "content_coverage": {f"coverage_{i}": "not_measured" for i in range(24)},
+        "phase_progress_counts": {"done": 12, "total": 20, "measured": True},
+        "step_activity": {"state": "reserved", "phase": "file_cards"},
+        "code_index_coverage": {"state": "unknown", "indexed": None},
+    }
+    page = page_for([row], 0, 100)
+    page.update(registered_count=3, invalid_count=2, status_counts={"waiting": 1}, phases=["inventory", "file_cards", "code", "rag"],
+                registered_content_summary={f"count_{i}": i for i in range(20)},
+                queue_summary={f"count_{i}": i for i in range(12)},
+                activity_snapshot={"state": "observed", "executing_projects": 0, "reserved_projects": 1})
+    _, projected = _mcp_budget_payload("local_ai_repo", {
+        "action": "preprocess_status", "mode": "all_projects",
+        "max_response_tokens": 1200, "response_profile": "minimal",
+    }, page)
+    assert projected["success"] is True
+    assert projected["summary_scope"] == "omitted_for_wire_budget"
+    assert projected["summary_omitted"] is True
+    assert (projected["registered_count"], projected["invalid_count"]) == (3, 2)
+    assert "status_counts" not in projected
+    assert projected["projects"][0]["recovery_action"] == "inspect_unknown_outcome"
+    assert projected["projects"][0]["rag_chunks"] == 34
+    assert json_tokens(_mcp_wire_view(projected, structured=True)) <= 1200
+    assert _preprocess_projects_page(projected, 0, 100, None)["success"] is True
+
+    rows = [{**row, "root": f"C:/projects/example-{i}"} for i in range(5)]
+    offset, revision, collected = 0, None, []
+    while offset < len(rows):
+        page = page_for(rows, offset, 100)
+        page.update(status_counts={"waiting": len(page["projects"])},
+                    registered_content_summary={f"count_{i}": i for i in range(20)})
+        _, part = _mcp_budget_payload("local_ai_repo", {
+            "action": "preprocess_status", "mode": "all_projects",
+            "max_response_tokens": 1200, "response_profile": "minimal",
+        }, page)
+        assert _preprocess_projects_page(part, offset, 100, revision)["success"] is True
+        collected.extend(r["root"] for r in part["projects"])
+        revision = part["inventory_revision"]
+        next_offset = part["next_offset"]
+        if next_offset is None:
+            break
+        assert next_offset > offset
+        offset = next_offset
+    assert collected == [r["root"] for r in rows]
 
 
 def test_project_inventory_wire_budget_compacts_single_oversize_project():
@@ -196,7 +260,7 @@ def test_all_projects_through_real_loopback_http(tmp_path, monkeypatch):
         third = tmp_path / "three"
         third.mkdir()
         assert pre.register(str(third))["success"]
-        status, changed = pages.preprocessing_projects_page(pre, offset=1, limit=1, revision=first["inventory_revision"])
+        status, changed = pages.preprocessing_projects_page(pre, config=app.config, offset=1, limit=1, revision=first["inventory_revision"])
         assert status == 409 and changed["error_code"] == "inventory_changed"
         stale = mcp_server.local_ai_repo(action="preprocess_status", mode="all_projects", limit=1,
                                          offset=1, expected_revision=first["inventory_revision"])

@@ -12,10 +12,10 @@ from local_ai_hub.token_accounting import json_tokens
 def portable_semantic_actions_for_mocked_dispatch(monkeypatch):
     # These tests mock Hub responses and measure wire projection only; no
     # synthetic local-model qualification or inference is represented.
-    monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
-    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", None)
-    monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
+    from capability_evidence_support import configured_complex_text_features
+
+    monkeypatch.setattr(mcp_server, "FEATURES", configured_complex_text_features())
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **_kwargs: False)
 
 
 def _wire_measure(result) -> tuple[int, dict, dict | None]:
@@ -55,15 +55,12 @@ def test_lease_mutation_wire_budget_keeps_identity_and_outcome(tmp_path, monkeyp
 
 
 def test_admission_diagnostics_survive_minimal_mcp_wire(monkeypatch):
-    from capability_evidence_support import execution_manifest_for_task_actions
-
-    monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
-    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", execution_manifest_for_task_actions(("second_opinion",)))
-    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **_kwargs: False)
-    monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_a, **_kw: {
-        "success": False, "error": "insufficient VRAM for model admission", "retryable": True,
-        "last_admission_state": "rejected", "last_admission_reason": "vram_budget", "last_admission_model": "qwen2.5-coder:7b"})
+    calls = []
+    def post(path, *_a, **_kw):
+        calls.append(path)
+        return {"success": False, "error": "insufficient VRAM for model admission", "retryable": True,
+                "last_admission_state": "rejected", "last_admission_reason": "vram_budget", "last_admission_model": "qwen2.5-coder:7b"}
+    monkeypatch.setattr(mcp_server.CLIENT, "post", post)
     monkeypatch.setattr(mcp_server, "_record_adoption", lambda *_a, **_kw: None)
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kw: None)
     result = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {"action": "second_opinion",
@@ -73,6 +70,7 @@ def test_admission_diagnostics_survive_minimal_mcp_wire(monkeypatch):
     assert parsed["success"] is False and parsed["retryable"] is True
     assert parsed["last_admission_state"] == "rejected" and parsed["last_admission_reason"] == "vram_budget"
     assert parsed["last_admission_model"] == "qwen2.5-coder:7b"
+    assert calls.count("/api/second-opinion") == 1
 
 
 def test_gpu_reservation_blocking_lease_identity_survives_minimal_mcp_wire(monkeypatch):
@@ -105,15 +103,12 @@ def test_gpu_reservation_blocking_lease_identity_survives_minimal_mcp_wire(monke
 
 
 def test_truncated_model_output_stays_failure_on_minimal_mcp_wire(monkeypatch):
-    from capability_evidence_support import execution_manifest_for_task_actions
-
-    monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
-    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", execution_manifest_for_task_actions(("delegate",)))
-    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **_kwargs: False)
-    monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_a, **_kw: {
-        "success": False, "error": "local model output reached its token limit", "terminal": True,
-        "retryable": False, "output_truncated": True, "stop_reason": "length", "text": "partial"})
+    calls = []
+    def post(path, *_a, **_kw):
+        calls.append(path)
+        return {"success": False, "error": "local model output reached its token limit", "terminal": True,
+                "retryable": False, "output_truncated": True, "stop_reason": "length", "text": "partial"}
+    monkeypatch.setattr(mcp_server.CLIENT, "post", post)
     monkeypatch.setattr(mcp_server, "_record_adoption", lambda *_a, **_kw: None)
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kw: None)
     result = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {"action": "delegate", "task": "Check",
@@ -122,6 +117,7 @@ def test_truncated_model_output_stays_failure_on_minimal_mcp_wire(monkeypatch):
     assert tokens <= 512 and parsed == structured
     assert parsed["success"] is False and parsed["output_truncated"] is True
     assert parsed["stop_reason"] == "length" and parsed["retryable"] is False
+    assert calls.count("/api/delegate") == 1
 
 
 def test_live_mcp_budget_measures_final_envelope_and_accounting(monkeypatch, mcp_diagnostics_enabled) -> None:

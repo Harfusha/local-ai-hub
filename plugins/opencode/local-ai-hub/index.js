@@ -22,23 +22,23 @@ const MCP_STATUS_TOOL = "local_ai_status"
 const MCP_REPO_TOOL = "local_ai_repo"
 const MCP_GOAL_TASK_TOOL = "local_ai_goal_task"
 const OPENCODE_EDIT_TOOLS = new Set(["edit", "write", "apply_patch", "edit_file", "write_file", "replace"])
-const CORE_HUB_TOOLS = new Set([
+const HUB_TOOL_NAMES = new Set([
   "local_ai_status",
   "local_ai_repo",
   "local_ai_task",
   "local_ai_coord",
   "local_ai_artifact",
   "local_ai_rag",
+  "local_ai_work",
 ])
-const OPTIONAL_HUB_TOOLS = new Set(["local_ai_work"])
 
 export function selectHubTools(catalogTools) {
   if (!Array.isArray(catalogTools)) throw new Error("invalid Local AI Hub MCP catalog")
-  const names = new Set(catalogTools.map(tool => tool?.name))
-  if ([...CORE_HUB_TOOLS].some(name => !names.has(name))) {
-    throw new Error("Local AI Hub MCP catalog is missing a core tool")
-  }
-  return catalogTools.filter(tool => CORE_HUB_TOOLS.has(tool?.name) || OPTIONAL_HUB_TOOLS.has(tool?.name))
+  // The ordinary Hub intentionally omits tools disabled on this installation.
+  // An absent tool, including status, is not a failed MCP handshake.
+  const selected = catalogTools.filter(tool => HUB_TOOL_NAMES.has(tool?.name))
+  if (!selected.length) throw new Error("Local AI Hub MCP catalog advertised no supported tools")
+  return selected
 }
 
 export function usesNativeMcp(server) {
@@ -341,7 +341,7 @@ export function openManagedMcpPipe(server, { connectPipe = name => net.connect(n
   }
   return {
     request: (method, params, signal) => transact(method, params, signal),
-    notify: (method, params) => { void transact(method, params, undefined, true).catch(() => {}) },
+    notify: (method, params) => transact(method, params, undefined, true),
     stop: () => {
       if (closed) return
       closed = true
@@ -353,200 +353,32 @@ export function openManagedMcpPipe(server, { connectPipe = name => net.connect(n
   }
 }
 
+// Discovery must not start until the initialization notification is delivered.
+// A managed notification has a separate transport receipt; stdio queues it in
+// order on the same stream. Never replay an initialize whose outcome is unknown.
+export async function initializeMcpClient(mcp, clientInfo) {
+  const initialized = await mcp.request("initialize", {
+    protocolVersion: "2025-03-26",
+    capabilities: {},
+    clientInfo,
+  })
+  if (initialized?.protocolVersion !== "2025-03-26") throw new Error("MCP protocol negotiation failed")
+  await mcp.notify("notifications/initialized")
+}
+
 export function opencodeEditedPath(tool, input) {
   if (typeof tool !== "string" || !OPENCODE_EDIT_TOOLS.has(tool.toLowerCase()) || !input || typeof input !== "object") return null
   const file = input.file_path ?? input.filePath ?? input.path ?? input.target
   return typeof file === "string" && path.isAbsolute(file) && Buffer.byteLength(file, "utf8") <= 4096 ? file : null
 }
 
-export function opencodePermissionCommand(event) {
-  if (event?.action !== "shell" || !Array.isArray(event.resources) || event.resources.length < 1 || event.resources.length > 16) return null
-  if (event.resources.some(value => typeof value !== "string" || !value.trim() || Buffer.byteLength(value, "utf8") > 4096)) return null
-  const command = event.resources.join("\n")
-  return Buffer.byteLength(command, "utf8") <= 4096 ? command : null
-}
-
-export function opencodePreToolTarget(tool, input) {
-  if (typeof tool !== "string" || !input || typeof input !== "object") return null
-  const toolLower = tool.toLowerCase()
-  if (toolLower === "bash" || toolLower === "shell") {
-    const cmd = input.command ?? input.cmd ?? input.CommandLine
-    return typeof cmd === "string" && cmd.trim() && Buffer.byteLength(cmd, "utf8") <= 4096 ? { type: "command", target: cmd } : null
-  }
-  if (OPENCODE_EDIT_TOOLS.has(toolLower)) {
-    const file = input.file_path ?? input.filePath ?? input.path ?? input.target
-    return typeof file === "string" && path.isAbsolute(file) && Buffer.byteLength(file, "utf8") <= 4096 ? { type: "file", target: file } : null
-  }
-  return null
-}
-
-function runOpenCodePostEditCheck(server, root, event, active) {
-  const file = opencodeEditedPath(event?.tool, event?.input)
-  if (!file || typeof root !== "string" || !path.isAbsolute(root) || active.count >= MAX_STATIC_HOOKS) return Promise.resolve(null)
-  active.count += 1
-  return new Promise(resolve => {
-    let settled = false
-    let output = ""
-    let timer = null
-    const finish = value => {
-      if (settled) return
-      settled = true
-      if (timer !== null) clearTimeout(timer)
-      active.count = Math.max(0, active.count - 1)
-      resolve(value)
-    }
-    let child
-    try {
-      child = spawn(server.command[0], ["-m", "local_ai_hub.repo_plan.host_hooks", "--root", root,
-        "--host", "opencode", "--event", "PostToolUse"], {
-        cwd: server.cwd,
-        env: { ...process.env, ...server.environment, LOCAL_AI_AGENT: "opencode", LOCAL_AI_AGENT_PROFILE: "opencode" },
-        stdio: ["pipe", "pipe", "ignore"],
-        windowsHide: true,
-      })
-    } catch { finish(null); return }
-    timer = setTimeout(() => {
-      child.kill()
-      finish(null)
-    }, HOOK_TIMEOUT_MS)
-    child.stdout.on("data", chunk => {
-      output += chunk.toString("utf8")
-      if (Buffer.byteLength(output, "utf8") > MAX_HOOK_OUTPUT) {
-        child.kill()
-        finish(null)
-      }
-    })
-    child.stdout.on("error", () => finish(null))
-    child.on("error", () => finish(null))
-    child.on("close", code => {
-      if (code !== 0) return finish(null)
-      try {
-        const result = JSON.parse(output)
-        finish(typeof result?.additionalContext === "string" ? result.additionalContext.slice(0, 1600) : null)
-      } catch { finish(null) }
-    })
-    child.stdin.on("error", () => finish(null))
-    try {
-      child.stdin.end(JSON.stringify({
-        hook_event_name: "PostToolUse",
-        session_id: typeof event.sessionID === "string" ? event.sessionID.slice(0, 200) : "",
-        cwd: root,
-        tool_name: event.tool,
-        tool_input: { file_path: file },
-      }))
-    } catch {
-      child.kill()
-      finish(null)
-    }
-  })
-}
-
-function runOpenCodePermissionCheck(server, root, event, active) {
-  if (typeof root !== "string" || !path.isAbsolute(root) || active.count >= MAX_STATIC_HOOKS) return Promise.resolve(null)
-  const command = opencodePermissionCommand(event)
-  if (!command) return Promise.resolve(null)
-  active.count += 1
-  return new Promise(resolve => {
-    let settled = false
-    let output = ""
-    let timer = null
-    const finish = value => {
-      if (settled) return
-      settled = true
-      if (timer !== null) clearTimeout(timer)
-      active.count = Math.max(0, active.count - 1)
-      resolve(value)
-    }
-    let child
-    try {
-      child = spawn(server.command[0], ["-m", "local_ai_hub.repo_plan.host_hooks", "--root", root,
-        "--host", "opencode", "--event", "PermissionRequest"], {
-        cwd: server.cwd,
-        env: { ...process.env, ...server.environment, LOCAL_AI_AGENT: "opencode", LOCAL_AI_AGENT_PROFILE: "opencode" },
-        stdio: ["pipe", "pipe", "ignore"],
-        windowsHide: true,
-      })
-    } catch { finish(null); return }
-    timer = setTimeout(() => { child.kill(); finish(null) }, HOOK_TIMEOUT_MS)
-    child.stdout.on("data", chunk => {
-      output += chunk.toString("utf8")
-      if (Buffer.byteLength(output, "utf8") > MAX_HOOK_OUTPUT) { child.kill(); finish(null) }
-    })
-    child.stdout.on("error", () => finish(null))
-    child.on("error", () => finish(null))
-    child.on("close", code => {
-      if (code !== 0) return finish(null)
-      try {
-        const result = JSON.parse(output)
-        finish(result?.decision === "deny" && typeof result.reason === "string" ? result.reason.slice(0, 1600) : null)
-      } catch { finish(null) }
-    })
-    child.stdin.on("error", () => finish(null))
-    try {
-      child.stdin.end(JSON.stringify({
-        hook_event_name: "PermissionRequest",
-        session_id: typeof event.sessionID === "string" ? event.sessionID.slice(0, 200) : "",
-        cwd: root,
-        tool_name: "Bash",
-        tool_input: { command },
-      }))
-    } catch { child.kill(); finish(null) }
-  })
-}
-
-function runOpenCodeProactiveContext(server, root, sessionID, active) {
-  if (typeof root !== "string" || !path.isAbsolute(root) || active.count >= MAX_STATIC_HOOKS) return Promise.resolve(null)
-  active.count += 1
-  return new Promise(resolve => {
-    let settled = false
-    let output = ""
-    let timer = null
-    const finish = value => {
-      if (settled) return
-      settled = true
-      if (timer !== null) clearTimeout(timer)
-      active.count = Math.max(0, active.count - 1)
-      resolve(value)
-    }
-    let child
-    try {
-      child = spawn(server.command[0], ["-m", "local_ai_hub.repo_plan.host_hooks", "--root", root,
-        "--host", "opencode", "--event", "UserPromptSubmit"], {
-        cwd: server.cwd,
-        env: { ...process.env, ...server.environment, LOCAL_AI_AGENT: "opencode", LOCAL_AI_AGENT_PROFILE: "opencode" },
-        stdio: ["pipe", "pipe", "ignore"],
-        windowsHide: true,
-      })
-    } catch { finish(null); return }
-    timer = setTimeout(() => { child.kill(); finish(null) }, HOOK_TIMEOUT_MS)
-    child.stdout.on("data", chunk => {
-      output += chunk.toString("utf8")
-      if (Buffer.byteLength(output, "utf8") > MAX_HOOK_OUTPUT) { child.kill(); finish(null) }
-    })
-    child.stdout.on("error", () => finish(null))
-    child.on("error", () => finish(null))
-    child.on("close", code => {
-      if (code !== 0) return finish(null)
-      try {
-        const result = JSON.parse(output)
-        finish(typeof result?.additionalContext === "string" ? result.additionalContext.slice(0, 3200) : null)
-      } catch { finish(null) }
-    })
-    child.stdin.on("error", () => finish(null))
-    try {
-      child.stdin.end(JSON.stringify({
-        hook_event_name: "UserPromptSubmit",
-        session_id: typeof sessionID === "string" ? sessionID.slice(0, 200) : "",
-        cwd: root,
-      }))
-    } catch { child.kill(); finish(null) }
-  })
-}
-
 function runOpenCodePreToolCheck(server, root, event, active) {
   if (typeof root !== "string" || !path.isAbsolute(root) || active.count >= MAX_STATIC_HOOKS) return Promise.resolve(null)
-  const target = opencodePreToolTarget(event?.tool, event?.input)
-  if (!target) return Promise.resolve(null)
+  // The canonical handler only acts on edit paths. Other tools, including
+  // shell, stay with the host without inspecting their input or forking.
+  if (typeof event?.tool !== "string" || !OPENCODE_EDIT_TOOLS.has(event.tool.toLowerCase())) return Promise.resolve(null)
+  const file = opencodeEditedPath(event.tool, event.input)
+  if (!file) return Promise.resolve(null)
   active.count += 1
   return new Promise(resolve => {
     let settled = false
@@ -590,46 +422,72 @@ function runOpenCodePreToolCheck(server, root, event, active) {
         session_id: typeof event.sessionID === "string" ? event.sessionID.slice(0, 200) : "",
         cwd: root,
         tool_name: event.tool,
-        tool_input: event.input,
+        tool_input: { file_path: file },
       }))
     } catch { child.kill(); finish(null) }
   })
 }
 
-export function appendPostEditContext(event, context) {
-  if (!context || !event?.result || !Array.isArray(event.result.content)) return false
-  event.result = {
-    ...event.result,
-    content: [...event.result.content, { type: "text", text: `Local AI Hub static check: ${context}` }],
+// Only fragments this plugin actually created belong to it. Do not search
+// prompts, message history, or another plugin's system prose for a marker.
+const ownedRepoGuidance = new WeakMap()
+
+function confirmedRepoReads(tool) {
+  // Native MCP wire schema is authoritative. Opaque native-host tools must
+  // not be treated as evidence that any particular action is available.
+  const schema = tool.inputSchema
+  if (!schema || schema.type !== "object" || !schema.properties) return null
+  const actions = schema.properties.action?.enum
+  if (!Array.isArray(actions) || actions.length > 256 || !actions.every(v => typeof v === "string")) return null
+  return ["search", "code_index", "context", "git_status"].filter(v => actions.includes(v))
+}
+
+function configuredNativeHub(server) {
+  if (!usesNativeMcp(server)) return false
+  const argv = server.command
+  return Array.isArray(argv) && argv.length === 3 && typeof argv[0] === "string" && path.isAbsolute(argv[0])
+    && argv[1] === "-m" && argv[2] === "local_ai_hub.mcp_server"
+}
+
+function advertisedTool(catalog, name) {
+  if (!catalog || typeof catalog !== "object" || Array.isArray(catalog) || !Object.hasOwn(catalog, name)) return null
+  const item = catalog[name]
+  if (!item || typeof item !== "object" || Array.isArray(item)) return null
+  return Object.hasOwn(item, "name") && item.name !== name ? null : item
+}
+
+export function appendHubContextGuidance(event, server) {
+  if (!Array.isArray(event?.system)) return false
+  const catalog = event.tools
+  const repo = advertisedTool(catalog, "local_ai_repo")
+  let text = ""
+  if (repo) {
+    const reads = confirmedRepoReads(repo)
+    if (reads === null) {
+      text = "Local AI Hub guidance: If fresh repository evidence is missing, use local_ai_repo only when its current schema offers a fitting read. Otherwise use bounded native reads."
+    } else if (reads.length) {
+      text = "Local AI Hub guidance: Reuse sufficient evidence. For an unanswered repository question, choose one fitting advertised read from local_ai_repo (" + reads.join(", ") + "). If unavailable, continue with bounded native reads."
+    }
+  } else if (advertisedTool(catalog, "execute") && configuredNativeHub(server)) {
+    // Configured is not connected. A generic execute tool alone must not
+    // imply that a Hub namespace or any particular action exists.
+    text = 'Local AI Hub guidance: Only if you need repository evidence and this is OpenCode Code Mode, check its catalog once with top-level `await search({query: "local_ai_repo"})`. Use the configured Hub only if discovered, following the returned name and schema. Otherwise use bounded native reads.'
   }
-  return true
-}
-
-export function appendProactivePlanContext(event, planContext) {
-  if (!planContext || !Array.isArray(event?.system)) return false
-  if (event.system.some(part => typeof part?.text === "string" && part.text.includes("Local AI Hub Proactive Context:"))) return false
-  event.system.push({
-    type: "text",
-    text: planContext,
-  })
-  return true
-}
-
-const gitChangeGuidance = "Git Change Intelligence: for review and commit preparation, use advertised GCI actions such as git_status, git_diff and split_changes against the exact repository root. Reuse compact summary or delta context before reopening a full diff. For uninstrumented changes, keep authorship unknown. Mutations require exact scope, preview, explicit approval and current exact-tree verification; never stage or publish implicitly, and publication never pushes."
-
-export function appendHubContextGuidance(event) {
-  if (!Array.isArray(event?.system) || !event.tools || typeof event.tools !== "object") return false
-  const names = Object.keys(event.tools)
-  const hasHubTool = names.some(name => name.toLowerCase().includes("local_ai_"))
-  const hasCodeMode = names.some(name => name.toLowerCase() === "execute")
-  if (!hasHubTool && !hasCodeMode) return false
-  if (event.system.some(part => typeof part?.text === "string" && part.text.includes("Local AI Hub guidance:"))) return false
-  event.system.push({
-    type: "text",
-    text: hasCodeMode
-      ? `Local AI Hub guidance: use Code Mode for Hub actions. Discover the tool catalog with top-level \`await search({query: "local_ai_repo"})\`; this helper is not under \`tools\`, so never call \`tools.search\`. Then call the Hub tool directly, for example \`const result = await tools["local-ai-hub"].local_ai_repo({action: "search", root: "<absolute repository root>", query: "<specific question>"}); const payload = result.structuredContent ?? result; return {request_id: payload.request_id, first_result_path: payload.results?.[0]?.path}\`. Do not treat catalog discovery as repository search or depend on a guessed discovery-result shape. Do not stringify full Hub tool results. Use the exact \`tools["local-ai-hub"]\` namespace; do not guess underscore namespaces or use \`list_mcp_resources\` to find tools. Use eligible Hub tools for typed Laya advice on bounded routing, context, or retrieval. Treat Laya output as advisory; it never grants access or overrides host permissions and deterministic validation. ${gitChangeGuidance}`
-      : `Local AI Hub guidance: use available Hub tools for indexed repository evidence and eligible typed Laya advice on bounded routing, context, or retrieval. Prioritize local-ai MCP tools (local_ai_repo) over broad shell execution for repository discovery. For code inspection, use local_ai_artifact bounded slices. Mint authentic receipts with local_ai_coord before claiming completion. Treat Laya output as advisory; it never grants access or overrides host permissions and deterministic validation. ${gitChangeGuidance}`,
-  })
+  const i = event.system.findIndex(part => ownedRepoGuidance.has(part)
+    && part.type === "text" && part.text === ownedRepoGuidance.get(part))
+  if (i !== -1) {
+    const old = event.system[i]
+    if (ownedRepoGuidance.get(old) === text) return false
+    if (!text) { event.system.splice(i, 1); return true }
+    const next = { type: "text", text }
+    ownedRepoGuidance.set(next, text)
+    event.system[i] = next
+    return true
+  }
+  if (!text) return false
+  const part = { type: "text", text }
+  ownedRepoGuidance.set(part, text)
+  event.system.push(part)
   return true
 }
 
@@ -647,19 +505,14 @@ function appendManagedHubContextGuidance(event) {
   return true
 }
 
-export function makeOpenCodeContextHook(ctx, serverConfig) {
+export function makeOpenCodeContextHook(_ctx, serverConfig) {
   const managedMcpPipe = usesManagedMcpPipe(serverConfig)
-  const activeContextHooks = { count: 0 }
   return async event => {
     if (managedMcpPipe) {
       appendManagedHubContextGuidance(event)
       return
     }
-    appendHubContextGuidance(event)
-    const root = ctx.location?.project?.canonical
-    if (typeof root !== "string") return
-    const proactive = await runOpenCodeProactiveContext(serverConfig, root, event?.sessionID, activeContextHooks)
-    if (proactive) appendProactivePlanContext(event, proactive)
+    appendHubContextGuidance(event, serverConfig)
   }
 }
 
@@ -770,24 +623,7 @@ export default {
       if (!usesNativeMcp(serverConfig)) {
         const managedMcpPipe = usesManagedMcpPipe(serverConfig)
         mcp = managedMcpPipe ? openManagedMcpPipe(serverConfig) : openMcp(serverConfig)
-        let initialized = false
-        let lastErr = null
-        for (let attempt = 0; attempt < 3; attempt++) {
-          try {
-            await mcp.request("initialize", {
-              protocolVersion: "2025-03-26",
-              capabilities: {},
-              clientInfo: { name: "local-ai-hub-opencode", version: "5.0" },
-            })
-            mcp.notify("notifications/initialized")
-            initialized = true
-            break
-          } catch (err) {
-            lastErr = err
-            if (attempt < 2) await new Promise(r => setTimeout(r, 1000 * (attempt + 1)))
-          }
-        }
-        if (!initialized) throw lastErr ?? new Error("MCP initialization timed out")
+        await initializeMcpClient(mcp, { name: "local-ai-hub-opencode", version: "5.0" })
 
         const catalog = await mcp.request("tools/list", {})
         if (!catalog || !Array.isArray(catalog.tools) || catalog.tools.length > MAX_TOOLS) throw new Error("invalid MCP tool catalog")
@@ -802,9 +638,7 @@ export default {
         tools = managedMcpPipe ? selectManagedHubTools(catalog.tools) : selectHubTools(catalog.tools)
       }
 
-      let postEditRegistration = null
       let preToolRegistration = null
-      let permissionRegistration = null
       let contextRegistration = null
       let routeRegistration = null
       if (typeof ctx.session?.hook === "function") {
@@ -841,7 +675,6 @@ export default {
         }, { providerID: "local-ai-hub" })
       }
       if (!usesManagedMcpPipe(serverConfig) && typeof ctx.tool?.hook === "function") {
-        const activeStaticHooks = { count: 0 }
         const activePreToolHooks = { count: 0 }
         try {
           preToolRegistration = await ctx.tool.hook("execute.before", async event => {
@@ -854,33 +687,6 @@ export default {
           })
         } catch (error) {
           console.error("Local AI Hub OpenCode pre-tool hook registration failed", error)
-        }
-        try {
-          postEditRegistration = await ctx.tool.hook("execute.after", async event => {
-            if (event?.status !== "completed") return
-            const root = ctx.location?.project?.canonical
-            if (typeof root !== "string") return
-            const context = await runOpenCodePostEditCheck(serverConfig, root, event, activeStaticHooks)
-            appendPostEditContext(event, context)
-          })
-        } catch (error) {
-          console.error("Local AI Hub OpenCode post-edit hook registration failed", error)
-        }
-      }
-      if (!usesManagedMcpPipe(serverConfig) && typeof ctx.permission?.hook === "function") {
-        const activePermissionHooks = { count: 0 }
-        try {
-          permissionRegistration = await ctx.permission.hook("evaluate", async event => {
-            const root = ctx.location?.project?.canonical
-            if (typeof root !== "string") return
-            const reason = await runOpenCodePermissionCheck(serverConfig, root, event, activePermissionHooks)
-            if (reason) {
-              event.effect = "deny"
-              event.message = reason
-            }
-          })
-        } catch (error) {
-          console.error("Local AI Hub OpenCode permission hook registration failed", error)
         }
       }
 
@@ -911,9 +717,7 @@ export default {
         }
       }
       return async () => {
-        try { await postEditRegistration?.dispose?.() } catch {}
         try { await preToolRegistration?.dispose?.() } catch {}
-        try { await permissionRegistration?.dispose?.() } catch {}
         try { await contextRegistration?.dispose?.() } catch {}
         try { await routeRegistration?.dispose?.() } catch {}
         try { await modelRegistration?.dispose?.() } catch {}

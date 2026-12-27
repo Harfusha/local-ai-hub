@@ -105,6 +105,36 @@ def is_current_evidence_id(value: Any, evidence_store: Any) -> bool:
         return False
 
 
+class _BoundedSourceHashReader(io.RawIOBase):
+    """Stream one bounded descriptor through the existing universal-newline decoder."""
+
+    def __init__(self, source: Any) -> None:
+        super().__init__()
+        self.source = source
+        self.digest = hashlib.sha256()
+        self.size = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        if not len(buffer):
+            return 0
+        view = memoryview(buffer)
+        remaining = MAX_SOURCE_BYTES + 1 - self.size
+        if remaining <= 0:
+            raise ValueError("source file exceeds the 4 MiB read bound")
+        count = self.source.readinto(view[:remaining])
+        if type(count) is not int or count < 0 or count > min(len(view), remaining):
+            raise OSError("source read unavailable")
+        self.size += count
+        if self.size > MAX_SOURCE_BYTES:
+            raise ValueError("source file exceeds the 4 MiB read bound")
+        if count:
+            self.digest.update(view[:count])
+        return count
+
+
 class EvidenceStore:
     """Content-addressed exact evidence slices shared by every local/cloud agent.
 
@@ -183,6 +213,9 @@ class EvidenceStore:
         if path is None:
             return result
 
+        def opened_identity(info: os.stat_result) -> tuple[int, int, int, int]:
+            return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
         try:
             path_before = path.stat()
             flags = (
@@ -193,23 +226,14 @@ class EvidenceStore:
             )
             descriptor = os.open(path, flags)
             try:
-                with os.fdopen(descriptor, "rb", closefd=False) as source:
+                with os.fdopen(descriptor, "rb", buffering=0, closefd=False) as source:
                     before = os.fstat(source.fileno())
                     if (
                         not stat.S_ISREG(before.st_mode)
                         or before.st_size > MAX_SOURCE_BYTES
+                        or opened_identity(path_before) != opened_identity(before)
                     ):
                         return result
-
-                    digest = hashlib.sha256()
-                    size = 0
-                    while chunk := source.read(
-                        min(1024 * 1024, MAX_SOURCE_BYTES + 1 - size)
-                    ):
-                        size += len(chunk)
-                        if size > MAX_SOURCE_BYTES:
-                            return result
-                        digest.update(chunk)
 
                     starts: dict[int, list[sqlite3.Row]] = {}
                     ends: dict[int, list[sqlite3.Row]] = {}
@@ -226,24 +250,32 @@ class EvidenceStore:
                         selected[row_id] = []
 
                     line_count = 0
-                    if ends:
-                        source.seek(0)
-                        text_source = io.TextIOWrapper(
-                            source, encoding="utf-8", errors="replace"
-                        )
-                        try:
-                            for line_count, line in enumerate(text_source, start=1):
-                                for row in starts.get(line_count, ()):
-                                    active[str(row["id"])] = row
-                                for row_id in active:
-                                    selected[row_id].append(line)
-                                for row in ends.get(line_count, ()):
-                                    active.pop(str(row["id"]), None)
-                                if line_count >= max(ends):
-                                    break
-                        finally:
-                            text_source.detach()
-
+                    hashed = _BoundedSourceHashReader(source)
+                    with io.BufferedReader(hashed, buffer_size=64 * 1024) as byte_source:
+                        if ends:
+                            last_line = max(ends)
+                            text_source = io.TextIOWrapper(
+                                byte_source, encoding="utf-8", errors="replace"
+                            )
+                            try:
+                                for line_count, line in enumerate(text_source, start=1):
+                                    for row in starts.get(line_count, ()):
+                                        active[str(row["id"])] = row
+                                    for row_id in active:
+                                        selected[row_id].append(line)
+                                    for row in ends.get(line_count, ()):
+                                        active.pop(str(row["id"]), None)
+                                    if line_count >= last_line:
+                                        break
+                            finally:
+                                text_source.detach()
+                        # Read-ahead bytes already entered the digest. Drain the
+                        # remaining descriptor without seeking or hashing twice.
+                        drain = bytearray(256 * 1024)
+                        while byte_source.readinto(drain):
+                            pass
+                    size = hashed.size
+                    digest = hashed.digest
                     after = os.fstat(source.fileno())
             finally:
                 os.close(descriptor)
@@ -262,13 +294,9 @@ class EvidenceStore:
                     info.st_ctime_ns,
                 )
 
-            def opened_identity(info: os.stat_result) -> tuple[int, int, int, int]:
-                return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
-
             if (
                 identity(path_before) != identity(current)
                 or identity(before) != identity(after)
-                or opened_identity(path_before) != opened_identity(before)
                 or size != before.st_size
             ):
                 return result
@@ -631,6 +659,7 @@ class EvidenceStore:
         stale_by_id: dict[str, bool] = {}
         if verify:
             rows_by_path: dict[tuple[str, str], list[sqlite3.Row]] = {}
+            invalid_paths: set[tuple[str, str]] = set()
             for row in rows_by_id.values():
                 row_id = str(row["id"])
                 try:
@@ -650,10 +679,15 @@ class EvidenceStore:
                     continue
                 row_root = str(row["root"])
                 row_path = str(row["path"])
-                if _evidence_path_under_root(row_root, row_path, strict=True) is None:
+                path_key = (row_root, row_path)
+                if path_key in invalid_paths or (
+                    path_key not in rows_by_path
+                    and _evidence_path_under_root(row_root, row_path, strict=True) is None
+                ):
+                    invalid_paths.add(path_key)
                     stale_by_id[row_id] = True
                     continue
-                rows_by_path.setdefault((row_root, row_path), []).append(row)
+                rows_by_path.setdefault(path_key, []).append(row)
             for (row_root, row_path), rows in rows_by_path.items():
                 verified = self._verify_source_rows(row_root, row_path, rows)
                 for row in rows:
@@ -846,9 +880,10 @@ class EvidenceStore:
 
                 row_root = str(row["root"])
                 row_path = str(row["path"])
-                if _evidence_path_under_root(row_root, row_path, strict=True) is None:
+                path_key = (row_root, row_path)
+                if path_key not in rows_by_path and _evidence_path_under_root(row_root, row_path, strict=True) is None:
                     return False
-                rows_by_path.setdefault((row_root, row_path), []).append(row)
+                rows_by_path.setdefault(path_key, []).append(row)
             for (row_root, row_path), grouped_rows in rows_by_path.items():
                 verified = self._verify_source_rows(row_root, row_path, grouped_rows)
                 if any(not verified.get(str(row["id"]), False) for row in grouped_rows):

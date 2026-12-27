@@ -15,16 +15,18 @@ const environment = {
 const server = { transport: "managed_pipe", environment }
 
 function stubNativePipe(t, toolName = "local_ai_goal_task",
-  goalReply = () => ({ success: false, status_code: 404 })) {
+  goalReply = () => ({ success: false, status_code: 404 }), notificationAck = null) {
   const calls = []
   t.mock.method(net, "connect", name => {
     assert.equal(name, environment.LOCAL_AI_PIPE_NAME)
     const socket = new EventEmitter()
     let replied = false
+    let method
     socket.write = (bytes, acknowledge) => {
       if (replied) {
         assert.deepEqual(bytes, Buffer.from([6]))
-        queueMicrotask(acknowledge)
+        if (method === "notifications/initialized" && notificationAck) notificationAck(acknowledge)
+        else queueMicrotask(acknowledge)
         return true
       }
       replied = true
@@ -33,6 +35,7 @@ function stubNativePipe(t, toolName = "local_ai_goal_task",
       assert.match(bytes.subarray(32, separator).toString("ascii"), /^POST \/mcp HTTP\/1\.1\r\n/)
       const message = JSON.parse(bytes.subarray(separator + 4).toString("utf8"))
       calls.push(message)
+      method = message.method
       let response
       if (message.method === "notifications/initialized") {
         response = Buffer.from("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
@@ -153,6 +156,32 @@ test("managed goal pause persists the exact fenced Agent OS checkpoint", async t
   assert.equal(task.checkpoint.state_data._opencode_goal.revision, 2)
   assert.equal(task.checkpoint.state_data._opencode_goal.state.status, "PAUSED")
   assert.equal(calls.filter(call => call.params?.arguments?.action === "checkpoint").length, 1)
+})
+
+test("managed goal setup waits for the initialized receipt and rejects failed acknowledgement", async t => {
+  let acknowledge
+  let notifyReady
+  const notificationPending = new Promise(resolve => { notifyReady = resolve })
+  const calls = stubNativePipe(t, "local_ai_goal_task", undefined, callback => {
+    acknowledge = callback
+    notifyReady()
+  })
+  const { ctx, commands } = await managedContext()
+  const setup = goalPlugin.setup(ctx)
+  const outcome = setup.then(stop => ({ stop }), error => ({ error }))
+  await notificationPending
+  await new Promise(resolve => setImmediate(resolve))
+  try {
+    assert.deepEqual(calls.map(call => call.method), ["initialize", "notifications/initialized"])
+    assert.equal(commands.size, 0)
+  } finally {
+    acknowledge(new Error("synthetic acknowledgement failure"))
+  }
+  const result = await outcome
+  if (result.stop) result.stop()
+  assert.match(result.error?.message, /response acknowledgement failed/)
+  assert.equal(commands.size, 0)
+  assert.deepEqual(calls.map(call => call.method), ["initialize", "notifications/initialized"])
 })
 
 test("managed goal setup rejects an obsolete tool catalog", async t => {

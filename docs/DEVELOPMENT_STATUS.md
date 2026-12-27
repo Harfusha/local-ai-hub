@@ -1,5 +1,10 @@
 # Development status and next work
 
+## AdamPC and Cloud integration checkpoint - 27 Dec 2026, 11:47 CET
+
+Integrated the authorized Cloud MCP/agent, preprocessing, source evidence, policy and provider-documentation cohort with the current local source at 2d4087b0, preserving the newer managed-model migration, direct-path safety and peer source changes. The selected Cloud candidate had 264 paths; 41 local overlap files were reconciled rather than overwritten. Repository provider generator checked 68 files, zero stale after refresh; no installed provider was changed. Cloud merged focused checks: 500 available cases plus a separate 221/221 setup/MCP group; native-independent missing dependencies were recorded. Actual AdamPC focused source/root/mode/API/preprocess checks: 76 passed, four platform skips. The project-summary fixture now asserts the truthful omitted-for-wire-budget receipt rather than requiring an omitted aggregate. Git diff whitespace check clean. Other independently owned local work remains unstaged; native desktop failures, installed Hub build, real model inference and production adoption remain unverified. No deployment or model load performed.
+
+
 ## Practical acceptance scope — continued verification
 
 The native goal remains active. Its objective cannot be edited through the

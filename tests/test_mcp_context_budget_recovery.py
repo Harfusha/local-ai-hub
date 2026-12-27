@@ -9,6 +9,7 @@ import pytest
 
 from local_ai_hub import mcp_server
 from local_ai_hub.token_accounting import json_tokens
+from tests.api_spec_test_support import api_spec_fixture_post
 
 
 def _wire(result):
@@ -156,41 +157,52 @@ def test_coord_mutation_budget_uses_shared_preflight(monkeypatch, action):
     assert structured["error"] == "Mutation requires max_response_tokens of at least 512"
 
 
-def test_api_spec_small_budget_reads_available_endpoint_evidence(monkeypatch, tmp_path):
+@pytest.mark.parametrize("budget", [256, 512])
+def test_api_spec_small_budget_reads_available_endpoint_evidence(monkeypatch, tmp_path, budget):
     monkeypatch.setattr(mcp_server.FEATURES, "repo", True)
     calls = []
     def post(path, payload, **kwargs):
         calls.append((path, payload))
-        return {"success": True, "total_endpoints": 1,
+        return api_spec_fixture_post({"success": True, "total_endpoints": 1,
                 "endpoints": [{"method": "GET", "path": "/health"}],
-                "paths": {"/health": {"get": {}}}}
+                "paths": {"/health": {"get": {}}}})(path, payload, **kwargs)
     monkeypatch.setattr(mcp_server.CLIENT, "post", post)
     result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
-        "action": "api_spec", "root": str(tmp_path), "max_response_tokens": 256,
+        "action": "api_spec", "root": str(tmp_path), "max_response_tokens": budget,
     }))
     envelope, _text, structured = _wire(result)
     assert sum(path == "/api/repo/api_spec" for path, _ in calls) == 1
-    assert json_tokens(envelope) <= 256
-    assert structured["success"] is True
-    assert structured["total_endpoints"] == 1
-    assert structured["endpoints"][0]["path"] == "/health"
+    assert json_tokens(envelope) <= budget
+    if budget == 256:
+        assert structured["success"] is False and structured["status_code"] == 413
+        assert "endpoints" not in structured
+    else:
+        assert structured["success"] is True
+        assert structured["total_endpoints"] == 1
+        assert structured["endpoints"][0]["path"] == "/health"
+        assert structured["has_more"] is False and structured["next_offset"] is None
 
 
 @pytest.mark.parametrize("budget", [128, 256, 512])
 def test_api_spec_prefix_accounts_for_actual_structured_wire(monkeypatch, tmp_path, budget):
     monkeypatch.setattr(mcp_server.FEATURES, "repo", True)
     endpoints = [{"method": "GET", "path": f"/api/{i}"} for i in range(80)]
-    monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_a, **_kw: {
+    monkeypatch.setattr(mcp_server.CLIENT, "post", api_spec_fixture_post({
         "success": True, "total_endpoints": 80, "endpoints": endpoints,
         "paths": {item["path"]: {"get": {}} for item in endpoints},
-    })
+    }))
     result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
         "action": "api_spec", "root": str(tmp_path), "max_response_tokens": budget,
     }))
     envelope, _text, structured = _wire(result)
-    assert structured["success"] is True
-    assert structured["total_endpoints"] == 80
-    assert structured["endpoints"] and structured["paths_omitted"] is True
+    if budget < 512:
+        assert structured["success"] is False and structured["status_code"] == 413
+        assert "endpoints" not in structured
+    else:
+        assert structured["success"] is True
+        assert structured["total_endpoints"] == 80
+        assert structured["endpoints"] and structured["paths_omitted"] is True
+        assert structured["next_offset"] == len(structured["endpoints"])
     if "response_budget" in structured:
         assert structured["response_budget"]["returned_tokens"] == json_tokens(envelope)
     assert json_tokens(envelope) <= budget
@@ -201,13 +213,20 @@ def test_explicit_budget_still_applies_when_automatic_budgeting_is_disabled(monk
     assert mcp_server._response_budget("api_spec", {})[3] is False
     assert mcp_server._response_budget("api_spec", {"max_response_tokens": 256})[3] is True
     endpoints = [{"method": "GET", "path": f"/api/{i}"} for i in range(80)]
-    monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_a, **_kw: {
+    monkeypatch.setattr(mcp_server.CLIENT, "post", api_spec_fixture_post({
         "success": True, "total_endpoints": 80, "endpoints": endpoints,
         "paths": {item["path"]: {"get": {}} for item in endpoints},
-    })
+    }))
     result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
         "action": "api_spec", "root": str(tmp_path), "max_response_tokens": 256,
     }))
     envelope, _text, structured = _wire(result)
     assert json_tokens(envelope) <= 256
+    assert structured["success"] is False and structured["status_code"] == 413
+    result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
+        "action": "api_spec", "root": str(tmp_path), "max_response_tokens": 512,
+    }))
+    envelope, _text, structured = _wire(result)
+    assert json_tokens(envelope) <= 512
     assert structured["total_endpoints"] == 80 and structured["endpoints"]
+    assert structured["next_offset"] == len(structured["endpoints"])

@@ -48,6 +48,8 @@ def test_context_pack_is_retryably_gated_in_paused_modes(monkeypatch, mode: str)
     assert handler.responses[0][0] == 503
     assert handler.responses[0][1]["retryable"] is True
     assert handler.responses[0][1]["terminal"] is False
+    assert handler.responses[0][1]["operation_not_started"] is True
+    assert handler.responses[0][1]["outcome_unknown"] is False
     assert handler.responses[0][1]["mode"] == mode
 
 

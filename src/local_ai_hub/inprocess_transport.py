@@ -120,7 +120,7 @@ class InProcessTransport:
         )
         if rejection is None:
             return None
-        normalized = dict(rejection)
+        normalized = {**rejection, "operation_not_started": True, "outcome_unknown": False}
         mode = normalized.get("operational_mode", normalized.get("mode", "maintenance"))
         normalized.setdefault("error_code", "operational_mode_blocked")
         normalized.setdefault("operational_mode", mode)

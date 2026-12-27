@@ -45,39 +45,56 @@ def test_same_version_marker_and_actual_bytes_must_match(tmp_path):
     assert verify.verified_plugin_generation(cache)[0] is None
 
 
-@pytest.mark.parametrize("preserve_existing_http", [True, False], ids=["probe-unavailable", "http-disabled"])
-def test_codex_setup_without_http_url_handles_setup_owned_http_route(tmp_path, monkeypatch, preserve_existing_http):
-    source_root = tmp_path / "source"
-    source_plugin = plugin(source_root / "plugins" / "codex" / "local-ai-hub")
-    canonical = {"mcpServers": {"local-ai": {"command": "python", "args": ["run_hub.py"]}}}
-    (source_plugin / "mcp.json").write_text(json.dumps(canonical), encoding="utf-8")
-    seal_plugin(source_plugin)
-
-    install = tmp_path / "install"
-    target_plugin = install / "plugins" / "codex" / "local-ai-hub"
-    shutil.copytree(source_plugin, target_plugin)
-    configured = {"mcpServers": {"local-ai": {
-        "type": "streamable-http", "url": "http://127.0.0.1:11436/mcp",
-    }}}
-    route_path = target_plugin / "mcp.json"
-    route_path.write_text(json.dumps(configured), encoding="utf-8")
-    seal_plugin(target_plugin)
-    original_route = route_path.read_bytes()
-    original_marker = (target_plugin / "capability-generation.json").read_bytes()
-    monkeypatch.setattr(setup, "SOURCE_ROOT", source_root)
-
-    success, detail = setup._configure_codex_plugin_mcp_transport(
-        install, None, False, preserve_existing_http=preserve_existing_http,
+@pytest.mark.parametrize("http_enabled,probe_ready,cache_ok,expected_url", [
+    (True, False, True, "http://127.0.0.1:11436/mcp"),
+    (True, True, True, "http://127.0.0.1:11437/mcp"),
+    (False, False, True, None),
+    (True, True, False, "http://127.0.0.1:11437/mcp"),
+], ids=["preserve-existing-http", "select-new-http", "explicit-stdio", "stale-cache-no-cutover"])
+def test_codex_setup_publishes_final_transport_once_before_verified_cache(
+    tmp_path, monkeypatch, http_enabled, probe_ready, cache_ok, expected_url,
+):
+    _source, home, config_path, _cache = codex_fixture(tmp_path, monkeypatch)
+    cfg = {
+        "agents": {name: name == "codex" for name in (
+            "codex", "claude", "gemini", "antigravity", "cursor", "windsurf",
+            "copilot", "opencode", "devin",
+        )},
+        "setup": {"backup_existing_configs": False},
+        "tool_policy": {"install_global_instructions": False},
+    }
+    components = {"agent_codex_mcp": True, "agent_codex_skills": False,
+                  "agent_codex_instructions": False}
+    entry = ({"url": "http://127.0.0.1:11437/mcp"} if http_enabled else
+             {"command": "python", "args": ["-m", "local_ai_hub.mcp_server"]})
+    monkeypatch.setattr(setup, "build_codex_mcp_entries", lambda *_args: {"local-ai": entry})
+    monkeypatch.setattr(setup, "build_mcp_entries", lambda *_args: {})
+    monkeypatch.setattr(setup, "agent_path_overrides", lambda *_args: {"codex": home})
+    monkeypatch.setattr(setup, "_http_mcp_ready", lambda _url: probe_ready)
+    actions = []
+    def generation(*args, **kwargs):
+        actions.append(("generation", kwargs["installed_codex_transport"]))
+    def refresh(path, install):
+        assert path == config_path and [item[0] for item in actions] == ["generation"]
+        actions.append(("cache", None))
+        return cache_ok, "verified cache" if cache_ok else "stale cache"
+    def retire(*args, **kwargs):
+        assert cache_ok and [item[0] for item in actions] == ["generation", "cache"]
+        actions.append(("retire", None))
+        return True, "single selected route"
+    monkeypatch.setattr(setup, "write_generated_agent_manifests", generation)
+    monkeypatch.setattr(setup, "refresh_codex_hub_plugin_cache", refresh)
+    monkeypatch.setattr(setup, "retire_owned_codex_standalone", retire)
+    manual = setup._configure_agents_impl(
+        tmp_path / "hub", Path("python"), None, cfg, agent_components=components,
+        previous_codex_transport=setup.codex_plugin_transport_bytes("http://127.0.0.1:11436/mcp"),
     )
-
-    assert success is True
-    if preserve_existing_http:
-        assert "preserving" in detail.lower()
-        assert route_path.read_bytes() == original_route
-        assert (target_plugin / "capability-generation.json").read_bytes() == original_marker
-    else:
-        assert route_path.read_bytes() == (source_plugin / "mcp.json").read_bytes()
-        assert route_path.read_bytes() != original_route
+    assert actions == [
+        ("generation", setup.codex_plugin_transport_bytes(expected_url)),
+        ("cache", None),
+        *(([("retire", None)]) if cache_ok else []),
+    ]
+    assert bool(manual) is not cache_ok
 
 
 def test_marker_cannot_reference_foreign_files_or_forge_content_identity(tmp_path):
@@ -260,12 +277,15 @@ def test_model_downloads_require_opt_in_even_without_qualification(tmp_path, mon
 def test_setup_uses_explicitly_enabled_configured_models_without_qualification(tmp_path):
     cfg = {
         "server": {"state_dir": str(tmp_path)},
+        "_hardware": {"profile": "high"},
         "features": {"pull_models_during_setup": True, "vision": False},
         "models": {"fast_code": "small:1.5b", "heavy_code": "large:14b"},
         "ollama_subagents": {"enabled": False},
         "_execution_manifest": {"schema_version": 2, "tasks": {}},
     }
     assert setup.configured_ollama_models(cfg) == ["small:1.5b", "large:14b"]
+    cfg["_hardware"]["profile"] = "low"
+    assert setup.configured_ollama_models(cfg) == ["small:1.5b"]
     cfg["features"]["pull_models_during_setup"] = False
     assert setup.configured_ollama_models(cfg) == []
 
@@ -273,6 +293,7 @@ def test_setup_uses_explicitly_enabled_configured_models_without_qualification(t
 def test_setup_never_pulls_retired_host_model_even_when_explicitly_selected(monkeypatch):
     monkeypatch.setenv("COMPUTERNAME", "AdamPC")
     cfg = {
+        "_hardware": {"profile": "high"},
         "features": {"pull_models_during_setup": True, "vision": False},
         "models": {"fast_code": "qwen2.5-coder:3b", "heavy_code": "large:14b"},
         "ollama_subagents": {"enabled": False},

@@ -455,7 +455,16 @@ def pop_accounting(value: Any) -> tuple[Any, dict[str, Any]]:
     return clean, measure_savings(clean)
 
 
-def account_projection(raw_value: Any, projected_value: Any) -> Any:
+def _projection_raw_tokens(raw_value: Any) -> int | None:
+    """Measure one request-local immutable raw result for a prefix fit."""
+    try:
+        return json_tokens(_strip_accounting_noise(raw_value))
+    except Exception:
+        # Preserve the ordinary accounting failure behavior on malformed data.
+        return None
+
+
+def account_projection(raw_value: Any, projected_value: Any, *, _raw_tokens: int | None = None) -> Any:
     """Account for last-mile tool-output projection without exposing metadata.
 
     The raw service result is the output a cloud agent could otherwise have had to
@@ -466,7 +475,8 @@ def account_projection(raw_value: Any, projected_value: Any) -> Any:
     if not isinstance(projected_value, dict):
         return projected_value
     try:
-        raw_tokens = json_tokens(_strip_accounting_noise(raw_value))
+        raw_tokens = (_raw_tokens if type(_raw_tokens) is int and _raw_tokens >= 0
+                      else json_tokens(_strip_accounting_noise(raw_value)))
         clean, measured = pop_accounting(projected_value)
         visible_tokens = json_tokens(clean)
         measured["raw_response_tokens_est"] = raw_tokens

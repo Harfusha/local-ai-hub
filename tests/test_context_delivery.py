@@ -85,7 +85,7 @@ class _Guard(AgentConsistencyGuard):
 def _guarded_services(guard, *, stub_retrieval=True):
     services = LocalAIServices.__new__(LocalAIServices)
     services.config = {
-        "models": {"fast_code": "synthetic-fast"},
+        "models": {"primary": "synthetic-primary"},
         "deterministic": {"context_max_chars": 5200, "context_raw_evidence": 5},
         "server": {"state_dir": str(_TEST_STATE_DIR)},
     }
@@ -145,6 +145,20 @@ def test_untracked_context_skips_guard_and_optional_memory_failure(monkeypatch):
     assert tracked["success"] is False and tracked["stop_code"] == "context_memory_revision_unavailable"
 
 
+def test_fast_context_uses_query_separately_from_task_identity():
+    services = _guarded_services(_Guard())
+    result = services.fast_context(ContextRequest(task_id="task-42", query="find route", root=str(_TEST_ROOT)))
+    assert result["query"] == "find route"
+    assert services.fast_context(ContextRequest(task_id="legacy query", root=str(_TEST_ROOT)))["query"] == "legacy query"
+    assert services.fast_context(ContextRequest(task_id="task-42", query="", root=str(_TEST_ROOT)))["query"] == ""
+
+
+def test_fast_pack_preserves_query_with_tracked_task():
+    services = _guarded_services(_Guard())
+    result = services.adaptive_context_pack(_request(enforce_guard=False), mode="fast")
+    assert result["query"] == "find route"
+
+
 def test_hybrid_context_reuses_supplied_memory_revision(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from local_ai_hub import project_config, task_context
@@ -164,6 +178,35 @@ def test_hybrid_context_reuses_supplied_memory_revision(tmp_path, monkeypatch):
     assert cached[0]["context_identity"]["memory_revision"] == "known"
 
 
+def test_memory_revision_internal_type_error_is_not_retried_without_arguments():
+    calls = []
+
+    class Store:
+        def revision(self, root):
+            calls.append(root)
+            raise TypeError("fixture failure inside method")
+
+    services = _guarded_services(_Guard())
+    services.consistency_guard.memory_store = Store()
+    with pytest.raises(TypeError, match="fixture failure"):
+        services._adaptive_memory_revision(_request())
+    assert calls == [str(_TEST_ROOT)]
+
+
+def test_memory_revision_supports_no_argument_callable_without_probe_call():
+    calls = []
+
+    class Store:
+        def revision(self):
+            calls.append("called")
+            return "fixture-revision"
+
+    services = _guarded_services(_Guard())
+    services.consistency_guard.memory_store = Store()
+    assert services._adaptive_memory_revision(_request()) == "fixture-revision"
+    assert calls == ["called"]
+
+
 def test_guarded_context_routes_task_and_phase_through_single_guard():
     guard = _Guard()
     result = _guarded_services(guard).adaptive_context_pack(_request(), mode="adaptive")
@@ -177,6 +220,7 @@ def test_guarded_context_routes_task_and_phase_through_single_guard():
 
 def test_review_context_surfaces_semantic_critic_findings():
     services = _guarded_services(_Guard())
+    services.config["workflow"] = {"context_semantic_critic": True}
     finding = GuardWarning(
         "warning", "semantic_critic_finding", "response total omits tax",
         ("backend-1", "frontend-1"), ("api.py", "Checkout.tsx"),
@@ -189,6 +233,14 @@ def test_review_context_surfaces_semantic_critic_findings():
 
     assert result["model_warnings"][0]["code"] == "semantic_critic_finding"
     assert result["retrieval"]["backend_states"]["semantic_critic"] == "used"
+
+
+def test_review_context_does_not_run_critic_without_opt_in():
+    services = _guarded_services(_Guard())
+    services.config["models"]["semantic_critic_model"] = "configured-critic"
+    services._semantic_critic = lambda *_args: pytest.fail("unexpected model review")
+    result = services.adaptive_context_pack(_request(phase="review"), mode="adaptive")
+    assert result["retrieval"]["backend_states"]["semantic_critic"] == "skipped"
 
 
 class _ProductionDriftGuard(_Guard):
@@ -970,7 +1022,7 @@ def test_context_http_rejects_malformed_max_tokens_and_guard_fields(tmp_path, mo
 
         fast_calls = []
         app.services.fast_context = lambda request: (
-            fast_calls.append((request.root, request.task_id, request.token_budget)) or
+            fast_calls.append((request.root, request.query, request.token_budget)) or
             {"success": True, "context": "deterministic fast evidence", "context_source": "deterministic-fast"}
         )
         hybrid_count = len(hybrid_calls)
@@ -2211,3 +2263,82 @@ def test_adaptive_laya_keeps_baseline_without_observed_selected_backend(tmp_path
     assert len(receipts) == int(valid)
     if valid:
         assert receipts[0]["applied_degraded"] is True and receipts[0]["gold_eligible"] is False
+
+
+def test_cancelled_transport_guarded_context_skips_late_critic_and_persistence(monkeypatch):
+    import threading
+    from local_ai_hub import service_context
+    from local_ai_hub.client import CURRENT_REQUEST_CANCEL_EVENT
+
+    services = _guarded_services(_Guard())
+    services.config['workflow'] = {'context_model_relevance': True}
+    monkeypatch.setattr(service_context,'_WARM_RELEVANCE_TIMEOUT_SECONDS',0.5)
+    cancelled, entered, release, exited = (threading.Event() for _ in range(4))
+    state_calls, critic_calls, decisions = [], [], []
+    services._guard_task_state = lambda *_a: state_calls.append('state') or ('active',False,True)
+    services._guard_decision = lambda *_a,**_k: decisions.append('decision') or (True,True)
+    services._semantic_critic = lambda *_a: critic_calls.append('critic') or {'success':True,'warnings':()}
+    def compute(_deadline,cancellation):
+        entered.set();assert release.wait(2);assert cancellation.is_set();exited.set()
+        return {'success':True,'wording':'late'}
+    services._adaptive_relevance=lambda *_:services._bounded_warm_relevance(compute)
+    def cancel():
+        assert entered.wait(1);cancelled.set()
+    stopper=threading.Thread(target=cancel);stopper.start()
+    token=CURRENT_REQUEST_CANCEL_EVENT.set(cancelled)
+    try:
+        result=services.adaptive_context_pack(_request(phase='review'),mode='adaptive')
+        assert result=={'success':False,'cancelled':True,'reason':'cancelled','context':'','evidence':[]}
+        assert state_calls==['state']  # existing prior guard state check only
+        assert not critic_calls and not decisions and not exited.is_set()
+    finally:
+        CURRENT_REQUEST_CANCEL_EVENT.reset(token);release.set();stopper.join(2);assert exited.wait(1)
+
+
+def test_cancelled_transport_after_critic_cannot_start_decision():
+    import threading
+    from local_ai_hub.client import CURRENT_REQUEST_CANCEL_EVENT
+    services=_guarded_services(_Guard()); services.config['workflow']={'context_model_relevance':True,'context_semantic_critic':True}
+    event=threading.Event();state_calls=[];decisions=[]
+    services._guard_task_state=lambda *_:state_calls.append('state') or ('active',False,True)
+    services._guard_decision=lambda *_a,**_k:decisions.append('decision') or (True,True)
+    services._adaptive_relevance=lambda *_:{'success':True,'warnings':[]}
+    def critic(*_):event.set();return {'success':True,'warnings':()}
+    services._semantic_critic=critic
+    token=CURRENT_REQUEST_CANCEL_EVENT.set(event)
+    try: result=services.adaptive_context_pack(_request(phase='review'),mode='adaptive')
+    finally: CURRENT_REQUEST_CANCEL_EVENT.reset(token)
+    assert result['cancelled'] is True and result['context']=='' and result['evidence']==[]
+    assert state_calls==['state'] and not decisions
+
+
+def test_already_cancelled_context_never_retrieves_or_mutates():
+    import threading
+    from local_ai_hub.client import CURRENT_REQUEST_CANCEL_EVENT
+    services=_guarded_services(_Guard());event=threading.Event();event.set()
+    services._hybrid_context=lambda *_a,**_k:pytest.fail('cancelled request must not retrieve')
+    token=CURRENT_REQUEST_CANCEL_EVENT.set(event)
+    try: result=services.adaptive_context_pack(_request(),mode='adaptive')
+    finally: CURRENT_REQUEST_CANCEL_EVENT.reset(token)
+    assert result=={'success':False,'cancelled':True,'reason':'cancelled','context':'','evidence':[]}
+
+
+def test_worker_observed_job_cancel_skips_remaining_guarded_context():
+    import threading
+    from local_ai_hub import async_jobs
+    services=_guarded_services(_Guard());services.config['workflow']={'context_model_relevance':True}
+    event=threading.Event();state_calls=[];decisions=[];critic_calls=[];callback_threads=[]
+    caller_id=threading.get_ident()
+    services._guard_task_state=lambda *_:state_calls.append('state') or ('active',False,True)
+    services._guard_decision=lambda *_a,**_k:decisions.append('decision') or (True,True)
+    services._semantic_critic=lambda *_:critic_calls.append('critic') or {'success':True,'warnings':()}
+    def callback():
+        callback_threads.append(threading.get_ident());return event.is_set()
+    def compute(*_):event.set();return {'success':True,'wording':'late'}
+    services._adaptive_relevance=lambda *_:services._bounded_warm_relevance(compute)
+    token=async_jobs._JOB_CANCELLED.set(callback)
+    try: result=services.adaptive_context_pack(_request(phase='review'),mode='adaptive')
+    finally: async_jobs._JOB_CANCELLED.reset(token)
+    assert result=={'success':False,'cancelled':True,'reason':'cancelled','context':'','evidence':[]}
+    assert state_calls==['state'] and not critic_calls and not decisions
+    assert callback_threads and all(tid!=caller_id for tid in callback_threads)

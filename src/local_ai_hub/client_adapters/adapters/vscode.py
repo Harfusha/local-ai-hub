@@ -12,8 +12,8 @@ class VSCodeCopilotAdapter(BaseClientAdapter):
     capabilities = ClientCapabilities(
         client_id="vscode",
         display_name="VS Code / GitHub Copilot",
-        hook_support=HookSupport.PRE_POST_TOOL,
-        hook_events=("sessionStart", "preToolUse", "postToolUse"),
+        hook_support=HookSupport.SESSION_START,
+        hook_events=("sessionStart",),
         instruction_targets=(InstructionTarget.COPILOT_MD, InstructionTarget.AGENTS_MD),
         has_token_tracking=False,
         has_reasoning_tokens=False,

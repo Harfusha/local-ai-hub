@@ -501,7 +501,7 @@ def _read_bounded_file(
 
 def _rag_source_still_current(
     root: Path, rel: str, *, expected_hash: str, expected_size: int,
-    expected_mtime_ns: int, max_bytes: int,
+    expected_mtime_ns: int, max_bytes: int, expected_sha256: str | None = None,
 ) -> bool:
     """Recheck actual bytes and identity after embedding, before publishing.
 
@@ -543,7 +543,8 @@ def _rag_source_still_current(
             and identity(before) == identity(opened) == identity(closed) == identity(after)
             and not candidate.is_symlink()
             and candidate.resolve(strict=True) == candidate
-            and hashlib.sha1(raw, usedforsecurity=False).hexdigest() == expected_hash
+            and (hashlib.sha256(raw).hexdigest() == expected_sha256 if expected_sha256 is not None
+                 else hashlib.sha1(raw, usedforsecurity=False).hexdigest() == expected_hash)
         )
     except (OSError, RuntimeError, ValueError):
         return False

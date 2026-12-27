@@ -18,6 +18,9 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from local_ai_hub.generator import (  # noqa: E402
     TOKEN_ECONOMIZER_SKILL_MD,
+    CODEX_PLUGIN_MCP_ASSET,
+    codex_plugin_transport_bytes,
+    provider_runtime_asset_hashes,
     generate_antigravity_skill_policy,
     generate_codex_plugin_policy,
     generate_skill_markdown,
@@ -62,6 +65,7 @@ def expected_files(root: Path = ROOT) -> dict[Path, bytes]:
         generate_antigravity_skill_policy().rstrip() + "\n"
     ).encode()
     result[root / "plugins/codex/local-ai-hub/AGENTS.md"] = generate_codex_plugin_policy().encode()
+    result[root / CODEX_PLUGIN_MCP_ASSET] = codex_plugin_transport_bytes()
     for provider in PROVIDERS:
         target = root / "plugins" / provider / "local-ai-hub" / "skills"
         result.update({target / name: content for name, content in shared.items()})
@@ -91,6 +95,11 @@ def provider_capability_manifests(
             f"skills/{name}": generated_files.get(plugin_root / "skills" / name, content)
             for name, content in shared.items()
         }
+    codex_transport = root / CODEX_PLUGIN_MCP_ASSET
+    canonical_transport = codex_plugin_transport_bytes()
+    if generated_files.get(codex_transport, canonical_transport) != canonical_transport:
+        raise ValueError("Portable provider markers require canonical stdio transport")
+    generated["codex"]["mcp.json"] = canonical_transport
     antigravity_policy = root / "plugins/antigravity/local-ai-hub/rules/AGENTS.md"
     generated["antigravity"]["rules/AGENTS.md"] = generated_files.get(
         antigravity_policy,
@@ -118,10 +127,14 @@ def provider_capability_manifests(
     ).hexdigest()
     result: dict[Path, bytes] = {}
     for provider, files in generated.items():
-        file_hashes = {
+        file_hashes = provider_runtime_asset_hashes(
+            root / "plugins" / provider / "local-ai-hub", provider,
+            required=(root / "pyproject.toml").is_file(),
+        )
+        file_hashes.update({
             name: hashlib.sha256(content).hexdigest()
             for name, content in sorted(files.items())
-        }
+        })
         payload = {
             "schema_version": 1,
             "capability_generation": generation_id,
@@ -136,8 +149,23 @@ def provider_capability_manifests(
     return result
 
 
+def _portable_codex_transport_path(root: Path) -> Path:
+    """Do not let a source-snapshot refresh overwrite a selected live transport."""
+    from local_ai_hub.generated_assets import _regular_target
+
+    path = _regular_target(root, CODEX_PLUGIN_MCP_ASSET)
+    if path.is_file() and json.loads(path.read_bytes()) != json.loads(codex_plugin_transport_bytes()):
+        raise ValueError("Portable provider sync cannot overwrite nonportable Codex transport")
+    return path
+
+
 def write_provider_capability_manifests(root: Path = ROOT) -> None:
-    """Refresh generated-cache markers after provider assets have been rendered."""
+    """Refresh portable markers only after their canonical transport is present."""
+    path = _portable_codex_transport_path(root)
+    content = codex_plugin_transport_bytes()
+    if not path.is_file() or path.read_bytes() != content:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
     for path, content in provider_capability_manifests(root).items():
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.is_file() or path.read_bytes() != content:
@@ -174,6 +202,8 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT) -> int:
     mode.add_argument("--check", action="store_true", help="Report drift without writing (default)")
     mode.add_argument("--write", action="store_true", help="Regenerate tracked documentation snapshots")
     args = parser.parse_args(argv)
+    if args.write:
+        _portable_codex_transport_path(root)
     outputs = expected_files(root)
     outputs.update(provider_capability_manifests(root, generated_files=outputs))
     stale = [path for path, content in outputs.items() if not path.is_file() or path.read_bytes() != content]

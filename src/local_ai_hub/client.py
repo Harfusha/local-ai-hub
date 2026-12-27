@@ -100,11 +100,21 @@ class _InProcessTransport(Protocol):
     def close(self) -> None: ...
 
 
+def _is_connection_refused(exc: BaseException) -> bool:
+    reason = exc.reason if isinstance(exc, URLError) else exc
+    return isinstance(reason, OSError) and (
+        isinstance(reason, ConnectionRefusedError)
+        or reason.errno in {errno.ECONNREFUSED, 10061}
+        or getattr(reason, "winerror", None) == 10061
+    )
+
+
 class _TransportFailure(OSError):
     """Transport error with evidence whether any request bytes could be sent."""
 
     def __init__(self, cause: BaseException, *, request_not_sent: bool, cancelled: bool = False) -> None:
         super().__init__(str(cause))
+        self.cause = cause
         self.request_not_sent = request_not_sent
         self.cancelled = cancelled
 
@@ -197,10 +207,20 @@ class HubClient:
         config_path: str | None = None,
         auto_start: bool = True,
         inprocess_transport: _InProcessTransport | None = None,
+        _loaded_config: dict[str, Any] | None = None,
     ):
         if "LOCAL_AI_TENANT" in os.environ:
             raise ValueError("LOCAL_AI_TENANT is retired; this installation has one local owner")
-        self.config = load_config(config_path, probe_hardware=False, include_capability_evidence=False)
+        if _loaded_config is None:
+            self.config = load_config(config_path, probe_hardware=False, include_capability_evidence=False)
+        else:
+            # Only the internal supervisor bootstrap supplies this effective
+            # snapshot. Do not reread/retarget the endpoint after it was bound.
+            owned_path = _loaded_config.get("_config_path") if isinstance(_loaded_config, dict) else None
+            if (not isinstance(owned_path, str) or not owned_path
+                    or (config_path is not None and Path(config_path).resolve() != Path(owned_path).resolve())):
+                raise ValueError("owned Hub configuration identity differs")
+            self.config = copy.deepcopy(_loaded_config)
         server = self.config["server"]
         self.base_url = f"http://127.0.0.1:{int(server.get('port', 11435))}"
         endpoint = urlsplit(self.base_url)
@@ -383,7 +403,14 @@ class HubClient:
                 request_send_started = True
             conn.request(method, path, body=body, headers=headers)
             response = conn.getresponse()
-            raw = response.read()
+            if method == "GET" and path == "/api/capabilities?surface=static":
+                from .static_capability_surface import STATIC_SURFACE_MAX_BYTES
+                raw = response.read(STATIC_SURFACE_MAX_BYTES + 1)
+                if len(raw) > STATIC_SURFACE_MAX_BYTES:
+                    # Do not keep a connection with an unread response tail.
+                    raise http.client.HTTPException("static capability response exceeds bounded size")
+            else:
+                raw = response.read()
             check_request_active()
         except (OSError, http.client.HTTPException) as exc:
             self._drop_connection()
@@ -549,6 +576,8 @@ class HubClient:
                 "retryable": False,
                 "request_id": request_id,
             }
+            if all(_is_connection_refused(getattr(exc, "cause", exc)) for exc in failures):
+                result["connection_refused"] = True
             if retried:
                 result["retried"] = True
             return result
@@ -613,6 +642,8 @@ class HubClient:
 
     def _online(self, timeout: float | None = None) -> bool:
         self._readiness_local.retryable = None
+        self._readiness_local.connection_refused = False
+        self._readiness_local.transport_timeout = False
         try:
             health_timeout = self.health_timeout if timeout is None else max(0.0, float(timeout))
             if health_timeout <= 0:
@@ -634,10 +665,58 @@ class HubClient:
                 except Exception:
                     pass
                 return False
+        except (URLError, OSError) as exc:
+            self._readiness_local.connection_refused = _is_connection_refused(exc)
+            reason = exc.reason if isinstance(exc, URLError) else exc
+            self._readiness_local.transport_timeout = isinstance(reason, TimeoutError)
+            return False
         except Exception:
             return False
 
-    def ensure_server(self, timeout: float | None = None) -> bool:
+    def read_static_capability_surface(self) -> dict[str, Any] | None:
+        """One short passive discovery read. Never start, retry or wait for Hub."""
+        from .static_capability_surface import STATIC_SURFACE_MAX_BYTES, STATIC_SURFACE_PATH
+
+        if self._request_scope(STATIC_SURFACE_PATH, None) is not None:
+            return None
+        headers = {
+            "X-LocalAI-Agent": self.agent,
+            "X-LocalAI-Request-ID": f"req_{uuid.uuid4().hex[:12]}",
+        }
+        try:
+            raw = self._open(
+                "GET", STATIC_SURFACE_PATH, None, headers, min(self.health_timeout, 0.5),
+                operational_action="brief", requires_heavy_work=False,
+            )
+            if len(raw) > STATIC_SURFACE_MAX_BYTES:
+                return None
+            result = json.loads(raw.decode("utf-8"))
+            return result if type(result) is dict else None
+        except HTTPError as exc:
+            exc.close()
+            return None
+        except Exception:
+            # Optional configured discovery must not block native fallback.
+            # A failed observation is not permission to autostart/retry.
+            return None
+
+    def ensure_server(
+        self, timeout: float | None = None, *, cancel_event: threading.Event | None = None,
+    ) -> bool:
+        if cancel_event is None:
+            cancel_event = CURRENT_REQUEST_CANCEL_EVENT.get()
+
+        def cancelled() -> bool:
+            return cancel_event is not None and cancel_event.is_set()
+
+        def pause(seconds: float) -> bool:
+            if cancel_event is not None:
+                return cancel_event.wait(max(0.0, seconds)) or cancel_event.is_set()
+            time.sleep(max(0.0, seconds))
+            return False
+
+        if cancelled():
+            return False
         caller_budget = None if timeout is None else max(0.0, float(timeout))
         request_limited = caller_budget is not None and caller_budget < self.startup_wait
         budget = self.startup_wait if caller_budget is None else min(self.startup_wait, caller_budget)
@@ -650,19 +729,24 @@ class HubClient:
             return min(self.health_timeout, remaining())
 
         def probe_online(timeout_seconds: float) -> tuple[bool, bool | None]:
+            if cancelled():
+                return False, False
             self._readiness_local.retryable = None
             ready = self._online(timeout_seconds)
+            if cancelled():
+                return False, False
             return ready, getattr(self._readiness_local, "retryable", None)
 
         def wait_until_ready() -> bool:
-            while remaining() > 0:
+            while remaining() > 0 and not cancelled():
                 ready, retryable = probe_online(probe_timeout())
                 if ready:
                     return True
                 if retryable is False:
                     return False
-                time.sleep(min(self.startup_poll, remaining()))
-            return probe_online(probe_timeout())[0]
+                if pause(min(self.startup_poll, remaining())):
+                    return False
+            return False if cancelled() else probe_online(probe_timeout())[0]
 
         # A failed first health check must not consume the caller's entire short
         # autostart budget before we get a chance to acquire the startup lock.
@@ -673,6 +757,8 @@ class HubClient:
                 return True
             if retryable is False:
                 return False
+        if cancelled():
+            return False
         state_dir = Path(self.config["server"]["state_dir"])
         try:
             from .operational_mode import load_operational_mode
@@ -680,14 +766,16 @@ class HubClient:
             operational_mode = load_operational_mode(state_dir)
         except Exception:
             return False
-        if getattr(operational_mode, "mode", None) != "active" or getattr(operational_mode, "degraded", True):
+        if cancelled() or getattr(operational_mode, "mode", None) != "active" or getattr(operational_mode, "degraded", True):
             return False
         managed_mode = (state_dir / "service.managed").exists()
         config_path = self.config["_config_path"]
         from .state_paths import configured_state_dir
 
+        if cancelled():
+            return False
         configured_state_dir(self.config)
-        if bool(self.config.get("headless", {}).get("respect_disabled_marker", True)) and (state_dir / "service.disabled").exists():
+        if cancelled() or (bool(self.config.get("headless", {}).get("respect_disabled_marker", True)) and (state_dir / "service.disabled").exists()):
             return False
         def live_supervisor() -> bool:
             for supervisor_marker in (state_dir / "supervisor.pid", state_dir / "supervisor.lock"):
@@ -716,6 +804,8 @@ class HubClient:
         # The OS lock protects startup while held. After a failed bounded attempt,
         # its PID marker blocks duplicates only for the configured retry cooldown.
         for _ in range(2):
+            if cancelled():
+                return False
             try:
                 owner_lock = _acquire_start_lock(lock_path, self.start_lock_stale)
             except OSError:
@@ -725,11 +815,13 @@ class HubClient:
                 break
 
             lock_deadline = min(deadline, time.monotonic() + self.startup_wait)
-            while time.monotonic() < lock_deadline:
+            while time.monotonic() < lock_deadline and not cancelled():
                 ready, retryable = probe_online(probe_timeout())
                 if ready:
                     return True
                 if retryable is False:
+                    return False
+                if cancelled():
                     return False
                 try:
                     owner_lock = _acquire_start_lock(lock_path, self.start_lock_stale)
@@ -738,7 +830,8 @@ class HubClient:
                 if owner_lock is not None:
                     owner = True
                     break
-                time.sleep(min(self.startup_poll, max(0.0, lock_deadline - time.monotonic())))
+                if pause(min(self.startup_poll, max(0.0, lock_deadline - time.monotonic()))):
+                    return False
             if owner:
                 break
             return probe_online(probe_timeout())[0]
@@ -753,7 +846,7 @@ class HubClient:
                 return True
             if retryable is False:
                 return False
-            if remaining() <= 0:
+            if cancelled() or remaining() <= 0:
                 return False
             if bool(self.config.get("headless", {}).get("respect_disabled_marker", True)) and (state_dir / "service.disabled").exists():
                 return False
@@ -765,9 +858,10 @@ class HubClient:
             env["PYTHONPATH"] = src_dir + (os.pathsep + env["PYTHONPATH"] if "PYTHONPATH" in env else "")
             service_script = Path(__file__).resolve().parents[2] / "tools" / "service.py"
             launch_timeout = min(budget, remaining())
-            if launch_timeout <= 0:
+            if cancelled() or launch_timeout <= 0:
                 return False
             process: subprocess.Popen[Any] | None = None
+            launcher_invoked = False
             if hasattr(subprocess, "run") and subprocess.run is not _ORIGINAL_SUBPROCESS_RUN:
                 if not service_script.is_file():
                     return False
@@ -778,7 +872,10 @@ class HubClient:
                     if sys.platform == "win32":
                         return False
                     kwargs = {}
+                if cancelled():
+                    return False
                 try:
+                    launcher_invoked = True
                     completed = subprocess.run(
                         [sys.executable, str(service_script), "start"],
                         env=env,
@@ -792,6 +889,12 @@ class HubClient:
                     ready = wait_until_ready()
                     keep_lock = not ready
                     return ready
+                if cancelled():
+                    # The launcher may already have handed off the singleton.
+                    # Retain the startup marker; a canceled caller does not
+                    # own or terminate the shared supervisor.
+                    keep_lock = True
+                    return False
                 if completed.returncode != 0:
                     ready = wait_until_ready()
                     keep_lock = not ready
@@ -826,6 +929,8 @@ class HubClient:
                     popen_kwargs = {}
                 if sys.platform != "win32":
                     popen_kwargs["start_new_session"] = True
+                if cancelled():
+                    return False
                 try:
                     starter = popen_managed if sys.platform == "win32" else subprocess.Popen
                     process = starter(
@@ -847,21 +952,31 @@ class HubClient:
                     process._local_ai_process_group = process.pid
                     process._local_ai_process_identity = process_identity(process.pid)
                 _retain_detached_child(process)
-            while remaining() > 0:
+            while remaining() > 0 and not cancelled():
                 online, retryable = probe_online(probe_timeout())
                 if online:
                     ready = True
                     return True
+                if cancelled():
+                    break
                 if retryable is False:
                     return False
-                time.sleep(min(self.startup_poll, remaining()))
+                if pause(min(self.startup_poll, remaining())):
+                    break
+            if cancelled():
+                keep_lock = launcher_invoked or (process is not None and process.poll() is None)
+                return False
             ready = probe_online(probe_timeout())[0]
+            if cancelled():
+                keep_lock = launcher_invoked or (process is not None and process.poll() is None)
+                return False
             if (
                 not ready
                 and process is not None
                 and process.poll() is None
                 and not find_listening_pid(port)
                 and not request_limited
+                and not cancelled()
             ):
                 # Reap only the child created by this attempt. A listener may
                 # belong to a Hub that is still warming, so never kill then.
@@ -1157,7 +1272,7 @@ class HubClient:
                 self._drop_connection()
                 pre_send_refusal = bool(getattr(exc, "request_not_sent", False))
                 all_attempts_unsent = all_attempts_unsent and pre_send_refusal
-                if getattr(exc, "cancelled", False):
+                if getattr(exc, "cancelled", False) or (cancel_event is not None and cancel_event.is_set()):
                     return self._cancelled_response(request_id, request_not_sent=all_attempts_unsent)
                 if replay_safe or (allow_start and pre_send_refusal):
                     remaining = duplicate_deadline - time.monotonic()
@@ -1165,9 +1280,17 @@ class HubClient:
                         if self._inprocess_transport is not None:
                             server_ready = bool(replay_safe or pre_send_refusal)
                         else:
-                            server_ready = self.ensure_server(timeout=remaining) if allow_start and remaining > 0 else not allow_start
+                            if allow_start and remaining > 0:
+                                server_ready = (
+                                    self.ensure_server(timeout=remaining, cancel_event=cancel_event)
+                                    if cancel_event is not None else self.ensure_server(timeout=remaining)
+                                )
+                            else:
+                                server_ready = not allow_start
                     except Exception:
                         server_ready = False
+                    if cancel_event is not None and cancel_event.is_set():
+                        return self._cancelled_response(request_id, request_not_sent=all_attempts_unsent)
                     if server_ready:
                         if cancel_event is not None and cancel_event.is_set():
                             return self._cancelled_response(request_id, request_not_sent=all_attempts_unsent)
@@ -1185,7 +1308,7 @@ class HubClient:
                         except (URLError, OSError, http.client.HTTPException) as retry_exc:
                             self._drop_connection()
                             all_attempts_unsent = all_attempts_unsent and bool(getattr(retry_exc, "request_not_sent", False))
-                            if getattr(retry_exc, "cancelled", False):
+                            if getattr(retry_exc, "cancelled", False) or (cancel_event is not None and cancel_event.is_set()):
                                 return self._cancelled_response(request_id, request_not_sent=all_attempts_unsent)
                             return self._transport_failure_response(
                                 request_id,
@@ -1246,6 +1369,8 @@ class HubClient:
         cancel_event: threading.Event | None = None,
         startup_preflight_complete: bool = False,
     ) -> dict[str, Any]:
+        if cancel_event is None:
+            cancel_event = CURRENT_REQUEST_CANCEL_EVENT.get()
         if timeout is not None and not _valid_timeout_seconds(timeout):
             return _invalid_timeout_response()
         query = parse_qs(urlsplit(path).query, keep_blank_values=True)
@@ -1277,6 +1402,7 @@ class HubClient:
         if desktop_monitor is True and urlsplit(path).path in DESKTOP_MONITOR_GET_PATHS:
             headers[DESKTOP_MONITOR_REQUEST_HEADER] = DESKTOP_MONITOR_REQUEST_VALUE
         all_attempts_unsent = True
+        transport_failures: list[BaseException] = []
 
         def once(attempt_timeout: float) -> dict[str, Any]:
             try:
@@ -1348,6 +1474,7 @@ class HubClient:
                 return self._error_response(exc, request_id, replay_safe=True)
             except (URLError, OSError, http.client.HTTPException, AttributeError) as exc:
                 self._drop_connection()
+                transport_failures.append(exc)
                 all_attempts_unsent = all_attempts_unsent and bool(getattr(exc, "request_not_sent", False))
                 if getattr(exc, "cancelled", False) or (cancel_event is not None and cancel_event.is_set()):
                     return cancelled(request_not_sent=all_attempts_unsent)
@@ -1364,18 +1491,26 @@ class HubClient:
                             return self._error_response(retry_http, request_id, replay_safe=True)
                         except (URLError, OSError, http.client.HTTPException, AttributeError) as retry_exc:
                             self._drop_connection()
-                            all_attempts_unsent = bool(getattr(retry_exc, "request_not_sent", False))
-                            if getattr(retry_exc, "cancelled", False):
+                            transport_failures.append(retry_exc)
+                            all_attempts_unsent = all_attempts_unsent and bool(getattr(retry_exc, "request_not_sent", False))
+                            if getattr(retry_exc, "cancelled", False) or (cancel_event is not None and cancel_event.is_set()):
                                 return cancelled(request_not_sent=all_attempts_unsent)
                         except Exception:
                             return self._uncertain_response(request_id, retried=True)
                 remaining = deadline - time.monotonic()
                 server_ready = False
+                if cancel_event is not None and cancel_event.is_set():
+                    return cancelled(request_not_sent=all_attempts_unsent)
                 if should_autostart and self._inprocess_transport is None and remaining > 0:
                     try:
-                        server_ready = self.ensure_server(timeout=remaining)
+                        server_ready = (
+                            self.ensure_server(timeout=remaining, cancel_event=cancel_event)
+                            if cancel_event is not None else self.ensure_server(timeout=remaining)
+                        )
                     except (OSError, RuntimeError, ValueError):
                         server_ready = False
+                if cancel_event is not None and cancel_event.is_set():
+                    return cancelled(request_not_sent=all_attempts_unsent)
                 if server_ready:
                     # Startup owns readiness. Allow one short reconnect if the
                     # listener changes during the first read after startup.
@@ -1392,8 +1527,9 @@ class HubClient:
                             return self._error_response(retry_http, request_id, replay_safe=True)
                         except (URLError, OSError, http.client.HTTPException) as transient_exc:
                             self._drop_connection()
+                            transport_failures.append(transient_exc)
                             all_attempts_unsent = all_attempts_unsent and bool(getattr(transient_exc, "request_not_sent", False))
-                            if getattr(transient_exc, "cancelled", False):
+                            if getattr(transient_exc, "cancelled", False) or (cancel_event is not None and cancel_event.is_set()):
                                 return cancelled(request_not_sent=all_attempts_unsent)
                             if attempt == 0:
                                 delay = min(0.05, max(0.0, deadline - time.monotonic()))
@@ -1403,6 +1539,8 @@ class HubClient:
                                     time.sleep(delay)
                         except Exception:
                             return self._uncertain_response(request_id, retried=True)
+                if cancel_event is not None and cancel_event.is_set():
+                    return cancelled(request_not_sent=all_attempts_unsent)
                 unavailable = {
                     "success": False,
                     "error": "read request unavailable after bounded transport recovery",
@@ -1415,6 +1553,10 @@ class HubClient:
                     unavailable["retried"] = True
                 if all_attempts_unsent:
                     unavailable.update({"request_not_sent": True, "outcome_unknown": False})
+                    if transport_failures and all(
+                        _is_connection_refused(getattr(exc, "cause", exc)) for exc in transport_failures
+                    ):
+                        unavailable["connection_refused"] = True
                     # A non-monitor caller exhausted its bounded recovery
                     # without dispatching work. A separately authorized native
                     # read may now proceed. Monitoring retains retry semantics.
@@ -2449,8 +2591,13 @@ class HubClient:
     def complexity(self, root: str = ".", path: str | None = None, max_results: int = 20) -> dict[str, Any]:
         return self.post("/api/repo/complexity", {"root": root, "path": path, "max_results": max_results})
 
-    def api_spec(self, root: str = ".", framework: str | None = None) -> dict[str, Any]:
-        return self.post("/api/repo/api_spec", {"root": root, "framework": framework})
+    def api_spec(self, root: str = ".", framework: str | None = None, *,
+                 limit: int | None = None, offset: int = 0,
+                 expected_revision: str | None = None) -> dict[str, Any]:
+        payload: dict[str, Any] = {"root": root, "framework": framework}
+        if limit is not None or offset != 0 or expected_revision is not None:
+            payload.update(limit=limit, offset=offset, expected_revision=expected_revision)
+        return self.post("/api/repo/api_spec", payload)
 
     def dependency_slice(self, root: str = ".", symbol: str = "", path: str | None = None, depth: int = 2) -> dict[str, Any]:
         return self.post("/api/repo/dependency_slice", {"root": root, "symbol": symbol, "path": path, "depth": depth})

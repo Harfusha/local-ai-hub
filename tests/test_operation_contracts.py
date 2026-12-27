@@ -1654,7 +1654,7 @@ def test_repo_schema_rejects_file_and_symbol_aliases():
     assert {"diff", "stat", "read_file", "definition", "references", "find_references", "find_symbol", "glob"}.isdisjoint(actions)
     assert {"target", "replacement"}.isdisjoint(properties)
     assert validate_operation_arguments(
-        "local_ai_repo", "callers", {"action": "callers", "query": "Widget.run"},
+        "local_ai_repo", "callers", {"action": "callers", "root": "C:/project", "query": "Widget.run"},
     ) is None
     for action in ("diff", "stat", "read_file", "definition", "references", "find_references", "find_symbol", "glob"):
         assert validate_operation_arguments(
@@ -1881,8 +1881,8 @@ def test_disabled_tool_dispatch_registration_is_scoped(monkeypatch: pytest.Monke
             "worktree_id": "worktree", "branch": "main", "repository_id": "repo",
             "session_id": "session", "repository_revision": "abc123",
         }),
-        ("local_ai_repo", {"action": "pipeline", "steps": [{"action": "profile"}]}),
-        ("local_ai_repo", {"action": "preprocess", "is_worktree": True, "parent_root": "."}),
+        ("local_ai_repo", {"action": "pipeline", "root": "C:/project", "steps": [{"action": "profile"}]}),
+        ("local_ai_repo", {"action": "preprocess", "root": "C:/project/worktree", "is_worktree": True, "parent_root": "C:/project"}),
         ("local_ai_status", {"detail": "brief"}),
         ("local_ai_task", {"action": "compress", "text": "Evaluate Python cases"}),
         ("local_ai_coord", {"action": "task_complete", "task_id": "task-1", "criterion": "c1", "board_id": "board-1"}),
@@ -1894,7 +1894,9 @@ def test_registered_mcp_dispatch_accepts_handler_inputs(
     import asyncio
     import local_ai_hub.mcp_server as mcp_server
 
-    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet({"ollama": {"enabled": True}}))
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet({"hardware": {"profile": "high"},
+                                                           "models": {"primary": "fixture-explicit"},
+                                                           "ollama": {"enabled": True}}))
 
     monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **_kwargs: False)
     result: dict[str, Any] = {"success": True}
@@ -1929,7 +1931,7 @@ def test_registered_mcp_dispatch_accepts_handler_inputs(
     [
         ("local_ai_task", {"action": "cancel", "phase": "review"}, "phase"),
         ("local_ai_repo", {"action": "search", "clone_id": "clone"}, "clone_id"),
-        ("local_ai_repo", {"action": "preprocess", "include_diagnostics": True}, "include_diagnostics"),
+        ("local_ai_repo", {"action": "preprocess", "root": "C:/project", "include_diagnostics": True}, "include_diagnostics"),
         ("local_ai_coord", {"action": "context_compile", "is_worktree": True}, "is_worktree"),
     ],
 )

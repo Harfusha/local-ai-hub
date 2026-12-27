@@ -50,9 +50,16 @@ def _settings(*, excluded=("private/**",), skipped=(), overrides=None, project_t
 def _install_project_config(monkeypatch, settings):
     state = {"settings": settings, "digest": "config-v1"}
     module = types.ModuleType("local_ai_hub.project_config")
-    module.resolve_project_context = lambda root, _state_dir: SimpleNamespace(
-        root=Path(root), settings=state["settings"], config_digest=state["digest"]
-    )
+    def resolve_project_context(root, _state_dir):
+        digest = state["digest"]
+        current = state["settings"]
+        return SimpleNamespace(
+            root=Path(root).resolve(), settings=current,
+            config_digest=hashlib.sha256(digest.encode()).hexdigest(),
+            resolution=SimpleNamespace(error_codes=()),
+            config_is_current=lambda: state["digest"] == digest and state["settings"] is current,
+        )
+    module.resolve_project_context = resolve_project_context
     module.phase_is_allowed = lambda current, phase: phase not in current.skip_phases
 
     def path_is_allowed(root, path, current, *, phase, size_bytes=None, **_kwargs):

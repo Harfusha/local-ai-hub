@@ -4,7 +4,25 @@ from collections.abc import Callable
 from typing import Any
 
 from .mcp_context_guard import get_mcp_server_module
+from .token_accounting import _projection_raw_tokens
 from .batch_contract import BATCH_RECOVERY_FIELDS as _BATCH_RECOVERY_FIELDS
+
+
+# Evidence pages are a source receipt, not a generic artifact summary. The
+# range belongs to the stored evidence, while offset/next_offset page its text.
+EVIDENCE_PAGE_FIELDS = (
+    "success", "evidence_id", "root", "path", "file_sha256", "start_line", "end_line",
+    "stale", "source_verified", "text", "slices", "offset", "next_offset", "total_chars",
+    "partial", "truncated", "complete", "has_more", "budget_limited",
+)
+
+
+def is_evidence_page(value: Any, tool: str, action: Any) -> bool:
+    return (
+        tool == "local_ai_artifact" and action in (None, "", "get", "slice")
+        and isinstance(value, dict) and value.get("success") is True
+        and isinstance(value.get("evidence_id"), str) and "artifact_id" not in value
+    )
 
 
 def _subminimum_budget_rejection(options: dict[str, Any]) -> dict[str, Any] | None:
@@ -276,6 +294,7 @@ def _code_index_prefix_fitting(
         (essential_symbols, True, True, False),
         (essential_symbols, True, True, True),
     )
+    raw_tokens = _projection_raw_tokens(raw)
     for source_symbols, reduced, compact_metadata, omit_coverage in symbol_shapes:
         if reduced and source_symbols == symbols and not compact_metadata:
             continue
@@ -319,7 +338,9 @@ def _code_index_prefix_fitting(
                 ]))
             if reduced or compact_metadata or count < len(symbols):
                 candidate["partial"] = True
-            candidate = services_module._normalize_deterministic(services_module.account_projection(raw, candidate))
+            candidate = services_module._normalize_deterministic(
+                services_module.account_projection(raw, candidate, _raw_tokens=raw_tokens),
+            )
             if finalize_wire is not None:
                 if finalize_wire(candidate):
                     return candidate
@@ -346,8 +367,10 @@ def _relation_page_with_prefix(
     candidate[page_key] = items[:count]
     candidate["count"] = count
     candidate["returned_count"] = count
-    if page_key == "implementations":
-        candidate["implementations_count"] = count
+    count_key = {"callers": "caller_count", "callees": "callee_count",
+                 "implementations": "implementations_count"}.get(page_key)
+    if count_key and (count_key in raw or page_key == "implementations"):
+        candidate[count_key] = count
     offset = raw.get("offset", 0)
     if isinstance(offset, int) and not isinstance(offset, bool):
         candidate["offset"] = offset
@@ -394,9 +417,11 @@ def _relation_prefix_fitting(
     base: dict[str, Any], raw: dict[str, Any], page_key: str, items: list[Any], requested: int,
 ) -> dict[str, Any] | None:
     services_module = get_mcp_server_module()
+    raw_tokens = _projection_raw_tokens(raw)
     for count in range(len(items), -1, -1):
         candidate = services_module._normalize_deterministic(services_module.account_projection(
             raw, services_module._relation_page_with_prefix(base, raw, page_key, items, count),
+            _raw_tokens=raw_tokens,
         ))
         if services_module.json_tokens(candidate) > requested:
             continue
@@ -409,6 +434,18 @@ def _relation_prefix_fitting(
             return candidate
     return None
 
+def restore_search_page_metadata(source: dict[str, Any], target: dict[str, Any]) -> None:
+    """Preserve typed search coverage/continuation, not diagnostic internals."""
+    for field in ("offset", "limit", "returned_count", "total_matches", "next_offset"):
+        if field in source and (source[field] is None or type(source[field]) is int and source[field] >= 0):
+            target[field] = source[field]
+    for field in ("has_more", "count_exact", "coverage_complete", "exact_count_requested", "truncated"):
+        if field in source and (type(source[field]) is bool or field == "has_more" and source[field] is None):
+            target[field] = source[field]
+    if source.get("search_mode") in ("lexical", "rag", "hybrid"):
+        target["search_mode"] = source["search_mode"]
+
+
 def _search_page_with_prefix(
     base: dict[str, Any], raw: dict[str, Any], results: list[Any], count: int,
 ) -> dict[str, Any]:
@@ -418,11 +455,21 @@ def _search_page_with_prefix(
     offset = raw.get("offset", 0)
     total = raw.get("total_matches")
     requested_limit = raw.get("limit", 24)
-    has_more = bool(raw.get("has_more")) or count < len(results) or (
-        isinstance(total, int) and not isinstance(total, bool)
-        and isinstance(offset, int) and not isinstance(offset, bool)
-        and offset + count < total
+    source_more = raw.get("has_more")
+    exact_total = (
+        type(total) is int and total >= 0 and type(offset) is int
+        and (raw.get("count_exact") is True
+             or "count_exact" not in raw and "has_more" not in raw)
     )
+    if count < len(results) or source_more is True or (exact_total and offset + count < total):
+        has_more = True
+    elif type(source_more) is bool:
+        has_more = source_more
+    elif exact_total:
+        has_more = False
+    else:
+        has_more = None
+    restore_search_page_metadata(raw, candidate)
     candidate.update({
         "success": True,
         "results": results[:count],
@@ -432,11 +479,11 @@ def _search_page_with_prefix(
         "total_matches": total,
         "has_more": has_more,
     })
-    if has_more and isinstance(offset, int) and not isinstance(offset, bool):
+    if has_more is True and count > 0 and type(offset) is int:
         candidate["next_offset"] = offset + count
     else:
         candidate.pop("next_offset", None)
-    candidate["truncated"] = bool(raw.get("truncated")) or count < len(results) or has_more
+    candidate["truncated"] = bool(raw.get("truncated")) or count < len(results) or has_more is True
     raw_truncation = raw.get("truncation")
     truncation = dict(raw_truncation) if isinstance(raw_truncation, dict) else {}
     truncation.update({"results": candidate["truncated"]})
@@ -505,6 +552,7 @@ def _search_prefix_fitting(
         (essential_results, True, True),
     )
 
+    raw_tokens = _projection_raw_tokens(raw)
     for source_results, reduced, compact_metadata in shapes:
         if reduced and source_results == results and not compact_metadata:
             continue
@@ -526,7 +574,9 @@ def _search_prefix_fitting(
                         *(candidate.get("omitted_fields") if isinstance(candidate.get("omitted_fields"), list) else []),
                         *omitted,
                     ]))
-            candidate = services_module._normalize_deterministic(services_module.account_projection(raw, candidate))
+            candidate = services_module._normalize_deterministic(
+                services_module.account_projection(raw, candidate, _raw_tokens=raw_tokens),
+            )
             if finalize_wire is not None:
                 if finalize_wire(candidate):
                     return candidate

@@ -73,6 +73,11 @@ def isolated_preprocessor(tmp_path: Path) -> tuple[ProjectPreprocessor, str]:
     # Columns: root, path, content_hash, size, mtime_ns, needs_hash, rag_hash, last_accessed_at, generation, card_key, updated_at
     con = connect_sqlite(prep.db_path)
     try:
+        # Hash work belongs to a real scheduler registration, not orphan refs.
+        con.execute(
+            "INSERT INTO projects(root,workspace,status,phase,generation,registered_at,updated_at) "
+            "VALUES(?,?,'queued','hash',1,1000,1000)", (project_root, 'fixture-workspace'),
+        )
         refs_data = [
             (project_root, f"src/file_{i}.py", "", 100, 0, 1, None, 0.0, 1, None, 1000.0)
             for i in range(200)

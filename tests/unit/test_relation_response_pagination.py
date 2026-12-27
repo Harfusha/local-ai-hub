@@ -1,6 +1,8 @@
 from tests.code_index_relation_fixtures import RelationFixtureConnection
 
 import asyncio
+import json
+import pytest
 from contextlib import closing
 from pathlib import Path
 
@@ -259,23 +261,23 @@ def test_mcp_relations_require_canonical_query_limit_offset_and_reject_bool(monk
             return {"success": True, "callers": [], "count": 0}
 
     monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
-    legacy_alias = mcp_server._local_ai_repo_impl(action="callers", root=".", query="", task="target")
-    invalid_page = mcp_server._local_ai_repo_impl(action="callers", root=".", query="target", limit=True)
+    legacy_alias = mcp_server._local_ai_repo_impl(action="callers", root=str(Path("synthetic-repo").resolve()), query="", task="target")
+    invalid_page = mcp_server._local_ai_repo_impl(action="callers", root=str(Path("synthetic-repo").resolve()), query="target", limit=True)
     assert requests == []
     assert legacy_alias["success"] is False
     assert invalid_page["success"] is False
 
-    local_ai_repo(action="callers", root=".", query="target", limit=2, offset=4)
+    local_ai_repo(action="callers", root=str(Path("synthetic-repo").resolve()), query="target", limit=2, offset=4)
     assert requests[-1][1]["symbol"] == "target"
     assert requests[-1][1]["limit"] == 2
     assert requests[-1][1]["offset"] == 4
 
     before_alias = len(requests)
     symbol_alias = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
-        "action": "callers", "root": ".", "symbol": "target",
+        "action": "callers", "root": str(Path("synthetic-repo").resolve()), "symbol": "target",
     }))
     conflicting_alias = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
-        "action": "implementations", "root": ".", "query": "Base", "symbol": "OldBase",
+        "action": "implementations", "root": str(Path("synthetic-repo").resolve()), "query": "Base", "symbol": "OldBase",
     }))
     assert len(requests) == before_alias
     assert "400" in str(symbol_alias) and "400" in str(conflicting_alias)
@@ -301,7 +303,7 @@ def test_registered_mcp_relation_wire_rejects_first_item_over_budget(monkeypatch
 
     monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
     response = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
-        "action": "callers", "root": ".", "query": "target", "limit": 1,
+        "action": "callers", "root": str(Path("synthetic-repo").resolve()), "query": "target", "limit": 1,
         "max_response_tokens": 256,
     }))
 
@@ -331,3 +333,83 @@ def test_registered_relation_budget_reaches_fixed_point_for_one_long_item(monkey
         "structuredContent": structured,
         "isError": False,
     }) <= 1200
+
+
+@pytest.mark.parametrize("action,symbol,count_key", [
+    ("callers", "target", "caller_count"), ("callees", "fanout", "callee_count"),
+])
+@pytest.mark.parametrize("incomplete", [False, True])
+@pytest.mark.parametrize("profile", ["compact", "minimal", "debug"])
+def test_actual_relation_wire_keeps_direction_count_and_scan_coverage(tmp_path, monkeypatch,
+        mcp_diagnostics_enabled, action, symbol, count_key, incomplete, profile):
+    from local_ai_hub.agent_diagnostics import project_agent_response
+    from local_ai_hub.features import FeatureSet
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "calls.py").write_text(
+        "def target():\n    pass\n\n"
+        + "".join(f"def caller_{index:02d}():\n    target()\n\n" for index in range(40))
+        + "def fanout():\n" + "".join(f"    other_{index:02d}()\n" for index in range(40)),
+        encoding="utf-8",
+    )
+    if incomplete:
+        (root / "broken.py").write_text("def broken(:\n", encoding="utf-8")
+    engine = DeterministicEngine({"server": {"state_dir": str(tmp_path / "state")}}, repo_tools=_repo_tools(tmp_path))
+    scan = engine.find_callers if action == "callers" else engine.find_callees
+    calls = []
+
+    def post(url, payload, **_kwargs):
+        expected = "/api/repo/callers" if action == "callers" else "/api/code/callees"
+        assert url == expected
+        raw = scan(payload["root"], payload["symbol"], payload["limit"], payload["offset"])
+        public = project_agent_response(raw, enabled=False)
+        assert public["coverage"] == raw["coverage"]
+        calls.append((payload, raw))
+        return public
+
+    _use_active_operational_mode(monkeypatch)
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet({}))
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kwargs: None)
+    monkeypatch.setattr(mcp_server, "_workspace", str(root))
+    monkeypatch.setattr(mcp_server.CONTEXT_LEDGER, "record", lambda **_kwargs: None)
+    monkeypatch.setattr(mcp_server.CLIENT, "post", post)
+    args = {"action": action, "query": symbol, "root": str(root), "limit": 24,
+            "max_response_tokens": 2048, "response_profile": profile}
+    contents, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", args))
+    assert len(calls) == 1 and calls[0][0]["limit"] == 24, result
+    raw = calls[0][1]
+    assert result["success"] is True
+    count = len(result[action])
+    assert 0 < count < len(raw[action])
+    assert result[action] == raw[action][:count]
+    assert result[count_key] == result["count"] == result["returned_count"] == count
+    assert result["has_more"] is True and result["next_offset"] == count
+    assert result["coverage"] == {**raw["coverage"], "returned": count, "complete": False}
+    assert result["coverage"]["scan_complete"] is (not incomplete)
+    if incomplete:
+        assert "total_matches" not in result
+        assert "file_read_or_parse_error" in result["coverage"]["incomplete_reasons"]
+    else:
+        assert result["total_matches"] == 40
+    assert json.loads(contents[0].text) == result
+    wire = {"content": [item.model_dump(mode="json", exclude_none=True) for item in contents],
+            "structuredContent": result, "isError": False}
+    assert json_tokens(wire) <= args["max_response_tokens"]
+
+
+def test_relation_coverage_projection_does_not_expose_private_fields_or_call_graph():
+    from local_ai_hub.agent_diagnostics import project_agent_response
+
+    for action, count_key in (("callers", "caller_count"), ("callees", "callee_count"),
+                              ("implementations", "implementations_count")):
+        raw = {"success": True, action: [], count_key: 0, "count": 0, "returned_count": 0,
+               "limit": 4, "offset": 0,
+               "coverage": {"complete": False, "scope": "persisted_index", "reason": "lru_eviction",
+                            "reindex_queued": False, "returned": 0, "offset": 0, "limit": 4,
+                            "index_available": None, "private_context": "must-not-leak", "_debug": "private"}}
+        result = project_agent_response(raw, enabled=False)
+        assert result["coverage"] == {k: v for k, v in raw["coverage"].items()
+                                      if k not in {"private_context", "_debug"}}
+        graph = {**raw, "callers": [], "callees": []}
+        assert "coverage" not in project_agent_response(graph, enabled=False)

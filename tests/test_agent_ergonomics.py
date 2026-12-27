@@ -33,28 +33,64 @@ from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.operation_contracts import validate_operation_arguments, operation_contract
 from local_ai_hub.repo_tools import RepositoryTools
 from local_ai_hub.response_budget import budget_response, json_tokens
-from capability_evidence_support import execution_manifest_for_operations
+from local_ai_hub.features import FeatureSet
 
 
 @pytest.fixture(autouse=True)
-def _qualified_local_capability_profile(monkeypatch):
-    """Model a configured high-profile installation for direct tool-contract tests."""
-    features = mcp_server.FEATURES
+def _configured_local_capability_profile(monkeypatch):
+    """Declare a high-profile text/vision route; tests mock the execution transport."""
+    features = FeatureSet({
+        "hardware": {"profile": "high"},
+        "_hardware": {"profile": "high", "inventory_deferred": True},
+        "ollama": {"enabled": True},
+        "models": {"primary": "qwen2.5-coder:7b", "vision": "fixture:vision"},
+        "automation": {"enabled": True},
+    })
+    assert features.tasks and features.has_any_model() and features.complex_text_enabled
+    assert features.code_generation_enabled and features.vision and features.bounded_work_enabled
+    assert {"compress", "review", "reason", "second_opinion", "explore", "complete_code"}.issubset(
+        features.supported_task_actions()
+    )
+    monkeypatch.setattr(mcp_server, "FEATURES", features)
     monkeypatch.setitem(globals(), "FEATURES", features)
-    for name, value in {
-        "tasks": True,
-        "code_generation_enabled": True,
-        "hardware_profile": "high",
-        "vision": True,
-        "automation_enabled": True,
-        "bounded_work_enabled": True,
-    }.items():
-        monkeypatch.setattr(features, name, value)
-    operations = [
-        ("local_ai_task", action)
-        for action in ("compress", "review", "reason", "second_opinion", "explore", "vision", "transcribe", "complete_code")
-    ] + [("local_ai_repo", "review_diff")]
-    monkeypatch.setattr(features, "execution_manifest", execution_manifest_for_operations(operations))
+
+
+@pytest.mark.parametrize("hardware,models", [
+    ("high", {}),                       # No configured foreground route.
+    ("low", {"primary": "fixture:3b"}),  # Configured bounded assistance only.
+])
+def test_complex_task_canonical_calls_stay_disabled_without_capability(monkeypatch, hardware, models):
+    features = FeatureSet({
+        "hardware": {"profile": hardware},
+        "_hardware": {"profile": hardware, "inventory_deferred": True},
+        "ollama": {"enabled": True}, "models": models,
+    })
+    monkeypatch.setattr(mcp_server, "FEATURES", features)
+    assert features.tasks is bool(models) and not features.complex_text_enabled
+    calls = [
+        ("review", {"code": "x = 1"}), ("reason", {"problem": "Why?"}),
+        ("second_opinion", {"question": "Is this safe?", "candidate": "x = 1"}),
+        ("explore", {"task": "Explain x"}), ("complete_code", {"prompt": "def x():"}),
+    ]
+    schema = mcp_server.operation_tool_input_schema("local_ai_task", features)
+    actions = schema["properties"]["action"]["enum"]
+    assert all(action not in actions for action, _ in calls)
+    with patch("local_ai_hub.mcp_server.CLIENT") as mc:
+        for action, arguments in calls:
+            rejected = local_ai_task(action=action, **arguments)
+            assert rejected["success"] is False and rejected["status_code"] == 400
+        diff = "--- a/foo.py\n+++ b/foo.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+        rejected = _local_ai_repo_impl(action="review_diff", root="/repo", diff=diff)
+        assert rejected["success"] is False and rejected["status_code"] == 403
+        assert rejected["operation_not_started"] is True
+        assert all(call.args[0] == "/api/telemetry/tool-accounting" for call in mc.post.call_args_list)
+        mc.reset_mock()
+        mc.post.return_value = {"success": True, "findings": []}
+        allowed = _local_ai_repo_impl(action="review_diff", root="/repo", diff=diff, mode="ast")
+        assert allowed["success"] is True
+        requests = [call for call in mc.post.call_args_list if call.args[0] == "/api/review/diff"]
+        assert len(requests) == 1 and requests[0].args[1]["mode"] == "ast"
+        assert requests[0].args[1]["diff"] == diff
 
 
 def test_repo_tools_apply_patch_exact_crlf_and_whitespace(tmp_path: Path):
@@ -578,11 +614,9 @@ def test_checkpoint_and_incident_canonical_inputs(tmp_path: Path):
 def test_task_compress_and_review_use_canonical_inputs():
     """Semantic operations use their canonical source fields only."""
     from unittest.mock import patch
-    from local_ai_hub.mcp_server import local_ai_task, FEATURES
+    from local_ai_hub.mcp_server import local_ai_task
 
-    with patch.object(FEATURES, "tasks", True), \
-         patch.object(FEATURES, "has_any_model", return_value=True), \
-         patch("local_ai_hub.mcp_server.operational_mode_gate_error", return_value=None), \
+    with patch("local_ai_hub.mcp_server.operational_mode_gate_error", return_value=None), \
          patch("local_ai_hub.mcp_server.CLIENT") as mock_client:
         mock_client.post.return_value = {"success": True, "text": "compressed"}
 
@@ -1024,11 +1058,7 @@ def test_transcribe_rejects_audio_path_aliases(alias):
 
 def test_complete_code_prompt_is_prefix():
     """complete_code sends prompt as prefix and candidate as suffix."""
-    with (
-        patch.object(FEATURES, "tasks", True),
-        patch.object(FEATURES, "has_any_model", return_value=True),
-        patch("local_ai_hub.mcp_server.CLIENT") as mc,
-    ):
+    with patch("local_ai_hub.mcp_server.CLIENT") as mc:
         mc.post.return_value = {"success": True, "completion": "    return x + y"}
         res = local_ai_task(action="complete_code", prompt="def add(x, y):\n", candidate="")
         assert res.get("success") is True, f"complete_code failed: {res}"
@@ -1110,9 +1140,7 @@ def test_review_diff_accepts_diff_string():
 # ---------------------------------------------------------------------------
 
 def test_task_review_uses_canonical_code():
-    with patch("local_ai_hub.mcp_server.CLIENT") as mc, \
-         patch.object(FEATURES, "tasks", True), \
-         patch.object(FEATURES, "has_any_model", return_value=True):
+    with patch("local_ai_hub.mcp_server.CLIENT") as mc:
         mc.post.return_value = {"success": True, "text": '{"verdict":"pass","findings":[]}'}
         res = local_ai_task(action="review", code="def foo(): pass")
         assert res.get("success") is True, f"review with code= failed: {res}"
@@ -1129,9 +1157,7 @@ def test_task_review_uses_canonical_code():
 # ---------------------------------------------------------------------------
 
 def test_task_reason_uses_canonical_problem():
-    with patch("local_ai_hub.mcp_server.CLIENT") as mc, \
-         patch.object(FEATURES, "tasks", True), \
-         patch.object(FEATURES, "has_any_model", return_value=True):
+    with patch("local_ai_hub.mcp_server.CLIENT") as mc:
         mc.post.return_value = {"success": True, "text": "analysis ok"}
         res = local_ai_task(action="reason", problem="Why does test X fail?")
         assert res.get("success") is True, f"reason with problem= failed: {res}"
@@ -1148,9 +1174,7 @@ def test_task_reason_uses_canonical_problem():
 # ---------------------------------------------------------------------------
 
 def test_task_second_opinion_accepts_question():
-    with patch("local_ai_hub.mcp_server.CLIENT") as mc, \
-         patch.object(FEATURES, "tasks", True), \
-         patch.object(FEATURES, "has_any_model", return_value=True):
+    with patch("local_ai_hub.mcp_server.CLIENT") as mc:
         mc.post.return_value = {"success": True, "text": "verdict ok"}
         res = local_ai_task(action="second_opinion", question="Is this secure?", candidate="def login(): ...", model="qwen2.5-coder:7b", complexity="fast")
         assert res.get("success") is True, f"second_opinion with question= failed: {res}"
@@ -1183,9 +1207,7 @@ def test_task_compress_accepts_text():
 # ---------------------------------------------------------------------------
 
 def test_task_explore_uses_canonical_task():
-    with patch("local_ai_hub.mcp_server.CLIENT") as mc, \
-         patch.object(FEATURES, "tasks", True), \
-         patch.object(FEATURES, "has_any_model", return_value=True):
+    with patch("local_ai_hub.mcp_server.CLIENT") as mc:
         mc.post.return_value = {"success": True, "text": "exploration"}
         res = local_ai_task(action="explore", task="How does caching work?")
         assert res.get("success") is True, f"explore with query= failed: {res}"
@@ -1509,10 +1531,14 @@ def test_artifact_source_accepts_root(tmp_path):
 # 7. local_ai_repo structural_search uses query
 # ---------------------------------------------------------------------------
 
-def test_repo_structural_search_uses_query():
+def test_repo_structural_search_uses_query(tmp_path):
+    from local_ai_hub.structural_search import search_structurally
+
     with patch("local_ai_hub.mcp_server.CLIENT") as mc:
-        mc.post.return_value = {"success": True, "matches": []}
-        res = local_ai_repo(action="structural_search", root="/repo", query="console.log($A)")
+        mc.post.return_value = search_structurally(
+            str(tmp_path), "console.log($A)", is_symlink_or_reparse_point=lambda p: p.is_symlink(),
+        )
+        res = local_ai_repo(action="structural_search", root=str(tmp_path), query="console.log($A)")
         assert res.get("success") is True, f"structural_search with query failed: {res}"
         calls = [c for c in mc.post.call_args_list if "/api/repo/structural_search" in str(c)]
         assert len(calls) >= 1
@@ -1527,14 +1553,14 @@ def test_repo_batch_replace_accepts_edits_list():
     with patch("local_ai_hub.mcp_server.CLIENT") as mc, \
          patch.object(FEATURES, "batch_replacement", True):
         mc.post.return_value = {"success": True, "applied": 1}
-        res = local_ai_repo(action="batch_replace", root="/repo", edits=[{"path": "app.py", "target": "old_val", "replacement": "new_val"}])
+        res = local_ai_repo(action="batch_replace", root="/repo", edits=[{"path": "app.py", "old": "old_val", "new": "new_val"}])
         assert res.get("success") is True, f"batch_replace with edits failed: {res}"
         calls = [c for c in mc.post.call_args_list if "/api/code/batch_replace" in str(c)]
         assert len(calls) >= 1
         edits = calls[0][0][1].get("edits", [])
         assert len(edits) == 1
-        assert edits[0]["target"] == "old_val"
-        assert edits[0]["replacement"] == "new_val"
+        assert edits[0]["old"] == "old_val"
+        assert edits[0]["new"] == "new_val"
 
 
 # ---------------------------------------------------------------------------
@@ -1591,9 +1617,7 @@ def test_rag_search_and_ingest_use_canonical_query_and_content():
 # ---------------------------------------------------------------------------
 
 def test_task_reason_uses_canonical_action():
-    with patch("local_ai_hub.mcp_server.CLIENT") as mc, \
-         patch.object(FEATURES, "tasks", True), \
-         patch.object(FEATURES, "has_any_model", return_value=True):
+    with patch("local_ai_hub.mcp_server.CLIENT") as mc:
         mc.post.return_value = {"success": True, "text": "I can help with that"}
         res = local_ai_task(action="reason", problem="how to configure routing?")
         assert res.get("success") is True, f"local_ai_task with action='reason' failed: {res}"
@@ -1767,7 +1791,7 @@ def test_task_unknown_action_is_rejected_without_dispatch():
 # ---------------------------------------------------------------------------
 
 def test_task_review_uses_canonical_action():
-    with patch("local_ai_hub.mcp_server.CLIENT") as mc,          patch.object(FEATURES, "tasks", True),          patch.object(FEATURES, "has_any_model", return_value=True):
+    with patch("local_ai_hub.mcp_server.CLIENT") as mc:
         mc.post.return_value = {"success": True, "text": '{"verdict":"pass","findings":[]}'}
         res = local_ai_task(action="review", code="def test(): pass")
         assert res.get("success") is True, f"review failed: {res}"
@@ -1804,14 +1828,15 @@ def test_repo_symbol_navigation_uses_canonical_actions():
 # 11. local_ai_rag ingest_diagram uses image_path
 # ---------------------------------------------------------------------------
 
-def test_rag_ingest_diagram_uses_image_path_contract():
+def test_rag_ingest_diagram_uses_image_path_contract(tmp_path):
     with patch("local_ai_hub.mcp_server.CLIENT") as mc,          patch.object(FEATURES, "rag", True):
         mc.post.return_value = {"success": True, "diagram_id": "D1"}
-        res = local_ai_rag(action="ingest_diagram", root="C:\fake_repo", image_path="architecture.png")
+        res = local_ai_rag(action="ingest_diagram", root=str(tmp_path), image_path="architecture.png")
         assert res.get("success") is True, f"ingest_diagram with image_path= failed: {res}"
         calls = [c for c in mc.post.call_args_list if "/api/rag/ingest_diagram" in str(c)]
         assert len(calls) >= 1
         assert calls[-1][0][1].get("image_path") == "architecture.png"
+        assert Path(calls[-1][0][1]["root"]) == tmp_path.resolve()
 
 
 # ---------------------------------------------------------------------------

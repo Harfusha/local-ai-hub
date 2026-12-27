@@ -407,14 +407,21 @@ def describe_repo(
         " Use `solve` only when exact evidence does not satisfy the requested bounded semantic outcome and the request fits its context and response budgets."
         if local_enabled and "solve" in features.supported_repo_actions() else ""
     )
+    repo_actions = getattr(features, "supported_repo_actions", None)
+    supported = set(repo_actions()) if callable(repo_actions) else set()
     find_files_note = (
         " `find_files` takes `pattern` (plus optional `limit` and `offset`); `query` is not a valid argument."
-        if local_enabled and "find_files" in features.supported_repo_actions() else ""
+        if "find_files" in supported else ""
+    )
+    replacement_note = (
+        " `batch_replace` takes edits=[{path,old,new}] (empty new deletes), optionally expected_sha256 per edit;"
+        " use dry_run=true to preview; staged and legacy edit aliases are rejected."
+        if "batch_replace" in supported else ""
     )
     argument_note = (
         " Action arguments are strict despite the shared schema: `solve` takes `task`, `context` takes `query`,"
         " `declaration` takes a symbol `query` with an optional path; `git_diff` takes `path` or revision fields;"
-        " For `search`, optional `search_mode` accepts `lexical`, `rag`, or `hybrid`; `mode` is not valid for that action. When omitted, it selects lexical for code symbols/API endpoints and hybrid for natural-language queries."
+        " For `search`, `path` is an advisory ranking hint and may return other files. Use `local_ai_artifact` with `action=source` for an exact file slice. Optional `search_mode` accepts `lexical`, `rag`, or `hybrid`; `mode` is not valid for that action. When omitted, it selects lexical for code symbols/API endpoints and hybrid for natural-language queries."
         " `search` paging uses optional `limit` and `offset`; `top_k` is not a valid argument. Lower `limit` if a response-budget rejection occurs."
         " For `review_diff`, pass a bounded `diff` when the working-tree review exceeds the context budget; do not retry the same oversized input."
         " `solve` accepts `root`, `task`, `workspace`, `mode`, `max_tokens`, `base`, `staged`, optional real Agent OS `task_id`/`session_id`, and execution_budget. Do not pass `phase`, `focus`, `evidence`, or `context` to `solve`; put the complete semantic request in `task`."
@@ -422,7 +429,7 @@ def describe_repo(
         " do not pass `focus` or `changed_paths` unless that action allows them."
         " Optional Laya advice uses the current request scope, remaining auxiliary allowance, current repository evidence and a deterministic typed baseline. Request decisions need no Agent OS task_id; explicit models, actual provider availability, context/resource limits, and deterministic/permission/mutation paths remain authoritative. Prior quality evaluation does not gate advisory dispatch. Request-only decisions are telemetry-only and never become supervised task candidates."
         " Each `path_hints` item requires non-empty `path`, `purpose`, and `scope`; provide only verified values, otherwise omit hints."
-        f"{find_files_note}"
+        f"{find_files_note}{replacement_note}"
     )
     if not local_enabled:
         return tier_repo_description(

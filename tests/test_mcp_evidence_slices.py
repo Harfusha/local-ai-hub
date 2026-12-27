@@ -65,4 +65,8 @@ def test_evidence_slices_use_one_verified_read(running_http_hub, tmp_path, monke
     ]
     assert multiple["source_verified"] is True
     assert invalid["success"] is False
-    assert calls == [{"evidence_id": eid, "verify": True}] * 3
+    assert calls == [
+        {"evidence_id": eid, "verify": True, "offset": 6, "max_chars": 4},
+        {"evidence_id": eid, "verify": True, "slices": [{"offset": 0, "max_chars": 5}, {"offset": 11, "max_chars": 6}]},
+        {"evidence_id": eid, "verify": True, "offset": 1000, "max_chars": 1},
+    ]

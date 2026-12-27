@@ -46,6 +46,7 @@ def manifest():
 
 def installed_features():
     return FeatureSet({"hardware": {"profile": "cpu"}, "ollama": {"enabled": True},
+                       "models": {"primary": "small:1.5b"},
                        "_execution_manifest": manifest()})
 
 
@@ -172,6 +173,7 @@ def transport(monkeypatch, tmp_path):
     from local_ai_hub import mcp_server
     from local_ai_hub.operational_mode import OperationalModeSnapshot
     cfg = {"hardware": {"profile": "high"}, "ollama": {"enabled": True},
+           "models": {"primary": "fixture-explicit"},
            "server": {"state_dir": str(tmp_path)}, "_assist_manifest": manifest(),
            "features": {"local_semantic_analysis": True, "local_code_generation": True,
                         "search_summaries": True},
@@ -229,6 +231,20 @@ def test_all_cost_task_endpoints_forward_original_budget_once(transport, action,
         assert all("execution_budget" not in child for child in calls[0][1].get("tasks", []))
 
 
+def test_assist_preserves_admission_bytes_in_compact_response(transport, monkeypatch):
+    from local_ai_hub.compact import compact_result
+    from local_ai_hub.mcp_tools_task import local_ai_task
+    server, _, _ = transport
+    keys = ("last_admission_vram_budget_bytes", "last_admission_vram_available_bytes",
+            "last_admission_vram_required_bytes")
+    failure = {"success": False, "error": "admission rejected", **dict(zip(keys, (16, 8, 12)))}
+    monkeypatch.setattr(server.CLIENT, "post", lambda *args, **kwargs: failure)
+    monkeypatch.setattr(server, "_compact", lambda value, *args, **kwargs:
+                        compact_result(value, extra_fields=kwargs.get("extra_fields")))
+    result = local_ai_task(**request())
+    assert [result.get(key) for key in keys] == [16, 8, 12]
+
+
 def test_speculative_draft_forwards_explicit_output_limit(transport):
     from local_ai_hub.mcp_tools_task import local_ai_task
     _, calls, _ = transport
@@ -276,11 +292,10 @@ def test_supplied_review_diff_with_path_label_does_not_bind_default_workspace(tr
     assert calls[1][1]["root"] == str(root)
 
 
-@pytest.mark.parametrize("options", [{"mode": "ast"}, {"task": " AST "}])
-def test_deterministic_review_diff_does_not_queue_model_work(transport, options):
+def test_deterministic_review_diff_does_not_queue_model_work(transport):
     from local_ai_hub.mcp_tools_repo import local_ai_repo
     _, calls, root = transport
-    result = local_ai_repo(action="review_diff", root=str(root), **options)
+    result = local_ai_repo(action="review_diff", root=str(root), mode="ast")
     assert result["success"] is True
     assert calls[0][1]["delivery"] == "sync"
     assert "latency_budget_ms" not in calls[0][1]

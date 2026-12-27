@@ -12,7 +12,7 @@ def test_module_without_configured_model_uses_local_summary():
     prep.cfg = {}
     prep.deterministic = None
     prep.background_gpu = SimpleNamespace(ready=lambda: (_ for _ in ()).throw(AssertionError("unexpected model")))
-    prep._modules_needing_card = lambda _root: [("docs", "revision", [{
+    prep._modules_needing_card = lambda _root, *, prefix_limit=None: [("docs", "revision", [{
         "path": "README.md", "card": {"purpose": "Project overview", "epistemic_class": "deterministic_fact"},
     }])]
     prep._derived_epistemic_class = lambda _cards: "deterministic_fact"

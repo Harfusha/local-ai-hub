@@ -5,7 +5,7 @@ import threading
 import sys
 import traceback
 import sqlite3
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -143,11 +143,11 @@ def test_directory_invalidation_ignores_outside_and_generated_paths(tmp_path):
     prep._watch_revisions = {}
     prep._background_work_allowed = lambda: True
     requests = []
-    prep.request_project_inventory = lambda path: requests.append(path) or True
+    prep.request_project_inventory = lambda path, *, content_recheck=False: requests.append((path, content_recheck)) or True
     assert not prep.notify_directory_changed(str(root), [str(tmp_path / "outside"), str(root / ".git")])
     assert not prep.notify_directory_changed(str(root), [str(root / "node_modules" / "pkg")])
     assert prep.notify_directory_changed(str(root), [str(root / "src"), str(root / "renamed")])
-    assert requests == [str(root.resolve())]
+    assert requests == [(str(root.resolve()), True)]
 
 
 def test_full_inventory_hides_watcher_fingerprint_until_complete(tmp_path, monkeypatch):
@@ -182,8 +182,6 @@ def test_full_inventory_hides_watcher_fingerprint_until_complete(tmp_path, monke
 
 
 def test_watch_events_during_admission_pause_are_reconciled(tmp_path, monkeypatch):
-    import watchdog.observers
-
     root = tmp_path / "project"
     root.mkdir()
     config = {"server": {"state_dir": str(tmp_path / "state")}, "preprocessing": {"enabled": False}}
@@ -216,14 +214,23 @@ def test_watch_events_during_admission_pause_are_reconciled(tmp_path, monkeypatc
     try:
         prep.enabled = True
         assert prep.register(str(root))["success"]
-        monkeypatch.setattr(watchdog.observers, "Observer", Observer)
+        # This fixture intentionally supplies its own observer/events, unlike
+        # the separate native watcher worker integration below.
+        watchdog = ModuleType("watchdog")
+        watchdog.__path__ = []
+        events = ModuleType("watchdog.events")
+        events.FileSystemEventHandler = type("FileSystemEventHandler", (), {})
+        observers = ModuleType("watchdog.observers")
+        observers.Observer = Observer
+        monkeypatch.setitem(sys.modules, "watchdog", watchdog)
+        monkeypatch.setitem(sys.modules, "watchdog.events", events)
+        monkeypatch.setitem(sys.modules, "watchdog.observers", observers)
         monkeypatch.setattr(prep, "_background_work_allowed", lambda: allowed)
-        monkeypatch.setattr(prep, "request_project_inventory", lambda path: requests.append(path) or True)
+        monkeypatch.setattr(prep, "request_project_inventory", lambda path, *, content_recheck=False: requests.append((path, content_recheck)) or True)
         prep._stop = SimpleNamespace(is_set=lambda: stopped, wait=wait_once)
         prep._fs_watcher_loop()
-        # The inventory request after attaching the watch already observes the
-        # event raised during schedule; a second reconciliation would duplicate work.
-        assert requests == [str(root.resolve())]
+        # Attachment and the known missed event are one durable recheck.
+        assert requests == [(str(root.resolve()), True)]
         assert not prep._missed_watch_events
     finally:
         prep._stop = original_stop

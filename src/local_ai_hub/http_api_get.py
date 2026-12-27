@@ -404,7 +404,10 @@ class HttpGetMixin:
         except services_module.RequestBodyError as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False})
             return
-        if path not in {"/api/coord/plan-catalog", "/api/operations/inventory"} and "root" in query_params and query_params["root"]:
+        static_surface_request = path == "/api/capabilities" and "surface" in query_params
+        if (not static_surface_request
+                and path not in {"/api/coord/plan-catalog", "/api/operations/inventory"}
+                and "root" in query_params and query_params["root"]):
             self._request_root = str(query_params["root"][0])
         if path == "/health":
             self._handle_health_route(path)
@@ -461,6 +464,18 @@ class HttpGetMixin:
             return
         if path == "/api/operations/inventory":
             self._handle_get_registered_operations(query_params)
+            return
+        if static_surface_request:
+            # One rootless configured capability projection for MCP bootstrap.
+            # Unlike the full diagnostic capability report it never reads
+            # historical evidence or probes/loads providers or hardware.
+            if query_params != {"surface": ["static"]}:
+                self._send(400, {"success": False, "error_code": "invalid_static_surface_request",
+                                 "error": "Use only surface=static.", "terminal": True, "retryable": False})
+                return
+            from .static_capability_surface import build_static_capability_surface
+            status, surface = build_static_capability_surface(services_module.APP.config)
+            self._send(status, surface)
             return
         self._begin_trace(path)
         query = query_params if path in {
