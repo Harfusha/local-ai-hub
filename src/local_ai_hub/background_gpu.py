@@ -1150,6 +1150,19 @@ class IdleGPUWorker:
                 and isinstance(preprocessing, dict)
                 and preprocessing.get("cpu_runs_during_foreground") is True)
 
+    def native_gpu_artifact_pending(self, model: str) -> bool:
+        """The current dedicated model is waiting for its registered native artifacts."""
+        if (not getattr(self, "_native_gpu_artifacts_missing", False)
+                or self.enabled or self.cfg.get("enabled", True) is not True):
+            return False
+        configured = self.config.get("background_gpu", {})
+        if not isinstance(configured, dict) or configured.get("enabled", True) is not True:
+            return False
+        preprocessing = self.config.get("preprocessing", {})
+        preprocessing = preprocessing if isinstance(preprocessing, dict) else {}
+        selected = str(preprocessing.get("model") or self.config.get("models", {}).get("background_code", "") or "")
+        return selected == self.model == model
+
     def _refresh_registered_cpu_route(self) -> None:
         """Recover eligible registered lanes after local artifacts appear, without starting a provider."""
         def cpu_missing():
@@ -1157,16 +1170,7 @@ class IdleGPUWorker:
                     and not _gpu_only_preprocessing_model(getattr(self, "model", "")))
 
         def gpu_missing():
-            if (not getattr(self, "_native_gpu_artifacts_missing", False)
-                    or self.enabled or self.cfg.get("enabled", True) is not True):
-                return False
-            configured = self.config.get("background_gpu", {})
-            if not isinstance(configured, dict) or configured.get("enabled", True) is not True:
-                return False
-            preprocessing = self.config.get("preprocessing", {})
-            preprocessing = preprocessing if isinstance(preprocessing, dict) else {}
-            selected = str(preprocessing.get("model") or self.config.get("models", {}).get("background_code", "") or "")
-            return selected == self.model
+            return self.native_gpu_artifact_pending(getattr(self, "model", ""))
 
         if not (cpu_missing() or gpu_missing()):
             return
