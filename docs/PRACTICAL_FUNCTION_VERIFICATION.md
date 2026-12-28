@@ -7872,7 +7872,67 @@ Report saved at
 No service restart was performed.
 The source verifier now reports `Hub readiness was not confirmed` when its
 probe fails. The installed binary still contains its previous behavior. No Rust
-build or deployment was performed.
+build or deployment was performed. `rustfmt --check` passed for the source file.
+
+### Executed synthetic surface benchmark
+
+Ran `tools/benchmark_surfaces.py` against the checkout source with 20 files,
+100 RAG chunks, 3 repetitions, 5 light repetitions and concurrency 1 and 2.
+The run exited 0 in 17.88 s. It reported 16 passed stages, 4 skipped, no failed
+stages, and 5 supported synthetic quality checks passing. Peak process RSS was
+116,232,192 bytes. Code generation, speech and vision were skipped. No inference
+was requested and GPU memory was not measured by this benchmark.
+
+Record: `C:\AI\benchmarks\local-ai-hub\surface-smoke-04042bb2df3d41b583ef101434782dec\surface-benchmark-1798424299343189900.json`.
+This is a small synthetic run. Plan-grade repetitions, concurrency, matrix and
+model goldens remain incomplete. A separate GPU observation showed 4,432 MiB free
+of 16,303 MiB, below the previously established Mistral95 admission floor.
+
+### Windows benchmark timeout and queue fixture repair
+
+A larger synthetic run with 100 files, 1,000 chunks, 30 comparison repetitions,
+100 light repetitions and concurrency 1/4/16/32 exceeded its 180 s timeout.
+Its worker was absent while the idle launcher remained. Only the verified
+launcher for this run was stopped. No user applications were stopped.
+
+A real subprocess regression reproduced the Windows inherited-pipe wait.
+The benchmark worker now redirects output to temporary files, avoiding the
+pipe EOF wait on timeout. A real CLI run with the larger workload returned
+`benchmark_timeout`, exit 124, in 45.29 s for a 45 s limit. It did not produce
+a completed benchmark record. The timeout tests passed.
+
+The full surface benchmark test file initially had four failures caused by
+missing synthetic model configuration and mocks still targeting `reason` after
+the queue probe switched to `route`. Updated the fixtures and mocks. All 95
+surface tests then passed in 145.80 s; Ruff passed. A post-fix small CLI run
+completed in 11.99 s with no failed stages. Record:
+`C:\AI\benchmarks\local-ai-hub\surface-postfix-680d6eda81314746a8f2b673d2354d11\surface-benchmark-1798425311338492900.json`.
+A medium synthetic CLI run completed with 100 files, 1,000 chunks, 3 comparison
+repetitions, 10 light repetitions and concurrency 1/4/16/32. It passed 16 stages,
+skipped 4, and had no failed stages. Duration 61.61 s, peak RSS 123,916,288 bytes.
+Record: `C:\AI\benchmarks\local-ai-hub\surface-concurrency-4a101787e9e84c06b7dc82993a0223f2\surface-benchmark-1798425439676277900.json`.
+A 1,000-light-sample run exposed HTTP 429 after the isolated server exhausted
+its default request quota. The benchmark now disables the rate limit on that
+isolated server only and records the policy in metadata and workload identity.
+The diagnostic now includes the HTTP status and a bounded error code.
+
+The subsequent high-sample run reached the 600 s limit and returned exit 124.
+No completed record was produced. All 95 surface tests passed afterward in
+129.61 s, and Ruff passed. The full matrix benchmark remains unverified.
+
+### Live local inference benchmark
+
+A single Hub `hardware_benchmark` request for the installed
+`qwen3.5:2b-q4_K_M` model succeeded through Ollama. The prompt requested the
+integer result of 17 × 19. The backend reported one attempt, 3 output characters,
+25.9 ms generation duration, and 161.49 prefill tokens/s. The reported model
+digest was `1e2d21a4f03ab9e4a9c1976a4b7e88f21de61d65f2c5485d8fde8942be73f1e7`.
+The requested context was 4096 tokens and qualification remained unknown.
+VRAM was sampled device-wide, so per-model GPU placement was not established.
+This is one short prompt, without a quality suite or repeatability measurement.
+
+The installed Ollama catalog still contained no Mistral95. This small-model
+result does not establish Mistral95 integration or performance.
 
 
 

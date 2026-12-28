@@ -47,7 +47,7 @@
         "Native Ollama compatibility business results: /api/show must use installed provider metadata and digest evidence; /api/ps must expose only observed resident identity/context/placement and preserve unknown or incomplete values. Synthetic route tests do not prove live provider or inference behavior.",
         "Business-level Ollama loopback: one local HTTP flow must exercise GET /api/tags and /api/ps, POST /api/show and POST /api/chat, then assert a completed assistant result and usage fields. Synthetic proxy fixtures do not prove live provider dispatch or model inference."
       ],
-      "blocker": "A 13-area run passed 12 groups but concurrent changes invalidated candidate identity and exposed one stale GPU-only test. After its correction knowledge passed 509 tests, also with concurrent changes. A separate stable candidate 6c50f63f8f808c5bf83fa21bbd2b5dad17e3197e13baf7ba82125a2842b108d4 passed Laya, qualification, Git evidence, diagnostics and 79 focused regressions. Current candidate-wide proof remains open.",
+      "blocker": "Candidate 7684abe439227dfd321b0296875109396c82b8c2c51ce8f07c4513f462eab610 passed 366 focused tests, 1 skipped and 6 subtests unchanged. Git-visible source snapshot passed source checks; strict release failed solely because RELEASE.json remains release-candidate. Subsequent isolated integration and process tests improved coverage; platform and live gates remain open.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -65,7 +65,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030, 031–048, 049–075, 076–112, 113–140, audit rounds 3–6, plans and handoffs. Carry forward only current items. Preserve authentic history and receipts; report every remaining NOT_VERIFIED or fail-closed state with its evidence and resolution condition.\n\nCurrent user steering is authoritative over historical publication/release text in the broader plan: work only in the existing master checkout, preserve dirty and staged work, and do not create branches/worktrees/stashes, commit, push, release, install, restart services, pull models, or read/change real user data. Core owns backend, shared contracts, instructions, docs and tests; do not edit desktop-owned paths. Run targeted tests serially and use source/test/runtime evidence labels. Keep model role separate from model identity; preserve fine-tuned embeddings/preprocessing/reranker. Integrate adaptive hardware-aware model selection and actual runner capabilities without unqualified model promotion, silent context/modality reduction, or fabricated resource telemetry. Record concrete scenario, cause, changed paths, targeted verification, actual wiring and remaining boundary in Core00-integrace.md. No live adoption, user data, running installation or qualified model comparison without permitted direct evidence.",
       "kind": "code",
-      "next_action": "Coordinate current source owners, then validate affected slices and obtain candidate-bound acceptance without disrupting external workloads.",
+      "next_action": "Validate new integration changes on a stable candidate and retain external native, live model and release gates separately.",
       "results": [
         {
           "evidence_id": "d0e6b367e510f9469cd7cb79d54646c4e8f9f5613e667b9257e6ee6bd7865c89",
@@ -142,7 +142,7 @@
         "Model/provider, GPU, export/privacy and installer safety constraints remain enforced.",
         "No duplicate implementation task is created."
       ],
-      "blocker": "Query embedding now preserves auxiliary admission uncertainty. Eight focused synthetic RAG tests passed. Model worker interruption and partial startup cleanup have six focused tests. Live model qualification and independent multilingual holdouts remain unverified.",
+      "blocker": "Synthetic project workflow now exercises MCP queued index, running worker, completion and HTTP/MCP retrieval against real SQLite with a synthetic embedding. Separate cold/warm preprocessing-to-RAG persistence and recovery tests passed. Live model qualification remains unverified.",
       "clarifications": [],
       "depends_on": [
         {
@@ -152,7 +152,7 @@
       ],
       "description": "Check encrypted diagnostic export (plan/task state mismatch and unbound session), cross-vendor retrieval acceleration, smart/polyglot and next-gen preprocessing, trace inspector, existing-card export, local fine-tuning scaffold, C10 ranking, GPU co-admission and installer requirements against source and acceptance. Newer Laya capture spec supersedes older Laya proposal; synthetic card-evaluation pilot is superseded and must not trigger model downloads.",
       "kind": "code",
-      "next_action": "Independently verify current cross-module retrieval and authorized live qualification; retain source and runtime evidence separately.",
+      "next_action": "Verify authorized model-backed retrieval and independent holdouts separately from synthetic integration.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -172,7 +172,7 @@
         "Each client has separate dynamic handshake evidence.",
         "Shadow evaluation has representative labels and adjudication; identity/quality limits remain explicit."
       ],
-      "blocker": "Minimal MCP search provenance and reauthorized source recovery passed real stdio regression. Joint model HTTP, Laya HTTP/MCP and MCP recovery tests passed 12/12. Desktop source changed after earlier fixture proof; installed acceptance remains open.",
+      "blocker": "Offline MCP request receipts and desktop backend fallback passed 20 isolated tests. Native Projects verifier now rejects missing or invalid inventory. Native rendering and installed host registration remain unverified.",
       "clarifications": [],
       "depends_on": [
         {
@@ -182,7 +182,7 @@
       ],
       "description": "Verify login persistence and scheduled-task registration without duplicate Hub; restart Codex/Antigravity separately and prove live MCP handshake. Compare preserved instructions and inspect plugins through supported management. Close endpoint-routing shadow gaps with representative proposed/not_proposed data, double independent review and adjudication. Concrete IDE/client adapters remain deferred.",
       "kind": "code",
-      "next_action": "Revalidate updated desktop candidate and separately verify installed native UI and host-neutral acceptance.",
+      "next_action": "Verify native candidate and installed host registration when shared builds and operator-owned runtime work permit.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -217,12 +217,12 @@
         "Measure integrity-hash checks at process start, genuine same-role weight replacement, and ordinary model switching. Ordinary switching must not repeat checks; use isolated counters/fixtures without modifying model files.",
         "For every claim distinguish current-source review, isolated test, installed runtime, real desktop UI, and production evidence. Preserve other owners' dirty WIP. No old patch replay, unattended deployment, destructive change, restart, model pull, training, or heavy benchmark without separate authorization and coordination."
       ],
-      "blocker": "Local master history search found HUB-003 only in reconciliation references and no HUB-030 or original roadmap files. Original individual criteria remain unproven; do not infer them from aggregate plan titles.",
+      "blocker": "Independent source crosswalk reviewed HUB-001–140. Original individual criteria for 003/004/030 remain unavailable; do not infer them from umbrella titles. HUB-002 lacks macOS clean-clone evidence, 008 requires safe actual unload proof. Other gates include native UI, hosted CI, live model/browser/GPU and installed acceptance. Historical done statuses predate current dirty candidate.",
       "clarifications": [],
       "depends_on": [],
       "description": "Crosswalk all current design specs (16 files at this checkout, including the 2026-11-19 managed-autoupdates spec), docs/superpowers/plans, audit rounds 1-6 and HUB-001-140, status/missing-work documents, all persisted plan records, and handoffs. Compare every claim with current HEAD and live task evidence. Mark DONE/OPEN/BLOCKED/SUPERSEDED with source and exact evidence. Preserve original task criteria and deduplicate overlap, especially HUB-001-030 across plan_8a8d211b8ccc and plan_a543955bee5d.\n\nF7 checkpoints are recorded in docs/REPO_WIDE_END_TO_END_AUDIT_2026-12-16.md and task_ops_release. Current isolated wheel smoke validates packaged source plus real local HTTP readiness; it does not prove a prior operator installation upgrade, service-manager registration or hosted CI. Prior service start and readiness now gate rollback confirmation.",
       "kind": "code",
-      "next_action": "Recover original individual requirements for HUB-003/004/030 if the original roadmap becomes available; validate remaining acceptance against current candidate.",
+      "next_action": "Recover original criteria for 003/004/030 if available and validate current source slices plus independently authorized platform/runtime gates.",
       "results": [
         {
           "evidence_id": "2efbd29a9751e011906d430f5d7b4257e779f0b7ee571f9b998cc62c2236c6bb",
@@ -285,7 +285,7 @@
         "Evaluation reports candidate evidence without implicitly activating or promoting a model.",
         "Model/category promotion and training occur only through their explicit approved workflow."
       ],
-      "blocker": "Completion-gap evaluation excludes incompatible ready/not_ready baseline labels and reports baseline_task_mismatch. Three focused regressions passed. Independent paired labels and live promotion remain unverified.",
+      "blocker": "Synthetic paired evaluation confirms independent-group counts and rejects model-only review labels. Three focused tests passed. The approved paired row metric remains unchanged; independent real labels and promotion remain unverified.",
       "clarifications": [],
       "depends_on": [
         {
@@ -295,7 +295,7 @@
       ],
       "description": "Verify explicit candidate inventory, authentic example/outcome links, provenance, independent labels, and group-safe paired evaluation. Ordinary configured Laya advisory remains available without candidate evaluation receipts. Model/category promotion or training remains a separate explicit decision; evaluation results describe evidence and do not silently promote.",
       "kind": "code",
-      "next_action": "Verify comparable independent paired labels and authorized live promotion on current candidate.",
+      "next_action": "Verify independent operator labels and authorized live promotion on current candidate.",
       "results": [
         {
           "evidence_id": "1c3b025609175089a25aa84cac62758cdf9dee8afd2aded32bf4a27ae77bf217",
@@ -322,7 +322,7 @@
         "External platform/model/browser/GPU/host gates pass or name concrete unblock conditions.",
         "Published/release status follows required gates; no false green."
       ],
-      "blocker": "Latest source snapshot failed closed while copying tests/unit/test_repository_analysis_mcp_http.py because it changed. Earlier unchanged source c8334118ca30f8a0da9ae24fd07a061368fe31e765dfaa30872d0c715e266352 passed all source checks except release-status. RELEASE.json remains release-candidate. Stable current release, hosted CI/signing and installed upgrade/rollback remain unverified; no deployment authorized.",
+      "blocker": "Disposable Git-visible snapshot on unchanged candidate 4fb76c505490c62c9a89f1a023bf25e2b3b431f4d714fcfcecccd10f98d9bd17 passed all source checks. Strict release check failed only release-status because RELEASE.json remains release-candidate. Working directory additionally contains 984 ignored runtime/build payloads; preserved. Hosted CI/signing and installed rollback remain unverified.",
       "clarifications": [],
       "depends_on": [
         {
@@ -391,7 +391,7 @@
         "Laya device preference follows NPU, GPU, iGPU, CPU where the exact provider supports each device. Embedding/reranker NPU routes and fallback require real capability and same-workload quality evidence; no silent CPU/iGPU promotion.",
         "Hash model/runtime assets at process start or actual same-role artifact replacement, not during ordinary model switching. Process-bound evidence must prove runtime identity and actual device placement."
       ],
-      "blocker": "Earlier read-only Hub status reported online, nominal VRAM and active qwen3-vl:4b-instruct-q4_K_M; six installed on-disk modules matched checkout then. Subsequent source changes invalidate current runtime alignment proof. Separately, local Magnitude manifest, executable and configured NemoChonk 95B alias match supplied identity; synthetic benchmark payload accepted. No live inference here.",
+      "blocker": "Isolated real OS child-process test proves synthetic worker idle expiry, lazy reload and release reap owned PIDs and close pipes; 7 tests passed. Local NemoChonk 95B manifest and configured identity match supplied values, synthetic payload accepted. Actual GPU memory release, live model qualification and managed installed runtime remain unverified.",
       "clarifications": [],
       "depends_on": [
         {
@@ -401,7 +401,7 @@
       ],
       "description": "Resolve the release-copy/source mismatch using the supported service update path. Preserve state/config/provider and Active mode. Verify actual Hub process identity, background progress, file-card enrichment, RAG embedding space and a fresh query; restore cap 7 only after progress. Recheck Klinika SQLite write-budget/selector findings and endpoint reliability on current runtime.",
       "kind": "code",
-      "next_action": "Verify managed preprocessing runtime identity and authorized GPU placement on current source. Reconcile user-owned NemoChonk live benchmark receipt separately.",
+      "next_action": "Reconcile authorized live model benchmark receipt and actual GPU placement with current candidate; preserve user-owned workloads.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",

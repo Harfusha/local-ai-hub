@@ -11,7 +11,7 @@ from datetime import date
 
 import pytest
 
-from tools.release_check import run_checks
+from tools.release_check import _constraint_pin_errors, run_checks
 from tools.prepare_release import prepare_release
 
 
@@ -33,6 +33,26 @@ def release_tree(tmp_path):
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / relative, destination)
     return tmp_path
+
+
+@pytest.mark.parametrize("contents", [
+    "numpy>=2\n",
+    "numpy==2.*\n",
+    "numpy==2.invalid\n",
+    "numpy==2.2.6\nNumPy==2.2.6\n",
+    "# no pins\n",
+    "numpy==2.2.6; python_version < '3.12'\n",
+])
+def test_constraints_reject_nonexact_or_duplicate_pins(tmp_path, contents):
+    path = tmp_path / "constraints.txt"
+    path.write_text(contents, encoding="utf-8")
+    assert _constraint_pin_errors(path)
+
+
+def test_constraints_accept_exact_pins(tmp_path):
+    path = tmp_path / "constraints.txt"
+    path.write_text("# pinned\nnumpy==2.2.6\ntypes-psutil==7.0.0.20251116\n", encoding="utf-8")
+    assert _constraint_pin_errors(path) == []
 
 
 def test_valid_python_targets_pass_release_checks(release_tree):

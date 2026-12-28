@@ -1476,6 +1476,20 @@ fn overview_keeps_source_counts_visible_when_work_rows_are_missing() {
 }
 
 #[test]
+fn overview_complete_request_list_supplies_missing_count() {
+    let mut snapshot = observed();
+    snapshot["observability"]["active_request_count"] = Value::Null;
+    snapshot["observability"]["active_requests"] = json!([
+        {"request_id":"first"}, {"request_id":"second"}
+    ]);
+    snapshot["observability"]["active_requests_has_more"] = json!(false);
+    let source = snapshot.get("observability");
+    assert_eq!(scheduler_count_value(source, "active_request_count", None, "active_requests", "active_requests_has_more"), Some(2));
+    snapshot["observability"]["active_requests_has_more"] = json!(true);
+    assert_eq!(scheduler_count_value(snapshot.get("observability"), "active_request_count", None, "active_requests", "active_requests_has_more"), None);
+}
+
+#[test]
 fn overview_ignores_stale_work_rows_from_disabled_sources() {
     let mut snapshot = observed();
     snapshot["observability"]["enabled"] = json!(false);

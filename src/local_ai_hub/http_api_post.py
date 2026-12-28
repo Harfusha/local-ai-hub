@@ -676,6 +676,8 @@ class HttpPostHelpersMixin:
             and isinstance(data, dict)
         ):
             page_key = "results" if response_path == "/api/search" else "symbols"
+            from .search_page_metadata import exact_search_metadata
+            search_metadata = exact_search_metadata(data) if page_key == "results" else {}
             data = {
                 "success": False,
                 "status_code": 413,
@@ -687,6 +689,7 @@ class HttpPostHelpersMixin:
                 "limit": data.get("limit", 24),
                 "total_matches": data.get("total_matches", 0),
                 "has_more": data.get("has_more", False),
+                **search_metadata,
                 page_key: [],
             }
             status = 413

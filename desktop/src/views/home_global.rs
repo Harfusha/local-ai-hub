@@ -191,14 +191,6 @@ pub(crate) fn component<'a>(
         .filter(|value| value.is_object() && value["success"] != false)
 }
 
-fn count(component: Option<&Value>, field: &str) -> String {
-    component
-        .filter(|value| value["enabled"] != false)
-        .and_then(|value| value[field].as_u64())
-        .map(|value| value.to_string())
-        .unwrap_or_else(|| "—".into())
-}
-
 fn scheduler_count_value(
     scheduler: Option<&Value>,
     primary: &str,
@@ -1480,7 +1472,9 @@ pub(super) fn current_work(
     let count_metrics = [
         (
             "Active requests",
-            count(observability, "active_request_count"),
+            display(scheduler_count_value(
+                observability, "active_request_count", None, "active_requests", "active_requests_has_more",
+            )),
             "Active requests",
         ),
         (

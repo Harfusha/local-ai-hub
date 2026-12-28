@@ -3181,19 +3181,24 @@ class AffinityScheduler:
                 if requested_bytes > fit_budget:
                     return {"state": "rejected", "reason": denial_reason,
                             "fit_budget_bytes": fit_budget, "device_available_bytes": device_available_bytes}
-            lease = store.acquire_capacity_lease(
-                owner=owner.strip(), requested_bytes=requested_bytes,
-                total_bytes=total_bytes, available_bytes=available_bytes,
-                expected_reservation_generation=(
-                    reservation["generation"] if reservation is not None else None
-                ),
-                expected_internal_digest=internal,
-                **({"protected_free_bytes": native_floor} if native_floor else {}),
-                **({"free_sample_timestamp": resource["sample_timestamp"]} if not opencode_shared
-                   and owner.startswith(("preprocess-runtime:", "laya-runtime:"))
-                   and isinstance(resource.get("capacity_gpu_identity"), str)
-                   and type(resource.get("sample_timestamp")) in (int, float) else {}),
-            )
+            with self._cond:
+                # An owned fence can still represent an unconfirmed worker. Never
+                # grant another consumer capacity while its outcome is unknown.
+                if self._internal_gpu_uncertain:
+                    return {"state": "rejected", "reason": "gpu_outcome_unknown"}
+                lease = store.acquire_capacity_lease(
+                    owner=owner.strip(), requested_bytes=requested_bytes,
+                    total_bytes=total_bytes, available_bytes=available_bytes,
+                    expected_reservation_generation=(
+                        reservation["generation"] if reservation is not None else None
+                    ),
+                    expected_internal_digest=internal,
+                    **({"protected_free_bytes": native_floor} if native_floor else {}),
+                    **({"free_sample_timestamp": resource["sample_timestamp"]} if not opencode_shared
+                       and owner.startswith(("preprocess-runtime:", "laya-runtime:"))
+                       and isinstance(resource.get("capacity_gpu_identity"), str)
+                       and type(resource.get("sample_timestamp")) in (int, float) else {}),
+                )
         except (OSError, ValueError):
             return {"state": "rejected", "reason": "gpu_capacity_unknown", "detail": "capacity_store_error"}
         if lease is None:

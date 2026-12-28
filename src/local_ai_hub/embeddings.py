@@ -2301,8 +2301,15 @@ class EmbeddingModel:
                 try:
                     # Background indexing can requeue its root instead of occupying
                     # a worker while interactive inference owns the GPU.
-                    gate_timeout = (0.0 if priority < gate.foreground_priority
-                                    else auxiliary_timeout(120.0))
+                    # Only priority zero has a background scheduler to requeue it.
+                    # Explicit document indexing (2) and search (1) must join the
+                    # condition queue, retaining their priority below foreground.
+                    if priority <= 0:
+                        gate_timeout = 0.0
+                    elif priority < gate.foreground_priority:
+                        gate_timeout = auxiliary_timeout(15.0)
+                    else:
+                        gate_timeout = auxiliary_timeout(120.0)
                     if wait_timeout_seconds is not None:
                         gate_timeout = min(gate_timeout, max(0.0, float(wait_timeout_seconds)))
                     with gate.slot(priority, timeout=gate_timeout):

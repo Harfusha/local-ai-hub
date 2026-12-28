@@ -12,6 +12,7 @@ from .mcp_context_guard import get_mcp_server_module
 from .projection import EVIDENCE_PROVENANCE_FIELDS, has_evidence_provenance, mark_evidence_projection_partial
 from .token_accounting import _projection_raw_tokens
 from .batch_contract import BATCH_RECOVERY_FIELDS as _BATCH_RECOVERY_FIELDS
+from .search_page_metadata import exact_search_metadata
 
 
 # Evidence pages are a source receipt, not a generic artifact summary. The
@@ -818,6 +819,9 @@ def _relation_prefix_fitting(
 
 def restore_search_page_metadata(source: dict[str, Any], target: dict[str, Any]) -> None:
     """Preserve typed search coverage/continuation, not diagnostic internals."""
+    for field in ("count_unit", "matching_lines", "retained_matches", "truncation_reasons"):
+        target.pop(field, None)
+    target.update(exact_search_metadata(source))
     for field in ("offset", "limit", "returned_count", "total_matches", "next_offset"):
         if field in source and (source[field] is None or type(source[field]) is int and source[field] >= 0):
             target[field] = source[field]
@@ -838,12 +842,14 @@ def _search_page_with_prefix(
     total = raw.get("total_matches")
     requested_limit = raw.get("limit", 24)
     source_more = raw.get("has_more")
+    pageable_total = (raw.get("retained_matches") if raw.get("count_unit") == "snippet_bucket"
+                      and type(raw.get("retained_matches")) is int and raw["retained_matches"] >= 0 else total)
     exact_total = (
         type(total) is int and total >= 0 and type(offset) is int
         and (raw.get("count_exact") is True
              or "count_exact" not in raw and "has_more" not in raw)
     )
-    if count < len(results) or source_more is True or (exact_total and offset + count < total):
+    if count < len(results) or source_more is True or (exact_total and type(pageable_total) is int and offset + count < pageable_total):
         has_more = True
     elif type(source_more) is bool:
         has_more = source_more

@@ -159,5 +159,6 @@ contains the exact run `identity`, `arm` (`raw` or `compact`), `currency` (three
 uppercase letters), integer `amount_microunits`, total `calls`, and
 `source: provider_reported`. Include retries and detail follow-ups in totals.
 Mixed currencies, mismatched identities and incomplete pairs are rejected.
+The report includes signed differences for each case as well as the aggregate.
 The signed difference may be negative. Supplied charges remain unauthenticated
 until checked against independent provider billing evidence.

@@ -120,7 +120,7 @@ def test_queue_admission_probe_cancels_before_delayed_dispatch_registration_race
         return {"success": False, "error": "cancelled by test"}
 
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path)}},
+        {"server": {"state_dir": str(tmp_path)}, "models": {"reasoning": "synthetic"}},
         scheduler=None,
         artifacts=None,
         executor=execute,
@@ -248,7 +248,7 @@ def _async_jobs_lifecycle_snapshot(scratch_root: Path) -> dict[str, object]:
 
 def test_async_jobs_lifecycle_snapshot_includes_benchmark_queue_rows(tmp_path: Path) -> None:
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path)}},
+        {"server": {"state_dir": str(tmp_path)}, "models": {"reasoning": "synthetic"}},
         scheduler=None,
         artifacts=None,
         executor=lambda _action, _payload: {"success": True},
@@ -534,7 +534,7 @@ def test_queue_admission_failure_retains_phase_and_reason(tmp_path: Path, monkey
         *,
         dispatch_delay_seconds: float = 0.0,
     ) -> dict[str, object]:
-        if action == "reason":
+        if action == "route":
             return {
                 "success": False,
                 "state": "rejected",
@@ -607,7 +607,7 @@ def test_queue_admission_exception_redacts_exception_text(tmp_path: Path, monkey
         *,
         dispatch_delay_seconds: float = 0.0,
     ) -> dict[str, object]:
-        if action == "reason":
+        if action == "route":
             raise RuntimeError("SENTINEL_EXCEPTION_SECRET")
         return original_submit(self, action, payload, dispatch_delay_seconds=dispatch_delay_seconds)
 
@@ -3183,6 +3183,27 @@ def test_cli_wall_timeout_returns_incomplete_receipt_without_state_artifact(
     }
     assert calls["timeout"] == 1.0
     assert not state_dir.exists()
+
+
+def test_cli_worker_timeout_does_not_wait_for_inherited_output_handles(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    worker = tmp_path / "inherited_handles_worker.py"
+    worker.write_text(
+        "import subprocess, sys, time\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(4)'])\n"
+        "time.sleep(5)\n",
+        encoding="utf-8",
+    )
+    started_at = time.monotonic()
+    exit_code = surface_benchmarks._run_cli_worker(
+        [sys.executable, str(worker)], timeout_seconds=1.5,
+    )
+    elapsed = time.monotonic() - started_at
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 124
+    assert payload["error"] == "benchmark_timeout"
+    assert elapsed < 3.5
 
 
 def test_cli_worker_enforces_wall_timeout_against_real_hung_child(

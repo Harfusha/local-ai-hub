@@ -76,8 +76,8 @@ def _atomic_json(path: Path, value: dict[str, Any]) -> None:
 
 def _read_valid_manifest(root: Path) -> dict[str, Any] | None:
     path = root / MANIFEST_NAME
-    if path.is_symlink():
-        raise ValueError("ownership marker must not be a symlink or reparse point")
+    if _has_link_component(root) or _is_link_or_reparse(path):
+        raise ValueError("ownership marker and install root must not contain a link or reparse point")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -379,6 +379,8 @@ def record_external_block(
         "last_hub_written_digest": _digest(postimage),
         "rollback_reference": rollback_reference,
     }
+    if matching is not None and "adoption_reason" in matching:
+        record["adoption_reason"] = matching["adoption_reason"]
     if matching is None:
         entries.append(record)
     else:
