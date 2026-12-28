@@ -83,6 +83,7 @@ class RepoToolsFilesMixin(RepoToolsContract):
         pattern_lower = clean_pattern.lower()
         matched: list[str] = []
         missing_cached_paths: set[str] = set()
+        match_metadata_unavailable = False
 
         inventory_deadline = time.monotonic() + self.git_files_timeout
         git_inventory = self._git_files(
@@ -145,6 +146,10 @@ class RepoToolsFilesMixin(RepoToolsContract):
                     missing_cached_paths.add(rel)
                     continue
                 except OSError:
+                    # A matching nonignored path may exist, but its metadata
+                    # was not observable. Do not turn that into known absence.
+                    if not self._is_ignored_relative_path(relative):
+                        match_metadata_unavailable = True
                     continue
                 if self._is_ignored_relative_path(relative) or not self._inventory_path_safe(base, p):
                     continue
@@ -172,6 +177,17 @@ class RepoToolsFilesMixin(RepoToolsContract):
                     if len(retained_paths) != len(cached[1]):
                         self._git_files_cache[cache_key] = (cached[0], tuple(retained_paths), cached[2])
 
+        if match_metadata_unavailable:
+            return {
+                "success": False,
+                "error_code": "repository_match_metadata_unavailable",
+                "status_code": 503,
+                "error": "Metadata for one or more matching repository paths is unavailable; results are incomplete. "
+                         "Do not infer absence or retry the same lookup immediately. Resolve access to the matching paths "
+                         "or use an authorized lookup that can verify them.",
+                "terminal": True,
+                "retryable": False,
+            }
         if git_inventory is None and inventory_status["reasons"]:
             return {
                 "success": False,
