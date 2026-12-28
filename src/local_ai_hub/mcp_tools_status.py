@@ -88,6 +88,9 @@ def local_ai_status(
     }
     if "hub_online" in status:
         result["hub_online"] = status["hub_online"]
+    op_mode = status.get("operational_mode") if isinstance(status.get("operational_mode"), str) else status.get("mode")
+    if isinstance(op_mode, str) and op_mode in {"active", "gaming", "maintenance", "preprocessing"}:
+        result["operational_mode"] = op_mode
     for stale_key in ("snapshot_cached", "snapshot_stale"):
         value = status.get(stale_key)
         result[stale_key] = value if type(value) is bool else None

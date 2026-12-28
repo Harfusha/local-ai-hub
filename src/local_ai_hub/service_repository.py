@@ -2272,27 +2272,66 @@ class ServiceRepositoryMixin:
         if not feature_allowed(self.config, "batch_replacement"):
             return {
                 "success": False,
+                "status_code": 403,
                 "unsupported": True,
                 "feature": "batch_replacement",
                 "error": "batch replacement is disabled (features.batch_replacement=false)",
+                "error_code": "batch_replace_disabled",
+                "terminal": True,
+                "retryable": False,
             }
         if not self.deterministic:
-            return {"success": False, "error": "deterministic engine disabled"}
+            return {
+                "success": False,
+                "status_code": 503,
+                "error": "deterministic engine disabled",
+                "error_code": "deterministic_engine_disabled",
+                "terminal": True,
+                "retryable": False,
+            }
         if (owner is None) != (lease_id is None):
-            return {"success": False, "error": "owner and lease_id must be supplied together"}
+            return {
+                "success": False,
+                "status_code": 400,
+                "error": "owner and lease_id must be supplied together",
+                "error_code": "batch_replace_invalid_lease",
+                "terminal": True,
+                "retryable": False,
+            }
         owned_paths: list[str] = []
         if owner is not None and lease_id is not None:
             if (
                 not isinstance(owner, str) or not owner or owner != owner.strip() or "\x00" in owner
                 or not isinstance(lease_id, str) or not lease_id or lease_id != lease_id.strip() or "\x00" in lease_id
             ):
-                return {"success": False, "error": "invalid owner or lease_id"}
+                return {
+                    "success": False,
+                    "status_code": 400,
+                    "error": "invalid owner or lease_id",
+                    "error_code": "batch_replace_invalid_lease",
+                    "terminal": True,
+                    "retryable": False,
+                }
             if lease_store is None or not callable(getattr(lease_store, "list", None)):
-                return {"success": False, "error": "lease store unavailable for owner verification"}
+                return {
+                    "success": False,
+                    "status_code": 503,
+                    "error": "lease store unavailable for owner verification",
+                    "error_code": "lease_store_unavailable",
+                    "terminal": False,
+                    "retryable": True,
+                }
             try:
                 leases = lease_store.list(root)
             except Exception as exc:
-                return {"success": False, "error": f"unable to verify active lease: {type(exc).__name__}"}
+                return {
+                    "success": False,
+                    "status_code": 503,
+                    "error": f"unable to verify active lease: {type(exc).__name__}",
+                    "error_code": "lease_verification_failed",
+                    "terminal": False,
+                    "retryable": True,
+                }
             root_path = Path(root).expanduser().resolve()
             for lease in leases:
                 if not isinstance(lease, dict) or lease.get("owner") != owner or lease.get("lease_id") != lease_id:
@@ -2308,7 +2347,14 @@ class ServiceRepositoryMixin:
                 except (OSError, RuntimeError, ValueError):
                     continue
             if not owned_paths:
-                return {"success": False, "error": "active lease not found for owner, lease_id, and repository root"}
+                return {
+                    "success": False,
+                    "status_code": 409,
+                    "error": "active lease not found for owner, lease_id, and repository root",
+                    "error_code": "batch_replace_lease_not_found",
+                    "terminal": True,
+                    "retryable": False,
+                }
         return self.deterministic.batch_replace(root, edits, dry_run=dry_run, owned_paths=owned_paths)
 
     def refactor_impact(self, root: str, file_path: str, symbol: str) -> dict[str, Any]:

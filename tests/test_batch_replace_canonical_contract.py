@@ -42,12 +42,14 @@ def test_canonical_invalid_shape_fails_typed(bad):
 def test_public_schema_requires_canonical_nested_fields(compact):
     schema=operation_tool_input_schema(REPO,FEATURES,compact=compact)
     validator=Draft202012Validator(schema)
-    assert validator.is_valid({"action":"batch_replace","edits":[GOOD]})
-    assert not validator.is_valid({"action":"batch_replace","edits":[{"path":"sample.py","old":"before"}]})
-    assert not validator.is_valid({"action":"batch_replace","edits":[{**GOOD,"file":"sample.py"}]})
-    assert not validator.is_valid({"action":"batch_replace","edits":[GOOD],"staged":False})
-    assert not validator.is_valid({"action":"batch_replace","edits":[GOOD],"owner":"execution-1"})
-    assert validator.is_valid({"action":"batch_replace","edits":[GOOD],"owner":"execution-1","lease_id":"lease1"})
+    base={"action":"batch_replace","root":"C:/repo","edits":[GOOD]}
+    assert validator.is_valid(base)
+    assert not validator.is_valid({"action":"batch_replace","edits":[GOOD]})
+    assert not validator.is_valid({**base,"edits":[{"path":"sample.py","old":"before"}]})
+    assert not validator.is_valid({**base,"edits":[{**GOOD,"file":"sample.py"}]})
+    assert not validator.is_valid({**base,"staged":False})
+    assert not validator.is_valid({**base,"owner":"execution-1"})
+    assert validator.is_valid({**base,"owner":"execution-1","lease_id":"lease1"})
     single=operation_input_schema(REPO,"batch_replace",FEATURES)
     assert "staged" not in single["properties"]
     assert set(single["properties"]["edits"]["items"]["required"])=={"path","old","new"}

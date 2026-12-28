@@ -18,6 +18,7 @@ class AntigravityAdapter(BaseClientAdapter):
         has_shadow_events=True,
         has_goal_system=False,
         mcp_surface="stdio",
+        compact_mcp_schemas=True,
     )
 
     # Raw events lack the Hub-owned identity required by the dedicated parsers.
