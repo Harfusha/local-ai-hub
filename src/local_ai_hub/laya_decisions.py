@@ -385,6 +385,8 @@ class DecisionRequest:
             raise ValueError("invalid evidence_ids")
         for evidence_id in self.evidence_ids:
             _identifier(evidence_id, "evidence_id")
+        if len(set(self.evidence_ids)) != len(self.evidence_ids):
+            raise ValueError("duplicate evidence_ids")
         if not isinstance(self.options, tuple) or not 1 <= len(self.options) <= 32:
             raise ValueError("invalid decision options")
         if any(not isinstance(option, str) or not _OPTION.fullmatch(option) for option in self.options):

@@ -626,6 +626,20 @@ def test_abstention_is_a_result_status_not_a_decision_option():
         )
 
 
+def test_direct_request_rejects_duplicate_evidence_ids():
+    with pytest.raises(ValueError, match="duplicate evidence_ids"):
+        DecisionRequest(
+            decision_id="dec-direct-duplicates",
+            mode=DecisionMode.ADVISORY,
+            category=DecisionCategory.CONTEXT_SOURCE,
+            repository_id="repo-1",
+            task_id=None,
+            session_id="session-direct",
+            evidence_ids=("ev-1", "ev-1"),
+            options=("indexed", "artifact"),
+        )
+
+
 @pytest.mark.parametrize(
     ("category", "option"),
     [
