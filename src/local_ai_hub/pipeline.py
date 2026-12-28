@@ -857,12 +857,13 @@ class LocalAgentPipeline:
         if type(caller_tokens) is int and caller_tokens > 0:
             worker_tokens = min(worker_tokens, caller_tokens)
         explorer_tokens = max(self.max_explorer_tokens, self.max_worker_tokens) if preparation else self.max_explorer_tokens
-        if preparation:
-            ledger = current_execution_budget()
-            if ledger is not None:
-                remaining = int(ledger.limits["max_output_tokens"]) - int(ledger.snapshot()["usage"]["output_tokens"])
-                # Preparation is useful only if the worker has capacity to finish.
-                explorer_tokens = min(explorer_tokens, max(1, remaining // 2))
+        preparation_ledger = current_execution_budget() if preparation else None
+        preparation_start_output = 0
+        if preparation_ledger is not None:
+            preparation_start_output = int(preparation_ledger.snapshot()["usage"]["output_tokens"])
+            remaining = int(preparation_ledger.limits["max_output_tokens"]) - preparation_start_output
+            # Preparation is useful only if the worker has capacity to finish.
+            explorer_tokens = min(explorer_tokens, max(1, remaining // 2))
         preparation_prompt = TASK_PREPARATION_SYSTEM
         explorer_prompt = (preparation_prompt if preparation else
             "You are a read-only repository explorer. Terse technical output only: zero conversational filler, pleasantries, or preamble. Identify the minimum relevant symbols/files, likely root cause or change points, and missing evidence. Return a concise flat list of at most 5 items. Never nest bullet points, never repeat section headers or categories, and do not quote large evidence blocks. Never invent unseen repository facts.")
@@ -905,16 +906,27 @@ class LocalAgentPipeline:
         if (bool(plan.get("explorer")) and not explorer.get("success") and self.tool_agent is not None
                 and _tool_format_unavailable(explorer) and not _is_repetition_loop(explorer)
                 and not shared_admission_rejection(explorer)):
-            # Tool-calling support varies by local model/template. Retry the exact same
-            # bounded stage without tools before degrading the whole pipeline.
-            explorer = self.services._generate(
-                explorer_model,
-                f"TASK:\n{task}\n\nREPO EVIDENCE:\n{packed.get('context','')}",
-                explorer_prompt,
-                explorer_tokens, 0.05, source="pipeline:explorer-fallback", priority=7,
-                semantic_query=task, semantic_context_fingerprint=semantic_context_fp, internal=True,
-                route={"preference": mode, "task_strategy": explorer_strategy},
-            )
+            # The plain retry belongs to the same logical preparation stage.
+            # Keep its original output ceiling and actual context fitting, so
+            # a certain rejected tool attempt cannot spend the worker's share.
+            fallback_tokens = explorer_tokens
+            if preparation_ledger is not None:
+                used = int(preparation_ledger.snapshot()["usage"]["output_tokens"])
+                spent = max(0, used - preparation_start_output)
+                fallback_tokens = min(fallback_tokens - spent,
+                                      int(preparation_ledger.limits["max_output_tokens"]) - used)
+            if fallback_tokens > 0:
+                explorer = self.services._generate(
+                    explorer_model,
+                    f"TASK:\n{task}\n\nREPO EVIDENCE:\n{packed.get('context','')}",
+                    explorer_prompt,
+                    fallback_tokens, 0.05, source="pipeline:explorer-fallback", priority=7,
+                    adaptive_output=preparation,
+                    semantic_query=task, semantic_context_fingerprint=semantic_context_fp, internal=True,
+                    route={"preference": mode, "task_strategy": explorer_strategy},
+                )
+            # An exhausted preparation allowance keeps the original failure;
+            # the already-planned worker can use retrieved evidence as before.
         if cancelled():
             return cancelled_result(explorer)
         if unresolved := unresolved_stage(explorer, "explorer"):
