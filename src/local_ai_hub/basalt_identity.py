@@ -105,21 +105,28 @@ def verify_basalt_file(path: Path | str, *, expected_sha256: str | None = None,
     if expected_sha256 is not None and (not isinstance(expected_sha256, str) or not _SHA.fullmatch(expected_sha256)):
         raise ValueError("Invalid expected Basalt file SHA-256")
     digest = hashlib.sha256()
-    with Path(before["path"]).open("rb") as handle:
-        import os
+    def check_deadline() -> None:
+        if should_stop and should_stop():
+            raise InterruptedError("Basalt identity verification cancelled")
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("Basalt identity verification timeout")
+
+    # Hash only the bytes authorized by the exact initial file observation.
+    # Raw reads avoid prefetching data beyond the admitted size if it grows.
+    with Path(before["path"]).open("rb", buffering=0) as handle:
         opened = _stat_key(os.fstat(handle.fileno()))
         if any(before[key] != value for key, value in opened.items()):
             raise ValueError("Basalt file changed before hashing")
-        while True:
-            if should_stop and should_stop():
-                raise InterruptedError("Basalt identity verification cancelled")
-            if deadline is not None and time.monotonic() >= deadline:
-                raise TimeoutError("Basalt identity verification timeout")
-            chunk = handle.read(_CHUNK)
-            if not chunk:
-                break
+        remaining = before["size_bytes"]
+        while remaining:
+            check_deadline()
+            chunk = handle.read(min(_CHUNK, remaining))
+            if not chunk or len(chunk) > remaining:
+                raise ValueError("Basalt file changed during hashing")
             digest.update(chunk)
-        if _stat_key(os.fstat(handle.fileno())) != opened:
+            remaining -= len(chunk)
+        check_deadline()
+        if handle.read(1) or _stat_key(os.fstat(handle.fileno())) != opened:
             raise ValueError("Basalt file changed during hashing")
     if _path_identity(path) != before:
         raise ValueError("Basalt file identity changed during hashing")
