@@ -1498,7 +1498,7 @@ def test_business_prompt_respects_background_context_without_cutting_evidence():
 
     policy = SimpleNamespace(profile=lambda *args, **kwargs: SimpleNamespace(prompt_budget_tokens=600))
     evidence = [{"id": f"id{i}", "source": {"quote": "order shipment " * 35}} for i in range(8)]
-    schema_for_count = lambda n: {"citations": [f"E{i}" for i in range(1, n + 1)]}
+    schema_for_count = lambda n, _largest_group: {"citations": [f"E{i}" for i in range(1, n + 1)]}
     fitted = _fit_project_business_prompt({}, {}, [], {"evidence": evidence, "coverage": {}},
                                          schema_for_count, policy, "model", "system", 100)
     assert fitted is not None
