@@ -343,14 +343,22 @@ class BasaltRuntime:
     def resident_capacity_diagnostic(self, context_tokens: int) -> dict[str, Any]:
         """Recent exact owned monitor measurement, never cold baseline or grace."""
         ready = self.ready
-        guard = self._resource_guard
+        guard, stop = self._resource_guard, self._guard_stop
+        owner = self._stream_owner()
         if ready is None or ready.context < context_tokens:
             return {"reason": "native_context_unavailable"}
-        if guard is None or self._guard_stop is None or self._process_created_at is None:
+        if guard is None or stop is None or stop.is_set() or owner[1] is None:
             return {"reason": "native_guard_unavailable"}
         if guard.last_error is not None:
             return {"reason": "native_guard_telemetry_unavailable"}
         sample = guard.last_sample
+
+        def observation_current() -> bool:
+            return (self.ready is ready and self._resource_guard is guard
+                    and self._guard_stop is stop and not stop.is_set()
+                    and self._process is owner[0] and self._process_created_at == owner[1]
+                    and self._port == owner[2] and guard.last_error is None
+                    and guard.last_sample is sample)
         age = time.monotonic() - sample.sampled_at
         data = {"native_sample_age_ms": int(age * 1000), "native_vram_free_bytes": sample.vram_free_bytes,
                 "native_ram_free_bytes": sample.physical_available_bytes,
@@ -362,10 +370,15 @@ class BasaltRuntime:
             reason = "native_guard_sample_stale"
         elif os.name == "nt" and sample.commit_available_bytes is None:
             reason = "native_commit_unavailable"
-        elif self.ready is not ready or self._resource_guard is not guard or guard.last_error is not None:
+        elif not observation_current():
             reason = "native_guard_changed"
         else:
             reason = guard.violation(sample) or "native_capacity_available"
+            # The monitor may publish a newer immutable measurement, lose
+            # telemetry, or retire the owner while we evaluate this sample.
+            # Do not positively admit capacity from that superseded snapshot.
+            if reason == "native_capacity_available" and not observation_current():
+                reason = "native_guard_changed"
         return {"reason": reason, **data}
 
     def resident_capacity_available(self, context_tokens: int) -> bool:
