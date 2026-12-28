@@ -647,26 +647,60 @@ class LlamaCppManagedRuntime:
 
     def _verify_model_asset_once(self, path: Path, expected: str) -> bool:
         """Verify installed GGUF bytes once per process and exact artifact identity."""
-        from .model_file_identity import MODEL_VERIFICATION_CACHE, model_file_stat_identity
+        from .model_file_identity import (
+            MODEL_VERIFICATION_CACHE, ModelFileChangeTimeUnavailable, model_file_stat_identity,
+        )
 
         try:
             resolved = path.resolve(strict=True)
             model_dir = self.model_dir.resolve(strict=True)
+            hardlink_identity: tuple[int, ...] | None = None
 
             def observe() -> tuple[int, ...]:
                 if (path.is_symlink() or path.resolve(strict=True) != resolved
                         or resolved.parent != model_dir or not path.is_file()):
                     raise ValueError("unsafe managed model asset")
-                return model_file_stat_identity(resolved)
+                identity = model_file_stat_identity(resolved)
+                if hardlink_identity is not None and identity != hardlink_identity:
+                    raise ValueError("managed hardlink identity changed")
+                return identity
+
+            key: tuple[Any, ...] = ("managed-gguf", str(resolved), expected)
+            info = resolved.stat()
+            # A second configured pathname may name the very same physical
+            # GGUF (not merely equal bytes). Share its process-local SHA
+            # verification only for a positively observed ordinary hardlink.
+            # Every caller still observes its own configured contained path.
+            if (stat.S_ISREG(info.st_mode) and info.st_nlink > 1
+                    and type(info.st_dev) is int and info.st_dev > 0
+                    and type(info.st_ino) is int and info.st_ino > 0):
+                try:
+                    identity = observe()
+                except ModelFileChangeTimeUnavailable:
+                    # Preserve explicit uncached verification when the native
+                    # change-time evidence is unavailable; never share it.
+                    pass
+                else:
+                    if identity[:5] != (info.st_dev, info.st_ino, info.st_size,
+                                         info.st_mtime_ns, info.st_ctime_ns):
+                        raise ValueError("managed hardlink identity changed")
+                    if len(identity) == 6 and type(identity[-1]) is int and identity[-1] > 0:
+                        hardlink_identity = identity
+                        key = ("managed-gguf-hardlink", info.st_dev, info.st_ino, expected)
 
             def verify() -> bool:
                 if self._sha256(resolved) != expected:
                     raise ValueError("managed model SHA-256 mismatch")
                 return True
 
-            return MODEL_VERIFICATION_CACHE.verify(
-                ("managed-gguf", str(resolved), expected), observe=observe, verify=verify,
-            ) is True
+            if hardlink_identity is not None:
+                # A cross-path digest must never fall back to an uncached
+                # result if its strong file observation is lost mid-call.
+                result, _ = MODEL_VERIFICATION_CACHE.verify_with_observation(
+                    key, observe=observe, verify=verify, require_reliable_observation=True,
+                )
+                return result is True
+            return MODEL_VERIFICATION_CACHE.verify(key, observe=observe, verify=verify) is True
         except (OSError, ValueError, RuntimeError):
             return False
 
