@@ -999,6 +999,30 @@ def run_live_smoke(root: Path) -> dict[str, object]:
     return {"success": not errors, "checks": checks, "errors": errors}
 
 
+_CLI_HYGIENE_LIMIT = 100
+
+
+def _bounded_cli_result(result: dict) -> dict:
+    """Bound repetitive hygiene paths for CLI output; retain the full gate result."""
+    report = dict(result)
+    checks = []
+    omitted: set[str] = set()
+    for check in result.get("checks", []):
+        if check.get("name") == "workspace-hygiene":
+            violations = check.get("violations", [])
+            if len(violations) > _CLI_HYGIENE_LIMIT:
+                omitted.update(violations[_CLI_HYGIENE_LIMIT:])
+                check = {**check, "violations": violations[:_CLI_HYGIENE_LIMIT],
+                         "violation_count": len(violations), "violations_truncated": True}
+        checks.append(check)
+    if omitted:
+        errors = result.get("errors", [])
+        visible = [error for error in errors if error not in omitted]
+        report.update(checks=checks, errors=visible, error_count=len(errors),
+                      errors_truncated=True, omitted_error_count=len(errors) - len(visible))
+    return report
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Validate that a Local AI Hub checkout is safe to package/release.")
     parser.add_argument("--root", type=Path, default=ROOT, help="repository root (defaults to this checkout)")
@@ -1040,16 +1064,19 @@ def main(argv: list[str] | None = None) -> int:
         if not unchanged:
             result["errors"].append("candidate changed or could not be verified during release checks")
             result["success"] = False
+    report = _bounded_cli_result(result)
     if args.json:
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        print(json.dumps(report, ensure_ascii=False, indent=2))
     elif result["success"]:
         print("release-check: OK")
         if before is not None:
             print(f"candidate: {before['head']} sha256:{before['sha256']}")
     else:
         print("release-check: FAILED", file=sys.stderr)
-        for error in result["errors"]:
+        for error in report["errors"]:
             print(f"- {error}", file=sys.stderr)
+        if report.get("errors_truncated"):
+            print(f"- {report['omitted_error_count']} additional workspace hygiene violations omitted", file=sys.stderr)
     return 0 if result["success"] else 1
 
 

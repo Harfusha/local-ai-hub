@@ -2961,6 +2961,15 @@ fn recent_requests(
         );
         return None;
     };
+    let malformed_records = records.iter().any(|record| !record.is_object());
+    if malformed_records && !records.iter().any(Value::is_object) {
+        theme::empty_state(
+            ui,
+            translations::text(locale, "Request history not reported"),
+            translations::text(locale, "Refresh the overview or open request history to inspect its availability."),
+        );
+        return None;
+    }
     let preview_records = records
         .iter()
         .filter(|record| record.is_object())
@@ -3295,7 +3304,7 @@ fn recent_requests(
         });
         ui.add_space(4.0);
     }
-    if records.len() > REQUEST_PREVIEW {
+    if records.len() > REQUEST_PREVIEW || malformed_records {
         let shown = records.iter().filter(|row| row.is_object()).take(REQUEST_PREVIEW).count();
         ui.small(translations::text(locale, "{} of {} received HTTP records")
             .replacen("{}", &shown.to_string(), 1)

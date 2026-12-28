@@ -12,6 +12,24 @@ from local_ai_hub.project_config import (
 )
 
 
+def test_reset_table_backed_project_setting(tmp_path):
+    path = tmp_path / ".local-ai.toml"
+    path.write_text(
+        '# project\n[file_limits]\nmax_file_size_bytes = 1234\n'
+        '[custom_extensions]\ntext = [".abc"]\n',
+        encoding="utf-8",
+    )
+    result = patch_project_config(
+        tmp_path, expected_revision=project_config_file_revision(tmp_path),
+        patch={"file_limits": None},
+    )
+    assert result["changed"] is True
+    settings = resolve_project_config(tmp_path).settings
+    assert settings.max_file_size_bytes is None
+    assert settings.text_extensions == (".abc",)
+    assert "# project" in path.read_text(encoding="utf-8")
+
+
 def test_inline_table_patch_preserves_unedited_siblings(tmp_path):
     path = tmp_path / ".local-ai.toml"
     path.write_text('custom_extensions = { text = [".abc"], binary = [".blob"] }\n', encoding="utf-8")

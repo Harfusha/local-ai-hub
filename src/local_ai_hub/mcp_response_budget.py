@@ -910,6 +910,11 @@ def _search_prefix_fitting(
             for exact_field in ("evidence_id", "start_line", "end_line", *provenance):
                 if exact_field in item:
                     projected[exact_field] = item[exact_field]
+            # Projection may strip a trailing newline from an otherwise complete
+            # short snippet. Preserve its exact source text within the text cap.
+            for key in ("text", "raw"):
+                if isinstance(item.get(key), str) and len(item[key]) <= services_module.MAX_TEXT:
+                    projected[key] = item[key]
             if any(isinstance(item.get(key), str) and item[key] != projected.get(key) for key in ("text", "raw")):
                 mark_evidence_projection_partial(projected, item, "evidence_projection_limit")
         projected_results.append(projected)
@@ -926,7 +931,9 @@ def _search_prefix_fitting(
         text = item.get("text")
         if isinstance(text, str) and text_limit:
             out["text"] = text if len(text) <= text_limit else text[:text_limit] + "..."
-        if any(isinstance(item.get(key), str) and item[key] != out.get(key) for key in ("text", "raw")):
+        if has_evidence_provenance(item) and any(
+            isinstance(item.get(key), str) and item[key] != out.get(key) for key in ("text", "raw")
+        ):
             mark_evidence_projection_partial(out, item, "response_budget")
         # In a reduced page the exact range and digest already identify this
         # projection. Avoid duplicating the same hash and range in the receipt.

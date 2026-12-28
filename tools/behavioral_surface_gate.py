@@ -8,6 +8,18 @@ from typing import Any
 # Each entry names a test that asserts the operation's domain result. The marker
 # protects against stale selectors; it does not establish behavioral correctness.
 REVIEWED = {
+    "HTTP POST::/api/rerank": ("tests/test_http_route_operation_acceptance.py::test_http_rerank_reports_candidate_limit_without_dispatch", "/api/rerank", "Reports the candidate limit before reranker dispatch."),
+    "HTTP POST::/api/patch/validate": ("tests/test_http_route_operation_acceptance.py::test_http_patch_validate_returns_successful_result_for_invalid_diff", "/api/patch/validate", "Returns the validation result for an invalid diff."),
+    "MCP action local_ai_coord::task_claim": ("tests/test_mcp_explicit_task_fencing.py::test_generic_mcp_claim_checkpoint_and_stale_fence_rejection", "task_claim", "Claims a scoped task and returns the owner fence."),
+    "MCP action local_ai_coord::task_checkpoint": ("tests/test_mcp_explicit_task_fencing.py::test_generic_mcp_claim_checkpoint_and_stale_fence_rejection", "task_checkpoint", "Persists the checkpoint and renews the fence."),
+    "MCP action local_ai_coord::task_heartbeat": ("tests/test_mcp_explicit_task_fencing.py::test_generic_mcp_claim_checkpoint_and_stale_fence_rejection", "task_heartbeat", "Rejects a heartbeat with an expired fence without mutation."),
+    "MCP action local_ai_coord::task_complete": ("tests/test_mcp_explicit_task_fencing.py::test_generic_memory_private_binding_claim_checkpoint_resume_and_complete", "task_complete", "Completes a bound task with a verification receipt."),
+    "MCP action local_ai_coord::task_resume": ("tests/test_mcp_explicit_task_fencing.py::test_generic_memory_private_binding_claim_checkpoint_resume_and_complete", "task_resume", "Resumes a bound task and completes its audited checkpoint."),
+    "MCP action local_ai_artifact::get": ("tests/test_mcp_evidence_slices.py::test_evidence_slices_use_one_verified_read", "get", "Returns verified slices from one evidence read."),
+    "MCP action local_ai_artifact::slice": ("tests/test_mcp_evidence_slices.py::test_evidence_slices_use_one_verified_read", "slice", "Returns the requested verified text slice and rejects invalid offsets."),
+    "MCP action local_ai_artifact::list": ("tests/test_mcp_evidence_slices.py::test_mcp_artifact_list_returns_stored_metadata", "list", "Lists stored artifact identities, kinds and sizes."),
+    "MCP action local_ai_artifact::source": ("tests/test_mcp_evidence_recovery_projection.py::test_mcp_search_retains_recovery_and_reauthorizes_source", "source", "Reads matching source identity and rejects changed or unauthorized source."),
+    "MCP action local_ai_repo::source": ("tests/test_mcp_repo_source_range.py::test_repo_source_minimal_preserves_identity_and_continuation", "local_ai_repo", "Returns bounded source text with file identity and continuation."),
     "HTTP GET::/api/agent-state/tasks": ("tests/test_agent_os_surface_behavior.py::test_task_listing_returns_scoped_persisted_task", "/api/agent-state/tasks", "Returns the scoped persisted task and goal."),
     "HTTP GET::/api/agent-state/memory": ("tests/test_agent_os_surface_behavior.py::test_memory_lookup_returns_only_requested_session", "/api/agent-state/memory", "Returns only the requested session's memory."),
     "HTTP POST::/api/coord/plan_task_edit": ("tests/test_agent_os_surface_behavior.py::test_plan_edit_persists_revision_and_board", "/api/coord/plan_task_edit", "Persists the edited task and advances the revision."),

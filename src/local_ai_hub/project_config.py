@@ -1286,10 +1286,19 @@ def _patch_toml_source(raw: bytes, patch: dict[str, Any]) -> bytes:
     root_patch: dict[str, Any] = {}
     missing_tables: dict[str, dict[str, Any]] = {}
     for key, value in patch.items():
+        table = re.search(rf"(?m)^[ \t]*\[{re.escape(key)}\][ \t]*(?:#[^\r\n]*)?(?:\r?\n|$)", text)
+        if value is None and table:
+            next_table = re.search(r"(?m)^[ \t]*\[", text[table.end():])
+            end = table.end() + next_table.start() if next_table else len(text)
+            comments = "".join(
+                line for line in text[table.start():end].splitlines(keepends=True)
+                if line.lstrip().startswith("#")
+            )
+            text = text[:table.start()] + comments + text[end:]
+            continue
         if not isinstance(value, dict):
             root_patch[key] = value
             continue
-        table = re.search(rf"(?m)^[ \t]*\[{re.escape(key)}\][ \t]*(?:#[^\r\n]*)?(?:\r?\n|$)", text)
         if table:
             next_table = re.search(r"(?m)^[ \t]*\[", text[table.end():])
             end = table.end() + next_table.start() if next_table else len(text)

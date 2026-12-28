@@ -57,8 +57,18 @@ def _setup(monkeypatch, tmp_path):
     monkeypatch.setattr(mcp_server.CONTEXT_LEDGER, "record", lambda **kwargs: None)
     monkeypatch.setattr(mcp_server, "load_operational_mode", lambda *_a, **_kw:
                         mcp_server.OperationalModeSnapshot("active", 0, None))
-    # Source routes are native local reads, not model or HTTP calls.
-    monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_a, **_kw: pytest.fail("unexpected Hub POST"))
+    # Keep queued accounting batches bound to the original client. Mutating
+    # its post method races with the background delivery worker.
+    original_client = mcp_server.CLIENT
+
+    class LocalReadClient:
+        def __getattr__(self, name):
+            return getattr(original_client, name)
+
+        def post(self, *_args, **_kwargs):
+            pytest.fail("unexpected Hub POST from source route")
+
+    monkeypatch.setattr(mcp_server, "CLIENT", LocalReadClient())
 
 
 def _call(tool, arguments):

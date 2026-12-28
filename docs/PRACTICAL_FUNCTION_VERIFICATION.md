@@ -7934,6 +7934,24 @@ This is one short prompt, without a quality suite or repeatability measurement.
 The installed Ollama catalog still contained no Mistral95. This small-model
 result does not establish Mistral95 integration or performance.
 
+### Current behavioral inventory and candidate drift
+
+The source inventory check returned 683 rows without drift. The first
+behavioral gate run retained an unchanged candidate and passed 156 operations.
+It found 323 operations without reviewed bindings and 25 conditional exclusions.
+The generated report is in
+`build/api-coverage/behavioral-run-f071cfc7873f4eacafd3f8f407c97c49.json`.
+
+Added ten reviewed bindings for artifact reads/listing, repository source and
+fenced task lifecycle operations. The targeted MCP tests passed. A second gate
+run produced 132 passing selector outcomes covering 166 operations, but its
+candidate changed during execution. No candidate-bound passes were accepted.
+The report is in
+`build/api-coverage/behavioral-run-1f62a6de11464810be97a9b949ed42a2.json`.
+It still lists 313 missing bindings and 25 conditional exclusions. Shared plan
+and release-check files changed during the run. The gate's identity check was
+kept intact. A stable candidate and additional behavioral coverage are needed.
+
 
 
 

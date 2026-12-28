@@ -469,7 +469,7 @@ def test_http_code_index_route_returns_bounded_400_for_upper_bound(
 
 
 def test_http_search_route_maps_service_503_to_transport_status(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     service_calls: list[dict[str, object]] = []
 
@@ -481,6 +481,7 @@ def test_http_search_route_maps_service_503_to_transport_status(
         }
 
     app = SimpleNamespace(
+        config={"security": {"allowed_roots": [str(tmp_path)]}},
         recovery=None,
         services=SimpleNamespace(repo_search=repo_search),
         debug_traces=None,
@@ -496,7 +497,7 @@ def test_http_search_route_maps_service_503_to_transport_status(
     handler.headers = {"Content-Type": "application/json"}
     handler._require_authorized = lambda: True
     handler._begin_trace = lambda _path: None
-    handler._read_json = lambda: {"root": ".", "query": "needle"}
+    handler._read_json = lambda: {"root": str(tmp_path), "query": "needle"}
     handler._validate_payload = lambda _path, _payload: None
     handler._claim_recovery = lambda *_args: True
     responses: list[tuple[int, dict[str, object]]] = []
@@ -601,7 +602,7 @@ def test_registered_search_wire_keeps_prefix_and_final_wire_accounting(
     from local_ai_hub.token_accounting import json_tokens
 
     # The synthetic root and cap fit seven results before final wire accounting.
-    root = "/" + "a" * 98 if boundary_root else str(tmp_path)
+    root = str(tmp_path.anchor) + "a" * (99 - len(str(tmp_path.anchor))) if boundary_root else str(tmp_path)
     page = [
         {
             "path": f"src/{index:03}.py",

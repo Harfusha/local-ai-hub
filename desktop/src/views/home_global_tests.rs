@@ -3021,6 +3021,22 @@ fn home_navigation_shortcuts_have_accessible_button_names() {
 }
 
 #[test]
+fn recent_requests_report_malformed_snapshot_rows() {
+    for (records, expected) in [
+        (json!([null]), "Request history not reported"),
+        (json!([{"request_id":"valid"}, null]), "1 of 2 received HTTP records"),
+    ] {
+        let mut snapshot = observed();
+        snapshot["observability"]["recent_http"] = records;
+        let mut desktop = app(snapshot);
+        let ctx = context();
+        open_panel(&mut desktop, &ctx, "Requests");
+        let output = frame(&mut desktop, &ctx, egui::vec2(1200.0, 1800.0), vec![], false);
+        assert!(labels(&output).contains(&expected), "{:?}", labels(&output));
+    }
+}
+
+#[test]
 fn recent_request_actions_are_humanized_until_technical_details_expand() {
     let mut snapshot = observed();
     snapshot["observability"]["recent_http"][0]["request_id"] =
