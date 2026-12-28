@@ -9,6 +9,28 @@ import pytest
 from tools import generate_audit_acceptance as audit
 
 
+def test_git_head_is_resolved_in_candidate_root(monkeypatch, tmp_path):
+    monkeypatch.setattr(audit, "ROOT", tmp_path)
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        return subprocess.CompletedProcess(command, 0, stdout="a" * 40 + "\n")
+
+    monkeypatch.setattr(audit.subprocess, "run", run)
+    assert audit.get_git_head() == "a" * 40
+    assert calls[0][1]["cwd"] == tmp_path
+    assert calls[0][1]["timeout"] > 0
+
+
+def test_git_head_timeout_fails_closed(monkeypatch):
+    def run(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(audit.subprocess, "run", run)
+    assert audit.get_git_head() == "unknown"
+
+
 @pytest.fixture(autouse=True)
 def candidate_identity(monkeypatch):
     monkeypatch.setattr(audit, "get_candidate_sha256", lambda: "b" * 64)

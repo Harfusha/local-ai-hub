@@ -34,6 +34,57 @@ This measurement does not establish a regression budget, model inference
 performance, or the separate 10k/100k-file pipeline acceptance requirement.
 No live requests run without `--repository-root`.
 
+## Isolated indexing pipeline probe
+
+The [pipeline probe](../tools/pipeline_performance_probe.py) exercises repository
+registration, indexing, lexical RAG storage and an unchanged refresh on a
+temporary synthetic project. Start with the default 100-file pilot:
+
+```powershell
+python -m tools.pipeline_performance_probe --files 100
+python -m tools.pipeline_performance_probe --files 100 --synthetic-vectors
+```
+
+Large runs require explicit operator authorization and `--allow-large`.
+Choose limits for the host before starting. Examples for separately authorized
+10k and 100k runs follow. Redirect JSON to an approved location outside the
+checkout if a retained receipt is needed.
+
+```powershell
+python -m tools.pipeline_performance_probe --files 10000 --allow-large --timeout 3600 --min-free-mib 1024 --max-rss-mib 1024 --synthetic-vectors
+python -m tools.pipeline_performance_probe --files 100000 --allow-large --timeout 14400 --min-free-mib 1024 --max-rss-mib 1024 --synthetic-vectors
+```
+
+The default timeout is 120 seconds, the default minimum free memory and maximum
+process RSS are both 1024 MiB. The probe checks available physical memory,
+process RSS, free disk and Windows system commit headroom. It fails when
+Windows commit headroom cannot be read or is below the minimum. Checks occur
+between steps, so one step can exceed the deadline or resource limit before
+the next check. Large runs can consume substantial CPU, disk and time.
+Do not start them during other heavy workloads.
+
+The JSON records cold and warm timings, resource observations, source identity
+before and after, and coverage. Resource observations include the sample count,
+maximum sampled RSS, and minimum sampled physical and Windows commit headroom
+when available. Cold and warm phases also report attempted step counts,
+total time and maximum step time by preprocessing phase, including a failed
+step in partial results. These extrema can miss peaks between checks. Require `success=true`, an unchanged candidate,
+complete source/hash and RAG file/chunk coverage, and confirmed cleanup.
+A failure can include partial evidence and exits nonzero. Record host, limits,
+fixture size and cache conditions with the result. A 100-file pilot establishes
+only that pilot, and cold/warm here means initial registration and unchanged
+refresh of the fixture. Operating-system cache state is not controlled.
+
+`--synthetic-vectors` uses the deterministic
+[fixture encoder](../tools/pipeline_vector_probe.py) to check persisted vector
+coverage and sampled exact-symbol retrieval. The warm phase checks that
+unchanged files were not re-embedded. This measures vector storage and retrieval
+plumbing. It provides no evidence of real embedding quality, model latency,
+GPU behavior, reranking or live service performance. Without this option,
+vector embeddings are disabled. The probe does not replace full representative
+10k/100k production workloads, independent repeated runs, or matched
+before/after measurements.
+
 ## Evaluate an optimization
 
 Compare the same workload before and after, including setup/allocation costs

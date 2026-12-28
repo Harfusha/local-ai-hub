@@ -7685,3 +7685,727 @@ The MCP/HTTP test also generated a regression-test skeleton from a supplied
 diff using synthetic model output. It verified that the result remains marked
 unvalidated and requires review. Migration drift and read-only database
 preservation passed alongside 21 focused migration tests.
+## Asynchronous job lifecycle
+
+A real isolated HTTP job routed supplied text without model inference,
+completed, returned its result and cancelled a delayed job. Revoking the
+repository scope denied cancellation until scope was restored. The broader
+async selection passed 304 tests, including budgets, replay, cancellation,
+reliability and admission. Initial failures came from test configurations
+without a configured text model; the affected fixtures now declare a
+synthetic model. No live model was used for this roundtrip.
+The additional process-crash and SQLite writer-lock checks passed five tests.
+They used owned child processes and temporary databases. Their fixtures also
+needed an explicit synthetic model route. Crash recovery and lease behavior
+were exercised without live inference.
+
+## Laya advisory and evidence provenance
+
+The focused decision, advisory reuse, runtime baseline, gate, provenance and
+dataset merge selection passed 137 tests. The source provenance, service
+integration, observation telemetry, optional context, consent, evaluation
+policy, candidate and MCP contract selection passed 225 tests.
+
+The source provenance integration test additionally changed a temporary
+source file after fetching its evidence. The retained evidence reported stale,
+preserved its original text and rejected a different root. The updated
+integration file passed 23 tests.
+
+These checks used synthetic checkpoint identities and fake runtime adapters.
+They establish application contracts, including evidence freshness, and
+do not establish live Laya inference quality or hardware performance.
+
+## Live bounded summarization attempt
+
+The connected Hub accepted the corrected `assist` request with
+`task_kind=summarize`, one permitted model call and a 45-second budget.
+Request `req_d91e562980fa` returned HTTP 504
+`request_deadline_exceeded`, with zero reported physical and logical model
+calls. No summary was produced. The first request was rejected before execution
+because its purpose was not a lowercase task label.
+
+The Hub status reported an active Qwen 2.5 7B model and nominal pressure.
+A separate GPU observation showed 4,559 MiB free of 16,303 MiB. Neither
+observation establishes why the request exhausted its deadline. No repeat
+inference was issued. The deadline check in `service_generation.py` can
+replace a late result with a deadline error, so the precise predispatch
+cause remains unverified.
+
+A separate live `assist` classification of `17 * 6 = 101` returned
+`incorrect` with `deterministic_arithmetic`, complete and with zero model
+calls. This verifies the arithmetic route only. The focused bounded-assist,
+field binding, exception boundary and language tests passed 51 tests with
+synthetic backends.
+
+The MCP-to-HTTP bounded-assist roundtrip also passed with an isolated
+server and a synthetic generation response. It accepted a source-grounded
+classification and rejected an invented span. This does not resolve the live
+summarization timeout.
+
+A separate selection of generation, transport, monotonic deadline and workflow
+budget tests passed 118 tests. No live inference was repeated.
+
+## Benchmark source-checkout verification
+
+The benchmark selection initially reported 9 failures and 192 passes.
+A standalone Python import resolved `local_ai_hub` from
+`.venv/Lib/site-packages`. This was initially mistaken for pytest's import
+behavior. A pytest session identity probe subsequently confirmed imports from
+`src/local_ai_hub`, consistent with the existing `pyproject.toml` pythonpath
+setting. Explicit `PYTHONPATH=<checkout>/src` was also used for reverification.
+This confirms the current pytest configuration, not every historical run.
+
+The synthetic surface benchmark now accesses the legacy RAG store through
+the workspace router for instrumentation and restores the router afterward.
+Its cache verification includes the reranker execution identity. The queue
+probe uses a deterministic route without requiring a configured reasoning
+model. Updated mock runtimes no longer falsely advertise Magnitude support,
+and the embedding metric fixture supplies a successful final sample.
+
+With the source path set, the benchmark selection passed 201 tests in
+81.78 seconds. These are synthetic and local contract checks. They do not
+establish Mistral 95B inference, throughput or GPU placement. The prior
+source-sensitive checks need revalidation against the checkout.
+
+A source-pinned run of the coordination, plan, SSE, repository analysis,
+evaluation, async, Laya provenance, bounded assist and one benchmark test
+passed 71 tests in 118.83 seconds. The pytest import probe confirmed the
+checkout's `src/local_ai_hub` path. This covers those tests only.
+
+A GPU observation showed 13,701 MiB free of 16,303 MiB. The Mistral 95B
+benchmark's 13 GiB incremental requirement plus 2 GiB reserve exceeds this
+observation. No large inference was started.
+
+## Verification gate acceptance
+
+A source-pinned selection of verification rules, command opt-in, receipt
+integrity and task completion tests produced 345 passes and three failures
+in 527.84 seconds. The command fixture lacked its configuration, the mocked
+completion returned a non-TaskState object, and the HTTP fixture lacked its
+memory audit. These fixtures were corrected.
+
+The HTTP completion then exceeded the fixture's five-second client timeout.
+A read-only check of the temporary event store showed the transition to
+completed had persisted. The isolated fixture timeout was adjusted to 30
+seconds. Three focused reruns passed in 24.93 seconds and Ruff passed.
+This does not establish a production latency bound.
+
+## Magnitude provider contracts
+
+The source-pinned candidate, ownership, provenance race, scheduler, provider
+safety, qualification deadline, service and transport selection passed 84
+tests in 6.68 seconds. These use controlled fixtures and do not load model
+weights. No Mistral 95B inference or throughput measurement was established.
+
+A GPU observation showed 13,286 MiB free out of 16,303 MiB. This remained below
+the previously identified combined 15,360 MiB requirement (13,312 MiB
+incremental admission and 2,048 MiB reserve). No user process was stopped and no benchmark was dispatched.
+
+## Model lifecycle and catalog observation
+
+The source-pinned release, hash-switch, idle-boundary and resident-model
+selection passed 58 tests in 24.90 seconds. These include controlled backend
+fixtures and do not establish live unload behavior for every provider.
+
+`ollama list` showed no Mistral 95B entry, and `ollama ps` showed no loaded
+Ollama model at observation time. A metadata-only scan of canonical GGUF files
+larger than 15 GiB found one file named
+`NemoChonk-Nano-95B-A7B-Preview-IQ2_XXS.gguf` (27.68 GiB). Its GGUF header
+reported architecture `nemochonk`, name `nano`, 41 blocks and 512 experts
+with 10 selected. This does not establish Mistral provenance or compatibility.
+No weights were hashed, loaded, copied or downloaded for this observation.
+
+## Predispatch deadline evidence
+
+A controlled scheduler reproduced loss of a definitive no-send rejection
+when the parent deadline expired. The generation path now retains that
+rejection for ordinary requests and preserves `request_not_sent` only when
+all recorded attempts report it. Unknown or partially dispatched outcomes
+remain fenced.
+
+The regression failed before the change and passed afterward. The focused
+generation policy, deadline and transport selection passed 147 tests in
+49.72 seconds. Ruff passed. This reproduces an error-reporting defect; it
+does not establish the cause of the earlier live summarization timeout.
+
+## Native desktop accessibility observation
+
+The installed Local AI Hub desktop exposed an accessibility tree with Home,
+Projects, Work, Knowledge, Models, Diagnostics and Settings navigation.
+After activation, the Home tree reported Hub online and cached current-work
+data. A subsequent observation showed Diagnostics / Observability and a
+cached preprocessing probe timeout. The attempted navigation was rejected
+because user input was detected, then the window reported minimized.
+The user-visible navigation was not performed by the agent. No further input
+was issued. Visual layout and complete navigation remain unverified.
+
+### Preprocessing status wire and metadata fixtures
+
+The focused status suite returned 55 passed and one failed. The failing SQLite
+fixture lacked the `paused` column used by the status reader. Added the column to
+both metadata fixtures and reran `tests/unit/test_preprocess_metadata_alias_status.py`
+with 6 passed. This verifies the fixture repair. The live diagnostics probe timeout
+observed in the desktop remains unexplained and unverified by these tests.
+
+### Installed desktop verification and bridge regression
+
+The installed 8.2.1 executable ran its documented `--verify-installed` check
+without changing the interactive window. It exited 1 with `hub_online=false`
+and `Hub is offline`; the Projects read was not reached. Report saved at
+`C:\Users\Adam\AppData\Local\Temp\local-ai-hub-installed-check-3007a8ca2a524e2e8654cf250e89db42.json`.
+This observation does not establish why readiness failed or whether cached
+Home status was current. No service restart was performed.
+
+The desktop observability, bridge and installed-Laya test selection initially
+returned 295 passed and one failed. A synthetic CPU worker test depended on
+real host memory admission. Mocked admission in that test only. The same
+selection then passed all 296 tests; Ruff passed on the changed test. This is
+source-level coverage and does not resolve the installed readiness failure.
+
+A separate compact Hub status returned `hub_online=true`. One targeted
+loopback readiness reason read returned `ready=true`, `reason=ready` on port
+11435. These were later observations, so the earlier failure may have been
+transient. After readiness was confirmed, one additional installed check
+reached Projects and exited 0 with `hub_online=true` and `projects_read=true`.
+Report saved at
+`C:\Users\Adam\AppData\Local\Temp\local-ai-hub-installed-check-4383b0e851b041ca9629acc8abc37024.json`.
+No service restart was performed.
+The source verifier now reports `Hub readiness was not confirmed` when its
+probe fails. The installed binary still contains its previous behavior. No Rust
+build or deployment was performed. `rustfmt --check` passed for the source file.
+
+### Executed synthetic surface benchmark
+
+Ran `tools/benchmark_surfaces.py` against the checkout source with 20 files,
+100 RAG chunks, 3 repetitions, 5 light repetitions and concurrency 1 and 2.
+The run exited 0 in 17.88 s. It reported 16 passed stages, 4 skipped, no failed
+stages, and 5 supported synthetic quality checks passing. Peak process RSS was
+116,232,192 bytes. Code generation, speech and vision were skipped. No inference
+was requested and GPU memory was not measured by this benchmark.
+
+Record: `C:\AI\benchmarks\local-ai-hub\surface-smoke-04042bb2df3d41b583ef101434782dec\surface-benchmark-1798424299343189900.json`.
+This is a small synthetic run. Plan-grade repetitions, concurrency, matrix and
+model goldens remain incomplete. A separate GPU observation showed 4,432 MiB free
+of 16,303 MiB, below the previously established Mistral95 admission floor.
+
+### Windows benchmark timeout and queue fixture repair
+
+A larger synthetic run with 100 files, 1,000 chunks, 30 comparison repetitions,
+100 light repetitions and concurrency 1/4/16/32 exceeded its 180 s timeout.
+Its worker was absent while the idle launcher remained. Only the verified
+launcher for this run was stopped. No user applications were stopped.
+
+A real subprocess regression reproduced the Windows inherited-pipe wait.
+The benchmark worker now redirects output to temporary files, avoiding the
+pipe EOF wait on timeout. A real CLI run with the larger workload returned
+`benchmark_timeout`, exit 124, in 45.29 s for a 45 s limit. It did not produce
+a completed benchmark record. The timeout tests passed.
+
+The full surface benchmark test file initially had four failures caused by
+missing synthetic model configuration and mocks still targeting `reason` after
+the queue probe switched to `route`. Updated the fixtures and mocks. All 95
+surface tests then passed in 145.80 s; Ruff passed. A post-fix small CLI run
+completed in 11.99 s with no failed stages. Record:
+`C:\AI\benchmarks\local-ai-hub\surface-postfix-680d6eda81314746a8f2b673d2354d11\surface-benchmark-1798425311338492900.json`.
+A medium synthetic CLI run completed with 100 files, 1,000 chunks, 3 comparison
+repetitions, 10 light repetitions and concurrency 1/4/16/32. It passed 16 stages,
+skipped 4, and had no failed stages. Duration 61.61 s, peak RSS 123,916,288 bytes.
+Record: `C:\AI\benchmarks\local-ai-hub\surface-concurrency-4a101787e9e84c06b7dc82993a0223f2\surface-benchmark-1798425439676277900.json`.
+A 1,000-light-sample run exposed HTTP 429 after the isolated server exhausted
+its default request quota. The benchmark now disables the rate limit on that
+isolated server only and records the policy in metadata and workload identity.
+The diagnostic now includes the HTTP status and a bounded error code.
+
+The subsequent high-sample run reached the 600 s limit and returned exit 124.
+No completed record was produced. All 95 surface tests passed afterward in
+129.61 s, and Ruff passed. The full matrix benchmark remains unverified.
+
+### Live local inference benchmark
+
+A single Hub `hardware_benchmark` request for the installed
+`qwen3.5:2b-q4_K_M` model succeeded through Ollama. The prompt requested the
+integer result of 17 × 19. The backend reported one attempt, 3 output characters,
+25.9 ms generation duration, and 161.49 prefill tokens/s. The reported model
+digest was `1e2d21a4f03ab9e4a9c1976a4b7e88f21de61d65f2c5485d8fde8942be73f1e7`.
+The requested context was 4096 tokens and qualification remained unknown.
+VRAM was sampled device-wide, so per-model GPU placement was not established.
+This is one short prompt, without a quality suite or repeatability measurement.
+
+The installed Ollama catalog still contained no Mistral95. This small-model
+result does not establish Mistral95 integration or performance.
+
+### Current behavioral inventory and candidate drift
+
+The source inventory check returned 683 rows without drift. The first
+behavioral gate run retained an unchanged candidate and passed 156 operations.
+It found 323 operations without reviewed bindings and 25 conditional exclusions.
+The generated report is in
+`build/api-coverage/behavioral-run-f071cfc7873f4eacafd3f8f407c97c49.json`.
+
+Added ten reviewed bindings for artifact reads/listing, repository source and
+fenced task lifecycle operations. The targeted MCP tests passed. A second gate
+run produced 132 passing selector outcomes covering 166 operations, but its
+candidate changed during execution. No candidate-bound passes were accepted.
+The report is in
+`build/api-coverage/behavioral-run-1f62a6de11464810be97a9b949ed42a2.json`.
+It still lists 313 missing bindings and 25 conditional exclusions. Shared plan
+and release-check files changed during the run. The gate's identity check was
+kept intact. A stable candidate and additional behavioral coverage are needed.
+
+The binding registry was concurrently split into product-area modules. Removed
+seven duplicate entries introduced during that transition, preserving the
+existing module bindings. The current registry imports successfully with
+167 bindings and zero stale source markers. Six focused HTTP tests and Ruff
+passed. The full gate has not yet been rerun against this latest source state.
+
+A subsequent gate run used before/after per-file fingerprints. It found 168
+bound operations and 311 without bindings, with 25 conditional exclusions.
+The candidate changed in eight Git-visible files, including the shared plan,
+preprocessing, RAG and release documentation. The gate accepted zero
+candidate-bound passes. Of 134 distinct selectors, 133 passed and one HTTP
+bundle-export selector failed. Its isolated rerun passed, followed by the
+same HTTP selector group passing 17 tests. The original failure remains
+unexplained. The candidate gate is still unproven.
+
+Evidence: `build/api-coverage/gate-snapshot-5f19e46c4d194b21848276ef529d98ed`
+contains the fingerprints and behavioral output. The HTTP recheck log is
+`build/api-coverage/http-selector-recheck-045436148d0c4ef4ad9f39c418a4808c.log`.
+
+An additional isolated MCP roundtrip previewed, applied and rejected a
+conflicting batch replacement against a temporary file. The repository MCP
+source-range test file passed 10 tests, and Ruff passed. Added the corresponding
+reviewed binding. The registry now loads 168 bindings. A new full candidate
+gate run remains outstanding.
+
+The MCP replacement test now claims, lists, renews and releases a lease on an
+untracked file in a temporary Git repository. It verifies an unleased write is
+rejected and the leased write succeeds. The test passed.
+
+A new isolated MCP work-order test retrieved status and detail, cancelled the
+queued order and waited for its terminal state. A cancelled wait reports
+`success=false` with `status=cancelled`. The work-order HTTP test file passed
+8 tests, and the final MCP test passed again after adding an identity assertion.
+Ruff passed. The registry currently loads 176 bindings; these new bindings have
+not yet been accepted by an unchanged-candidate full gate.
+
+The MCP work-order roundtrip also submits a bounded order through HTTP with
+execution disabled in the fixture, then retrieves and cancels it. The initial
+submit rejection came from the fixture's disabled capability configuration.
+The corrected fixture explicitly enables the capability on both sides.
+The original runtime code was retained. The complete work-order HTTP test
+file passed again with that runtime (8 tests). This verifies transport and
+queued-order management, without claiming a live model execution.
+
+The submit and HTTP work-order bindings passed source validation. Six MCP
+tool bindings were added with scoped behavior claims. The registry now loads
+184 bindings. The targeted selector run passed 13 tests.
+
+The subsequent behavioral gate ran 141 distinct selectors successfully.
+The Git-visible candidate changed during the run, so the gate accepted zero
+candidate-bound operations. It reported 184 candidate-changed operations,
+295 without a reviewed binding, 25 conditional exclusions and zero source
+inventory drift entries. This is diagnostic evidence only. Full acceptance
+requires an unchanged candidate and the remaining bindings.
+
+Evidence: `build/api-coverage/gate-7f48eb32b4a248f496f8a46ded990b51.json`.
+
+Four additional HTTP bindings cover swarm listing and detail, dependency
+audit forwarding and affected-test forwarding. Their four focused tests
+passed. These tests use service stubs to verify HTTP argument forwarding and
+response serialization. The registry now loads 188 bindings. They were added
+after the full gate run and have no full candidate acceptance yet.
+
+Further bindings cover 18 HTTP POST operations and three database/test-matrix
+operations. The corresponding focused runs passed 20 tests. The database
+and matrix checks used an isolated Git project and SQLite fixture. Ruff and
+binding source checks passed. The registry now loads 209 bindings. These
+additions still need full candidate acceptance.
+
+Six browser/vision HTTP bindings now cover capability, capture, review,
+staging, commit and abandonment. Both isolated HTTP lifecycle tests passed.
+No live browser extension or vision model was exercised. The registry loads
+215 bindings. Ruff and source linkage checks passed.
+
+A current inventory check found zero invalid binding sources, zero bindings
+absent from inventory and zero inventory drift entries. Three further bindings
+cover chat, cold metadata and reason fallback through the HTTP adapter.
+The synthetic Ollama loopback test file passed all three tests. The registry
+now loads 218 bindings. These tests do not establish real model inference.
+
+Six more bindings cover repository reads, memory, query expansion and lease
+lifecycle. Source linkage and Ruff passed. The focused HTTP group initially
+failed one of 18 tests intermittently with memory_lookup_deadline_exceeded.
+The immutability test now uses a scoped 10-second lookup allowance to tolerate
+Windows Git latency. Production retains its one-second deadline. The complete
+focused group then passed all 18 tests. The test reports warning codes on
+failure. The registry loads 226 bindings. Full candidate acceptance remains open.
+
+The next full gate kept the candidate unchanged and accepted 176 operations.
+It found 253 unbound operations, 25 conditional exclusions and 50 operations
+whose test report was unavailable. All 37 affected selectors belonged to the
+large HTTP test file. The runner now splits each file into batches of at most
+six selectors while retaining the two-process concurrency limit and the
+180-second per-process deadline. The runner regression tests passed (13 tests).
+All 37 affected selectors passed in the bounded recheck. This recheck alone
+does not establish candidate-bound acceptance.
+
+Evidence: `build/api-coverage/gate-e098db77e0a249559a8e052254fb7c1e.json` and
+`build/api-coverage/selector-batch-recheck-e098db77.json`.
+
+A subsequent full gate ran 172 selectors successfully, but the candidate
+changed and no operations were accepted for that candidate. It reported 253
+unbound operations and 25 conditional exclusions. Evidence is
+`build/api-coverage/gate-fe01228804a14889bd67f5f62d8e9b01.json`.
+
+The gate now reports up to 100 changed candidate paths, including index
+changes, without exposing file contents. Prefix routes can no longer be
+accepted from one example. A source-inventory regression had expected a
+prefix link despite the scanner deliberately rejecting prefix links. The
+expectation was corrected. Sixteen focused gate and inventory tests passed
+after the fix, and Ruff passed. The full inventory test run before this fix
+had 775 passes and one failure.
+
+The following full gate ran 169 selectors successfully. It accepted zero
+operations because 11 Git-visible files changed during the run. The new
+candidate diagnostic lists those paths, including scheduler, Ollama and
+performance-probe work. The gate reports 243 unbound operations, 14 prefix
+boundaries requiring concrete coverage and 25 conditional exclusions.
+Evidence: `build/api-coverage/gate-4ba1edac0e844a7ab96890ee0f9895b6.json`.
+
+Subsequent focused checks added reviewed bindings for repository analysis,
+Agent OS plans, evaluation and async job control. The async test uses real
+MCP and loopback HTTP with an isolated SQLite queue; dispatch is intercepted,
+so it does not prove model execution. The lifecycle and gate tests passed
+(18 tests). The registry contained 277 bindings with valid source markers.
+These are source links and focused test results. A fresh candidate-bound gate
+has not accepted these additions yet.
+
+The next full gate ran 172 selectors successfully, but 12 files changed
+during execution. It accepted zero operations for the candidate. It reported
+195 operations without reviewed bindings and 14 prefix boundaries, plus 25
+conditional exclusions. The changed paths and diagnostic outcomes are in
+`build/api-coverage/gate-12954ebfcb5d469e8e526e0e79f0d3b0.json`.
+A subsequent focused capability projection test and gate tests passed
+(11 tests). The registry then contained 278 valid source links. These
+additional links remain subject to a stable-candidate gate.
+
+The source inventory previously marked every path in a mixed condition
+as a prefix if one path used startswith. Classification now distinguishes
+each route literal and ignores unrelated startswith calls. The log sources
+and tail routes are exact; a real loopback test covers authorization,
+pagination, stale cursors and path rejection. The source inventory passed
+with no drift, and 771 inventory/gate tests passed before two new route
+regressions were added. Both regressions and the live log test passed.
+The subsequent inventory found 13 prefix routes, including browser OPTIONS,
+with no source drift. Actual prefix dispatch remains separately unverified.
+
+Four repository HTTP bindings now point to the isolated Git-project
+roundtrip. Its test and the gate tests passed (12 tests); all 282 source
+markers were valid at that check. The browser preflight test also passed
+for a configured origin on a synthetic browser path and returned 403 for
+an unlisted origin. This samples namespace behavior and does not establish
+complete browser prefix coverage.
+
+The isolated MCP/HTTP session-memory test now covers record, get, find,
+delete, cross-session denial and rejection of global promotion. A separate
+Git-backed task fixture covers blackboard update, read, merge and delete.
+The combined Agent OS and gate checks passed 36 tests. All 290 registry
+source markers were valid and Ruff passed. Successful memory promotion
+and stable-candidate acceptance remain unverified.
+
+An isolated Git-backed MCP/HTTP incident test now previews and records
+a fixture incident, finds it, and obtains the verified-fix retry decision
+from its fingerprint. The test passed. Gate regression tests and Ruff
+passed; 293 source markers were valid at that check. The incident decision
+registry entry now points to the Git-backed roundtrip.
+
+The MCP pubsub test additionally verifies durable sequence cursors,
+topic separation and sender identity. Five pubsub tests passed. Private
+session and Git-backed task question/answer lifecycles also passed.
+The gate regression tests and Ruff passed; 295 source markers were valid
+at this check. Stable-candidate acceptance remains open.
+
+The isolated MCP/HTTP semaphore test verified contention, owner-only
+release, status and subsequent acquisition. The event wait test verified
+filtering and immediate timeout, synchronizing on the actual subscription.
+Both passed. Ruff and 14 gate regressions passed, with 299 valid source
+markers at the time of the check.
+
+### Live Ollama hardware benchmark
+
+The Hub ran the same Python-function prompt with a 128-token cap and
+4096-token context on the RTX 5070 Ti. Backend timestamps and request IDs
+identify the observations below. These are single runs under varying load.
+
+| Model | Result | TTFT | Generation rate | Loaded VRAM | Request |
+| --- | --- | --- | --- | --- | --- |
+| qwen3.5:2b-q4_K_M | 128 tokens | 2908.88 ms | 271.59 tok/s | 1,604,939,937 bytes | req_e8d6a4ec68a1 |
+| qwen2.5-coder:7b-instruct-q4_K_M | 123 tokens | 2861.08 ms | 141.49 tok/s | 4,647,592,917 bytes | req_aecc6585ab6d |
+| qwen2.5-coder:14b-instruct-q4_K_M | Admission rejected, target estimate unavailable | — | — | — | req_75abba1293d6 |
+
+The successful runs report observed backend token counts and loaded-model
+VRAM. Peak VRAM is device-wide and cannot be attributed solely to the model.
+The benchmark does not expose generated text for correctness grading. The
+14B response was nonterminal and retryable, with inference attempts unknown.
+It was not repeated or bypassed. The installed Ollama catalog contained no
+Mistral95 model. No weights were downloaded. Model identity and calibration
+must be established before a comparable 95B run can be reported.
+
+A live completion attempt exposed an MCP contract mismatch: the handler
+forwarded `language`, but the action contract rejected it. The contract now
+allows it, and a registered MCP regression verifies forwarding. The focused
+completion, routing and execution-budget suites passed 136 tests; Ruff passed.
+Subsequent code-completion requests for 2B and 7B were rejected before
+inference by VRAM admission (unknown target estimate and insufficient budget,
+respectively). These requests were not retried. Generated-code correctness
+therefore remains unverified.
+
+### Latest full behavioral gate
+
+All 177 selected tests passed diagnostically. The candidate changed in 29
+Git-visible paths during the run, including scheduler, retrieval and desktop
+sources. The gate therefore accepted zero operations. Its result lists 173
+operations without reviewed bindings, 12 prefix boundaries and 25 conditional
+exclusions. Evidence is
+`build/api-coverage/gate-5dd38f38eca14d63bcc18477321cc788.json`.
+No source drift was reported by the inventory. This run does not establish
+stable-candidate acceptance.
+
+The isolated Git-project MCP test now records actual HTTP POST dispatch for
+eight repository analysis routes and checks their domain results. Both tests
+in that file passed. The source inventory classified all eight as exact
+routes, with no drift. A second run verified 18 additional dispatch paths. The registry then
+contained 325 valid source links.
+
+The same Git fixture also verified cross-project, patch/revert, dependency
+audit and outline HTTP dispatch. Two tests passed. Three additional unbound
+operations were linked, bringing the registry to 328 valid links. The
+inventory had no drift and 14 gate regressions passed.
+Ruff passed. A new full candidate gate has not accepted these additions.
+
+An isolated MCP/HTTP learning test created a candidate, rejected a skipped
+transition, advanced through replay, shadow, canary and approval, and rejected
+an unsigned promotion without changing the stored status. The fixture enables
+full telemetry in its temporary operator configuration. The default telemetry
+gate rejected the first attempt as designed. Successful signed promotion and
+production model improvement remain unverified.
+
+HTTP roundtrip tests also checked incident listing with resolved filters,
+cross-project isolation and invalid filters. Daemon listing checked an empty
+result, cross-project denial and the detailed-telemetry gate. Both tests passed.
+A running daemon remains a separate acceptance case. A real task-scoped SSE
+connection also delivered a newly appended event and resumed after
+Last-Event-ID without replaying the earlier event. The first unscoped request
+was rejected; the passing test uses an authorized task and repository.
+
+The source-outline HTTP test exposed a missing file returning 500. The
+outline result now classifies missing files as 404 and outside-root paths as
+403, with terminal, non-retryable errors. The isolated Git/HTTP and source
+tests passed (17 tests). Ruff passed.
+
+Registered-operation inventory was exercised through a real HTTP listener,
+the source desktop bridge and MCP. Tests compared paginated results for
+jobs, work orders and swarms, checked project partitions and finalizing
+state, and rejected invalid or duplicate query parameters. The three
+focused test files passed 35 tests. This uses isolated fixture state.
+
+A live repository search returned `reranker_outcome_unknown` with
+`cleanup_unconfirmed=true`, `terminal=false` and request
+`req_b7b2799ba128`. Search results were not verified. The operation was
+not repeated because worker cleanup was unconfirmed. This does not establish
+a successful live rerank or prove that its GPU lease was released.
+
+The subsequent full behavioral gate wrote
+`build/api-coverage/gate-c6ced553f6f249638c6ef320fd5b57bf.json`.
+All 181 executed selectors passed. The candidate changed in 26 paths during
+the run, so the gate accepted zero operations. It reported 329 candidate-bound
+operations, 137 without reviewed bindings, 12 prefix boundaries and 25
+conditional exclusions. Inventory drift was zero. This run cannot establish
+stable-candidate acceptance. No other owners' changes were reverted.
+
+The isolated HTTP wire test additionally checked plan-catalog pagination,
+invalid page size and stale registry revision rejection. It passed with Ruff.
+
+The Git-project MCP test also exercised map, profile, investigation, call
+graph, inheritance, refactor impact, skeletonization and rename preview.
+It checks that preview leaves the file unchanged. Semantic and intelligence
+results used the deterministic fallback with Serena disabled. Package audit
+reported unknown status and warnings. Secret scanning detected a synthetic
+fixture without returning the secret. Two tests and Ruff passed.
+
+A subsequent test exposed a stale API inventory after a new source file
+appeared. API inventory now obtains a fresh repository fingerprint on initial
+extraction. Continuations remain cache-only and use the last exact observation.
+The live MCP fixture verified a new FastAPI route and two revision-bound pages.
+Security audit and reachability analysis also ran on the fixture. The three
+focused files passed 28 tests and Ruff. Continuations cannot detect changes
+that have not yet been observed by the tracker.
+
+Plan initialization, task deletion, validation and archiving passed over
+MCP/HTTP. The steering test now binds an actual persisted task through MCP,
+rejects a mismatched session and reconciles the plan and specification.
+The plan roundtrip and steering suite passed 51 tests with one POSIX-only
+skip on Windows. The changed HTTP steering test passed again separately.
+
+The isolated MCP swarm test verified dispatch, list, status, role transitions
+and cancellation. Reviewer approval rejected caller-reported test success
+because no matching trusted command evidence exists. The rejected step left
+the swarm in REVIEWING without a receipt. The HTTP error now reports 409
+and `trusted_swarm_evidence_required` instead of 500. The focused test and
+Ruff passed; 76 existing swarm/durability tests also passed. Successful
+approval with trusted evidence remains unverified. The test command was
+executed by the fixture separately, so the swarm did not attest its execution.
+
+The indexed Git fixture also verified POST symbol lookup, symbol search,
+file outline, callees, inheritance implementations and declaration lookup.
+A missing declaration returned 404 and invalid callee pagination returned
+400. Both repository-analysis tests passed.
+
+The isolated MCP/HTTP async retry test passed. A safe queue failure created
+one new linked job and executed it once. An uncertain outcome and a different
+repository root were rejected without another execution. The executor was a
+fixture, so this does not establish model inference or production recovery.
+
+The isolated HTTP artifact/evidence roundtrip passed. Listing and retrieval
+returned the stored artifact. Evidence verification reported current content,
+then stale content after the fixture changed the source file. The stored
+evidence also lost source verification. No external files were accessed.
+
+A separate direct HTTP plan lifecycle now passed alongside the MCP
+roundtrip. Initialization, creation, validation and archival persisted the
+archived lifecycle in a temporary Git project. Both tests and Ruff passed.
+
+The isolated Git repository analysis suite now also checks the HTTP paths
+observed for map, profile, investigation, call graph, refactor impact,
+skeletonization, reachability and API specification. Both tests passed with
+Ruff. Refactor impact uses /api/refactor_impact. The fixture verifies local
+analysis results and routing, with external inference disabled.
+
+Workspace memory HTTP lifecycle passed with 16 focused tests and Ruff.
+The test exposed missing entries and version conflicts incorrectly reported as
+HTTP 500. The HTTP adapter now returns 404 for missing entries and 409 for
+version conflicts, with stable error codes. Workspace isolation, search and
+deletion were checked against temporary state.
+
+Four HTTP acceptance selectors passed for partial batch delivery, named
+source routing and plan steering reconciliation. The model-facing services
+in the delegation and solve tests were stubbed. Plan reconciliation used
+persisted temporary task and plan state.
+
+Five supplied-task HTTP cases passed for assist, vision, scaffold,
+speculative draft and transcription. They verify dispatch with fixture
+services and rejection when a requested journal is unavailable. Actual
+generation and transcription were not exercised in these cases.
+
+The scoped mock-generation and rename MCP/HTTP test passed. It now records
+the actual HTTP routes and verifies that the generated mock and applied
+rename stay within the temporary project. Outside-root requests were denied.
+
+The MCP transcription test passed with a temporary WAV and fixture
+transcriber. It verifies the audio path and Czech language hint reach HTTP.
+Speech recognition quality and the real transcription runtime remain untested.
+
+The MCP candidate and session memory lifecycle tests passed. Forged candidate
+promotion and unauthorized memory promotion were rejected. These checks cover
+denial and state preservation; successful privileged promotion remains unverified.
+
+The full behavioral gate completed against an unchanged candidate.
+Report `build/api-coverage/gate-5ee770e10a3c4749a4e4447c8d8a19bc.json`
+records 395 passed operations across 193 selectors, 71 operations without a
+reviewed binding, 12 prefix boundaries requiring concrete coverage, and 25
+conditional exclusions. Source inventory drift was zero. The gate exited 1
+because coverage is incomplete. Candidate identity was
+`e6070b4efe54b775b34d9a28f51ebebb152388b814739ed622a7f9ff4c98c98f`
+at HEAD `b68dd4d4dfec12b769c54b115ab19a0daf513354`. The report is local
+and ignored by Git. This documentation update occurred after the snapshot.
+
+The HTTP batch replacement test found missing target text reported as 500.
+The adapter now reports 409 for missing targets and CAS conflicts, and 422
+for ambiguous targets. Preview and rejected edits left both fixture files
+unchanged. Successful application updated both files. The focused suite
+passed 23 tests and Ruff. These changes postdate the gate snapshot above.
+
+An isolated HTTP coordination test passed. It checked semaphore acquisition,
+contention, status and release, then delivered a filtered event to a waiting
+HTTP request. The test synchronized on subscription before publishing.
+
+The MCP fast context and bounded repository pipeline test passed with local
+models disabled. It retrieved the fixture symbol and completed map and profile
+steps. Adaptive model-ranked context was not exercised. The same test also
+generated a deterministic test scaffold through HTTP. The scaffold explicitly
+requires review and is incomplete. Model-generated tests remain unverified.
+
+The isolated Git analysis suite also passed import resolution, test inventory,
+call-graph diff, dependency slicing, security audit and symbol callgraph
+checks. The test recorded the corresponding HTTP dispatches. Ruff passed.
+
+MCP task creation and completion verification passed against persisted
+temporary state. Verification correctly reported unsatisfied criteria without
+receipts. The session-bound cancellation test also passed.
+
+Read-only HTTP checks passed for desktop resource attribution, scoped
+preprocessing status and security audit. Maintenance GET requests returned
+405 with Allow: POST, and the favicon route returned its intended 404.
+The resource check measured this process tree without a shared model backend.
+
+Maintenance POST tests passed with isolated SQLite files. Optimization counted
+one successful database, purge removed only the stale fixture entry, and
+error resolution succeeded in minimal telemetry mode. The latter exposed a
+missing telemetry schema: minimal mode now resolves in-memory events without
+creating a database when no persistent store exists. Nine focused tests and
+Ruff passed. The optimization counter was already corrected in the shared
+checkout by the time its regression test ran.
+
+HTTP mode control rejected an invalid mode and preserved the active mode.
+Swarm step and cancellation routes were observed during the MCP lifecycle.
+No transition to a resource-restricting mode was performed.
+
+MCP task sync initially omitted the repository root, causing scoped export
+to fail. The adapter now forwards the root. The isolated test verified
+task-scoped export and HTTP 403 for global import. The security boundary
+remains in place. The focused sync suite passed 27 tests and Ruff.
+
+The learning and completion tests now also assert the observed HTTP routes.
+Both passed with persisted temporary state and Ruff.
+
+The large task context recovery test passed in both diagnostics modes through
+MCP and HTTP. It checked exact artifact identities and bounded responses.
+The two cases took approximately 115 seconds.
+
+The MCP route test returned the matching source line without a configured
+model. MCP preprocessing refresh and business-logic refresh passed against
+isolated state. The latter verified queueing after a fixture state change,
+with background execution disabled.
+
+## Additional practical checks
+
+On 2026-12-28, the desktop HTTP bridge exercised scoped session briefing and
+plan binding, including wrong-root and stale-revision rejection. Persisted
+task rollback passed with isolated database and file state. The same run found
+the conversation continuation fixture enabled a retired configuration key.
+The fixture now enables the current task/model keys and the production-route
+transcript test passes with a deterministic fake generator.
+
+An isolated Git repository passed HTTP worktree listing, merge simulation and
+prune. The test confirmed the working tree, index and HEAD remained unchanged.
+An installed Chromium browser captured a local loopback fixture through MCP
+and HTTP, including a DOM and screenshot artifact. The authorized purge route
+then removed one capture bundle while retaining artifacts shared by another.
+The combined Agent OS behavioral binding module passed, 45 tests in 252
+seconds. Ruff passed for the changed gate, test and conversation fixture files.
+
+A real bounded compression request was rejected before inference with
+`model_preparation_failed` and `native_plan_ram_reserve_low`. It recorded
+zero model calls. The request allowed one call and no retry. No inference
+quality or runtime model behavior is established by that attempt.
+
+The last complete surface gate remains tied to its earlier candidate hash and
+reports 395 passing operations, 71 unbound operations, 12 prefix boundaries,
+25 conditional exclusions and zero drift. Since then, the registry has 451
+reviewed bindings. All selectors parse and all operation markers resolve, but
+21 operations from that older snapshot still lack a binding. The changed
+candidate has not yet passed a new full gate, so these numbers are inventory
+evidence rather than current acceptance. Model-backed generation, review,
+compression, embedding and evaluation remain unverified at runtime. Dangerous
+task-repair/budget/reap paths still require their explicit authorization and
+were not invoked against live state.

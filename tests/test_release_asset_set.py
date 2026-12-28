@@ -27,3 +27,9 @@ def test_release_assets_reject_empty_and_invalid_version(tmp_path):
         verify_assets(tmp_path, "8.2.1")
     with pytest.raises(ValueError, match="Invalid release version"):
         expected_assets("../8.2.1")
+
+
+@pytest.mark.parametrize("version", ["08.2.1", "8.02.1", "8.2.01", "８.2.1", None])
+def test_release_assets_require_canonical_stable_version(version):
+    with pytest.raises(ValueError, match="Invalid release version"):
+        expected_assets(version)

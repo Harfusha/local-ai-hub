@@ -64,7 +64,7 @@ individual actions; a table row is not permission to call every action.
 
 | Family | Purpose | Important boundary |
 |---|---|---|
-| `local_ai_status` | Compact Hub/model readiness | Use `detail="brief"`; it has no `action`, `root` or `workspace`. |
+| `local_ai_status` | Compact Hub/model readiness | Only `detail="brief"` is supported. It has no `action`, `root`, `workspace`, `min_duration_ms` or `trace_action` parameters. Use the [HTTP trace endpoints](HTTP_API.md#http-api) for trace inspection. |
 | `local_ai_repo` | Indexed facts, search, source relationships, adaptive context and Git/change analysis | Select an exposed action and supply the actual repository root. |
 | `local_ai_artifact` | Exact source and stored evidence | `source` uses `root`/`path`; `get` and `slice` require a returned `artifact_id`. |
 | `local_ai_rag` | Root-scoped semantic retrieval and document ingestion | Semantic candidate counts are approximate; use lexical repository search for exact source matches. |

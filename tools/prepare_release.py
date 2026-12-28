@@ -10,6 +10,34 @@ import tomllib
 from datetime import date
 from pathlib import Path
 
+def _write_release_files(files: dict[Path, str]) -> None:
+    # Capture every preimage before touching any release metadata.
+    originals = {path: path.read_bytes() for path in files}
+    attempted: list[Path] = []
+    try:
+        for path, text in files.items():
+            if path.read_bytes() != originals[path]:
+                raise OSError(f"release metadata changed independently: {path}")
+            attempted.append(path)
+            path.write_bytes(text.encode("utf-8"))
+    except (OSError, KeyboardInterrupt) as exc:
+        errors = []
+        for path in reversed(attempted):
+            try:
+                current = path.read_bytes()
+                if current == originals[path]:
+                    continue
+                if not files[path].encode("utf-8").startswith(current):
+                    errors.append(f"{path}: changed independently")
+                    continue
+                path.write_bytes(originals[path])
+            except OSError as restore_error:
+                errors.append(f"{path}: {restore_error}")
+        if errors:
+            raise RuntimeError("Release metadata restoration failed: " + "; ".join(errors)) from exc
+        raise
+
+
 _COMPONENT = r"(0|[1-9][0-9]*)"
 _SEMVER = re.compile(rf"{_COMPONENT}\.{_COMPONENT}\.{_COMPONENT}")
 _PACKAGE_VERSION = re.compile(r'^version\s*=\s*"([^"\r\n]+)"$', re.MULTILINE)
@@ -99,13 +127,14 @@ def prepare_release(root: Path, bump: str, tags: list[str], release_date: date) 
         extra_writes[security] = security_text
 
     release.update(version=version, release_date=release_date.isoformat(), status="production-ready", focus=f"Release {tag}")
-    package.write_text(_PACKAGE_VERSION.sub(f'version = "{version}"', package_text), encoding="utf-8")
-    init.write_text(_INIT_VERSION.sub(f'__version__ = "{version}"', init_text), encoding="utf-8")
-    manifest.write_text(json.dumps(release, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    readme.write_text(readme_text, encoding="utf-8")
-    changelog.write_text(f"{heading}\n\n{entry}\n\n{notes}\n\n{history}", encoding="utf-8")
-    for path, text in extra_writes.items():
-        path.write_text(text, encoding="utf-8")
+    _write_release_files({
+        package: _PACKAGE_VERSION.sub(f'version = "{version}"', package_text),
+        init: _INIT_VERSION.sub(f'__version__ = "{version}"', init_text),
+        manifest: json.dumps(release, ensure_ascii=False, indent=2) + "\n",
+        readme: readme_text,
+        changelog: f"{heading}\n\n{entry}\n\n{notes}\n\n{history}",
+        **extra_writes,
+    })
     return tag
 
 

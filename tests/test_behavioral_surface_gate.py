@@ -31,7 +31,7 @@ def _fixture(tmp_path, monkeypatch, source, *, outcome="passed", change=False):
                         lambda root, selectors: {selector: run(root, selector) for selector in selectors})
 
     module = SimpleNamespace(
-        _behavioral_candidate_identity=lambda _: state["candidate"],
+        _behavioral_candidate_identity=lambda _, **kwargs: state["candidate"],
         collect_inventory=collect,
         _findings=lambda inventory: inventory,
         coverage_rows=lambda _: [{"surface": "HTTP GET", "name": "/api/example",
@@ -104,6 +104,28 @@ def test_inventory_change_invalidates_passing_runtime(tmp_path, monkeypatch):
     assert not result["success"] and not result["candidate_unchanged"]
     assert not result["passed"]
     assert result["uncovered"][0]["reason"] == "candidate_changed"
+
+
+def test_candidate_changes_identifies_paths_and_keeps_summary_compact():
+    before = {"head": "a", "sha256": "one", "file_fingerprints": {"a.py": "old", "gone.py": "x"},
+              "index_entries": {"a.py": "old-index"}}
+    after = {"head": "b", "sha256": "two", "file_fingerprints": {"a.py": "new", "new.py": "y"},
+             "index_entries": {"a.py": "new-index"}}
+    assert gate._candidate_changes(before, after) == {
+        "paths": ["a.py", "gone.py", "new.py"], "count": 3, "head_changed": True,
+    }
+    assert gate._candidate_summary(before) == {"head": "a", "sha256": "one"}
+
+
+def test_prefix_cannot_be_accepted_from_one_example(tmp_path, monkeypatch):
+    source = 'def test_operation():\n    assert get("/api/example")["value"] == 7\n'
+    module, state = _fixture(tmp_path, monkeypatch, source)
+    module.collect_inventory = lambda _: {"drift": [], "http_routes": [
+        {"method": "GET", "path": "/api/example", "match": "prefix"},
+    ]}
+    result = gate.run_gate(tmp_path, module)
+    assert not result["success"] and not result["passed"] and not state["calls"]
+    assert result["uncovered"][0]["reason"] == "prefix requires concrete route coverage"
 
 
 def test_reviewed_binding_with_passing_runtime(tmp_path, monkeypatch):

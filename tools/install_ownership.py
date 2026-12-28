@@ -39,7 +39,8 @@ def _relative_paths(paths: list[str] | None) -> list[str]:
         if not isinstance(raw, str) or not raw or "\x00" in raw:
             raise ValueError("managed paths must be non-empty relative strings")
         path = PurePosixPath(raw.replace("\\", "/"))
-        if path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
+        if (not path.parts or path.is_absolute() or ":" in raw
+                or any(part in {"", ".", ".."} or part.endswith((" ", ".")) for part in path.parts)):
             raise ValueError(f"unsafe managed path: {raw}")
         result.add(path.as_posix())
     return sorted(result)
@@ -75,8 +76,8 @@ def _atomic_json(path: Path, value: dict[str, Any]) -> None:
 
 def _read_valid_manifest(root: Path) -> dict[str, Any] | None:
     path = root / MANIFEST_NAME
-    if path.is_symlink():
-        raise ValueError("ownership marker must not be a symlink or reparse point")
+    if _has_link_component(root) or _is_link_or_reparse(path):
+        raise ValueError("ownership marker and install root must not contain a link or reparse point")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -139,8 +140,11 @@ def _read_valid_manifest(root: Path) -> dict[str, Any] | None:
         if rollback_reference is not None:
             if not isinstance(rollback_reference, str):
                 raise ValueError("ownership marker rollback reference is invalid")
-            relative = PurePosixPath(rollback_reference.replace("\\", "/"))
-            if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts):
+            try:
+                relative = PurePosixPath(_relative_paths([rollback_reference])[0])
+            except ValueError as exc:
+                raise ValueError("ownership marker rollback reference is unsafe") from exc
+            if len(relative.parts) != 3 or relative.parts[:2] != (".ownership", "rollback"):
                 raise ValueError("ownership marker rollback reference is unsafe")
         normalized.append({**entry, "path": str(_canonical(Path(target))), "owner_marker": dict(marker)})
     data["managed_paths"] = _relative_paths(data["managed_paths"])
@@ -345,6 +349,13 @@ def record_external_block(
         raise ValueError(f"owned external block has no rollback reference: {target}")
     if preimage is not None and matching.get("created_by_hub") is False:
         preimage_digest = matching.get("preimage_digest")
+        rollback_path = root.joinpath(*PurePosixPath(rollback_reference).parts)
+        if _has_link_component(rollback_path) or not rollback_path.is_file() or not preimage_digest:
+            raise ValueError(f"owned external block rollback is unavailable: {target}")
+        with rollback_path.open("rb") as stream:
+            actual_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if actual_digest != preimage_digest:
+            raise ValueError(f"owned external block rollback was changed: {target}")
     elif preimage is not None and matching.get("created_by_hub") is True:
         preimage_digest = None
     if preimage is not None and rollback_reference is None and matching.get("created_by_hub") is False:
@@ -378,6 +389,8 @@ def record_external_block(
         "last_hub_written_digest": _digest(postimage),
         "rollback_reference": rollback_reference,
     }
+    if matching is not None and "adoption_reason" in matching:
+        record["adoption_reason"] = matching["adoption_reason"]
     if matching is None:
         entries.append(record)
     else:
@@ -566,6 +579,20 @@ def record_external_json_key(
                      and (entry["path"], entry["owner_marker"]["container"], entry["owner_marker"]["key"]) == key_id), None)
     if preimage is not None and (matching is None or matching["last_hub_written_digest"] != _json_digest(preimage)):
         raise ValueError(f"unowned or edited external JSON key: {target}#{container}.{key}")
+    if preimage is not None and matching is not None and matching.get("created_by_hub") is False:
+        reference = matching.get("rollback_reference")
+        if not reference or not matching.get("preimage_digest"):
+            raise ValueError(f"owned external JSON rollback is unavailable: {target}")
+        rollback_path = root.joinpath(*PurePosixPath(reference).parts)
+        if _has_link_component(rollback_path) or not rollback_path.is_file():
+            raise ValueError(f"owned external JSON rollback is unavailable: {target}")
+        try:
+            with rollback_path.open("rb") as stream:
+                saved = stream.read(1024 * 1024 + 1)
+            if len(saved) > 1024 * 1024 or _json_digest(json.loads(saved.decode("utf-8"))) != matching["preimage_digest"]:
+                raise ValueError("rollback digest mismatch")
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            raise ValueError(f"owned external JSON rollback was changed: {target}") from exc
     record = {
         "path": str(target),
         "kind": kind,
@@ -575,6 +602,8 @@ def record_external_json_key(
         "last_hub_written_digest": _json_digest(postimage),
         "rollback_reference": matching.get("rollback_reference") if matching else None,
     }
+    if matching is not None and "adoption_reason" in matching:
+        record["adoption_reason"] = matching["adoption_reason"]
     if matching is None:
         entries.append(record)
     else:

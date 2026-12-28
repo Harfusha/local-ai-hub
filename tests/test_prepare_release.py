@@ -25,6 +25,46 @@ def make_source(root):
     return package / "__init__.py"
 
 
+def test_prepare_release_preserves_concurrent_metadata_edit(tmp_path, monkeypatch):
+    init = make_source(tmp_path)
+    package = tmp_path / "pyproject.toml"
+    original = package.read_bytes()
+    write_bytes = type(tmp_path).write_bytes
+
+    def change_next_file(path, data):
+        result = write_bytes(path, data)
+        if path == package and data != original:
+            write_bytes(init, b"independent edit")
+        return result
+
+    monkeypatch.setattr(type(tmp_path), "write_bytes", change_next_file)
+    with pytest.raises(OSError, match="changed independently"):
+        prepare_release(tmp_path, "patch", [], date(2026, 11, 19))
+    assert package.read_bytes() == original
+    assert init.read_bytes() == b"independent edit"
+
+
+def test_prepare_release_restores_partial_write_failure(tmp_path, monkeypatch):
+    init = make_source(tmp_path)
+    files = [init, *(tmp_path / name for name in ("pyproject.toml", "RELEASE.json", "README.md", "CHANGELOG.md"))]
+    originals = [path.read_bytes() for path in files]
+    write_bytes = type(tmp_path).write_bytes
+    failed = False
+
+    def fail_once(path, data):
+        nonlocal failed
+        if path == init and not failed:
+            failed = True
+            write_bytes(path, data[:5])
+            raise OSError("simulated partial write")
+        return write_bytes(path, data)
+
+    monkeypatch.setattr(type(tmp_path), "write_bytes", fail_once)
+    with pytest.raises(OSError, match="simulated partial write"):
+        prepare_release(tmp_path, "patch", [], date(2026, 11, 19))
+    assert [path.read_bytes() for path in files] == originals
+
+
 @pytest.mark.parametrize(("bump", "expected"), [("patch", "6.10.3"), ("minor", "6.11.0"), ("major", "7.0.0")])
 def test_prepare_release_uses_highest_version_and_aligns_metadata(tmp_path, bump, expected):
     init = make_source(tmp_path)

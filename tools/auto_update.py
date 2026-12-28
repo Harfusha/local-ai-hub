@@ -70,6 +70,9 @@ def _guard_attempt(root: Path) -> Iterator[_UpdateAttempt]:
         stage.mkdir()
     except FileExistsError as exc:
         raise _PendingUpdateAttempt(stage) from exc
+    identity = stage.lstat()
+    if not stat.S_ISDIR(identity.st_mode) or not identity.st_ino:
+        raise OSError(f"cannot establish update staging identity: {stage}")
     attempt = _UpdateAttempt(stage)
     try:
         yield attempt
@@ -77,6 +80,9 @@ def _guard_attempt(root: Path) -> Iterator[_UpdateAttempt]:
         if not attempt.retain:
             if _has_link_component(stage):
                 raise OSError(f"update staging path changed during cleanup: {stage}")
+            current = stage.lstat()
+            if not stat.S_ISDIR(current.st_mode) or not os.path.samestat(identity, current):
+                raise OSError(f"update staging identity changed during cleanup: {stage}")
             if os.name == "nt":
                 # Git packs and loose objects can be read-only on Windows.
                 shutil.rmtree(stage, onerror=_remove_readonly_file)

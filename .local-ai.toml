@@ -6,6 +6,7 @@ entry_points = ["src", "tools"]
 exclude_paths = [
     "artifacts/**",
     ".worktrees/**",
+    ".superpowers/**",
     ".state/**",
     ".opencode-runtime-*/**",
     ".pytest_cache/**",
@@ -27,6 +28,7 @@ exclude_paths = [
     ".merge-checks/**",
     "**/*.egg-info/**",
     ".handoff/**",
+    ".superpowers/**",
     "generated-artifact-archive/**",
     "logs/**",
 ]

@@ -61,6 +61,11 @@ offset zero. `current_observed_change_set_id` is a delta-only input.
 
 ## Stage and publish
 
+Sequence suggestions can include a staged version of a file with additional
+unstaged edits or an untracked replacement after a staged deletion. The proposal
+reports `requires_allow_mixed_staged` when explicit
+mixed-staged approval is needed. The unstaged edits remain outside the tree.
+
 1. Inspect the current observed revision, exact changed paths and unavailable scope.
 2. Preview staging for the exact paths or supported hunks; review the result.
 3. Apply that selection with its expected revision/tree. Reobserve after staging.
@@ -159,5 +164,6 @@ contains the exact run `identity`, `arm` (`raw` or `compact`), `currency` (three
 uppercase letters), integer `amount_microunits`, total `calls`, and
 `source: provider_reported`. Include retries and detail follow-ups in totals.
 Mixed currencies, mismatched identities and incomplete pairs are rejected.
+The report includes signed differences for each case as well as the aggregate.
 The signed difference may be negative. Supplied charges remain unauthenticated
 until checked against independent provider billing evidence.

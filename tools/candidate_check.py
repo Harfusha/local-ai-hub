@@ -24,6 +24,30 @@ else:
 
 
 CHECKS = {
+    "search_provenance": (
+        "tests/test_search_count_projection.py", "tests/test_search_response_provenance.py",
+        "tests/unit/test_search_pagination_contract_edges.py",
+    ),
+    "project_configuration": (
+        "tests/test_project_config_sync_failure.py",
+        "tests/test_project_verification_rules.py",
+
+        "tests/test_project_policy_restart.py",
+
+        "tests/test_project_workspace_initialization.py",
+
+        "tests/test_project_config_write.py", "tests/test_config_runtime_override_toml.py",
+        "tests/test_project_config_inventory_refresh.py",
+    ),
+    "release_contracts": (
+        "tests/test_prepare_release.py",
+        "tests/test_release_asset_set.py",
+        "tests/test_install_update_surface_behavior.py",
+        "tests/test_auto_update.py",
+
+        "tests/test_release_hygiene_diagnostics.py", "tests/test_release_toolchain.py",
+        "tests/test_release_setup_copy.py", "tests/test_audit_critical_coverage_contract.py",
+    ),
     "reachability": (
         "tests/unit/test_reachability_analysis.py",
         "tests/unit/test_reachability_traversal.py",
@@ -35,6 +59,11 @@ CHECKS = {
         "tests/test_git_change_intelligence.py::test_paired_benchmark_keeps_quality_regression_visible",
         "tests/test_git_change_intelligence.py::test_paired_benchmark_refuses_estimated_or_inconsistent_usage",
     ),
+    "release_candidate_identity": (
+        "tests/test_candidate_check.py",
+
+        "tests/test_release_candidate_identity.py",
+    ),
     "business_evidence": (
         "tests/unit/test_evaluate_business_evidence.py",
         "tests/test_source_business_guards.py",
@@ -44,12 +73,23 @@ CHECKS = {
         "tests/test_source_business_sequences.py::test_python_sequence_dedup_preserves_distinct_transition_in_same_file",
         "tests/test_business_logic_query_projection.py",
     ),
+    "deterministic_preprocessing": (
+        "tests/unit/test_project_hash_safe_open.py",
+
+        "tests/unit/test_deterministic_fact_blob_retention.py",
+        "tests/unit/test_deterministic_file_card_batch.py",
+        "tests/test_snapshot_memory_budget.py", "tests/unit/test_code_index_parse_blobs.py",
+        "tests/test_preprocess_watcher_recovery.py",
+    ),
     "basalt_identity": (
         "tests/unit/test_basalt_change_identity.py",
         "tests/unit/test_basalt_identity.py",
         "tests/unit/test_basalt_switch_identity.py",
     ),
     "ollama_native_identity": (
+        "tests/test_windows_model_digest.py",
+        "tests/test_auxiliary_startup_cleanup.py",
+
         "tests/test_ollama_execution_identity.py",
         "tests/unit/test_prewarm_retired_model.py",
         "tests/unit/test_retired_model_pull.py",
@@ -58,6 +98,10 @@ CHECKS = {
         "tests/test_proxy_execution_admission.py",
     ),
     "project_transport_lifecycle": (
+        "tests/test_project_lifecycle_journey.py",
+
+        "tests/test_project_restart_journey.py",
+        "tests/test_project_rag_workflow_acceptance.py",
         "tests/test_preprocess_page_scope_privacy.py",
         "tests/test_mcp_project_page_summaries.py::test_http_mcp_budgeted_pages_over_loopback",
         "tests/test_desktop_mcp_projects_parity.py",
@@ -80,14 +124,27 @@ CHECKS = {
         "tests/test_cold_task_reads.py::test_scoped_task_pages_reuse_warm_projection_generation",
     ),
     "business_record_pages": ("tests/test_business_logic_record_pages.py", "tests/test_business_page_dependencies.py"),
-    "registered_lifecycle": ("tests/test_preprocess_registered_lifecycle.py",
+    "registered_lifecycle": (
+        "tests/unit/test_lost_watch_content_recheck_generation.py",
+        "tests/unit/test_preprocess_metadata_alias_status.py",
+        "tests/test_preprocess_shutdown_checkpoint.py",
+        "tests/unit/test_preprocess_rag_pending.py",
+
+        "tests/test_rag_atomic_rescan.py",
+        "tests/unit/test_rag_integrity_safe_open.py",
+"tests/test_preprocess_rag_lexical_integration.py",
+                             "tests/test_preprocess_registered_lifecycle.py",
                              "tests/test_preprocess_deleted_source_lifecycle.py",
                              "tests/test_preprocess_retry_projection.py",
                              "tests/test_preprocess_slot_checkout_hint.py",
                              "tests/unit/test_preprocess_checkout_slots.py",
                              "tests/test_preprocess_watch_admission.py",
+                             "tests/test_pipeline_vector_probe.py",
                              "tests/unit/test_preprocess_lifecycle_isolated.py::test_watch_events_during_admission_pause_are_reconciled"),
     "business_flow_review": ("tests/test_business_logic_acceptance.py", "tests/test_business_logic_query_projection.py"),
+    "preprocess_code_index_recovery": (
+        "tests/test_preprocess_code_index_memory_retry.py",
+    ),
     "registered_wire": ("tests/test_registered_catalog_wire.py", "tests/test_registered_operations_wire.py",
                         "tests/test_registered_inventory_budget.py"),
     "business_links": (
@@ -98,6 +155,27 @@ CHECKS = {
         "tests/test_business_logic_export.py", "tests/test_t10_treesitter_parser_thread_safety.py",
         "tests/unit/test_treesitter_native_parser.py",
     ),
+    "wire_and_evidence_regressions": (
+        "tests/test_mcp_docset_receipt.py",
+        "tests/test_mcp_evidence_slices.py",
+        "tests/test_mcp_http_transport_guard.py",
+        "tests/test_mcp_repo_source_range.py",
+        "tests/test_http_phase_telemetry.py",
+        "tests/test_coord_http_roundtrip.py",
+
+        "tests/test_http_status_trace_wire.py",
+
+        "tests/test_http_json_depth.py",
+
+        "tests/test_http_trace_references.py",
+        "tests/unit/test_telemetry_debug_trace_link.py",
+        "tests/test_evidence_projection_ranges.py",
+        "tests/test_mcp_evidence_minimal_projection.py",
+        "tests/test_task_root_pagination_scale.py",
+        "tests/test_structural_search_php_contract.py",
+        "tests/test_mcp_stdio_schema_acceptance.py",
+        "tests/test_hubctl_task_receipts.py",
+    ),
     "project_status": (
         "tests/test_preprocess_status_scaling.py",
         "tests/unit/test_live_preprocess_scope.py::test_light_live_http_preserves_passive_project_inventory",
@@ -107,6 +185,7 @@ CHECKS = {
     ),
     "recovery_journal": (
         "tests/test_recovery_journal_contract.py", "tests/unit/test_recovery_journal_write_behind.py",
+        "tests/test_project_task_recovery_replay.py",
         "tests/unit/test_single_owner_request_journal.py", "tests/test_t19_recovery_journal_schema.py",
         "tests/unit/test_response_protocol_edge_cases.py", "tests/test_response_budget_failure_identity.py",
         "tests/test_mcp_response_budget.py",
@@ -115,27 +194,97 @@ CHECKS = {
         "tests/test_native_kernels.py", "tests/test_packaging_assets.py", "tests/test_t19_packaging_contract.py",
     ),
     "transport_reranker": (
+        "tests/test_embedding_gpu_gate.py",
+        "tests/test_gpu_capacity_status.py",
+        "tests/test_vram_balancer.py",
+        "tests/test_rag_hybrid.py",
+        "tests/test_rag_quality_contract.py",
+        "tests/test_rag_scoped_fts_map.py",
+        "tests/test_rag_search_deadlines.py",
+        "tests/test_rag_search_execution_receipts.py",
+        "tests/test_t12_scheduler_scenarios.py",
+
+        "tests/test_rag_reranker_scores.py", "tests/test_rag_fallback_execution_evidence.py",
+
+        "tests/test_owned_cleanup_heartbeat.py",
+        "tests/test_rag_reranker_uncertainty.py",
+        "tests/test_reranker_idle_reclaim.py",
+
         "tests/test_client_transport.py", "tests/unit/test_fast_reranker_output_integrity.py",
-        "tests/test_async_jobs.py",
+        "tests/test_async_jobs.py", "tests/test_rag_route_reauthorization.py",
     ),
     "agent_reads": (
+        "tests/unit/test_source_outline.py",
+
+        "tests/test_exact_search_performance_probe.py",
+        "tests/unit/test_exact_search_count_contract.py",
         "tests/test_cold_task_reads.py", "tests/test_review_claim_grounding.py",
         "tests/test_semantic_quality.py", "tests/unit/test_semantic_quality_and_services_edge_cases.py",
         "tests/test_auxiliary_action_policy.py",
     ),
-    "qualification": ("tests/test_task_qualification.py", "tests/test_qualification_harness_integration.py"),
-    "laya": ("tests/test_laya_candidates.py", "tests/test_laya_mcp_contract.py",
+    "qualification": (
+        "tests/test_benchmark_embedding_metrics.py",
+        "tests/test_benchmark_failure_receipt.py",
+        "tests/test_benchmark_suite.py",
+        "tests/test_magnitude_provider.py",
+
+        "tests/test_prepared_benchmark_runtime.py",
+"tests/test_task_qualification.py", "tests/test_qualification_harness_integration.py",
+                      "tests/test_magnitude_qualification_deadlines.py",
+                      "tests/test_magnitude_benchmark_scheduler.py",
+                      "tests/test_magnitude_benchmark_owned_identity.py",
+                      "tests/test_magnitude_benchmark_payload.py",
+                      "tests/test_magnitude_benchmark_preverification.py"),
+    "laya": (
+        "tests/test_laya_source_provenance_integration.py",
+        "tests/test_behavioral_selector_concurrency.py",
+        "tests/test_behavioral_surface_gate.py",
+
+        "tests/test_laya_label_event_binding.py",
+        "tests/test_laya_snapshot_all_split_integrity.py",
+"tests/test_laya_candidates.py", "tests/test_laya_mcp_contract.py",
              "tests/test_laya_evaluation_policy.py"),
-    "execution_budget": ("tests/test_request_budget.py", "tests/test_generation_execution_policy.py",
+    "execution_budget": (
+        "tests/test_scheduler_unknown_gpu_reaps_expired_external_reservation.py",
+        "tests/test_generation_subsecond_deadline.py",
+        "tests/test_client_error_receipts.py",
+        "tests/test_client_offline_native_read.py",
+
+        "tests/test_cli_mode_validation.py",
+        "tests/test_scheduler_worker_cancellation.py",
+"tests/test_request_budget.py", "tests/test_generation_execution_policy.py",
                          "tests/test_review_claim_grounding.py"),
-    "diagnostics": ("tests/test_diagnostics_http_roundtrip.py", "tests/test_desktop_diagnostics_roundtrip.py",
+    "diagnostics": (
+        "tests/unit/test_diagnostic_config_redaction_segments.py",
+        "tests/unit/test_diagnostic_state_export_fence.py",
+        "tests/unit/test_telemetry_writer_accounting.py",
+
+        "tests/test_home_overview_http_journey.py",
+        "tests/unit/test_telemetry_reset_failure.py",
+        "tests/unit/test_telemetry_reset_serialization.py",
+"tests/test_diagnostics_http_roundtrip.py", "tests/test_desktop_diagnostics_roundtrip.py",
                     "tests/test_desktop_archive_receipts.py", "tests/unit/test_diagnostics_import.py",
-                    "tests/test_diagnostics_real_http_export.py"),
+                    "tests/test_diagnostics_real_http_export.py", "tests/unit/test_telemetry_minimal_reset.py"),
     "migration": ("tests/test_state_migration_registry.py", "tests/test_state_migration_composition.py"),
     "execution": (
+        "tests/test_agentos_behavioral_bindings.py",
+        "tests/test_agent_events_fresh_init.py",
+        "tests/test_agent_verification.py",
+        "tests/test_verification_rules.py",
+        "tests/test_async_lifecycle_availability.py",
+
         "tests/test_git_first_verified_execution.py", "tests/unit/test_verified_execution.py",
         "tests/test_verified_execution_handoff.py", "tests/unit/test_verified_execution_host_stop.py",
         "tests/test_git_change_intelligence.py",
+        "tests/test_change_snapshot_sessions.py::test_snapshot_rejects_edit_after_its_patch_was_revalidated",
+        "tests/test_change_snapshot_sessions.py::test_finalized_page_counts_paths_once",
+    ),
+    "inventory_and_probes": (
+        "tests/test_preprocess_inventory_completeness.py",
+        "tests/test_preprocess_incremental_subtrees.py",
+        "tests/unit/test_preprocess_incremental_policy.py",
+        "tests/test_preprocess_watchdog.py",
+        "tests/test_pipeline_performance_probe.py",
     ),
     "knowledge": (
         "tests/test_repo_knowledge_answer.py", "tests/test_repo_knowledge_business_generation.py",
@@ -230,6 +379,42 @@ def _test_counts(report: Path) -> dict[str, int] | None:
         return None
 
 
+def _selector_coverage(report: Path, selectors: tuple[str, ...]) -> bool:
+    """Require unambiguous executed evidence for every requested selector."""
+    try:
+        if report.stat().st_size > 64 * 1024 * 1024:
+            return False
+        tree = ET.parse(report)
+        if tree.getroot().tag not in {"testsuite", "testsuites"}:
+            return False
+        matched = dict.fromkeys(selectors, 0)
+        seen: set[tuple[str, str]] = set()
+        for case in tree.iter("testcase"):
+            classname, name = case.get("classname", ""), case.get("name", "")
+            if (classname, name) in seen:
+                return False
+            seen.add((classname, name))
+            matches = []
+            for selector in selectors:
+                path, *nodes = selector.split("::")
+                module = Path(path).with_suffix("").as_posix().replace("/", ".")
+                expected_class = ".".join([module, *nodes[:-1]]) if nodes else module
+                if nodes:
+                    matches_node = (classname == expected_class
+                                    and (name == nodes[-1] or name.startswith(nodes[-1] + "[")))
+                else:
+                    matches_node = classname == module or classname.startswith(module + ".")
+                if matches_node:
+                    matches.append(selector)
+            if len(matches) != 1 or not name:
+                return False
+            if all(case.find(tag) is None for tag in ("skipped", "failure", "error")):
+                matched[matches[0]] += 1
+        return bool(matched) and all(count > 0 for count in matched.values())
+    except (OSError, ET.ParseError, ValueError):
+        return False
+
+
 def run_candidate_checks(root: Path, names: list[str]) -> dict[str, Any]:
     if not names or len(set(names)) != len(names) or any(name not in CHECKS for name in names):
         raise ValueError("Select distinct known checks")
@@ -237,13 +422,25 @@ def run_candidate_checks(root: Path, names: list[str]) -> dict[str, Any]:
     before = candidate_identity(root, include_file_fingerprints=True)
     results = []
     for name in names:
-        command = [sys.executable, "-m", "pytest", "-q", "-n", "0", *CHECKS[name]]
+        # Pin the checkout package before collection. Desktop imports may later
+        # prepend the managed service installation to sys.path.
+        bootstrap = (
+            "from pathlib import Path; "
+            "from tools.checkout_source import bind_checkout_source; "
+            "bind_checkout_source(Path.cwd()); "
+            "import local_ai_hub; import pytest; "
+            "raise SystemExit(pytest.main())"
+        )
+        command = [sys.executable, "-c", bootstrap, "-q", "-n", "0", "-o", "addopts=",
+                   "--import-mode=importlib", *CHECKS[name]]
         started = time.monotonic()
         with tempfile.TemporaryFile() as output, tempfile.TemporaryDirectory() as report_dir:
             report = Path(report_dir) / "pytest.xml"
             command.append(f"--junitxml={report}")
             try:
-                process = subprocess.run(command, cwd=root, stdout=output, stderr=subprocess.STDOUT, timeout=600)
+                environment = os.environ.copy()
+                environment.pop("PYTEST_ADDOPTS", None)
+                process = subprocess.run(command, cwd=root, env=environment, stdout=output, stderr=subprocess.STDOUT, timeout=600)
                 code, status = process.returncode, "passed" if process.returncode == 0 else "failed"
             except subprocess.TimeoutExpired:
                 code, status = None, "timed_out"
@@ -257,6 +454,8 @@ def run_candidate_checks(root: Path, names: list[str]) -> dict[str, Any]:
                     status = "failed"
                 elif not counts["passed"]:
                     status = "no_tests_executed"
+                elif not _selector_coverage(report, CHECKS[name]):
+                    status = "incomplete_selector_coverage"
             output.seek(0)
             digest = hashlib.sha256()
             while chunk := output.read(65536):

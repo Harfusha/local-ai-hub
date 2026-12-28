@@ -22,6 +22,27 @@ def checkout(tmp_path):
     return tmp_path
 
 
+def test_candidate_binds_index_only_changes_without_worktree_or_head_changes(checkout):
+    source = checkout / "source.txt"
+    original_bytes = source.read_bytes()
+    before = release_check.candidate_identity(checkout, include_file_fingerprints=True)
+    assert release_check.candidate_identity(checkout)["sha256"] == before["sha256"]
+
+    oid = subprocess.run(
+        ["git", "hash-object", "-w", "--stdin"], cwd=checkout,
+        input=b"alternate staged content", check=True, capture_output=True,
+    ).stdout.decode("ascii").strip()
+    git(checkout, "update-index", "--cacheinfo", f"100644,{oid},source.txt")
+
+    after = release_check.candidate_identity(checkout, include_file_fingerprints=True)
+    assert release_check.candidate_identity(checkout)["sha256"] == after["sha256"]
+    assert source.read_bytes() == original_bytes
+    assert after["head"] == before["head"]
+    assert after["file_fingerprints"] == before["file_fingerprints"]
+    assert after["index_entries"] != before["index_entries"]
+    assert after["sha256"] != before["sha256"]
+
+
 def test_candidate_binds_staged_unstaged_and_untracked_content(checkout):
     original = release_check.candidate_identity(checkout)
     (checkout / "ignored.txt").write_text("local", encoding="utf-8")

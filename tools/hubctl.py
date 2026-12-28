@@ -1493,10 +1493,17 @@ def main() -> int:
                 return 1
             reason = args.reason or ("completed via hubctl" if args.complete else "failed via hubctl")
             res = c.complete_task(args.task_id, reason=reason, **root_kw) if args.complete else c.fail_task(args.task_id, reason=reason, **root_kw)
+            confirmed = (
+                res.get("success") is True
+                and not res.get("outcome_unknown")
+                and not res.get("in_progress")
+                and not res.get("operation_not_started")
+                and not res.get("request_not_sent")
+            )
             if args.raw_json:
                 print(json.dumps(res, indent=2, ensure_ascii=False))
-                return 0 if res.get("success", True) else 1
-            if res.get("success", False):
+                return 0 if confirmed else 1
+            if confirmed:
                 status_word = "completed" if args.complete else "failed"
                 print(f"Task {args.task_id} {status_word}: {reason}")
                 return 0
@@ -1677,7 +1684,7 @@ def main() -> int:
         provider = llama_cpp_backend_selection(cfg)
         if provider == "ollama":
             ollama_state = 'Online' if ollama_ok else 'Offline'
-            print(f"Backend:      Ollama {ollama_state} (Active: {active_model})")
+            print(f"Backend:      Ollama {ollama_state} (Scheduler selection: {active_model})")
         elif provider == "disabled":
             print("Backend:      Disabled by policy")
         else:

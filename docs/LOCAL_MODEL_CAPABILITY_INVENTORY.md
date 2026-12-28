@@ -104,12 +104,14 @@ identity while the service is owned. Process RSS is sampled from the retained
 process tree. Missing native memory placement or host measurements leave
 promotion evidence incomplete. Reports still require independent review.
 
-For an explicitly authorized held-out run, use the configured logical
-Magnitude model and a new report path. Supply the actual existing Hub state
-directory, configuration and labelled case suite in place of the placeholders.
+For an explicitly authorized held-out run, use the exact logical value of
+`[magnitude].model` from the selected configuration. The logical name can differ
+from the GGUF filename and from the example configuration. Supply the actual
+existing Hub state directory, configuration and labelled case suite. Choose a
+new report path.
 
 ```powershell
-python -m tools.qualify_task_model --run --provider magnitude --model NemoChonk-Nano-95B-A7B-Preview-IQ2_XXS --config "<config.toml>" --state-dir "<absolute-existing-hub-state>" --cases "<suite.json>" --timeout-seconds 600 --max-calls 40 --output "<new-run.json>"
+python -m tools.qualify_task_model --run --provider magnitude --model "<exact-configured-magnitude-model>" --config "<config.toml>" --state-dir "<absolute-existing-hub-state>" --cases "<suite.json>" --timeout-seconds 600 --max-calls 40 --output "<new-run.json>"
 ```
 
 The timeout covers the whole run, including cold preparation. Each case

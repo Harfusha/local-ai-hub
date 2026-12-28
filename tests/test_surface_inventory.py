@@ -885,10 +885,6 @@ def test_behavioral_links_only_reference_inventoried_operations():
             "/api/agent-state/swarm",
             "test_http_get_agent_state_swarm_forwards_state_and_limit",
         ),
-        (
-            "/api/agent-state/swarm/",
-            "test_http_get_agent_state_swarm_detail_forwards_swarm_id",
-        ),
         ("/api/config", "test_http_get_config_contains_no_retired_token_setting"),
         ("/api/capabilities", "test_http_get_capabilities_returns_surface_and_features"),
         ("/api/audit/tail", "test_http_get_audit_tail_forwards_limit"),
@@ -900,6 +896,8 @@ def test_behavioral_links_only_reference_inventoried_operations():
     ):
         key = f"HTTP GET::{route}"
         assert any(selector in item for item in links[key])
+    # One swarm detail request cannot establish the behavior of an entire prefix.
+    assert "HTTP GET::/api/agent-state/swarm/" not in links
     assert any(
         "test_http_post_affected_tests_forwards_json_paths" in item
         for item in links["HTTP POST::/api/repo/affected_tests"]
@@ -2520,3 +2518,28 @@ def test_mcp_session_links_only_bound_protocol_results(tmp_path):
     }
     links = MODULE._behavioral_test_links(tmp_path, inventory)
     assert links["MCP action local_ai_repo::search"] == ["tests/test_session.py::test_bound"]
+
+
+def test_http_inventory_classifies_each_route_in_mixed_condition():
+    tree = MODULE.ast.parse('''class Handler:
+    def do_GET(self):
+        if path.startswith("/api/debug-traces/") or path in {"/api/logs/sources", "/api/logs/tail"}:
+            self._send(200, {"success": True})
+        elif path == "/api/status" and status.startswith("/unrelated"):
+            self._send(200, {"success": True})
+''')
+    routes = {route["path"]: route["match"] for route in MODULE._extract_http(tree, "handler.py")}
+    assert routes == {
+        "/api/debug-traces/": "prefix",
+        "/api/logs/sources": "exact",
+        "/api/logs/tail": "exact",
+        "/api/status": "exact",
+    }
+
+
+def test_real_log_routes_are_exact():
+    tree = MODULE.ast.parse((ROOT / "src/local_ai_hub/http_api_get.py").read_text(encoding="utf-8"))
+    routes = {route["path"]: route["match"] for route in MODULE._extract_http(tree, "http_api_get.py")}
+    assert routes["/api/logs/sources"] == "exact"
+    assert routes["/api/logs/tail"] == "exact"
+    assert routes["/api/debug-traces/"] == "prefix"

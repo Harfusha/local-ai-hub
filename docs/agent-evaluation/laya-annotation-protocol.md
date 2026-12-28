@@ -35,8 +35,16 @@ promotion or rollout authority.
 Mixed runtime identities across categories or languages also keep promotion
 review at `NOT_READY`, even when each group's thresholds pass separately.
 
+Snapshot reports include the split policy, verified test-label count and rubric,
+and the local confirmation method. Independent review remains `NOT_VERIFIED`
+without separate evidence. Protocol/schema token counts and cache state remain
+unmeasured and are listed in `unmeasured_fields`; model token counts are separate.
+
 Snapshot reports include overall and per-category pair coverage, excluded row
-counts and reasons, and paired correctness counts. Token totals are null when
+counts and reasons, and paired correctness counts. Category and language
+metrics report Laya and deterministic errors on paired rows only. Category
+coverage reports abstentions and unpaired rows separately, so a missing
+prediction cannot be mistaken for a correct one. Token totals are null when
 no token measurements exist. Check measurement counts before interpreting
 latencies or totals. These descriptive results do not authorize promotion.
 

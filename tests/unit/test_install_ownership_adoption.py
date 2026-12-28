@@ -23,6 +23,16 @@ setup = importlib.util.module_from_spec(_setup_spec)
 _setup_spec.loader.exec_module(setup)
 
 
+class ManagedPathValidationTests(unittest.TestCase):
+    def test_rejects_windows_drive_stream_and_ambiguous_paths(self) -> None:
+        for path in ("C:outside", "C:/outside", "file:stream", ".", ".. /outside", "folder./file"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                install_ownership._relative_paths([path])
+
+    def test_accepts_relative_paths(self) -> None:
+        self.assertEqual(install_ownership._relative_paths(["folder/file", "folder/file"]), ["folder/file"])
+
+
 class ExternalBlockAdoptionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -62,6 +72,63 @@ class ExternalBlockAdoptionTests(unittest.TestCase):
             expected_block=self.block.replace("\r\n", "\n"), consent=True,
             audit_reason="operator requested profile installation",
         ), False)
+
+    def test_rollback_reference_cannot_escape_owned_backup_directory(self) -> None:
+        install_ownership.adopt_external_block(
+            self.root, self.target, owner_marker=self.marker, expected_block=self.block,
+            consent=True, audit_reason="operator requested profile installation",
+        )
+        manifest_path = self.root / install_ownership.MANIFEST_NAME
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        for reference in ("C:/outside.txt", "C:outside.txt", "../outside.txt", ".", "other/file.txt"):
+            with self.subTest(reference=reference):
+                manifest["external_ownership"][0]["rollback_reference"] = reference
+                manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "rollback reference is unsafe"):
+                    install_ownership.read_install_manifest(self.root)
+
+    def test_update_refuses_corrupted_rollback_without_changing_manifest(self) -> None:
+        install_ownership.adopt_external_block(
+            self.root, self.target, owner_marker=self.marker, expected_block=self.block,
+            consent=True, audit_reason="operator requested profile installation",
+        )
+        manifest_path = self.root / install_ownership.MANIFEST_NAME
+        original = manifest_path.read_bytes()
+        record = install_ownership.read_install_manifest(self.root)["external_ownership"][0]
+        (self.root / record["rollback_reference"]).write_bytes(b"corrupted backup")
+        with self.assertRaisesRegex(ValueError, "rollback was changed"):
+            install_ownership.record_external_block(
+                self.root, self.target, kind="text_block", owner_marker=self.marker,
+                preimage=self.block, postimage=self.block.replace("Old policy", "Updated policy"),
+            )
+        self.assertEqual(manifest_path.read_bytes(), original)
+
+    def test_json_update_preserves_and_checks_adopted_rollback(self) -> None:
+        target = self.target.parent / "settings.json"
+        target.write_text(json.dumps({"servers": {"hub": {"command": "original"}}}), encoding="utf-8")
+        value = {"command": "original"}
+        install_ownership.adopt_external_json_key(
+            self.root, target, container="servers", key="hub", current_value=value,
+            consent=True, audit_reason="operator requested JSON adoption",
+        )
+        manifest_path = self.root / install_ownership.MANIFEST_NAME
+        original_manifest = manifest_path.read_bytes()
+        record = install_ownership.read_install_manifest(self.root)["external_ownership"][0]
+        rollback = self.root / record["rollback_reference"]
+        original_backup = rollback.read_bytes()
+        rollback.write_bytes(b'{"command":"changed"}')
+        with self.assertRaisesRegex(ValueError, "rollback was changed"):
+            install_ownership.record_external_json_key(
+                self.root, target, container="servers", key="hub", preimage=value, postimage={"command": "new"},
+            )
+        self.assertEqual(manifest_path.read_bytes(), original_manifest)
+        rollback.write_bytes(original_backup)
+        install_ownership.record_external_json_key(
+            self.root, target, container="servers", key="hub", preimage=value, postimage={"command": "new"},
+        )
+        updated = install_ownership.read_install_manifest(self.root)["external_ownership"][0]
+        self.assertEqual(updated["adoption_reason"], record["adoption_reason"])
+        self.assertEqual(updated["rollback_reference"], record["rollback_reference"])
 
     def test_requires_consent_and_refuses_changed_adopted_block(self) -> None:
         with self.assertRaisesRegex(ValueError, "consent"):
@@ -111,6 +178,23 @@ class ExternalBlockAdoptionTests(unittest.TestCase):
 
         manifest = json.loads((self.root / install_ownership.MANIFEST_NAME).read_text(encoding="utf-8"))
         self.assertEqual(manifest["external_ownership"], [])
+
+    def test_updated_adopted_block_preserves_rollback_and_audit_reason(self) -> None:
+        install_ownership.adopt_external_block(
+            self.root, self.target, owner_marker=self.marker, expected_block=self.block,
+            consent=True, audit_reason="operator requested profile installation",
+        )
+        before = install_ownership.read_install_manifest(self.root)["external_ownership"][0]
+        updated = self.block.replace("Old policy", "Updated policy")
+        install_ownership.record_external_block(
+            self.root, self.target, kind="text_block", owner_marker=self.marker,
+            preimage=self.block, postimage=updated,
+        )
+        after = install_ownership.read_install_manifest(self.root)["external_ownership"][0]
+        self.assertEqual(after["adoption_reason"], before["adoption_reason"])
+        self.assertEqual(after["rollback_reference"], before["rollback_reference"])
+        self.assertEqual(after["preimage_digest"], before["preimage_digest"])
+        self.assertEqual((self.root / after["rollback_reference"]).read_bytes().decode("utf-8"), self.block)
 
     def test_state_owner_manifest_round_trip_and_refuses_legacy_claim(self) -> None:
         state_dir = self.root.parent / "state"

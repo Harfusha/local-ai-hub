@@ -7,7 +7,8 @@ import re
 
 
 def expected_assets(version: str) -> frozenset[str]:
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+    component = r"(?:0|[1-9][0-9]*)"
+    if not isinstance(version, str) or not re.fullmatch(rf"{component}\.{component}\.{component}", version):
         raise ValueError("Invalid release version")
     names = {
         f"local_ai_hub-{version}-py3-none-any.whl",

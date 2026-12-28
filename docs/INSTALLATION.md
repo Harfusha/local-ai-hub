@@ -276,7 +276,7 @@ HTTP binds only to `127.0.0.1`; no Hub API token is needed. Host/origin and root
 
 ## Python package and development
 
-`python -m pip install .` installs the Python package and its console entrypoints. It does not reproduce the managed installer, service registration, native binary or host integration. `local-ai-hub --config /absolute/path/config.toml` runs the service entrypoint.
+`python -m pip install .` installs the Python package and its console entrypoints. It does not reproduce the managed installer, service registration, native binary or host integration. `local-ai-hub --config /absolute/path/config.toml` runs the service entrypoint. To generate agent artifacts, use `local-ai-hub --config /absolute/path/config.toml --generate --output-dir /absolute/path/output`. The `--output-dir` option requires `--generate`; without it, the CLI exits with a usage error before starting the service.
 
 For development, install `.[dev]` in a separate environment. Optional extras are declared in [`pyproject.toml`](../pyproject.toml): `ast-index`, `local-nlp`, `local-nlp-onnx`, `intel-accelerators`, `laya-runtime`, `token-economy`, `performance`, `native`, and `profiling`. The managed installer selects `requirements-local-nlp-onnx.txt` only when the enabled reranker explicitly selects ONNX or a DirectML/VitisAI provider; ordinary local NLP setup keeps using the smaller `requirements-local-nlp.txt`. For a development environment, install `.[local-nlp-onnx]` when using the CrossEncoder ONNX reranker. Laya's managed installer uses a separate `tool-envs/laya` environment. The `native` extra supplies Cython; it does not build the experimental extension automatically.
 

@@ -7,8 +7,34 @@ from pathlib import Path
 
 import pytest
 
-from tools import auto_update
+from tools import auto_update, update_install
 from tools.install_ownership import write_install_manifest
+
+
+def test_update_staging_cleanup_preserves_replaced_directory(tmp_path):
+    root = tmp_path / "hub"
+    stage = auto_update._attempt_path(root)
+    original = tmp_path / "original"
+    with pytest.raises(OSError, match="identity changed"):
+        with auto_update._guard_attempt(root):
+            stage.rename(original)
+            stage.mkdir()
+            (stage / "keep.txt").write_text("replacement", encoding="utf-8")
+    assert original.is_dir()
+    assert (stage / "keep.txt").read_text(encoding="utf-8") == "replacement"
+
+
+def test_update_downloads_use_release_constraints(monkeypatch, tmp_path):
+    commands = []
+    monkeypatch.setattr(update_install, "run", lambda command, **kwargs: commands.append(command))
+    requirements = tmp_path / "source" / "requirements-core.txt"
+    wheel = tmp_path / "source" / "hub.whl"
+    update_install.prepare_dependencies(tmp_path / "python", requirements, wheel, tmp_path / "wheels")
+    assert len(commands) == 2
+    for command in commands:
+        assert command[command.index("--constraint") + 1] == str(
+            requirements.parent / "tools" / "release-runtime-constraints.txt"
+        )
 
 
 def test_retired_dashboard_update_argument_is_rejected(monkeypatch):

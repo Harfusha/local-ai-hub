@@ -25,12 +25,14 @@ def get_git_head() -> str:
     try:
         res = subprocess.run(
             ["git", "rev-parse", "HEAD"],
+            cwd=ROOT,
             capture_output=True,
             text=True,
             check=True,
+            timeout=10,
         )
         return res.stdout.strip()
-    except Exception:
+    except (OSError, UnicodeError, subprocess.SubprocessError):
         return "unknown"
 
 

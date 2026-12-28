@@ -57,9 +57,9 @@ REVIEWED = {
         "Pages registered plans without exposing private fields over MCP.",
     ),
     "MCP action local_ai_coord::incident_decision": (
-        "tests/test_mcp_coord_operation_acceptance.py::test_local_ai_coord_incident_decision_forwards_fingerprint_and_revision",
+        "tests/test_agentos_behavioral_bindings.py::test_mcp_incident_preview_and_record",
         "incident_decision",
-        "Forwards the exact incident fingerprint and state revision to the backend.",
+        "Returns the verified fix for the recorded incident fingerprint over HTTP.",
     ),
     "MCP action local_ai_coord::verify_receipt": (
         "tests/test_mcp_coord_operation_acceptance.py::test_local_ai_coord_verify_receipt_forwards_criterion_and_pass_state",

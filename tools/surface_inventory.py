@@ -571,23 +571,40 @@ def _hidden_run_kwargs(root: Path) -> dict[str, Any]:
                 pass
 
 
-def _route_literals(condition: ast.AST) -> tuple[set[str], bool]:
-    paths: set[str] = set()
-    dynamic = False
+def _route_expression(node: ast.AST) -> bool:
+    return any(
+        (isinstance(part, ast.Attribute) and part.attr in {"path", "url"})
+        or (isinstance(part, ast.Name) and part.id.lower() in {"path", "url", "route", "endpoint"})
+        for part in ast.walk(node)
+    )
+
+
+def _route_literal_kinds(condition: ast.AST) -> dict[str, str]:
+    """Classify each literal independently in mixed exact/prefix conditions."""
+    kinds: dict[str, str] = {}
     for node in ast.walk(condition):
-        if isinstance(node, ast.Compare):
-            route_expression = any(
-                (isinstance(part, ast.Attribute) and part.attr in {"path", "url"})
-                or (isinstance(part, ast.Name) and part.id.lower() in {"path", "url", "route", "endpoint"})
-                for part in ast.walk(node.left)
-            )
-            if route_expression:
-                paths.update(_literal_strings(node))
-        elif isinstance(node, ast.Call) and _call_name(node.func) in {"startswith", "endswith", "match", "fullmatch"}:
-            if node.args:
-                paths.update(_literal_strings(node.args[0]))
-                dynamic = True
-    return {value for value in paths if value.startswith("/")}, dynamic
+        values: set[str] = set()
+        kind = "exact"
+        if isinstance(node, ast.Compare) and _route_expression(node.left):
+            if all(isinstance(op, (ast.Eq, ast.In)) for op in node.ops):
+                for comparator in node.comparators:
+                    values.update(_literal_strings(comparator))
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr in {"startswith", "endswith"} and _route_expression(node.func.value) and node.args:
+                values.update(_literal_strings(node.args[0]))
+                kind = "prefix"
+            elif node.func.attr in {"match", "fullmatch"} and len(node.args) >= 2 and _route_expression(node.args[1]):
+                values.update(_literal_strings(node.args[0]))
+                kind = "prefix"
+        for value in values:
+            if value.startswith("/") and (kind == "prefix" or value not in kinds):
+                kinds[value] = kind
+    return kinds
+
+
+def _route_literals(condition: ast.AST) -> tuple[set[str], bool]:
+    kinds = _route_literal_kinds(condition)
+    return set(kinds), "prefix" in kinds.values()
 
 
 def _walk_handler_nodes(function: ast.FunctionDef | ast.AsyncFunctionDef):
@@ -657,7 +674,8 @@ def _extract_http(tree: ast.Module, path: str) -> list[dict[str, Any]]:
         for branch in _walk_handler_nodes(function):
             if not isinstance(branch, ast.If):
                 continue
-            paths, is_dynamic = _route_literals(branch.test)
+            route_kinds = _route_literal_kinds(branch.test)
+            paths = set(route_kinds)
             for route in paths:
                 # Record route identity only. Never inspect or return pack handler body.
                 if route == "/api/context/pack":
@@ -726,14 +744,14 @@ def _extract_http(tree: ast.Module, path: str) -> list[dict[str, Any]]:
                 item = {
                     "method": method,
                     "path": route,
-                    "match": "prefix" if is_dynamic else "exact",
-                    "prefix": route if is_dynamic else None,
+                    "match": route_kinds[route],
+                    "prefix": route if route_kinds[route] == "prefix" else None,
                     "handler": function.name,
                     "action": sorted(direct_calls) or f"{method} handler branch",
                     "contract": {
                         "method": method,
                         "path_pattern": route,
-                        "match": "prefix" if is_dynamic else "exact",
+                        "match": route_kinds[route],
                         "action": sorted(direct_calls) or f"{method} handler branch",
                         "request_payload": request_payload,
                         "query_fields": sorted(query_fields),
@@ -3879,12 +3897,12 @@ BEHAVIORAL_BINDINGS = {
 }
 
 
-def _behavioral_candidate_identity(root: Path) -> dict[str, object]:
+def _behavioral_candidate_identity(root: Path, *, include_file_fingerprints: bool = False) -> dict[str, object]:
     if __package__:
         from .release_check import candidate_identity
     else:
         from release_check import candidate_identity
-    return candidate_identity(root)
+    return candidate_identity(root, include_file_fingerprints=include_file_fingerprints)
 
 
 def _run_behavioral_selector(root: Path, selector: str) -> str:

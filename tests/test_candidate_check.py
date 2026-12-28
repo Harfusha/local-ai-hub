@@ -5,6 +5,14 @@ import pytest
 from tools import candidate_check
 
 
+def test_candidate_checks_include_release_search_and_configuration_contracts():
+    assert "tests/test_search_count_projection.py" in candidate_check.CHECKS["search_provenance"]
+    assert "tests/test_search_response_provenance.py" in candidate_check.CHECKS["search_provenance"]
+    assert "tests/test_project_config_write.py" in candidate_check.CHECKS["project_configuration"]
+    assert "tests/test_release_hygiene_diagnostics.py" in candidate_check.CHECKS["release_contracts"]
+    assert "tests/test_audit_critical_coverage_contract.py" in candidate_check.CHECKS["release_contracts"]
+
+
 def _successful_receipt_result():
     identity = {"head": "a" * 40, "sha256": "b" * 64}
     return {
@@ -79,6 +87,98 @@ def test_candidate_check_rejects_all_skipped_and_missing_reports(tmp_path, monke
     assert not result["success"]
 
 
+def test_candidate_check_requires_each_selector_and_clears_ambient_options(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    selectors = ("tests/test_alpha.py::test_one", "tests/test_beta.py")
+    monkeypatch.setitem(candidate_check.CHECKS, "coverage_probe", selectors)
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k test_one")
+    monkeypatch.setattr(candidate_check, "candidate_identity", lambda *_args, **_kwargs: {"sha256": "same"})
+
+    def run(command, *, env, **_kwargs):
+        assert "PYTEST_ADDOPTS" not in env
+        assert "addopts=" in command
+        report = Path(next(arg.split("=", 1)[1] for arg in command if arg.startswith("--junitxml=")))
+        report.write_text('<testsuite><testcase classname="tests.test_alpha" name="test_one" />'
+                          '<testcase classname="tests.test_beta" name="test_two"><skipped /></testcase>'
+                          '</testsuite>', encoding="utf-8")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(candidate_check.subprocess, "run", run)
+    result = candidate_check.run_candidate_checks(tmp_path, ["coverage_probe"])
+    assert not result["success"]
+    assert result["checks"][0]["status"] == "incomplete_selector_coverage"
+
+
+def test_candidate_checks_pin_checkout_before_desktop_import(monkeypatch):
+    selectors = (
+        "tests/test_desktop_control.py::test_async_job_safe_retry_uses_selected_root_and_requires_confirmation",
+        "tests/unit/test_rag_integrity_safe_open.py::test_integrity_content_check_fails_closed_when_open_is_rejected",
+    )
+    monkeypatch.setitem(candidate_check.CHECKS, "source_binding", selectors)
+    identity = {"head": "test", "sha256": "same", "file_fingerprints": {}, "index_entries": {}}
+    monkeypatch.setattr(candidate_check, "candidate_identity", lambda *_args, **_kwargs: identity)
+    result = candidate_check.run_candidate_checks(candidate_check.ROOT, ["source_binding"])
+    assert result["success"], result["checks"]
+
+
+def test_focused_checks_include_search_and_project_journeys():
+    expected = {
+        "agent_reads": {"tests/test_exact_search_performance_probe.py",
+                        "tests/unit/test_exact_search_count_contract.py"},
+        "registered_lifecycle": {"tests/test_preprocess_rag_lexical_integration.py"},
+        "project_transport_lifecycle": {"tests/test_project_restart_journey.py",
+                                        "tests/test_project_rag_workflow_acceptance.py"},
+    }
+    for name, selectors in expected.items():
+        assert selectors.issubset(candidate_check.CHECKS[name])
+
+
+def test_candidate_checks_include_cross_module_recovery_and_safety_regressions():
+    expected = {
+        "registered_lifecycle": {"tests/test_rag_atomic_rescan.py", "tests/unit/test_rag_integrity_safe_open.py"},
+        "transport_reranker": {"tests/test_owned_cleanup_heartbeat.py", "tests/test_rag_reranker_uncertainty.py",
+                               "tests/test_reranker_idle_reclaim.py"},
+        "diagnostics": {"tests/test_home_overview_http_journey.py", "tests/unit/test_telemetry_reset_failure.py",
+                        "tests/unit/test_telemetry_reset_serialization.py"},
+        "laya": {"tests/test_laya_label_event_binding.py", "tests/test_laya_snapshot_all_split_integrity.py"},
+        "project_transport_lifecycle": {"tests/test_project_lifecycle_journey.py"},
+        "project_configuration": {"tests/test_project_workspace_initialization.py", "tests/test_project_policy_restart.py"},
+        "qualification": {"tests/test_prepared_benchmark_runtime.py"},
+        "execution_budget": {"tests/test_scheduler_worker_cancellation.py", "tests/test_cli_mode_validation.py"},
+        "wire_and_evidence_regressions": {"tests/test_http_json_depth.py"},
+        "ollama_native_identity": {"tests/test_windows_model_digest.py", "tests/test_auxiliary_startup_cleanup.py"},
+    }
+    for group, paths in expected.items():
+        assert paths.issubset({selector.split("::", 1)[0] for selector in candidate_check.CHECKS[group]})
+
+
+def test_qualification_checks_include_magnitude_contracts():
+    selected = candidate_check.CHECKS["qualification"]
+    assert {
+        "tests/test_magnitude_qualification_deadlines.py",
+        "tests/test_magnitude_benchmark_scheduler.py",
+        "tests/test_magnitude_benchmark_owned_identity.py",
+        "tests/test_magnitude_benchmark_payload.py",
+        "tests/test_magnitude_benchmark_preverification.py",
+    }.issubset(selected)
+
+
+def test_selector_coverage_rejects_missing_ambiguous_and_accepts_parameterized(tmp_path):
+    report = tmp_path / "report.xml"
+    report.write_text('<testsuite><testcase classname="tests.test_alpha.C" name="test_one[1]" />'
+                      '<testcase classname="tests.test_alpha.C" name="test_one[2]" />'
+                      '</testsuite>', encoding="utf-8")
+    selector = "tests/test_alpha.py::C::test_one"
+    assert candidate_check._selector_coverage(report, (selector,))
+    assert not candidate_check._selector_coverage(report, (selector, "tests/test_beta.py"))
+    assert not candidate_check._selector_coverage(report, (selector, "tests/test_alpha.py"))
+    report.write_text('<testsuite><testcase classname="tests.test_alpha.C" name="test_one" />'
+                      '<testcase classname="tests.test_alpha.C" name="test_one" /></testsuite>',
+                      encoding="utf-8")
+    assert not candidate_check._selector_coverage(report, (selector,))
+
+
 def test_candidate_check_reports_selected_node_failure_without_parameters():
     selected = candidate_check.CHECKS["project_transport_lifecycle"]
     tail = (b"FAILED tests/test_preprocess_unregister_fence.py::"
@@ -134,9 +234,11 @@ def test_candidate_check_rejects_changed_candidate(tmp_path, monkeypatch):
     ])
     monkeypatch.setattr(candidate_check, "candidate_identity", lambda _root, **_kwargs: next(identities))
 
-    def run(command, *, cwd, stdout, stderr, timeout):
+    def run(command, *, cwd, env, stdout, stderr, timeout):
         assert cwd == tmp_path.resolve() and timeout == 600
-        assert command[1:4] == ["-m", "pytest", "-q"]
+        assert command[1] == "-c" and command[3] == "-q"
+        assert "bind_checkout_source(Path.cwd())" in command[2]
+        assert command[2].index("import local_ai_hub") < command[2].index("import pytest")
         stdout.write(b"passed")
         return SimpleNamespace(returncode=0)
 
@@ -144,6 +246,7 @@ def test_candidate_check_rejects_changed_candidate(tmp_path, monkeypatch):
     monkeypatch.setattr(candidate_check, "_test_counts", lambda _report: {
         "passed": 1, "skipped": 0, "failed": 0, "errors": 0,
     })
+    monkeypatch.setattr(candidate_check, "_selector_coverage", lambda *_args: True)
     result = candidate_check.run_candidate_checks(tmp_path, ["knowledge"])
     assert result["success"] is False and result["candidate"]["unchanged"] is False
     assert result["candidate"]["sha256"] == "first"

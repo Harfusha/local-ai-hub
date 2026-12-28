@@ -83,9 +83,13 @@ def run_behavioral_selectors(root: Path, selectors: Iterable[str]) -> dict[str, 
             continue
         parts[selector] = parsed
         groups[parsed[0]].append(selector)
+    # Large HTTP test files can exceed the per-process deadline even when
+    # individual selectors pass. Keep each subprocess bounded.
+    batches = [group[start:start + 6]
+               for _, group in sorted(groups.items())
+               for start in range(0, len(group), 6)]
     with ThreadPoolExecutor(max_workers=2) as executor:
-        futures = [(name, executor.submit(_run_file, root, group, parts))
-                   for name, group in sorted(groups.items())]
-        for _, future in futures:
+        futures = [executor.submit(_run_file, root, batch, parts) for batch in batches]
+        for future in futures:
             outcomes.update(future.result())
     return {selector: outcomes[selector] for selector in requested}

@@ -51,6 +51,25 @@ jobs:
       - run: ruff check src tools tests
       - run: python tools/check_provider_assets.py
 
+  python-314-compatibility:
+    name: Python 3.14 static compatibility probe
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        id: python
+        with:
+          python-version: "3.14"
+      - name: Check Python 3.14 source compatibility
+        run: |
+          python -m pip install -c tools/ci-constraints-py3.13.txt pyflakes
+          python -m pyflakes src tools
+      - name: Check release source compatibility
+        if: ${{ !cancelled() && steps.python.outcome == 'success' }}
+        run: python tools/release_check.py --allow-installed
+
   typing:
     runs-on: ubuntu-latest
     strategy:
@@ -500,7 +519,7 @@ jobs:
         with:
           node-version: "22"
           package-manager-cache: false
-      - run: python -m pip install -e ".[dev]"
+      - run: python -m pip install -e ".[dev]" -c tools/ci-constraints-py3.13.txt
       - name: Run fixed critical regression cohort
         run: >-
           python -m pytest --cov --cov-report= --cov-config=pyproject.toml -q
@@ -518,10 +537,20 @@ jobs:
           tests/test_audit_critical_junit_gate.py
           tests/test_semantic_job_pending.py
           tests/test_audit_release_inventory.py
+          tests/test_preprocess_inventory_completeness.py
+          tests/test_preprocess_incremental_subtrees.py
+          tests/unit/test_preprocess_incremental_policy.py
+          tests/test_preprocess_watchdog.py
+          tests/test_pipeline_performance_probe.py
+          tests/test_iocp_file_watcher.py
+          tests/test_exact_search_performance_probe.py
+          tests/test_preprocess_rag_lexical_integration.py
           tests/test_async_jobs.py::test_success_finalization_checks_artifact_outside_async_job_write_lock
           tests/test_async_jobs.py::test_success_finalization_uses_bounded_write_transaction
           tests/test_async_jobs.py::test_failed_task_callback_runs_outside_async_job_write_lock
           tests/test_async_jobs.py::test_terminal_task_callbacks_run_outside_async_job_write_lock
+          tests/unit/test_deterministic_fact_blob_retention.py
+          tests/unit/test_deterministic_file_card_batch.py
           tests/test_audit_owned_model_process.py
           tests/test_audit_review_consistency.py
           tests/test_audit_ollama_error_deadline.py
@@ -530,6 +559,12 @@ jobs:
           tests/test_audit_cli_status_inventory.py
           tests/unit/test_wheel_smoke_contract.py
           tests/test_async_job_reliability_contract.py
+          tests/test_http_trace_references.py
+          tests/unit/test_telemetry_debug_trace_link.py
+          tests/test_evidence_projection_ranges.py
+          tests/test_mcp_evidence_minimal_projection.py
+          tests/test_task_root_pagination_scale.py
+          tests/test_mcp_stdio_schema_acceptance.py
           tests/test_agent_policy.py
           tests/test_agent_identity.py
           tests/test_agent_memory.py
@@ -540,6 +575,7 @@ jobs:
           tests/test_agent_checkpoint_evidence_projection.py
           tests/test_task_file_capture.py
           tests/test_task_rollback_atomicity.py
+          tests/test_release_candidate_identity.py
           tests/test_mcp_explicit_task_fencing.py
           tests/test_mcp_strict_dispatch.py
           tests/test_repo_plan_unborn.py
@@ -560,14 +596,25 @@ jobs:
           tests/test_audit_async_finalization_contract.py
           tests/test_audit_budget_process_isolation.py
           tests/test_audit_budget_diagnostics.py
+          tests/test_preprocess_code_index_memory_retry.py
           tests/test_agent_task_budget_increase.py
           tests/unit/test_agent_task_receipt_transaction.py
+          tests/test_pipeline_vector_probe.py
           tests/test_repo_plan_verified_flow.py
           tests/test_automation_broker.py
           tests/test_automation_adapters.py
           tests/test_automation_integration.py
           tests/unit/test_capability_grant_validity.py
           tests/unit/test_capability_grant_canonical_inputs.py
+          tests/test_search_count_projection.py
+          tests/test_search_response_provenance.py
+          tests/unit/test_search_pagination_contract_edges.py
+          tests/test_project_config_write.py
+          tests/test_config_runtime_override_toml.py
+          tests/test_release_hygiene_diagnostics.py
+          tests/test_release_toolchain.py
+          tests/test_release_setup_copy.py
+          tests/test_candidate_check.py
           tests/test_audit_critical_coverage_contract.py
           tests/test_command_rollback.py
           tests/test_command_run_project_fingerprints.py
