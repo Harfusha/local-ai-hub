@@ -331,6 +331,22 @@ class ServiceGenerationMixin:
                 return {"success": False, "error_code": "model_retired", "operation_not_started": True,
                         "request_not_sent": True, "terminal": True, "retryable": False}
         from .basalt_profiles import experimental_mini, mini_plain_request_error, mini_plain_predispatch_rejection
+        from .magnitude_transport import predispatch_rejection as magnitude_predispatch_rejection
+
+        def magnitude_generation_error(candidate: str, payload: dict[str, Any] | None = None) -> dict[str, Any] | None:
+            return magnitude_predispatch_rejection(getattr(self, "runtime", None), candidate, "/api/generate",
+                payload if payload is not None else {"model": candidate, "raw": raw_mode, "format": format})
+
+        def generation_fallback_models(requested: str) -> list[str]:
+            if getattr(getattr(self, "runtime", None), "magnitude", None) is None:
+                return self._fallback_models(requested)
+            # A known unsupported dialect is not an attempted fallback. Keep
+            # the explicit mapping order and configured attempt limit, applied
+            # to candidates that can actually express this request.
+            return self._fallback_models(requested, candidate_allowed=lambda candidate: magnitude_generation_error(candidate) is None)
+
+        if magnitude_error := magnitude_generation_error(model):
+            return {**magnitude_error, "model": model, "requested_model": model, "_cacheable": False}
         # Reject a selected native text-only dialect before preparing/cache-keying
         # the request. Explicit model identity is never silently replaced.
         def mini_generation_error(candidate: str) -> str | None:
@@ -367,7 +383,7 @@ class ServiceGenerationMixin:
                 from .basalt_routes import is_basalt_model_id
                 reserved_routes = configured_basalt_model_ids(self.config)
                 authorized_initial_fallbacks = tuple(
-                    candidate for candidate in self._fallback_models(model)
+                    candidate for candidate in generation_fallback_models(model)
                     if candidate in configured and candidate in declared
                     and candidate not in reserved_routes and not is_basalt_model_id(candidate)
                 ) if isinstance(declared, list) and declared else ()
@@ -625,6 +641,8 @@ class ServiceGenerationMixin:
                     initial_failure = {"success": False, "error_code": "context_budget_exceeded",
                                        "error": "The complete input does not fit the active context; narrow the evidence.",
                                        "operation_not_started": True, "request_not_sent": True, "terminal": True, "retryable": False}
+        if initial_failure is None:
+            initial_failure = magnitude_generation_error(model, base_payload)
         if initial_failure is not None:
             for candidate in mini_initial_fallback_candidates():
                 if cancel_event.is_set() or time.monotonic() >= request_deadline:
@@ -633,7 +651,7 @@ class ServiceGenerationMixin:
                     candidate_prepared, candidate_payload, candidate_profile = prepare_candidate(candidate)
                 except ValueError:
                     continue
-                if candidate_prepared.truncated:
+                if candidate_prepared.truncated or magnitude_generation_error(candidate, candidate_payload) is not None:
                     continue
                 preflight_fallback_candidate = candidate
                 prepared, base_payload, execution_profile = candidate_prepared, candidate_payload, candidate_profile
@@ -856,7 +874,7 @@ class ServiceGenerationMixin:
             else:
                 candidates = [requested_model]
                 if allow_model_fallback and not sharing_active and not explicit_model:
-                    candidates.extend(self._fallback_models(requested_model))
+                    candidates.extend(generation_fallback_models(requested_model))
             errors: list[str] = [initial_error] if initial_error else []
             attempt_failures: list[dict[str, Any]] = []
             circuit_open_error = False
@@ -888,6 +906,11 @@ class ServiceGenerationMixin:
                     timeout_error = True
                     errors.append("model request deadline exceeded before next attempt")
                     break
+                if magnitude_error := magnitude_generation_error(candidate):
+                    if index == 0:
+                        return {**magnitude_error, "model": candidate, "requested_model": requested_model, "_cacheable": False}
+                    errors.append(f"{candidate}: {magnitude_error['error']}")
+                    continue
                 if index > 0 and experimental_mini(candidate):
                     mini_error = mini_generation_error(candidate)
                     # An explicitly mapped fallback is not permission to use an
@@ -1488,6 +1511,16 @@ class ServiceGenerationMixin:
                     if probe_generation is not None:
                         self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
                     return result
+                if (result.get("error_code") == "magnitude_request_unsupported"
+                        and result.get("operation_not_started") is True and result.get("request_not_sent") is True
+                        and not any(result.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response",
+                            "request_sent", "generation_dispatched", "partial", "incomplete", "cancelled", "preempted", "timed_out", "_lah_backend_completed"))):
+                    # Capability refusal is not a backend health failure, and
+                    # must not silently replay a possibly changed dialect.
+                    if probe_generation is not None:
+                        self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
+                    record_attempt_failures(recovered=False)
+                    return {**result, "model": candidate, "requested_model": requested_model, "_cacheable": False}
                 interrupted = unresolved_result(result, candidate)
                 if interrupted is not None:
                     if result.get("cancelled") is True or result.get("preempted") is True:
@@ -1830,7 +1863,7 @@ class ServiceGenerationMixin:
                     and (not raw.get("operation_not_started") or raw.get("_lah_model_load_failed") is True
                          or _model_capacity_rejection_before_dispatch(raw))
                     and allow_model_fallback and not explicit_model
-                    and self._fallback_models(requested_model)
+                    and generation_fallback_models(requested_model)
                     and not any(raw.get(key) for key in (
                         "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out",
                         "preempted", "cancel_requested", "_lah_partial_response",
