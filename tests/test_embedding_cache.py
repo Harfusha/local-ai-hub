@@ -49,6 +49,9 @@ class _Cache:
 def _lease_runtime(model, request):
     model.config = {}
     model.backend = getattr(model, "backend", "ollama")
+    # Match EmbeddingModel.__init__: a configured logical name exists before
+    # native Ollama routing/admission selects the transport model name.
+    model.model_name = model._ollama_model_name
     model._model = None
     model._admit_embedding_batch = lambda *_args, **_kwargs: {}
     model._auxiliary_ollama_runtime = SimpleNamespace(request=request)
@@ -253,17 +256,105 @@ def test_sentence_transformers_gpu_lease_release_requires_terminal_outcome(
     model._execution_local = threading.local()
     model._execution_local.gpu_fence_digest = None
     monkeypatch.setattr("local_ai_hub.embeddings.uses_torch_cuda", lambda _backend, _device: True)
-    monkeypatch.setattr(
-        model.flight_group,
-        "do",
-        lambda _key, _operation: (backend_result, False),
-    )
+    physical_calls = []
+    drained = threading.Event()
 
-    result = model.encode(["hello"], query=True)
+    def physical_encode(texts, *, query, priority, cache_only=False):
+        if cache_only:
+            return None
+        record = store.read()
+        assert record is not None and record["state"] == "active"
+        assert model._execution_local.gpu_fence_digest
+        physical_calls.append((texts, query, priority))
+        # A returned uncertain receipt is not a drain acknowledgement.
+        model._execution_local.gpu_cleanup_event_bound = True
+        model._execution_local.gpu_cleanup_event = drained
+        return backend_result
+
+    monkeypatch.setattr(model, "_encode_uncached", physical_encode)
+    try:
+        # Keep the actual SingleFlightGroup owner callback, rather than faking
+        # its return and accidentally simulating a caller that never dispatched.
+        result = model.encode(["hello"], query=True)
+
+        assert result["success"] is backend_result["success"]
+        assert physical_calls == [(["hello"], True, 3)]
+        assert model.flight_group.coalesced_calls == 0
+        assert (store.read() is not None) is reservation_remains
+        assert model._gpu_reservation_path.exists() is reservation_remains
+    finally:
+        drained.set()
+    if reservation_remains:
+        deadline = time.monotonic() + 2
+        while store.read() is not None and time.monotonic() < deadline:
+            time.sleep(0.001)
+        assert store.read() is None
+        assert not model._gpu_reservation_path.exists()
+
+
+@pytest.mark.parametrize(
+    "backend_result",
+    [
+        pytest.param({"success": False, "outcome_unknown": True}, id="unknown-outcome"),
+        pytest.param({"success": True, "timed_out": True}, id="timeout-even-with-success"),
+    ],
+)
+def test_sentence_transformers_coalesced_uncertain_result_releases_unused_gpu_lease(
+    tmp_path, monkeypatch, backend_result,
+):
+    from local_ai_hub.external_gpu_reservation import ExternalGpuReservationStore
+
+    monkeypatch.setattr(
+        "local_ai_hub.external_gpu_reservation.conservative_gpu_capacity_budget_bytes",
+        lambda: 2 * 1024**3,
+    )
+    monkeypatch.setattr("local_ai_hub.opencode_priority.opencode_has_priority", lambda: False)
+    model = _embedding_model(_Cache(), provider="sentence-transformers")
+    model.device = "cuda"
+    model._gpu_reservation_path = tmp_path / "external-gpu-reservation"
+    store = ExternalGpuReservationStore(model._gpu_reservation_path, ttl_seconds=30)
+    model._gpu_reservation_store = store
+    model._execution_local = threading.local()
+    monkeypatch.setattr("local_ai_hub.embeddings.uses_torch_cuda", lambda _backend, _device: True)
+
+    def unexpected_physical_encode(*_args, cache_only=False, **_kwargs):
+        if cache_only:
+            return None
+        pytest.fail("the coalesced waiter must not dispatch its physical callback")
+
+    monkeypatch.setattr(model, "_encode_uncached", unexpected_physical_encode)
+    owner_started = threading.Event()
+    release_owner = threading.Event()
+    key = model._encode_request_key(["hello"], True)
+
+    def existing_flight():
+        owner_started.set()
+        assert release_owner.wait(timeout=3)
+        return backend_result
+
+    # Use the actual SingleFlightGroup waiter path. The earlier synthetic
+    # flight does not claim this caller's external lease; the caller must
+    # acquire and release its own otherwise-unused reservation.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        owner = pool.submit(model.flight_group.do, key, existing_flight)
+        try:
+            assert owner_started.wait(timeout=2)
+            waiter = pool.submit(model.encode, ["hello"], query=True)
+            deadline = time.monotonic() + 2
+            while model.flight_group.coalesced_calls == 0 and time.monotonic() < deadline:
+                time.sleep(0.001)
+            assert model.flight_group.coalesced_calls == 1
+            record = store.read()
+            assert record is not None and record["state"] == "active"
+        finally:
+            release_owner.set()
+        assert owner.result(timeout=3) == (backend_result, False)
+        result = waiter.result(timeout=3)
 
     assert result["success"] is backend_result["success"]
-    assert (store.read() is not None) is reservation_remains
-    assert model._gpu_reservation_path.exists() is reservation_remains
+    assert all(result[field] == value for field, value in backend_result.items())
+    assert store.read() is None
+    assert not model._gpu_reservation_path.exists()
 
 
 def test_embed_defers_sentence_transformer_caching_to_embedding_model():
