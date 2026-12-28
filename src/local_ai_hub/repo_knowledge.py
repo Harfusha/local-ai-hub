@@ -980,16 +980,40 @@ def build_knowledge_context(
     runtime observations or verification receipts.
     """
     from .budget import estimate_tokens
+    from .monotonic_deadline import current_deadline
 
     if token_budget < 96 or not query.strip() or len(query) > 2000:
         return {"status": "skipped", "text": ""}
-    if not (Path(root) / _MANIFEST).is_file():
+    parent = current_deadline()
+
+    def expired() -> bool:
+        return parent is not None and parent.is_expired
+
+    def deadline_result() -> dict[str, Any]:
+        return {"status": "request_deadline_exceeded", "text": "", "needs_revalidation": True}
+
+    if expired():
+        return deadline_result()
+    manifest_exists = (Path(root) / _MANIFEST).is_file()
+    if expired():
+        return deadline_result()
+    if not manifest_exists:
         return {"status": "uninitialized", "text": ""}
     try:
+        if expired():
+            return deadline_result()
         store = RepoKnowledgeStore(root)
+        if expired():
+            return deadline_result()
         epoch = store.read_epoch()
+        if expired():
+            return deadline_result()
         manifest_revision = store.manifest()[1]
+        if expired():
+            return deadline_result()
         catalog = store.catalog(verify_sources=False, max_records=48)
+        if expired():
+            return deadline_result()
         # Inspect a bounded surplus so obsolete high-ranked records cannot
         # crowd current declarations out of the four-record context.
         query_result = query_declared_knowledge(catalog, query, limit=12, changed_paths=changed_paths)
@@ -1025,17 +1049,25 @@ def build_knowledge_context(
         for item in candidates:
             if len(selected) >= 4:
                 break
+            if expired():
+                return deadline_result()
             record = item["record"]
             current = store.get(record["kind"], record["id"], verify_sources=False)
+            if expired():
+                return deadline_result()
             if current["revision"] != item["revision"]:
                 return {"status": "changed_during_read", "text": "", "needs_revalidation": True}
             # Check at most two refs per candidate and reuse identical checks.
             refs = record["evidence"][:2]
             statuses = []
             for ref in refs:
+                if expired():
+                    return deadline_result()
                 ref_key = json.dumps(ref, sort_keys=True, separators=(",", ":"))
                 if ref_key not in source_status_cache:
                     source_status_cache[ref_key] = EvidenceStore.portable_source_status(ref, root=str(store.root))
+                    if expired():
+                        return deadline_result()
                 statuses.append(source_status_cache[ref_key])
             freshness = (
                 "stale" if "stale" in statuses else
@@ -1082,9 +1114,13 @@ def build_knowledge_context(
             if "source_assertion" in payload:
                 from .repo_knowledge_assertions import inspect_source_assertion
 
+                if expired():
+                    return deadline_result()
                 projection["source_assertion"] = inspect_source_assertion(
                     store.root, payload["source_assertion"], payload["claim_value"],
                 )
+                if expired():
+                    return deadline_result()
             if "verification_targets" in payload:
                 projection["verification_targets"] = payload["verification_targets"]
                 projection["verification_status"] = "declared_obligations_not_run"
@@ -1135,12 +1171,28 @@ def build_knowledge_context(
                 if estimate_tokens(candidate) <= token_budget:
                     selected.append(projection)
                     text = candidate
-        if store.manifest()[1] != manifest_revision or any(
-            store.get(row["kind"], row["id"], verify_sources=False)["revision"] != row["record_revision"]
-            for row in selected
-        ):
+        # No declaration can escape without the existing final identity
+        # fence. An expired caller cannot start its remaining source reads.
+        if expired():
+            return deadline_result()
+        current_manifest_revision = store.manifest()[1]
+        if expired():
+            return deadline_result()
+        if current_manifest_revision != manifest_revision:
             return {"status": "changed_during_read", "text": "", "needs_revalidation": True}
+        for row in selected:
+            if expired():
+                return deadline_result()
+            current = store.get(row["kind"], row["id"], verify_sources=False)
+            if expired():
+                return deadline_result()
+            if current["revision"] != row["record_revision"]:
+                return {"status": "changed_during_read", "text": "", "needs_revalidation": True}
+        if expired():
+            return deadline_result()
         store.require_read_epoch(epoch)
+        if expired():
+            return deadline_result()
         status = "partial" if not catalog["complete"] or len(selected) < len(query_result["records"]) or query_result["truncated"] else "available"
         result = {"status": status, "text": text, "records": len(selected), "excluded_stale": excluded_stale,
                   "needs_revalidation": status == "partial" or any(
@@ -1161,6 +1213,8 @@ def build_knowledge_context(
     except RepoPlanConflictError:
         return {"status": "publication_pending_or_changed", "text": "", "needs_revalidation": True}
     except (OSError, RepoPlanValidationError, ValueError, RuntimeError):
+        if expired():
+            return deadline_result()
         return {"status": "unavailable", "text": "", "needs_revalidation": True}
 
 
@@ -1170,15 +1224,21 @@ def reserve_knowledge_context(
 ) -> tuple[dict[str, Any], int]:
     """Reserve a bounded share of the existing technical retrieval budget."""
     from .budget import estimate_tokens
+    from .monotonic_deadline import current_deadline
     from .repository_scope import RepositoryScopeError, authorized_repository_root
 
     skipped = {"status": "skipped", "text": ""}
     if token_budget < 512:
         return skipped, token_budget
+    parent = current_deadline()
+    if parent is not None and parent.is_expired:
+        return {"status": "request_deadline_exceeded", "text": "", "needs_revalidation": True}, token_budget
     try:
         authorized = authorized_repository_root(config, root)
     except RepositoryScopeError:
         return {"status": "unavailable", "text": "", "needs_revalidation": True}, token_budget
+    if parent is not None and parent.is_expired:
+        return {"status": "request_deadline_exceeded", "text": "", "needs_revalidation": True}, token_budget
     # Reserve room for the separator too.
     knowledge = build_knowledge_context(authorized, query, token_budget=min(400, token_budget // 5) - 2,
                                         changed_paths=changed_paths,
