@@ -795,6 +795,16 @@ class HttpPostHelpersMixin:
                             services_module.APP.telemetry.record_request_evaluation(request_evaluation, duration_ms=elapsed_ms)
                         if record_operational_error and err:
                             error_code = "application_error" if outcome_error_type == "application_error" else "http_request_failed"
+                            if (
+                                outcome_error_type == "http_error"
+                                and path == response_path == "/api/code/batch_replace"
+                                and getattr(self, "command", "GET") == "POST"
+                            ):
+                                from .telemetry import _batch_replace_prewrite_error
+
+                                classified = _batch_replace_prewrite_error(status, data)
+                                if classified is not None:
+                                    error_code, err = classified
                             error_retryable = (
                                 explicit_retryable
                                 if explicit_retryable is not None
