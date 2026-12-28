@@ -25,7 +25,8 @@ import psutil
 
 from .llama_cpp import _cancel_response_on_stop, _open_interruptible_response
 from .process_utils import popen_managed, terminate_tree
-from .basalt_resource_guard import ResourceGuard, ResourceIdentityError, ResourceSample, ResourceTelemetryError, sample_resources
+from .basalt_resource_guard import (FULL_RESOURCE_SAMPLE_MAX_AGE_SECONDS, ResourceGuard, ResourceIdentityError,
+                                    ResourceSample, ResourceTelemetryError, full_resource_sample_age, sample_resources)
 from .basalt_transport import native_chat_request_id
 from .basalt_profiles import MINICPM_CONTEXTS, mini_native_reserve_mib, MINICPM_PROFILE, mini_native_ready, valid_prefill_chunk
 
@@ -359,14 +360,19 @@ class BasaltRuntime:
                     and self._process is owner[0] and self._process_created_at == owner[1]
                     and self._port == owner[2] and guard.last_error is None
                     and guard.last_sample is sample)
-        age = time.monotonic() - sample.sampled_at
-        data = {"native_sample_age_ms": int(age * 1000), "native_vram_free_bytes": sample.vram_free_bytes,
+        now = time.monotonic()
+        age = full_resource_sample_age(sample, now=now)
+        baseline_age = full_resource_sample_age(guard.baseline, now=now)
+        data = {"native_vram_free_bytes": sample.vram_free_bytes,
                 "native_ram_free_bytes": sample.physical_available_bytes,
                 "native_commit_free_bytes": sample.commit_available_bytes,
                 "native_owned_rss_bytes": sample.owned_rss_bytes,
                 "native_vram_reserve_bytes": guard.vram_reserve_bytes,
                 "native_ram_reserve_bytes": guard.ram_reserve_bytes}
-        if sample.sampled_at <= guard.baseline.sampled_at or not 0 <= age <= 3.0:
+        if age is not None and math.isfinite(age * 1000):
+            data["native_sample_age_ms"] = int(age * 1000)
+        if (age is None or age > FULL_RESOURCE_SAMPLE_MAX_AGE_SECONDS or baseline_age is None
+                or sample.oldest_observation_at is None or sample.oldest_observation_at <= guard.baseline.sampled_at):
             reason = "native_guard_sample_stale"
         elif os.name == "nt" and sample.commit_available_bytes is None:
             reason = "native_commit_unavailable"
@@ -390,6 +396,9 @@ class BasaltRuntime:
             self._guard_failure_owner = None
             self._guard_failure_data = None
         baseline = sample_resources(cfg.gpu_index)
+        age = full_resource_sample_age(baseline)
+        if age is None or age > FULL_RESOURCE_SAMPLE_MAX_AGE_SECONDS:
+            raise ResourceTelemetryError("Basalt full resource measurement expired")
         guard = ResourceGuard(baseline, ram_cap_bytes=cfg.ram_cap_bytes, vram_cap_bytes=cfg.vram_cap_bytes,
                               ram_reserve_bytes=cfg.ram_reserve_mib * MIB,
                               vram_reserve_bytes=cfg.vram_reserve_mib * MIB)
@@ -427,13 +436,16 @@ class BasaltRuntime:
                             measured = isinstance(sample, ResourceSample)
                             fields = ("owned_rss_bytes", "physical_available_bytes", "commit_available_bytes",
                                       "vram_used_bytes", "vram_free_bytes", "vram_total_bytes")
+                            sample_data = {key: getattr(sample, key) for key in fields} if measured else None
+                            if sample_data is not None:
+                                age = full_resource_sample_age(sample)
+                                if age is not None and math.isfinite(age * 1000):
+                                    sample_data["age_ms_at_failure"] = int(age * 1000)
                             self._guard_failure_owner = stream_owner
                             self._guard_failure_data = {
                                 "reason": reason, "owned_generation_verified": True, "cleanup_confirmed": False,
                                 "sample_is_trigger": bool(measured and guard.last_error is None and guard.violation(sample) == reason),
-                                "sample": ({key: getattr(sample, key) for key in fields} | {
-                                    "age_ms_at_failure": max(0, int((time.monotonic() - sample.sampled_at) * 1000)),
-                                }) if measured else None,
+                                "sample": sample_data,
                             }
                         self._guard_failed.set()
                 if reason:

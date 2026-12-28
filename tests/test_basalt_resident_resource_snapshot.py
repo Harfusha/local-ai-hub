@@ -21,7 +21,7 @@ def _runtime():
     rt._guard_stop = threading.Event()
     now = time.monotonic()
     def sample(stamp):
-        return ResourceSample(0,"GPU-Fixture",8*G,8*G,16*G,2*G,8*G,8*G,stamp)
+        return ResourceSample(0,"GPU-Fixture",8*G,8*G,16*G,2*G,8*G,8*G,stamp,oldest_observation_at=stamp)
     base = sample(now-1)
     guard = ResourceGuard(base,ram_cap_bytes=8*G,vram_cap_bytes=12*G,
                           ram_reserve_bytes=4*G,vram_reserve_bytes=2*G)
@@ -100,7 +100,8 @@ def test_existing_negative_resource_diagnostics_remain_precise(scenario,reason):
     elif scenario=="cold_baseline":
         guard.last_sample=guard.baseline
     elif scenario=="stale":
-        guard.last_sample=replace(first,sampled_at=time.monotonic()-5)
+        stamp=time.monotonic()-5
+        guard.last_sample=replace(first,sampled_at=stamp,oldest_observation_at=stamp)
     elif scenario=="insufficient":
         guard.last_sample=replace(first,vram_free_bytes=G)
     elif scenario=="wrong_context":

@@ -195,7 +195,8 @@ def test_owned_resource_guard_violation_only_closes_owned_handle():
 def test_resource_guard_prevents_native_load_if_reserve_missing():
     from local_ai_hub.basalt_resource_guard import ResourceSample
     runtime=BasaltRuntime(config())
-    baseline=ResourceSample(0,"GPU-test",1*GIB,15*GIB,16*GIB,0,2*GIB,20*GIB,time.monotonic())
+    stamp=time.monotonic()
+    baseline=ResourceSample(0,"GPU-test",1*GIB,15*GIB,16*GIB,0,2*GIB,20*GIB,stamp,oldest_observation_at=stamp)
     with patch('local_ai_hub.basalt_runtime.sample_resources',return_value=baseline):
         with pytest.raises(RuntimeError,match="system_physical_ram_reserve_low"):
             runtime._prepare_resource_guard()
@@ -254,12 +255,15 @@ def test_resident_capacity_verifies_recent_owned_guard_and_hard_floors():
     from types import SimpleNamespace
     from local_ai_hub.basalt_resource_guard import ResourceGuard, ResourceSample
     runtime = BasaltRuntime(config())
-    baseline = ResourceSample(0, "gpu", 500*MIB, 15803*MIB, 16303*MIB, 0, 20*GIB, 20*GIB, time.monotonic()-1)
+    stamp = time.monotonic()-1
+    baseline = ResourceSample(0, "gpu", 500*MIB, 15803*MIB, 16303*MIB, 0, 20*GIB, 20*GIB,
+                              stamp, oldest_observation_at=stamp)
     guard = ResourceGuard(baseline, ram_cap_bytes=10*GIB, vram_cap_bytes=16*GIB,
                           ram_reserve_bytes=6*GIB, vram_reserve_bytes=2*GIB)
+    stamp = time.monotonic()
     sample = replace(baseline, vram_used_bytes=13792*MIB, vram_free_bytes=2204*MIB,
                      owned_rss_bytes=7*GIB, physical_available_bytes=10*GIB,
-                     commit_available_bytes=15*GIB, sampled_at=time.monotonic())
+                     commit_available_bytes=15*GIB, sampled_at=stamp, oldest_observation_at=stamp)
     runtime._process = Mock(pid=123); runtime._process.poll.return_value = None
     runtime._process_created_at = 1.0; runtime._guard_stop = Event()
     runtime._ready = SimpleNamespace(context=32768)
@@ -270,7 +274,7 @@ def test_resident_capacity_verifies_recent_owned_guard_and_hard_floors():
     assert not runtime.resident_capacity_available(65536)
     for changes in (dict(vram_free_bytes=2047*MIB), dict(physical_available_bytes=6*GIB-1),
                     dict(commit_available_bytes=6*GIB-1), dict(owned_rss_bytes=10*GIB+1),
-                    dict(gpu_uuid="foreign"), dict(sampled_at=time.monotonic()-4)):
+                    dict(gpu_uuid="foreign"), dict(sampled_at=stamp-4, oldest_observation_at=stamp-4)):
         guard.last_sample = replace(sample, **changes)
         assert not runtime.resident_capacity_available(4096), changes
     guard.last_sample = sample; guard.last_error = "telemetry unavailable"
@@ -331,7 +335,8 @@ def test_preparation_failure_reports_fixed_stage_without_raw_details(failure, st
 def test_preparation_resource_admission_reports_reserve_failure_without_launch():
     from local_ai_hub.basalt_resource_guard import ResourceSample
     runtime = BasaltRuntime(config())
-    sample = ResourceSample(0,"GPU-test",GIB,15*GIB,16*GIB,0,2*GIB,20*GIB,time.monotonic())
+    stamp=time.monotonic()
+    sample = ResourceSample(0,"GPU-test",GIB,15*GIB,16*GIB,0,2*GIB,20*GIB,stamp,oldest_observation_at=stamp)
     with patch.object(runtime,"_validate_config"), patch.object(runtime,"_plan",return_value=plan()), patch(
             "local_ai_hub.basalt_runtime.sample_resources",return_value=sample), patch.object(runtime,"_spawn") as spawn:
         with pytest.raises(RuntimeError, match="stage=resource_admission reason=system_physical_ram_reserve_low"):
