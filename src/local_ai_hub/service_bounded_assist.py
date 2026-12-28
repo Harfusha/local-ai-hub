@@ -503,7 +503,8 @@ class ServiceBoundedAssistMixin:
         elif kind == "extract":
             if not isinstance(fields, dict) or not 1 <= len(fields) <= 8 or any(
                 type(name) is not str or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name)
-                or field_type not in _FIELD_TYPES for name, field_type in fields.items()
+                or type(field_type) is not str or field_type not in _FIELD_TYPES
+                for name, field_type in fields.items()
             ):
                 return _error("invalid_assist_fields", "extract requires 1-8 typed fields")
             if labels:
