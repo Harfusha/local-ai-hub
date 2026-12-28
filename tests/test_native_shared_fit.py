@@ -87,7 +87,8 @@ def test_device_identity_or_owner_drift_denies_native_bind(tmp_path):
 
 
 def test_native_plan_replays_exact_expert_cap_elastic_and_context(tmp_path):
-    rt=BasaltRuntime(cfg()); sample=ResourceSample(0,'GPU-12345678-1234',4*GIB,12*GIB,16*GIB,0,20*GIB,20*GIB,time.monotonic())
+    rt=BasaltRuntime(cfg()); stamp=time.monotonic()
+    sample=ResourceSample(0,'GPU-12345678-1234',4*GIB,12*GIB,16*GIB,0,20*GIB,20*GIB,stamp,oldest_observation_at=stamp)
     guard=SimpleNamespace(baseline=sample)
     plan={'model':'native-pack','arch':'qwen4exp','cards':[{'visible':0,'smi':0}], 'memory':{'verdict':'ram','context':262144,'kv':'nvfp4','cards':[{'device':0,'used':7*GIB,'free':12*GIB,'experts':{'count':3000,'full':10601,'bytes':3*GIB},'kv':{'bytes':2*GIB,'full':2*GIB}}], 'host':{'expert_bytes':12*GIB,'pinned':500*MIB,'ple':0,'pageable':0,'available':20*GIB}}}
     events=[]
@@ -207,7 +208,8 @@ def test_exact_old_negative_slack_and_new_bounded_launch(tmp_path,free_delta):
     assert old_reserve==3373 and free-old_reserve*MIB-old_used==-1005824
     margin=NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES; required=old_used-margin
     c=replace(cfg(),vram_cap_bytes=budget);rt=BasaltRuntime(c)
-    first=ResourceSample(0,'GPU-12345678-1234',16*GIB-free,free,16*GIB,0,20*GIB,20*GIB,time.monotonic())
+    stamp=time.monotonic()
+    first=ResourceSample(0,'GPU-12345678-1234',16*GIB-free,free,16*GIB,0,20*GIB,20*GIB,stamp,oldest_observation_at=stamp)
     current=replace(first,vram_free_bytes=free+free_delta,vram_used_bytes=16*GIB-(free+free_delta))
     guard=SimpleNamespace(baseline=current)
     plan={'model':'native-pack','arch':'qwen4exp','cards':[{'visible':0,'smi':0}], 'memory':{'verdict':'ram','context':262144,'kv':'nvfp4','cards':[{'device':0,'used':required,'free':free,'experts':{'count':3900,'full':10601,'bytes':3*GIB},'kv':{'bytes':2*GIB,'full':2*GIB}}], 'host':{'expert_bytes':12*GIB,'pinned':500*MIB,'ple':0,'pageable':0,'available':20*GIB}}}
@@ -292,7 +294,8 @@ def test_base_reserve_dominant_native_dry_replay_exact_low_free(delta):
     # replay reserve2561, exact count maintained, literal slack536092416.
     free=9494237184; budget=10988197552; required=6272741632; count=797
     margin=NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES;c=replace(cfg(),vram_cap_bytes=budget);rt=BasaltRuntime(c)
-    first=ResourceSample(0,'GPU-12345678-1234',16*GIB-free,free,16*GIB,0,20*GIB,20*GIB,time.monotonic())
+    stamp=time.monotonic()
+    first=ResourceSample(0,'GPU-12345678-1234',16*GIB-free,free,16*GIB,0,20*GIB,20*GIB,stamp,oldest_observation_at=stamp)
     current=replace(first,vram_free_bytes=free+delta,vram_used_bytes=16*GIB-(free+delta));guard=SimpleNamespace(baseline=current)
     plan={'model':'native-pack','arch':'qwen4exp','cards':[{'visible':0,'smi':0}], 'memory':{'verdict':'ram','context':262144,'kv':'nvfp4','cards':[{'device':0,'used':required,'free':free,'experts':{'count':count,'full':10601,'bytes':3*GIB},'kv':{'bytes':2*GIB,'full':2*GIB}}], 'host':{'expert_bytes':12*GIB,'pinned':500*MIB,'ple':0,'pageable':0,'available':20*GIB}}}
     events=[]

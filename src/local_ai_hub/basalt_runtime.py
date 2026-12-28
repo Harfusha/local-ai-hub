@@ -938,9 +938,10 @@ class BasaltRuntime:
                 self._check(deadline, cancelled)
                 stage = "resource_admission"
                 guard = self._prepare_resource_guard()
+                admitted_baseline = guard.baseline
                 entry_options: dict[str, Any] = {}
                 if capacity_grant is not None:
-                    current = guard.baseline
+                    current = admitted_baseline
                     card = plan['memory']['cards'][0]
                     required = _nonnegative(card, 'used')
                     try:
@@ -979,6 +980,18 @@ class BasaltRuntime:
                 config_file = directory / 'config.json'
                 config_file.write_text(json.dumps({'version': 2, 'models': [self._entry(plan, **entry_options)], 'server': {
                     'host': '127.0.0.1', 'port': self._port, 'health-loading': 503}}), encoding='utf-8')
+                # Config preparation can wait. At the physical serve boundary,
+                # reuse the same admitted sample, not a new unbound observation.
+                self._check(deadline, cancelled)
+                now = time.monotonic()
+                age = full_resource_sample_age(admitted_baseline, now=now)
+                if (guard.baseline is not admitted_baseline or age is None
+                        or age > FULL_RESOURCE_SAMPLE_MAX_AGE_SECONDS):
+                    raise ResourceTelemetryError("Basalt full resource measurement expired")
+                # The scheduler's existing shared native bind accepts GPU
+                # observations for at most two seconds; retain that bound.
+                if capacity_grant is not None and not 0 <= now - admitted_baseline.sampled_at <= 2.0:
+                    raise ResourceTelemetryError("Basalt GPU resource measurement expired")
                 self._process = self._spawn([str(self.config.executable), 'serve', '--config', str(config_file),
                                              '--python', str(self.config.python), '--api-key-file', str(key_file)],
                                              subprocess.PIPE if capacity_grant is not None else subprocess.DEVNULL)

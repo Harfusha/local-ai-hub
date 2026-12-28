@@ -17,6 +17,14 @@ def plan():
                        'host': {'expert_bytes':12*GIB,'pinned':500*MIB,'ple':0,'pageable':0,'available':20*GIB}}}
 
 
+def _fresh_guard():
+    from types import SimpleNamespace
+    from local_ai_hub.basalt_resource_guard import ResourceSample
+    stamp = time.monotonic()
+    return SimpleNamespace(baseline=ResourceSample(0, "GPU-fixture", 4*GIB, 12*GIB, 16*GIB,
+                                                   0, 20*GIB, 20*GIB, stamp, oldest_observation_at=stamp))
+
+
 def test_native_plan_accepts_bounded_residency():
     validate_plan(plan(), config(), 20*GIB)
 
@@ -143,7 +151,7 @@ def test_start_requires_native_health_and_model_identity(tmp_path):
     runtime=BasaltRuntime(config());process=Mock(pid=321);process.poll.return_value=None
     health={'service':'basalt','model':'native-model','loaded':True,'api_key':True,'max_context':32768}
     model={'id':'native-model','owned_by':'basalt','status':{'value':'loaded'},'context_length':32768,'basalt':{'gpu_ids':[0],'kv':'int8'}}
-    with patch.object(runtime,'_validate_config'), patch.object(runtime,'_plan',return_value=plan()), patch.object(runtime,'_spawn',return_value=process), patch.object(runtime,'_capture_process_identity'), patch.object(runtime,'_prepare_resource_guard'), patch.object(runtime,'_start_resource_guard'), patch.object(runtime,'_owns_listener',return_value=True), patch.object(runtime,'request_json',side_effect=[health,{'data':[model]}]), patch('local_ai_hub.basalt_runtime.terminate_tree',return_value=True):
+    with patch.object(runtime,'_validate_config'), patch.object(runtime,'_plan',return_value=plan()), patch.object(runtime,'_spawn',return_value=process), patch.object(runtime,'_capture_process_identity'), patch.object(runtime,'_prepare_resource_guard',return_value=_fresh_guard()), patch.object(runtime,'_start_resource_guard'), patch.object(runtime,'_owns_listener',return_value=True), patch.object(runtime,'request_json',side_effect=[health,{'data':[model]}]), patch('local_ai_hub.basalt_runtime.terminate_tree',return_value=True):
         ready=runtime.start(timeout=10)
         assert ready.native_model=='native-pack' and ready.architecture=='qwen4exp'
         assert runtime.ready is ready
@@ -166,7 +174,7 @@ def test_vision_start_requires_both_native_image_fields(images,modalities,passes
     runtime=BasaltRuntime(replace(config(),vision=True));process=Mock(pid=321);process.poll.return_value=None
     health={"service":"basalt","model":"native-model","loaded":True,"api_key":True,"max_context":32768,"images":images}
     model={"id":"native-model","owned_by":"basalt","status":{"value":"loaded"},"context_length":32768,"basalt":{"gpu_ids":[0],"kv":"int8"},"architecture":{"input_modalities":modalities}}
-    with patch.object(runtime,"_validate_config"), patch.object(runtime,"_plan",return_value=plan()), patch.object(runtime,"_spawn",return_value=process), patch.object(runtime,"_capture_process_identity"), patch.object(runtime,"_prepare_resource_guard"), patch.object(runtime,"_start_resource_guard"), patch.object(runtime,"_owns_listener",return_value=True), patch.object(runtime,"request_json",side_effect=[health,{"data":[model]}]), patch("local_ai_hub.basalt_runtime.terminate_tree",return_value=True):
+    with patch.object(runtime,"_validate_config"), patch.object(runtime,"_plan",return_value=plan()), patch.object(runtime,"_spawn",return_value=process), patch.object(runtime,"_capture_process_identity"), patch.object(runtime,"_prepare_resource_guard",return_value=_fresh_guard()), patch.object(runtime,"_start_resource_guard"), patch.object(runtime,"_owns_listener",return_value=True), patch.object(runtime,"request_json",side_effect=[health,{"data":[model]}]), patch("local_ai_hub.basalt_runtime.terminate_tree",return_value=True):
         if passes:
             assert runtime.start(timeout=10).health["images"] is True
             runtime.close()
@@ -314,7 +322,7 @@ def test_preparation_failure_reports_fixed_stage_without_raw_details(failure, st
                 process.poll.return_value = 1
             spawn = stack.enter_context(patch.object(runtime, "_spawn", return_value=planner if failure == "planner" else process))
         stack.enter_context(patch.object(runtime, "_capture_process_identity"))
-        stack.enter_context(patch.object(runtime, "_prepare_resource_guard"))
+        stack.enter_context(patch.object(runtime, "_prepare_resource_guard", return_value=_fresh_guard()))
         def start_guard(_):
             if failure == "guard_exit":
                 runtime._guard_reason = "owned_ram_cap_exceeded"
