@@ -735,7 +735,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         projection="repository result", action_requirements=_REPO_CONDITIONS,
         required={
             "revert": ("path",),
-            "patch": ("path",),
+            "patch": ("path", "old_code", "new_code"),
             "call_graph": ("query",),
             "ast_outline": ("path",),
             "profile_digest": ("path",),
@@ -1769,6 +1769,26 @@ OPERATION_CONTRACTS["local_ai_repo"]["actions"]["pipeline"]["description"] = (
 )
 
 
+def _patch_code_constraint() -> dict[str, Any]:
+    return {
+        "required": ["path", "old_code", "new_code"],
+        "properties": {
+            "path": {"type": "string", "minLength": 1},
+            "old_code": {"type": "string", "minLength": 1},
+            "new_code": {"type": "string"},
+        },
+    }
+
+
+def patch_code_argument_error(old_code: Any, new_code: Any) -> str | None:
+    """Keep omission/null distinct from an explicitly empty replacement."""
+    if not isinstance(old_code, str) or not old_code:
+        return "patch requires explicit non-empty old_code"
+    if not isinstance(new_code, str):
+        return "patch requires explicit string new_code; use an empty string only to delete the matched text"
+    return None
+
+
 def _assist_route_constraint(features: Any) -> dict[str, Any]:
     del features
     return {
@@ -2100,6 +2120,10 @@ def operation_input_schema(tool: str, action: str, features: Any = None) -> dict
         schema["properties"]["max_tokens"] = {
             "type": "integer", "minimum": 1, "maximum": 100000, "default": 4000,
         }
+    if tool == "local_ai_repo" and action == "patch":
+        # The action branch narrows these shared nullable argument properties.
+        for name in ("old_code", "new_code"):
+            schema["properties"][name].pop("default", None)
     if tool == "local_ai_repo" and action == "semantic_diff":
         for name in ("old_code", "new_code"):
             schema["properties"][name] = {
@@ -2177,6 +2201,8 @@ def operation_action_guide(tool: str, action: str, features: Any = None) -> dict
                 "validation_note": "No executable example. Supply the actual candidate ID and complete, current signed approval receipt from the authorized reviewer. Never construct or substitute a receipt from an example."}
     example_schema = deepcopy(schema)
     example = {name: example_value(example_schema["properties"][name]) for name in example_schema.get("required", [])}
+    if tool == "local_ai_repo" and action == "patch":
+        example.update(path="example.py", old_code="before", new_code="after")
     if tool == "local_ai_repo" and action == "batch_replace":
         example["edits"] = [{"path": "example.py", "old": "before", "new": "after"}]
         example["dry_run"] = True
@@ -2235,6 +2261,7 @@ _ACTION_ARGUMENT_RECIPES = {
         "git_diff": "git_diff: optional single path, staged or revision fields, not paths.",
         "find_files": "find_files: pattern, limit/offset, not query. Continue with returned next_offset for the same current root/pattern; narrow the pattern if continuation_reason=page_window_limit.",
         "batch_replace": "batch_replace: edits=[{path,old,new}], dry_run=true to preview; owner and lease_id together if applicable.",
+        "patch": "patch: root, path, exact non-empty old_code and explicit string new_code; an empty new_code deletes the matched text, omission is rejected.",
         "review_diff": "review_diff: root or supplied diff; mode=ast for deterministic review, adaptive model-backed review only when this profile permits.",
         "generate_tests": "generate_tests: query and optional path; template_only=true for deterministic templates, model generation only when this profile permits.",
         "dead_code": "dead_code: root, optional limit=1..200 (default 50); not max_tokens.",
@@ -2470,6 +2497,9 @@ def operation_tool_input_schema(
             if relation_actions:
                 constraints.append({"if": {"properties": {selector: {"enum": relation_actions}}, "required": [selector]},
                                     "then": {"required": ["query"], "properties": {"query": {"minLength": 1}}}})
+            if "patch" in actions:
+                constraints.append({"if": {"properties": {selector: {"const": "patch"}}, "required": [selector]},
+                                    "then": _patch_code_constraint()})
             if "semantic_diff" in actions:
                 constraints.append({"if": {"properties": {selector: {"const": "semantic_diff"}}, "required": [selector]},
                                     "then": {"required": ["old_code", "new_code"],
@@ -3665,6 +3695,11 @@ def operation_parameters_schema(tool: str, features: Any = None) -> dict[str, An
             })
         else:
             schema["properties"].pop("execution_budget")
+    if tool == "local_ai_repo" and "patch" in available_actions:
+        schema.setdefault("allOf", []).append({
+            "if": {"properties": {"action": {"const": "patch"}}, "required": ["action"]},
+            "then": _patch_code_constraint(),
+        })
     if tool == "local_ai_repo" and "search" in available_actions:
         schema.setdefault("allOf", []).append({
             "if": {"properties": {"action": {"const": "search"}, "summarize_results": {"const": True}},
@@ -3998,6 +4033,10 @@ def validate_operation_arguments(
             type(arguments["max_tokens"]) is not int or not 1 <= arguments["max_tokens"] <= 100000
         ):
             return "context_budget max_tokens must be an integer from 1 to 100000"
+    if tool == "local_ai_repo" and action == "patch":
+        error = patch_code_argument_error(arguments.get("old_code"), arguments.get("new_code"))
+        if error:
+            return error
     if tool == "local_ai_repo" and action == "semantic_diff":
         if "diff" in arguments:
             return "semantic_diff diff selector is retired; use call_graph_diff for a repository diff"
