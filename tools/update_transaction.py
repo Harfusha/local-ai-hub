@@ -115,7 +115,9 @@ def _has_link_component(path: Path) -> bool:
 
 
 def update_recovery_path(install_dir: Path) -> Path:
-    return install_dir.with_name(f".{install_dir.name}.auto-update-recovery")
+    from local_ai_hub.install_update_guard import update_recovery_path as shared_path
+
+    return shared_path(install_dir)
 
 
 def _write_transaction_status(stage: Path, install_dir: Path, status: str) -> None:
@@ -128,61 +130,14 @@ def _write_transaction_status(stage: Path, install_dir: Path, status: str) -> No
     })
 
 
-def _check_pending_payload_transactions(install_dir: Path) -> None:
-    prefix = f".{install_dir.name}.update-stage-"
-    for stage in install_dir.parent.iterdir():
-        if not stage.name.startswith(prefix):
-            continue
-        if _is_link(stage):
-            raise RuntimeError(f"previous install transaction requires recovery: {stage}")
-        if not stage.is_dir():
-            continue
-        journal = stage / "transaction.json"
-        backup = stage / "backup"
-        try:
-            if _is_link(journal):
-                raise ValueError("linked transaction journal")
-            try:
-                record = json.loads(journal.read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                # Without a journal, an existing empty backup is required.
-                allow_missing_backup = False
-            else:
-                if not isinstance(record, dict) or record.get("install") != str(install_dir.absolute()):
-                    raise ValueError("invalid transaction journal")
-                status = record.get("status")
-                if status == "committed":
-                    continue
-                if status not in ("staging", "rolled_back"):
-                    raise ValueError("incomplete transaction")
-                allow_missing_backup = True
-
-            if not _is_link(backup):
-                try:
-                    if not any(backup.iterdir()):
-                        continue
-                except FileNotFoundError:
-                    if allow_missing_backup:
-                        continue
-        except (OSError, UnicodeError, ValueError):
-            pass
-        raise RuntimeError(f"previous install transaction requires recovery: {stage}")
-
-
 @contextmanager
 def installation_update_lock(install_dir: Path, *, timeout: float = 2):
-    from local_ai_hub.file_locks import exclusive_file_update
+    # Setup loads this sibling module before adding the current source
+    # package to sys.path. Resolve the common guard only on entry.
+    from local_ai_hub.install_update_guard import installation_update_lock as shared_lock
 
-    if install_dir == install_dir.parent or _has_link_component(install_dir):
-        raise ValueError(f"invalid or linked install root: {install_dir}")
-    install_dir.parent.mkdir(parents=True, exist_ok=True)
-    with exclusive_file_update(install_dir.with_name(f".{install_dir.name}.hub-install"), timeout=timeout):
-        recovery = update_recovery_path(install_dir)
-        if recovery.exists() or _is_link(recovery):
-            raise RuntimeError(f"previous update requires recovery before another install: {recovery}")
-        _check_pending_payload_transactions(install_dir)
+    with shared_lock(install_dir, timeout=timeout):
         yield
-
 
 def _tree_digest(root: Path, ignored: tuple[str, ...] = ()) -> str:
     digest = hashlib.sha256()
