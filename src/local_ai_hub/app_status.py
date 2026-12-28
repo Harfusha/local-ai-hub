@@ -712,7 +712,14 @@ class AppStatusMixin:
             from .preprocess_project_page import has_repository_scope
             preprocessing_stats = ((lambda: {"scope": "authorized_registered", "available": False})
                                    if has_repository_scope(scope_config) else self.preprocessor.stats)
-            status_probes = {
+            # Reserve the existing core runtime probe and native installed
+            # inventory before optional work can occupy their bounded slots.
+            status_probes: dict[str, tuple[Any, Any]] = {"runtime.online": (self.runtime.is_online, False)}
+            if native_inventory:
+                status_probes["runtime.model_listing_inventory"] = (
+                    self.runtime.model_listing_inventory, {"complete": False, "models": []},
+                )
+            status_probes.update({
                 "accelerators": (lambda: accelerator_status(self.config), _accelerator_status_fallback(self.config)),
                 "telemetry.summary": (lambda: self.telemetry.summary(scope=scope, _flush=False, session_limit=5), {}),
                 "model_execution": (self.services.model_policy.summary, {}),
@@ -739,7 +746,8 @@ class AppStatusMixin:
                 "code_intelligence": (self.external_tools.status, {}),
                 "debug_traces": (self.debug_traces.stats, {}),
                 "agent_state": (self._agent_state_summary, {"enabled": None, "status": "unavailable"}),
-            }
+            })
+            runtime_probe_started = time.monotonic()
             for key, (callback, fallback) in status_probes.items():
                 diagnostic: dict[str, Any] = {}
                 dependency_deadline = deadline
@@ -759,10 +767,17 @@ class AppStatusMixin:
                 )
                 pending_dependencies[key] = (handle, fallback, diagnostic, dependency_deadline)
 
+            runtime_handle = pending_dependencies["runtime.online"][0]
             online = read("runtime.online", self.runtime.is_online, False)
             runtime_healthy = not dependency_status["runtime.online"]["degraded"]
+            # The probe was submitted before optional work. Report the actual
+            # completion timestamp when available, or our bounded wait end.
+            runtime_probe_finished = time.monotonic()
+            completed_at = runtime_handle.get("entry", {}).get("completed_at")
+            if type(completed_at) in (int, float) and runtime_probe_started <= completed_at <= runtime_probe_finished:
+                runtime_probe_finished = completed_at
             dependency_status["runtime.online"]["duration_ms"] = max(
-                0, int((time.monotonic() - runtime_probe_started) * 1000)
+                0, int((runtime_probe_finished - runtime_probe_started) * 1000)
             )
             degraded = degraded or not runtime_healthy
             ollama_status = _online_probe_status(online, runtime_healthy)
