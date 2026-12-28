@@ -70,8 +70,10 @@ The default HTTP endpoint is `http://127.0.0.1:11435`. `/health` reports livenes
 The desktop command requires a matching installed binary or a source release build:
 
 ```sh
-cargo build --manifest-path desktop/Cargo.toml --release --locked
+python tools/desktop_cargo.py
 ```
+
+Run this from the source checkout. It builds only: it neither installs nor launches the desktop. An installed binary may still take precedence.
 
 See [Desktop build and launch](docs/DESKTOP.md#build-and-launch) for installation paths, platform dependencies and current acceptance limits.
 

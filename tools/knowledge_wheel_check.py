@@ -15,8 +15,10 @@ import venv
 
 if __package__:
     from .candidate_check import ROOT, _changed_paths, candidate_identity
+    from .desktop_cargo import desktop_invocation
 else:
     from candidate_check import ROOT, _changed_paths, candidate_identity
+    from desktop_cargo import desktop_invocation
 
 
 TESTS = ("tests/test_business_logic_query_projection.py", "tests/test_business_logic_record_pages.py",
@@ -125,11 +127,13 @@ def _installed_tests(migration: bool = False, diagnostics: bool = False) -> int:
 
 def _desktop_check(base: Path, env: dict[str, str]) -> int:
     test = "business_observation_review_through_python_bridge"
+    command, child_env = desktop_invocation(
+        ["test", "--offline", "--locked", "--manifest-path", "desktop/Cargo.toml",
+         "-j", "1", test, "--", "--ignored", "--format", "pretty"], env, root=ROOT,
+    )
     result = subprocess.run(
-        ["cargo", "test", "--offline", "--locked", "--manifest-path", "desktop/Cargo.toml",
-         "-j", "1", test, "--", "--ignored", "--format", "pretty"],
-        cwd=ROOT, timeout=900, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-        env={**env, "PYTHON": sys.executable, "PYTHONPATH": str(base / "site"),
+        command, cwd=ROOT, timeout=900, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+        env={**child_env, "PYTHON": sys.executable, "PYTHONPATH": str(base / "site"),
              "HUB_TEST_BRIDGE_ROOT": str(base)},
     )
     print(result.stdout, flush=True)
