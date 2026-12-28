@@ -227,9 +227,11 @@ class IOCPFileWatcher:
                 # Timeouts are normal. Retry an arm that failed so a transient
                 # Windows error cannot leave the root unwatched indefinitely.
                 if not res and completion_error != WAIT_TIMEOUT:
+                    # No OVERLAPPED was dequeued. The previous read may still
+                    # own its buffer, so never re-arm it here. Let the worker
+                    # cancel/drain the pending read during handle cleanup.
                     self._publish_control_event("watcher_error")
-                    armed = False
-                    recovery_pending = True
+                    return
                 if not armed:
                     armed = self._arm_read(k32, buffer, overlapped)
                     self._pending_read = armed

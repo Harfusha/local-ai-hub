@@ -534,22 +534,31 @@ class PreprocessControlsMixin:
                 self._stats["watcher_restarts"] += 1
         return True
 
+    def request_shutdown(self) -> None:
+        """Wake workers early. Only close may release checkpoint resources."""
+        self._stop.set()
+        self._wake_all()
+
     def close(self, timeout: float = 5.0) -> bool:
         from . import preprocess as services_module
         if getattr(self, "_close_complete", False):
             return True
         deadline = time.monotonic() + max(0.0, float(timeout))
-        self._stop.set()
-        self._wake_all()
+        self.request_shutdown()
         for t in (self._cpu_thread, self._gpu_thread, self._fs_watcher_thread, *self._extra_cpu_threads):
             if t and t.is_alive() and services_module.threading.current_thread() is not t:
                 t.join(timeout=max(0.0, deadline - time.monotonic()))
         workers = (self._cpu_thread, self._gpu_thread, self._fs_watcher_thread, *self._extra_cpu_threads)
         with self._step_locks_guard:
-            clean = not any(t and t.is_alive() for t in workers) and not any(
-                lock.locked() for lock in self._step_locks.values()
-            ) and not self._unconfirmed_writes and not self._startup_repair_unconfirmed
+            locked_steps = any(lock.locked() for lock in self._step_locks.values())
+            clean = (not any(t and t.is_alive() for t in workers) and not locked_steps
+                     and not self._unconfirmed_writes and not self._startup_repair_unconfirmed)
         if not clean:
+            services_module.logger.warning(
+                "Preprocessing shutdown incomplete: workers=%s locked=%s pending_writes=%s repair_pending=%s",
+                [t.name for t in workers if t and t.is_alive()],
+                locked_steps, bool(self._unconfirmed_writes), bool(self._startup_repair_unconfirmed),
+            )
             # Workers may still need the write actor and pools to finish their
             # checkpoint. Leave them available for a subsequent close attempt.
             return False

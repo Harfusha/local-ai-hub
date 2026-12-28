@@ -738,6 +738,14 @@ class AppRuntimeMixin:
                     phase_timeout = max(0.0, float(timeout))
 
                     def coordinate_shutdown() -> None:
+                        # Let indexing drain while independent helpers exit. Keep
+                        # checkpoint and teardown in the normal phase sequence.
+                        signal = getattr(getattr(self, "preprocessor", None), "request_shutdown", None)
+                        if callable(signal):
+                            try:
+                                signal()
+                            except Exception:
+                                pass  # The preprocessor phase retries and records failure.
                         for phase_name in phases:
                             with close_lock:
                                 detail = coordinator["components"][phase_name]

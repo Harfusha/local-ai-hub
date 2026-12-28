@@ -375,8 +375,11 @@ class RAGStorageMixin:
             con.commit()
 
     def _insert_chunk_fts_rows(self, con: Any, rows: list[tuple[str, str, int, str]]) -> None:
-        for offset in range(0, len(rows), 200):
-            batch = rows[offset : offset + 200]
+        # Each FTS5 savepoint flushes pending terms into a new segment.
+        # Avoid hundreds of small segments and repeated merges on full rebuilds.
+        batch_size = 4096
+        for offset in range(0, len(rows), batch_size):
+            batch = rows[offset : offset + batch_size]
             con.execute("SAVEPOINT chunk_fts_insert")
             try:
                 con.executemany(

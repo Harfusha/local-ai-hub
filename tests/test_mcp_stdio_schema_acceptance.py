@@ -8,6 +8,7 @@ import sys
 import anyio
 from jsonschema import Draft202012Validator
 from mcp import ClientSession
+from local_ai_hub.token_accounting import json_tokens
 import mcp.client.stdio as stdio
 
 
@@ -28,6 +29,8 @@ def test_live_stdio_publishes_valid_schemas_and_closes_child(tmp_path, monkeypat
           '[ollama]\nenabled = false\n[llama_cpp]\nmode = "off"\n',
         encoding="utf-8",
     )
+    source = tmp_path / "fixture.py"
+    source.write_text("answer = 42\n" * 1000, encoding="utf-8")
     bootstrap = (
         "import sys,pathlib; sys.path.insert(0,sys.argv[1]); "
         "import local_ai_hub.mcp_server as server; "
@@ -69,7 +72,11 @@ def test_live_stdio_publishes_valid_schemas_and_closes_child(tmp_path, monkeypat
                         with anyio.fail_after(20):
                             initialized = await session.initialize()
                             listed = await session.list_tools()
-            return initialized, listed
+                            called = await session.call_tool("local_ai_artifact", {
+                                "action": "source", "root": str(tmp_path), "path": source.name,
+                                "line_start": 1, "line_end": 200, "max_response_tokens": 800,
+                            })
+            return initialized, listed, called
         finally:
             # The SDK drains pipes and closes stdin, then waits/terminates its
             # process tree. Shield a final cleanup if teardown itself failed.
@@ -78,7 +85,7 @@ def test_live_stdio_publishes_valid_schemas_and_closes_child(tmp_path, monkeypat
                     if child.returncode is None:
                         await stdio._terminate_process_tree(child, timeout_seconds=2)
 
-    initialized, listed = anyio.run(initialize_and_list)
+    initialized, listed, called = anyio.run(initialize_and_list)
     diagnostic = stderr_path.read_text(encoding="utf-8")
     assert len(children) == 1, diagnostic
     assert children[0].returncode == 0, diagnostic
@@ -91,3 +98,13 @@ def test_live_stdio_publishes_valid_schemas_and_closes_child(tmp_path, monkeypat
         Draft202012Validator.check_schema(tool.inputSchema)
         assert tool.outputSchema is not None, tool.name
         Draft202012Validator.check_schema(tool.outputSchema)
+
+    artifact = next(tool for tool in listed.tools if tool.name == "local_ai_artifact")
+    assert not called.isError, called
+    payload = called.structuredContent
+    assert isinstance(payload, dict) and payload.get("success") is True, called
+    Draft202012Validator(artifact.outputSchema).validate(payload)
+    wire = called.model_dump(mode="json", exclude_none=True)
+    assert json_tokens(wire) <= 800
+    assert payload["path"].endswith("fixture.py") and "answer = 42" in payload["text"]
+    assert payload.get("truncated") is True and payload.get("next_offset") is not None

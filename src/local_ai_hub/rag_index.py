@@ -1976,6 +1976,10 @@ class RAGIndexMixin:
                 con, max_duration_seconds=publish_budget_seconds, rollback_label="RAG index publish"
             ):
                 publish_started = time.monotonic()
+                if len(changed_records) >= 8192:
+                    # This connection is private to the atomic publication. Keep
+                    # hot index pages resident across the delete/insert phases.
+                    con.execute("PRAGMA cache_size=-131072")
                 for rel in deleted_paths:
                     current = con.execute(
                         "SELECT language,route_id,source_hash FROM files WHERE workspace=? AND path=?",
@@ -2075,19 +2079,24 @@ class RAGIndexMixin:
                 _check_rag_publish_budget(
                     started_at=publish_started, stage="insert_files", budget_seconds=publish_budget_seconds,
                 )
-                for offset in range(0, len(publish_paths), 500):
-                    batch_paths = publish_paths[offset:offset + 500]
-                    placeholders = ",".join("?" for _ in batch_paths)
-                    con.execute(
+                # Write the same validated rows in CAS key order, without
+                # reading every vector back from the chunks table and joining files.
+                by_path = {row[0]: row[3] for row in file_rows}
+                cas_rows = sorted(
+                    (r for r in changed_records if r["path"] in by_path
+                     and r["embedding_space"] and r["embedding"]
+                     and r["embedding"] != b"[]"
+                     and not (isinstance(r["embedding"], str) and r["embedding"].strip() == "[]")),
+                    key=lambda r: (by_path[r["path"]], r["embedding_space"], r["chunk_no"]),
+                )
+                for offset in range(0, len(cas_rows), 2048):
+                    created = time.time()
+                    con.executemany(
                         "INSERT OR REPLACE INTO content_rag_chunks "
                         "(content_hash,embedding_space,chunk_index,chunk_text,embedding_blob,created_at) "
-                        "SELECT f.content_hash,c.embedding_space,c.chunk_no,c.text,c.embedding,? "
-                        "FROM chunks c JOIN files f ON f.workspace=c.workspace AND f.path=c.path "
-                        f"WHERE c.workspace=? AND c.path IN ({placeholders}) "
-                        "AND c.embedding IS NOT NULL AND length(c.embedding)>0 AND c.embedding_space<>'' "
-                        "AND NOT (typeof(c.embedding)='text' AND trim(c.embedding)='[]') "
-                        "AND NOT (typeof(c.embedding)='blob' AND c.embedding=X'5B5D')",
-                        (time.time(), workspace, *batch_paths),
+                        "VALUES(?,?,?,?,?,?)",
+                        ((by_path[r["path"]], r["embedding_space"], r["chunk_no"],
+                          r["text"], r["embedding"], created) for r in cas_rows[offset:offset + 2048]),
                     )
                     _check_rag_publish_budget(
                         started_at=publish_started, stage="insert_content_cas", budget_seconds=publish_budget_seconds,

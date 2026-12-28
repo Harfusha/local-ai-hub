@@ -7952,6 +7952,12 @@ It still lists 313 missing bindings and 25 conditional exclusions. Shared plan
 and release-check files changed during the run. The gate's identity check was
 kept intact. A stable candidate and additional behavioral coverage are needed.
 
+The binding registry was concurrently split into product-area modules. Removed
+seven duplicate entries introduced during that transition, preserving the
+existing module bindings. The current registry imports successfully with
+167 bindings and zero stale source markers. Six focused HTTP tests and Ruff
+passed. The full gate has not yet been rerun against this latest source state.
+
 
 
 
