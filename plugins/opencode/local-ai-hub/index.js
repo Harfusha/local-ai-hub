@@ -439,7 +439,14 @@ function confirmedRepoReads(tool) {
   if (!schema || schema.type !== "object" || !schema.properties) return null
   const actions = schema.properties.action?.enum
   if (!Array.isArray(actions) || actions.length > 256 || !actions.every(v => typeof v === "string")) return null
-  return ["search", "code_index", "context", "git_status"].filter(v => actions.includes(v))
+  const reads = ["search", "code_index", "context", "git_status"].filter(v => actions.includes(v))
+  // The concrete recipe needs all three advertised argument fields, not just
+  // a tool name or an opaque action enum.
+  const { root, query, limit } = schema.properties
+  if (actions.includes("knowledge_query") && root?.type === "string" && query?.type === "string" &&
+      limit?.type === "integer" && Number.isInteger(limit.minimum) && Number.isInteger(limit.maximum) &&
+      limit.minimum <= 8 && limit.maximum >= 8) reads.push("knowledge_query")
+  return reads
 }
 
 function configuredNativeHub(server) {
@@ -466,7 +473,15 @@ export function appendHubContextGuidance(event, server) {
     if (reads === null) {
       text = "Local AI Hub guidance: If fresh repository evidence is missing, use local_ai_repo only when its current schema offers a fitting read. Otherwise use bounded native reads."
     } else if (reads.length) {
-      text = "Local AI Hub guidance: Reuse sufficient evidence. For an unanswered repository question, choose one fitting advertised read from local_ai_repo (" + reads.join(", ") + "). If unavailable, continue with bounded native reads."
+      text = "Local AI Hub guidance: Reuse sufficient evidence."
+      const ordinary = reads.filter(read => read !== "knowledge_query")
+      if (ordinary.length) {
+        text += " For an unanswered repository question, choose one fitting advertised read from local_ai_repo (" + ordinary.join(", ") + ")."
+      }
+      if (reads.includes("knowledge_query")) {
+        text += ' Business rules: if available, use local_ai_repo(action="knowledge_query",root=<authorized absolute root>,query="business logic",limit=8); check freshness/review.'
+      }
+      text += " If unavailable, continue with bounded native reads."
     }
   } else if (advertisedTool(catalog, "execute") && configuredNativeHub(server)) {
     // Configured is not connected. A generic execute tool alone must not
