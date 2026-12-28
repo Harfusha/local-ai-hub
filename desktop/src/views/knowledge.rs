@@ -177,6 +177,11 @@ fn knowledge_heading(
     }
 }
 
+fn business_logic_count_text(locale: crate::settings::Locale, value: &Value) -> String {
+    value.as_u64().map(|count| count.to_string())
+        .unwrap_or_else(|| translations::text(locale, "Unknown").to_owned())
+}
+
 fn business_logic_omission_warning(locale: crate::settings::Locale, count: u64) -> Option<String> {
     (count > 0).then(|| {
         translations::text(locale, "Decision paths without process-flow graphs: {count}.")
@@ -515,7 +520,11 @@ fn project_business_logic_draft(
             }
             if let Some(scan) = draft.get("source_scan") {
                 ui.small(translations::text(locale, "Indexed paths scanned: {count}")
-                    .replace("{count}", &scan["scanned_files"].as_u64().unwrap_or(0).to_string()));
+                    .replace("{count}", &business_logic_count_text(locale, &scan["scanned_files"])));
+                if let Some(count) = scan["current_file_observations_processed"].as_u64() {
+                    ui.small(translations::text(locale, "Current file observations processed: {count}")
+                        .replace("{count}", &count.to_string()));
+                }
                 if scan["skipped_files"].as_u64().unwrap_or(0) > 0 {
                     ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale,
                         "Source files exceeding the analysis limit: {count}")
@@ -541,13 +550,27 @@ fn project_business_logic_draft(
                     };
                     ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale,
                         message));
+                } else if scan["status"] == "complete" {
+                    ui.small(translations::text(locale, "Source publication scan completed."));
+                } else if scan["status"] == "partial" {
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale,
+                        "Source publication scan was partial."));
+                } else {
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale,
+                        "Source publication scan status is unknown."));
                 }
             }
             if let Some(scan) = draft.get("page_scan") {
-                ui.small(translations::text(locale, "Source files processed: {count}; generated drafts: {generated}; failed: {failed}")
-                    .replace("{count}", &scan["processed_files"].as_u64().unwrap_or(0).to_string())
-                    .replace("{generated}", &scan["generated_pages"].as_u64().unwrap_or(0).to_string())
-                    .replace("{failed}", &scan["failed_pages"].as_u64().unwrap_or(0).to_string()));
+                // Initial disabled scans have no counters; a scan disabled in
+                // progress may retain its observed counters. Missing is not zero.
+                if scan["status"] != "disabled" || ["processed_files", "generated_pages", "failed_pages"]
+                    .iter().any(|key| scan[*key].as_u64().is_some())
+                {
+                    ui.small(translations::text(locale, "Source files processed: {count}; generated drafts: {generated}; failed: {failed}")
+                        .replace("{count}", &business_logic_count_text(locale, &scan["processed_files"]))
+                        .replace("{generated}", &business_logic_count_text(locale, &scan["generated_pages"]))
+                        .replace("{failed}", &business_logic_count_text(locale, &scan["failed_pages"])));
+                }
                 if scan["status"] == "pending" {
                     ui.label(translations::text(locale, "Source synthesis is still running."));
                 } else if scan["status"] == "partial" {
@@ -563,13 +586,18 @@ fn project_business_logic_draft(
                     }
                 } else if scan["status"] == "disabled" {
                     ui.label(translations::text(locale, "Source synthesis is disabled in preprocessing settings."));
+                } else if scan["status"] == "complete" {
+                    ui.small(translations::text(locale, "Source synthesis scan completed."));
+                } else {
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale,
+                        "Source synthesis scan status is unknown."));
                 }
             }
             let coverage = &draft["coverage"];
             ui.small(
                 translations::text(locale, "Evidence coverage: {covered} of {total} source files")
-                    .replace("{covered}", &coverage["files_with_business_evidence"].as_u64().unwrap_or(0).to_string())
-                    .replace("{total}", &coverage["source_files"].as_u64().unwrap_or(0).to_string()),
+                    .replace("{covered}", &business_logic_count_text(locale, &coverage["files_with_business_evidence"]))
+                    .replace("{total}", &business_logic_count_text(locale, &coverage["source_files"])),
             );
             if coverage["parsed_guard_scan_truncated"] == true {
                 ui.colored_label(ui.visuals().warn_fg_color, translations::text(
@@ -6197,6 +6225,61 @@ mod tests {
             assert!(visible.contains(translations::text(locale, "Source publication scan is running.")));
             assert!(visible.contains(&translations::text(locale, "Indexed paths scanned: {count}").replace("{count}", "16")));
             assert_eq!(visible.matches("Payment is required.").count(), 1);
+        }
+    }
+
+    #[test]
+    fn business_logic_progress_shows_partial_file_and_unknown_counters_in_both_locales() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            let context = egui::Context::default();
+            theme::install(&context);
+            let mut draft = json!({
+                "status":"source_candidates","generation_method":"source_candidates",
+                "freshness":"matching_sources",
+                "source_scan":{"status":"pending","scanned_files":0,"current_file_observations_processed":32},
+                "page_scan":{"status":"disabled"},
+                "coverage":{"source_files":10,"files_with_business_evidence":0},
+                "rules":[],"processes":[],"entities":[],"relationships":[],"evidence":[]
+            });
+            let render = |app: &mut Desktop, draft: &Value| {
+                crate::run_ui_frame(
+                    &context,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO, egui::vec2(1000.0, 1000.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| project_business_logic_draft(app, ui, &context, draft),
+                )
+            };
+            let count = |key: &str, value: &str| translations::text(locale, key).replace("{count}", value);
+            let shown = rendered_text(&render(&mut app, &draft));
+            assert!(shown.contains(&count("Indexed paths scanned: {count}", "0")));
+            assert!(shown.contains(&count("Current file observations processed: {count}", "32")));
+            assert!(shown.contains(translations::text(locale, "Source synthesis is disabled in preprocessing settings.")));
+            let counters = translations::text(locale, "Source files processed: {count}; generated drafts: {generated}; failed: {failed}");
+            let zero = counters.replace("{count}", "0").replace("{generated}", "0").replace("{failed}", "0");
+            assert!(!shown.contains(&zero));
+            draft["source_scan"] = json!({"status":"partial","scanned_files":1});
+            draft["page_scan"] = json!({"status":"disabled","processed_files":0,"generated_pages":0,"failed_pages":0});
+            let shown = rendered_text(&render(&mut app, &draft));
+            assert!(shown.contains(&zero));
+            assert!(shown.contains(translations::text(locale, "Source publication scan was partial.")));
+            assert!(!shown.contains(&count("Current file observations processed: {count}", "32")));
+            draft["source_scan"] = json!({"status":"unknown"});
+            draft["page_scan"] = json!({"status":"future","processed_files":2,"generated_pages":null,"failed_pages":"0"});
+            draft["coverage"] = json!({});
+            let shown = rendered_text(&render(&mut app, &draft));
+            let unknown = translations::text(locale, "Unknown");
+            assert!(shown.contains(&count("Indexed paths scanned: {count}", unknown)));
+            assert!(shown.contains(&counters.replace("{count}", "2").replace("{generated}", unknown).replace("{failed}", unknown)));
+            assert!(shown.contains(&translations::text(locale, "Evidence coverage: {covered} of {total} source files")
+                .replace("{covered}", unknown).replace("{total}", unknown)));
+            assert!(shown.contains(translations::text(locale, "Source publication scan status is unknown.")));
+            assert!(shown.contains(translations::text(locale, "Source synthesis scan status is unknown.")));
         }
     }
 
