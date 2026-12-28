@@ -150,7 +150,8 @@ class FeatureSet:
         llama_enabled = llama_mode in {"on", "auto"}
         # In mixed mode the router deliberately rejects leftover mappings that
         # are not in its managed logical model list. Mirror that static scope.
-        from local_ai_hub.managed_routes import loopback_url, managed_cuda_admission, managed_model_names, managed_model_scope
+        from local_ai_hub.managed_routes import (loopback_url, managed_cuda_admission, managed_model_names,
+                                                 managed_model_scope, mapped_native_model_excluded)
         from local_ai_hub.basalt_routes import configured_basalt_routes, is_basalt_model_id
         llama_allowed = set(managed_model_names(llama)) if managed_model_scope(llama) else set(llama_models)
         # Dispatch reserves these identities for Basalt even if a stale
@@ -184,7 +185,8 @@ class FeatureSet:
         configured_text = {
             role: model for role, model in resolved_text.items()
             if model and (model in basalt_routes or (valid_model(magnitude_model) and model == magnitude_model)
-                          or (not is_basalt_model_id(model) and (self.ollama or model in llama_routes)))
+                          or (not is_basalt_model_id(model) and (model in llama_routes or (
+                              self.ollama and not mapped_native_model_excluded(llama, model)))))
         }
         self._text_route_configured = bool(configured_text)
         self._configured_text_models = tuple(dict.fromkeys(configured_text.values()))
@@ -250,7 +252,7 @@ class FeatureSet:
             # Ollama fallback. A separate Ollama provider cannot supply its projector.
             vision_route = native_vision
         else:
-            vision_route = self.ollama or native_vision
+            vision_route = native_vision or (self.ollama and not mapped_native_model_excluded(llama, vision_model))
         self.vision: bool = (
             self.task_tools_enabled and feat.get("vision", True) is True
             and (vision_route if vision_model_is_valid else

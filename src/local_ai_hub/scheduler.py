@@ -5139,7 +5139,8 @@ class AffinityScheduler:
                 # of letting an adapter quirk kill the dispatcher thread.
                 evicted = list(prepared) if isinstance(prepared, (list, tuple, set)) else []
             except Exception as exc:
-                from .ollama_models import ModelPreparationNotStarted
+                from .ollama_models import ManagedNativeModelNotSelected, ModelPreparationNotStarted
+                from .managed_routes import MANAGED_MODEL_NOT_SELECTED
                 admission = getattr(exc, "admission", None)
                 if isinstance(admission, dict) and admission.get("state") == "rejected":
                     admission_rejected = True
@@ -5162,12 +5163,14 @@ class AffinityScheduler:
                         else:
                             uncertain_preparation()
                 elif isinstance(exc, ModelPreparationNotStarted):
+                    reason = (MANAGED_MODEL_NOT_SELECTED if isinstance(exc, ManagedNativeModelNotSelected)
+                              else "preparation_not_started")
                     preparation_failure = {
                         "model": target, "stage": "model_preparation",
-                        "reason": "preparation_not_started", "generation_dispatched": False,
+                        "reason": reason, "generation_dispatched": False,
                         "operation_not_started": True,
                     }
-                    error = "model_preparation: preparation_not_started"
+                    error = f"model_preparation: {reason}"
                     with self._cond:
                         self._switch_not_started = True
                 else:

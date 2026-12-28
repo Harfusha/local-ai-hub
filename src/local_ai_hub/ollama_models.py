@@ -1,7 +1,7 @@
 # Ollama model preparation, admission, and unloading extracted from ollama.py
 from __future__ import annotations
 
-from .managed_routes import managed_model_names, managed_cuda_admission
+from .managed_routes import managed_model_names, managed_cuda_admission, mapped_native_model_excluded
 
 import json
 import logging
@@ -43,6 +43,10 @@ class ModelPreparationNotStarted(TimeoutError):
     """Provider admission expired before model preparation began."""
 
     operation_not_started = True
+
+
+class ManagedNativeModelNotSelected(ModelPreparationNotStarted):
+    """The configured native route is excluded, before any provider preparation."""
 
 
 class OllamaModelNotFoundError(RuntimeError):
@@ -503,6 +507,8 @@ class OllamaModelsMixin:
         if is_basalt_model_id(model) and not basalt_target:
             raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "basalt_route_unavailable",
                                                        "operation_not_started": True, "retryable": False})
+        if not basalt_target and not magnitude_target and mapped_native_model_excluded(self.config.get("llama_cpp"), model):
+            raise ManagedNativeModelNotSelected("configured native model is not selected; Ollama fallback is disabled")
         required_device = required_inference_device()
         if basalt_target and (cpu_only or execution_admission is not None or required_device is not None):
             raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "basalt_gpu_only", "operation_not_started": True})

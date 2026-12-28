@@ -55,6 +55,39 @@ def managed_model_scope(settings: Any) -> bool:
             "managed_model_logical" in settings or "managed_model_logicals" in settings)))
 
 
+MANAGED_MODEL_NOT_SELECTED = "managed_native_model_not_selected"
+
+
+def mapped_native_model_excluded(settings: Any, model: Any) -> bool:
+    """An exact native declaration omitted from an explicit no-fallback CUDA scope."""
+    if (not managed_cuda_admission(settings) or settings.get("fallback_to_ollama") is not False
+            or not isinstance(model, str) or not valid_managed_alias(model)):
+        return False
+    models = settings.get("models")
+    return (isinstance(models, Mapping) and isinstance(models.get(model), Mapping)
+            and model not in managed_model_names(settings))
+
+
+def runtime_native_scope_rejection(config: Any, runtime: Any, model: Any) -> dict[str, Any] | None:
+    """Use configured native scope and positive actual provider precedence, without probing."""
+    if not isinstance(config, Mapping) or not mapped_native_model_excluded(config.get("llama_cpp"), model):
+        return None
+    # The tiered facade routes Basalt and Magnitude through its fast owner.
+    provider_runtime = getattr(runtime, "fast", runtime) if getattr(runtime, "supports_task_strategy_routing", False) is True else runtime
+    for name in ("basalt", "magnitude"):
+        provider = getattr(provider_runtime, name, None)
+        if provider is not None and provider.supports(model):
+            return None
+    return managed_model_scope_rejection()
+
+
+def managed_model_scope_rejection() -> dict[str, Any]:
+    return {"success": False, "error": "Configured native model is not selected in the managed model scope; Ollama fallback is disabled",
+            "error_code": MANAGED_MODEL_NOT_SELECTED, "status_code": 503,
+            "request_not_sent": True, "operation_not_started": True,
+            "terminal": True, "retryable": False, "_lah_provider": "llama.cpp-cuda"}
+
+
 def managed_cuda_admission(settings: Any) -> bool:
     """Managed CUDA routes requiring exact post-unload admission (not legacy external routes)."""
     return isinstance(settings, Mapping) and (settings.get("managed_with_ollama") is True or (

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from .managed_routes import managed_model_names, managed_cuda_admission
+from .managed_routes import (managed_model_names, managed_cuda_admission,
+                             mapped_native_model_excluded, managed_model_scope_rejection)
 
 import json
 import hashlib
@@ -596,6 +597,8 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                     return {"error": "Conflicting Basalt model identity"}
                 result = basalt.model_capability_metadata(str(model))
                 return result if isinstance(result, dict) else {"error": "Basalt model metadata unavailable"}
+            if mapped_native_model_excluded(getattr(self, "config", {}).get("llama_cpp"), model):
+                return managed_model_scope_rejection()
             installed = self._lazy_installed_model(str(model))
             if installed is not None:
                 return {"model": model, "digest": installed["digest"],
@@ -1227,6 +1230,22 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             if acquired:
                 self._mixed_provider_lock.release()
 
+    def _excluded_native_request(self, endpoint: str, payload: dict[str, Any] | None, *,
+                                 force_ollama: bool, exact_unload: tuple[str, str] | None) -> dict[str, Any] | None:
+        if (endpoint not in {"/api/generate", "/api/chat"} or not isinstance(payload, dict)
+                or not mapped_native_model_excluded(getattr(self, "config", {}).get("llama_cpp"), payload.get("model"))):
+            return None
+        if force_ollama:
+            # Keep the existing, independently verified exact inventory unload
+            # path. This exception is not authority to load or generate.
+            from .model_retirement import is_model_unload
+            if exact_unload is not None and is_model_unload(endpoint, payload):
+                return None
+            from .execution_admission import explicit_ollama_qualification_matches
+            if explicit_ollama_qualification_matches(endpoint, payload):
+                return None
+        return managed_model_scope_rejection()
+
     def _request_stream_tracked(
         self, endpoint: str, payload: dict[str, Any] | None, on_chunk: Any,
         timeout: float | None = None, *, on_thinking: Any | None = None,
@@ -1277,6 +1296,11 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             if binding is None or (magnitude is binding[0] and model == binding[1].route.model):
                 if rejection := predispatch_rejection(self, model, endpoint, payload):
                     return rejection
+        if not basalt_selected and not magnitude_selected:
+            rejection = OllamaRuntime._excluded_native_request(self, endpoint, payload, force_ollama=force_ollama,
+                                                                    exact_unload=exact_unload)
+            if rejection is not None:
+                return rejection
         if not mixed or force_ollama or basalt_selected or magnitude_selected:
             native = not magnitude_selected and (force_ollama or (isinstance(config, dict)
                 and config.get("ollama", {}).get("enabled") is True and not basalt_selected))
@@ -1497,6 +1521,10 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 on_dispatch=dispatches.append, effort=effort)
             LlamaCppRouter._report_request_attempts(on_request_attempt, dispatches, result)
             return result
+        rejection = OllamaRuntime._excluded_native_request(self, endpoint, payload, force_ollama=force_ollama,
+                                                            exact_unload=exact_unload)
+        if rejection is not None:
+            return rejection
         llama_selected = not force_ollama and not bool(self.config.get("ollama", {}).get("enabled", False))
         llama_config = self.config.get("llama_cpp", {})
         lazy_selected = llama_selected and isinstance(llama_config, dict) and llama_config.get("lazy_load_models") is True
@@ -2838,6 +2866,8 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             basalt = getattr(self, "basalt", None)
             if basalt is not None and basalt.supports(model):
                 return basalt.model_digest(model)
+            if mapped_native_model_excluded(getattr(self, "config", {}).get("llama_cpp"), model):
+                return None
             installed = self._lazy_installed_model(model)
             if installed is not None:
                 return installed["digest"]

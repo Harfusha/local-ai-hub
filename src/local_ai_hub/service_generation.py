@@ -332,18 +332,29 @@ class ServiceGenerationMixin:
                         "request_not_sent": True, "terminal": True, "retryable": False}
         from .basalt_profiles import experimental_mini, mini_plain_request_error, mini_plain_predispatch_rejection
         from .magnitude_transport import predispatch_rejection as magnitude_predispatch_rejection
+        from .managed_routes import runtime_native_scope_rejection
+
+        def native_scope_error(candidate: str) -> dict[str, Any] | None:
+            return runtime_native_scope_rejection(self.config, getattr(self, "runtime", None), candidate)
+
+        if scope_error := native_scope_error(model):
+            return {**scope_error, "model": model, "requested_model": model, "_cacheable": False}
 
         def magnitude_generation_error(candidate: str, payload: dict[str, Any] | None = None) -> dict[str, Any] | None:
             return magnitude_predispatch_rejection(getattr(self, "runtime", None), candidate, "/api/generate",
                 payload if payload is not None else {"model": candidate, "raw": raw_mode, "format": format})
 
         def generation_fallback_models(requested: str) -> list[str]:
-            if getattr(getattr(self, "runtime", None), "magnitude", None) is None:
+            from .managed_routes import managed_cuda_admission
+            native_cfg = self.config.get("llama_cpp", {})
+            restricted_native = (managed_cuda_admission(native_cfg) and native_cfg.get("fallback_to_ollama") is False)
+            if getattr(getattr(self, "runtime", None), "magnitude", None) is None and not restricted_native:
                 return self._fallback_models(requested)
             # A known unsupported dialect is not an attempted fallback. Keep
             # the explicit mapping order and configured attempt limit, applied
             # to candidates that can actually express this request.
-            return self._fallback_models(requested, candidate_allowed=lambda candidate: magnitude_generation_error(candidate) is None)
+            return self._fallback_models(requested, candidate_allowed=lambda candidate:
+                                         native_scope_error(candidate) is None and magnitude_generation_error(candidate) is None)
 
         if magnitude_error := magnitude_generation_error(model):
             return {**magnitude_error, "model": model, "requested_model": model, "_cacheable": False}
