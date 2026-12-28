@@ -7651,3 +7651,37 @@ On 2026-12-28, nvidia-smi reported RTX 5070 Ti, 16,303 MiB total,
 recorded Mistral95 admission requires 13 GiB plus 2 GiB headroom. Available
 memory remains below that guard. No new Mistral95 inference was started and
 no application was stopped. GPU availability may change.
+
+## MCP semantic fallback, refresh and evaluation
+
+The isolated MCP/HTTP repository test verified semantic and intelligence
+queries against an indexed Python fixture with Serena explicitly disabled.
+Both returned code-index results and reported the fallback. This does not
+verify an installed Serena server.
+
+An isolated preprocessing test verified refresh and business-logic requeue
+using a seeded completed project. Background execution was disabled and the
+queue wakeup was suppressed. The separate business refresh test passed.
+
+The MCP/HTTP evaluation test used synthetic evaluation and generation results.
+It verified baseline, regression and stable history, plus valid and invalid
+Python speculative drafts. No model quality or throughput was measured.
+The same MCP/HTTP test also exercised repository delegation with a real
+temporary source file and a synthetic advisory response. The delegated
+context contained the source symbol. No live model was invoked.
+## Git and code-index HTTP reads
+
+The isolated Git fixture verified HTTP Git status after a source change,
+worktree listing, symbol lookup, symbol overview, diagnostics and
+implementation lookup. The index returned the expected calculate symbol.
+Both repository-analysis tests passed. These routes used the local index;
+live language-server behavior was not verified.
+The repository MCP/HTTP fixture additionally verified file discovery,
+file metadata, structural search, synthetic secret detection without
+returning the secret, dependency slicing, invariant coverage, package audit,
+API extraction and reachability analysis. Two tests passed. Package audit
+used bundled offline rules and cannot establish current vulnerability status.
+The MCP/HTTP test also generated a regression-test skeleton from a supplied
+diff using synthetic model output. It verified that the result remains marked
+unvalidated and requires review. Migration drift and read-only database
+preservation passed alongside 21 focused migration tests.

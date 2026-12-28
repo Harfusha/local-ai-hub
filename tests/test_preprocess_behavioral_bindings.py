@@ -81,6 +81,28 @@ def test_mcp_preprocess_resume_clears_pause(indexed_project):
     assert pre._project_row(str(root))["paused"] == 0
 
 
+def test_mcp_preprocess_refreshes_isolated_project(indexed_project, monkeypatch):
+    root, _, pre, _ = indexed_project
+    assert pre.register(str(root))["success"]
+    monkeypatch.setattr(pre, "_wake_all", lambda: None)
+    refreshed = local_ai_repo(action="preprocess_refresh", root=str(root))
+    assert _wire(refreshed)["success"], refreshed
+    paused = local_ai_repo(action="preprocess_business_logic_refresh", root=str(root))
+    assert not paused["success"] and paused["retryable"], paused
+
+    def complete_project(con):
+        resolved = pre._root(str(root))
+        con.execute("UPDATE projects SET status='complete',phase='complete',paused=0 WHERE root=?", (resolved,))
+        con.execute("INSERT OR REPLACE INTO project_cards(root,revision_hash,card_json,updated_at) VALUES(?,?,?,?)",
+                    (resolved, "fixture-revision", json.dumps({"business_logic": {"status": "draft"}}), 1))
+
+    pre._write_retry(complete_project)
+    monkeypatch.setattr(pre, "_background_work_allowed", lambda: True)
+    queued = local_ai_repo(action="preprocess_business_logic_refresh", root=str(root))
+    assert _wire(queued)["queued"], queued
+    assert pre._project_row(str(root))["phase"] == "project"
+
+
 def test_mcp_preprocess_cancel_pauses_project(indexed_project):
     root, _, pre, _ = indexed_project
     assert pre.register(str(root))["success"] is True

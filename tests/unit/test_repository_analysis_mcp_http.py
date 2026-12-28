@@ -223,6 +223,21 @@ def test_repository_analysis_on_isolated_git_project(tmp_path, monkeypatch):
             get_history = json.load(response)
         assert get_history["success"] and get_history["count"] == 1, get_history
         symbol_query = urlencode({"root": str(root), "symbol": "calculate"})
+        status, git_state = _http_json(f"{client.base_url}/api/git/status?{urlencode({'root': str(root)})}")
+        assert status == 200 and git_state["success"] and "requirements.txt" in json.dumps(git_state), git_state
+        status, worktrees = _http_json(f"{client.base_url}/api/coord/worktrees?{urlencode({'root': str(root)})}")
+        assert status == 200 and worktrees["success"] and len(worktrees["worktrees"]) == 1, worktrees
+        for endpoint, params in (
+            ("find_symbol", {"pattern": "calculate"}),
+            ("symbol", {"symbol": "calculate"}),
+            ("symbols_overview", {"path": "alpha.py"}),
+            ("diagnostics", {"path": "alpha.py"}),
+            ("find_implementations", {"symbol": "calculate"}),
+        ):
+            status, result = _http_json(f"{client.base_url}/api/code/{endpoint}?{urlencode({'root': str(root), **params})}")
+            assert status == 200 and result["success"], (endpoint, result)
+            if endpoint in {"find_symbol", "symbol", "symbols_overview"}:
+                assert "calculate" in json.dumps(result), (endpoint, result)
         with urlopen(f"{client.base_url}/api/code/find_referencing_symbols?{symbol_query}", timeout=15) as response:
             get_references = json.load(response)
         assert get_references["success"] and "gamma.py" in json.dumps(get_references), get_references
@@ -284,6 +299,7 @@ def test_repository_analysis_on_isolated_git_project(tmp_path, monkeypatch):
         _, knowledge = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {"action": "knowledge_query", "root": str(root), "query": "calculate", "limit": 2}))
         assert knowledge["success"] is False and knowledge["status_code"] == 404, knowledge
         _, packages = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {"action": "package_audit", "root": str(root), "path": "requirements.txt"}))
+        original_db = (root / "fixture.sqlite").read_bytes()
         _, migrations = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {"action": "migration_drift", "root": str(root), "path": "fixture.sqlite"}))
         _, rules = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {"action": "synthesize_rules", "root": str(root)}))
         _, split = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {"action": "split_changes", "root": str(root), "changed_paths": ["requirements.txt"]}))
@@ -300,6 +316,7 @@ def test_repository_analysis_on_isolated_git_project(tmp_path, monkeypatch):
         }))
         assert drift["success"] and drift["drift_detected"], drift
         assert drift["column_drifts"][0]["missing_in_db"] == ["description"], drift
+        assert (root / "fixture.sqlite").read_bytes() == original_db
         assert rules["success"] and rules["rule_count"] >= 2, rules
         assert split["cluster_count"] == 1 and split["clusters"][0]["files"] == ["requirements.txt"], split
         _, history = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
@@ -337,11 +354,45 @@ def test_repository_analysis_on_isolated_git_project(tmp_path, monkeypatch):
         (frontend / "client.js").write_text(
             "fetch('/api/items');\nfetch('/api/missing');\n", encoding="utf-8"
         )
+        for action, arguments, expected in (
+            ("dependency_slice", {"query": "calculate", "path": "alpha.py"}, "calculate"),
+            ("package_audit", {"path": "requirements.txt"}, "requirements.txt"),
+            ("api_spec", {}, "/api/items"),
+            ("reachability_dead_code", {"path": "gamma.py"}, "gamma"),
+        ):
+            _, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
+                "action": action, "root": str(root), **arguments,
+            }))
+            assert result["success"] and expected in json.dumps(result), (action, result)
+        _, invariants = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
+            "action": "code_invariants", "root": str(root), "path": "alpha.py",
+        }))
+        assert invariants["success"] and invariants["complete"] and invariants["files_checked"] == 1, invariants
         _, contract = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
             "action": "cross_repo_contract", "root": str(root), "path": str(frontend),
         }))
         assert contract["success"] and contract["matched_contracts_count"] == 1, contract
         assert contract["unmatched_frontend_calls"] == ["/api/missing"], contract
+        _, files = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
+            "action": "find_files", "root": str(root), "pattern": "alpha.py",
+        }))
+        assert files["success"] and "alpha.py" in json.dumps(files), files
+        _, info = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
+            "action": "file_info", "root": str(root), "path": "alpha.py",
+        }))
+        assert info["success"] and "alpha.py" in json.dumps(info), info
+        _, structure = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
+            "action": "structural_search", "root": str(root), "query": "fn:calculate",
+        }))
+        assert structure["success"] and "alpha.py" in json.dumps(structure["matches"]), structure
+        (root / "fixture_secret.py").write_text(
+            "AWS_SECRET = " + repr("AKIA" + "IOSFODNN7EXAMPLE") + "\n", encoding="utf-8"
+        )
+        _, scan = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
+            "action": "secret_scan", "root": str(root), "path": "fixture_secret.py",
+        }))
+        assert scan["success"] and scan["leak_count"] >= 1, scan
+        assert "AKIA" + "IOSFODNN7EXAMPLE" not in json.dumps(scan), scan
         config_url = f"{client.base_url}/api/project/config"
         status, initial = _http_json(f"{config_url}?{urlencode({'root': str(root)})}")
         assert status == 200 and initial["success"], initial

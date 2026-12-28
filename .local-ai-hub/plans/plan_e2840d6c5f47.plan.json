@@ -47,7 +47,7 @@
         "Native Ollama compatibility business results: /api/show must use installed provider metadata and digest evidence; /api/ps must expose only observed resident identity/context/placement and preserve unknown or incomplete values. Synthetic route tests do not prove live provider or inference behavior.",
         "Business-level Ollama loopback: one local HTTP flow must exercise GET /api/tags and /api/ps, POST /api/show and POST /api/chat, then assert a completed assistant result and usage fields. Synthetic proxy fixtures do not prove live provider dispatch or model inference."
       ],
-      "blocker": "Grouped gate ran 111 selectors successfully as diagnostics, covering 137 operations, but concurrent checkout changes invalidated all accepted evidence. 342 confirmed operations lack reviewed bindings; 25 are excluded. A short 17-test gate/benchmark preflight run passed on stable candidate 892f4dbe7cec1113e900b4bcf9dcb3bd108fd218ad38a5edd9715db7b584d603. Broader focused run 57 passed, 1 skipped but candidate changed.",
+      "blocker": "Magnitude benchmark payload, pre-eviction validation, reranker drain and owned-worker startup cleanup passed 11 focused tests on unchanged candidate a063e4e77c20c9208b20bccadb6efed80cc5a3f0eeb31cf15c1dbdf7488f66c2. This was fake-only; live 95B inference and full candidate acceptance remain unverified.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -65,7 +65,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030, 031–048, 049–075, 076–112, 113–140, audit rounds 3–6, plans and handoffs. Carry forward only current items. Preserve authentic history and receipts; report every remaining NOT_VERIFIED or fail-closed state with its evidence and resolution condition.\n\nCurrent user steering is authoritative over historical publication/release text in the broader plan: work only in the existing master checkout, preserve dirty and staged work, and do not create branches/worktrees/stashes, commit, push, release, install, restart services, pull models, or read/change real user data. Core owns backend, shared contracts, instructions, docs and tests; do not edit desktop-owned paths. Run targeted tests serially and use source/test/runtime evidence labels. Keep model role separate from model identity; preserve fine-tuned embeddings/preprocessing/reranker. Integrate adaptive hardware-aware model selection and actual runner capabilities without unqualified model promotion, silent context/modality reduction, or fabricated resource telemetry. Record concrete scenario, cause, changed paths, targeted verification, actual wiring and remaining boundary in Core00-integrace.md. No live adoption, user data, running installation or qualified model comparison without permitted direct evidence.",
       "kind": "code",
-      "next_action": "Coordinate a stable checkout window for full candidate acceptance; continue remaining audit and installed gates when available.",
+      "next_action": "Coordinate a stable checkout window for full candidate acceptance and continue installed/runtime gates.",
       "results": [
         {
           "evidence_id": "d0e6b367e510f9469cd7cb79d54646c4e8f9f5613e667b9257e6ee6bd7865c89",

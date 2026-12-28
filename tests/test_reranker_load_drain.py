@@ -18,7 +18,8 @@ def test_load_timeout_requires_verified_exit(monkeypatch, confirmed):
     worker = SimpleNamespace(closed_event=closed, request=request,
                              close=closed.set if confirmed else lambda: None)
     monkeypatch.setattr(owned_model, "_ModelProcess", lambda *a, **kw: worker)
-    model = SimpleNamespace(_spec={}, _argv=[], _env={})
+    model = owned_model.OwnedNLPModel.__new__(owned_model.OwnedNLPModel)
+    model._spec, model._argv, model._env = {}, [], {}
     with pytest.raises(TimeoutError) as error:
         owned_model.OwnedNLPModel._start_worker(model)
     assert isinstance(error.value, owned_model.DrainedModelLoadTimeout) is confirmed

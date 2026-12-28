@@ -300,6 +300,7 @@ class OwnedNLPModel:
         self._idle_deadline = 0.0
         self._closed = False
         self._transport: _ModelProcess | None = None
+        self._worker_ready = False
         self._finalizer: weakref.finalize[[], Any] | None = None
         with self._worker_lock:
             metadata = self._start_worker()
@@ -318,6 +319,9 @@ class OwnedNLPModel:
         if precision is not None and (self._source_current is None or self._source_current() is not True):
             raise RuntimeError("verified E5 source changed before CUDA load")
         transport = _ModelProcess(self._argv, env=self._env)
+        self._transport = transport
+        self._finalizer = weakref.finalize(self, transport.close)
+        self._worker_ready = False
         try:
             metadata = transport.request(self._spec, timeout=OWNED_NLP_LOAD_TIMEOUT_SECONDS)
             resident_bytes = metadata.pop('resident_cuda_bytes', 0)
@@ -330,14 +334,13 @@ class OwnedNLPModel:
             if hasattr(self, "_metadata") and metadata != self._metadata:
                 raise RuntimeError("reloaded model identity changed")
         except BaseException as error:
-            transport.close()
+            self._stop_worker()
             if isinstance(error, TimeoutError) and getattr(transport, "closed_event", None) is not None and transport.closed_event.is_set():
                 raise DrainedModelLoadTimeout(str(error)) from error
             raise
-        self._transport = transport
         self._resident_cuda_bytes = resident_bytes if type(resident_bytes) is int and resident_bytes > 0 else 0
         self._resident_since = time.time()
-        self._finalizer = weakref.finalize(self, transport.close)
+        self._worker_ready = True
         return metadata
 
     def worker_alive(self) -> bool:
@@ -385,6 +388,7 @@ class OwnedNLPModel:
         timer.start()
 
     def _stop_worker(self) -> None:
+        self._worker_ready = False
         if self._transport is not None:
             self._transport.close()
             if self._finalizer is not None:
@@ -399,6 +403,8 @@ class OwnedNLPModel:
             if self._closed:
                 raise RuntimeError("model is closed")
             try:
+                if self._transport is not None and not self._worker_ready:
+                    self._stop_worker()
                 if self._transport is None:
                     self._start_worker()
                 if self._transport is None:

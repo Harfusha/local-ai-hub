@@ -1015,7 +1015,6 @@ class HardwareBenchmarkRunner:
             }
         generation_options: dict[str, Any] = {
             "num_predict": max(1, int(num_tokens)),
-            "think": False,
         }
         if context_tokens is not None:
             generation_options["num_ctx"] = context_tokens
@@ -1250,7 +1249,7 @@ class HardwareBenchmarkRunner:
                     for chunk in self.runtime.generate_stream(
                         target_model,
                         prompt,
-                        options=generation_options,
+                        options={**generation_options, "think": False},
                     ):
                         if isinstance(chunk, Mapping):
                             provider = chunk.get("_lah_provider")
@@ -1415,7 +1414,7 @@ class HardwareBenchmarkRunner:
                     res = self.runtime.generate(
                         target_model,
                         prompt,
-                        options=generation_options,
+                        options={**generation_options, "think": False},
                     )
                     if not isinstance(res, dict):
                         return {"success": False, "error": "benchmark runtime returned a non-object response"}
