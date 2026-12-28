@@ -5,6 +5,8 @@ import sqlite3
 import stat
 from typing import Any
 
+from .business_search_revision import delete_superseded_business_pages
+
 
 class PreprocessPhaseMixin:
     def _invalidate_stale_source_refs(self, root: str, stale_paths: list[str],
@@ -128,6 +130,7 @@ class PreprocessPhaseMixin:
             hashed_results = list(self._hash_pool().map(_hash_one, pending))
         now = services_module.time.time()
         accepted = []
+        changed_hashes: dict[str, str] = {}
         with self._db_lock, services_module.closing(self._connect()) as con:
             for item, result in zip(pending, hashed_results, strict=True):
                 rel, digest, same = result
@@ -147,6 +150,9 @@ class PreprocessPhaseMixin:
                 ).rowcount
                 if updated:
                     accepted.append(result)
+                    if digest and not same and item["content_hash"]:
+                        changed_hashes[rel] = digest
+            delete_superseded_business_pages(con, root, changed_hashes)
             batch_paths = [rel for rel, digest, _ in accepted if digest]
             if batch_paths:
                 for batch in services_module.sqlite_batches(batch_paths):

@@ -3,7 +3,7 @@ from __future__ import annotations
 import stat
 from typing import Any
 
-from .business_search_revision import delete_removed_business_paths
+from .business_search_revision import delete_removed_business_paths, delete_superseded_business_pages
 
 
 class PreprocessInventoryMixin:
@@ -161,6 +161,11 @@ class PreprocessInventoryMixin:
                        card_key=excluded.card_key,updated_at=excluded.updated_at""",
                     (root, rel, stored_hash, size, mtime_ns, needs_hash, stored_rag_hash, generation, stored_card, now),
                 )
+            delete_superseded_business_pages(con, root, {
+                rel: content_hashes[rel] for rel in present
+                if rel in old and old[rel]["content_hash"] and rel in hash_ok
+                and content_hashes[rel] != old[rel]["content_hash"]
+            })
             # Keep project-wide derived caches intact. Per-path source rows above
             # are invalidated precisely; a broad change must never clear every
             # module/project cache in one operation.
