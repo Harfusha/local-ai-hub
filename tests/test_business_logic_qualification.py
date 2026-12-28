@@ -118,7 +118,9 @@ def test_manifest_and_fresh_source_citations_fail_closed():
     drift = deepcopy(source)
     drift["source_packet_sha256"] = "0" * 64
     assert _prepare(drift, inventories)["error_code"] == "source_manifest_mismatch"
-    assert _prepare(source, {})["error_code"] == "source_evidence_required"
+    missing = _prepare(source, {})
+    assert missing["error_code"] == "source_evidence_required"
+    assert missing["missing_inventory_case_ids"] == ["orders"]
     evidence = deepcopy(inventories)
     evidence["orders"]["evidence"] = []
     result = _prepare(source, evidence)
@@ -129,7 +131,8 @@ def test_manifest_and_fresh_source_citations_fail_closed():
         assert _prepare(source, evidence)["error_code"] == "invalid_canonical_evidence"
     evidence = deepcopy(inventories)
     evidence["orders"]["evidence"][0]["freshness"] = "stale"
-    assert _prepare(source, evidence)["error_code"] == "invalid_canonical_evidence"
+    stale = _prepare(source, evidence)
+    assert stale["error_code"] == "stale_or_unavailable_evidence" and stale["blocked_case_id"] == "orders"
     evidence = deepcopy(inventories)
     evidence["orders"]["evidence"].append(deepcopy(evidence["orders"]["evidence"][0]))
     assert _prepare(source, evidence)["error_code"] == "invalid_canonical_evidence"
@@ -159,3 +162,102 @@ def test_generic_live_adapter_still_rejects_business_scope():
         assert "file-card preprocessing" in str(error)
     else:
         raise AssertionError("generic task qualification must not accept business synthesis")
+
+
+def _envelope():
+    source, evidence = _source()
+    return {"manifest": source, "inventories": evidence, "config_snapshot": _config(),
+            "mode_snapshot":{"mode":"active","revision":2,"degraded":False},
+            "budget":{"max_calls":2,"max_input_tokens":20000,"max_output_tokens":2800,"timeout_seconds":120}}
+
+
+def _cli(raw, *args):
+    import io
+    import sys
+    from contextlib import redirect_stdout
+    from unittest.mock import patch
+    from local_ai_hub.business_logic_acceptance import main
+
+    if not isinstance(raw, bytes):
+        raw = json.dumps(raw).encode("utf-8")
+    out = io.StringIO()
+    with patch.object(sys, "argv", ["business_logic_acceptance", *args]), patch.object(
+            sys, "stdin", io.TextIOWrapper(io.BytesIO(raw))), redirect_stdout(out):
+        try:
+            code = main()
+        except SystemExit as error:
+            code = error.code
+    return code, out.getvalue()
+
+
+def test_explicit_cli_unverified_never_echoes_source_or_grants_capability():
+    value = _envelope()
+    code, text = _cli(value, "preflight-pair")
+    result = json.loads(text)
+    assert code == 3 and result["status"] == "unverified"
+    assert result["input_ready"] and result["error_code"] == "business_synthesis_live_adapter_unsupported"
+    assert result["physical_calls"] == 0 and not result["qualified"] and result["operation_not_started"]
+    assert "rule_0" not in text and "orders.py" not in text
+    value["inventories"] = {}
+    code, text = _cli(value, "preflight-pair")
+    result = json.loads(text)
+    assert code == 3 and result["missing_inventory_case_ids"] == ["orders"]
+    assert result["error_code"] == "source_evidence_required"
+    value = _envelope()
+    value["inventories"]["orders"]["evidence"][0]["freshness"] = "unavailable"
+    code, text = _cli(value, "preflight-pair")
+    result = json.loads(text)
+    assert code == 3 and result["error_code"] == "stale_or_unavailable_evidence"
+    assert result["blocked_case_id"] == "orders"
+    value = _envelope()
+    value["config_snapshot"]["model_execution"]["background"]["max_prompt_tokens"] = 100
+    code, text = _cli(value, "preflight-pair")
+    result = json.loads(text)
+    assert code == 3 and result["blocked_case_id"] == "orders" and not result["input_ready"]
+
+
+def test_explicit_cli_rejects_malformed_nonfinite_and_non_stdin_options():
+    for raw in (b'{"manifest":{},"manifest":{}}', b'{"budget":NaN}', b'{"budget":1e999}',
+                b'{}', b'not-json', b'\xff'):
+        code, text = _cli(raw, "preflight-pair")
+        result = json.loads(text)
+        assert code == 2 and result["status"] == "invalid" and result["physical_calls"] == 0
+        assert result["error_code"] == "invalid_preflight_input"
+    value = _envelope()
+    value["manifest"]["source_manifest_revision"] = "0"*64
+    code, text = _cli(value, "preflight-pair")
+    assert code == 2 and json.loads(text)["error_code"] == "source_manifest_mismatch"
+    value = _envelope()
+    for flag in ("--source-root", "--config", "--policy-sha256"):
+        code, text = _cli(value, "preflight-pair", flag, "not-read")
+        assert code == 2 and json.loads(text)["error_code"] == "invalid_preflight_input"
+    value["mode_snapshot"]["degraded"] = 1
+    code, text = _cli(value, "preflight-pair")
+    assert code == 2 and json.loads(text)["error_code"] == "invalid_preflight_input"
+
+
+def test_pair_cli_reads_at_most_the_declared_byte_limit():
+    from local_ai_hub.business_logic_acceptance import _pair_preflight_input
+
+    class OverLimit(bytes):
+        def __len__(self):
+            return 32 * 1024 * 1024 + 1
+
+    class Stream:
+        def read(self, count):
+            assert count == 32 * 1024 * 1024 + 1
+            return OverLimit(b"x")
+
+    try:
+        _pair_preflight_input(Stream())
+    except ValueError as error:
+        assert "exceeds bound" in str(error)
+    else:
+        raise AssertionError("bounded read must reject over limit")
+
+
+def test_existing_cli_digest_and_help_preserve_default_behavior():
+    code, text = _cli({"x":1}, "digest")
+    assert code == 0 and json.loads(text) == {"sha256":digest({"x":1})}
+    code, text = _cli(b"", "--help")
+    assert code == 0 and "preflight-pair" in text and "signature-payloads" in text

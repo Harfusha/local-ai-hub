@@ -126,7 +126,9 @@ def prepare_business_synthesis_pair(
                   group_count=len(groups), models=list(aliases), citation_retry_round=citation_retry_round,
                   planned_max_calls=len(cases) * 2, output_tokens_per_call=output,
                   planned_max_output_tokens=len(cases) * 2 * output, timeout_seconds=timeout_seconds)
-    if any(key not in inventories for key in source_manifest):
+    missing = [key for key in source_manifest if key not in inventories]
+    if missing:
+        report["missing_inventory_case_ids"] = missing
         return blocked("source_evidence_required")
 
     # Actual project/page admission still has to recheck mode revision, worker
@@ -156,6 +158,7 @@ def prepare_business_synthesis_pair(
     total_input = 0
     for case, source_draft in zip(cases, drafts):
         key = case["case_id"]
+        report["blocked_case_id"] = key
         inventory = inventories[key]
         evidence = inventory.get("evidence") if isinstance(inventory, dict) else None
         if not isinstance(evidence, list) or not evidence:
@@ -172,8 +175,9 @@ def prepare_business_synthesis_pair(
                 return blocked("invalid_canonical_batch")
             observed = []
             for item in evidence:
-                if (not isinstance(item, dict) or item.get("freshness", "matching_source") != "matching_source"
-                        or type(item.get("id")) is not str or not item["id"]
+                if isinstance(item, dict) and item.get("freshness", "matching_source") != "matching_source":
+                    return blocked("stale_or_unavailable_evidence")
+                if (not isinstance(item, dict) or type(item.get("id")) is not str or not item["id"]
                         or type(item.get("statement")) is not str or not item["statement"].strip()):
                     raise ValueError("canonical evidence required")
                 observed.append({**item, "freshness": "matching_source"})
@@ -204,6 +208,7 @@ def prepare_business_synthesis_pair(
                                 "source_group": case["group"],
                                 "input_tokens_per_call": input_tokens, "prompt_sha256": digest(prompt),
                                 "schema_sha256": digest(schema)})
+    report.pop("blocked_case_id", None)
     result = {**report, "input_ready": True, "planned_input_tokens": total_input,
               "system_sha256": digest(system), "temperature": 0.2, "think": False,
               "error_code": "business_synthesis_live_adapter_unsupported"}
