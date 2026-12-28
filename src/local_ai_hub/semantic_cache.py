@@ -276,8 +276,13 @@ class SemanticGenerationCache:
         scope_key = self._scoped_key(scope, space)
         with self._lock, closing(self._connect()) as con:
             cutoff = time.time() - self.ttl_seconds if self.ttl_seconds else -1
+            # The ranking and winning payload must come from the same
+            # SQLite snapshot: another process can replace or evict an id
+            # while we score its previous vector. Do not copy every losing
+            # response merely to keep that snapshot.
+            con.execute("BEGIN")
             rows = con.execute(
-                "SELECT id,vector_blob,value_json,created_at FROM semantic_entries WHERE scope_key=? AND created_at>? ORDER BY accessed_at DESC LIMIT ?",
+                "SELECT id,vector_blob FROM semantic_entries WHERE scope_key=? AND created_at>? ORDER BY accessed_at DESC LIMIT ?",
                 (scope_key, cutoff, self.max_candidates),
             ).fetchall()
             if not rows:
@@ -315,8 +320,18 @@ class SemanticGenerationCache:
 
             best_index = int(numpy.argmax(scores))
             best_score = float(scores[best_index])
+            winner = None
             if best_score >= self.threshold:
-                value = rows[best_index][2]
+                winner = con.execute(
+                    "SELECT value_json FROM semantic_entries WHERE id=? AND scope_key=? AND created_at>?",
+                    (rows[best_index][0], scope_key, cutoff),
+                ).fetchone()
+            # Release the read snapshot before JSON decoding and especially
+            # before the optional access-time write; never upgrade it to a
+            # write transaction after a concurrent WAL publication.
+            con.commit()
+            if winner is not None:
+                value = winner[0]
                 value_dict = json.loads(value) if isinstance(value, str) else value
                 if isinstance(value_dict, dict):
                     best = (int(rows[best_index][0]), value_dict, best_score)
