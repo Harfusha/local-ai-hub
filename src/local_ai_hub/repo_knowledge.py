@@ -339,6 +339,12 @@ def _encode(record: Mapping[str, Any]) -> bytes:
         raise _invalid() from exc
 
 
+def _portable_evidence_freshness(states: list[str]) -> str:
+    return ("stale" if "stale" in states else
+            "unknown" if not states or any(state != "matching_file" for state in states) else
+            "matching_sources")
+
+
 class RepoKnowledgeStore:
     """Read and explicitly edit shared records in the current checkout only.
 
@@ -510,12 +516,8 @@ class RepoKnowledgeStore:
         if self.manifest()[1] != revision:
             raise _invalid()
         states = [EvidenceStore.portable_source_status(ref, root=str(self.root)) for ref in record["evidence"]] if verify_sources else []
-        freshness = (
-            "stale" if "stale" in states else
-            "unknown" if not states or any(state != "matching_file" for state in states) else
-            "matching_sources"
-        )
-        result: dict[str, Any] = {"record": record, "revision": record_revision, "freshness": freshness,
+        freshness = _portable_evidence_freshness(states)
+        result = {"record": record, "revision": record_revision, "freshness": freshness,
                   "authority": "repository_declaration", "evidence_statuses": states}
         assertion = record["payload"].get("source_assertion")
         if verify_sources and assertion is not None:
@@ -1184,8 +1186,11 @@ def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, 
             }
         page_target = business_record_page_target(query)
         found = None
+        page_source_checks = {}
         if page_target is not None:
-            from .business_inventory_pages import _inventory, paged_business_inventory
+            from .business_inventory_pages import (
+                _inventory, _page_source_key, _verify_page_dependencies, paged_business_inventory,
+            )
 
             snapshot = _inventory(store)
             if snapshot is None:
@@ -1195,7 +1200,8 @@ def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, 
                 # Large explicit pages need only their own records. Do not
                 # repeatedly parse the first 128 files on every continuation.
                 catalog = {"project_id": manifest["project_id"], "checkout_revisions": {}}
-                found = paged_business_inventory(store, *page_target, limit, manifest["project_id"], snapshot=snapshot)
+                found = paged_business_inventory(store, *page_target, limit, manifest["project_id"],
+                                                 snapshot=snapshot, source_checks=page_source_checks)
         if found is None:
             catalog = store.catalog(verify_sources=False)
             exact_target = history_target[:2] if history_target is not None else graph_target
@@ -1207,7 +1213,7 @@ def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, 
                 if not any(item["record"]["kind"] == kind and item["record"]["id"] == record_id
                            for item in catalog["records"]):
                     try:
-                        alternate: dict[tuple[str, str], str] = {}
+                        alternate = {}
                         exact = store.get(kind, record_id, verify_sources=False, _checkout_revisions=alternate)
                     except (OSError, RepoPlanValidationError):
                         pass  # Deleted or invalid records can still have Git history.
@@ -1217,11 +1223,27 @@ def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, 
             if graph_target is not None and not catalog["complete"]:
                 _include_graph_targets(store, catalog, graph_target, limit)
             if page_target is not None and any(issue.get("code") == "inventory_limit" for issue in catalog["issues"]):
-                from .business_inventory_pages import paged_business_inventory
-
-                found = paged_business_inventory(store, *page_target, limit, catalog["project_id"])
+                found = paged_business_inventory(store, *page_target, limit, catalog["project_id"],
+                                                 source_checks=page_source_checks)
         if found is None:
             found = query_declared_knowledge(catalog, query, limit=limit)
+            if page_target is not None:
+                rows, closure_issues = _verify_page_dependencies(store, found["records"],
+                                                                  source_checks=page_source_checks)
+                found["records"] = rows
+                graph_issues = list(found.get("graph_issues", []))
+                for issue in closure_issues:
+                    if issue not in graph_issues:
+                        graph_issues.append(issue)
+                if len(graph_issues) > 128:
+                    found["complete"] = False
+                    found["truncated"] = True
+                    found["issues"] = [*found["issues"], {"kind": "graph", "code": "issue_limit"}]
+                    page = found["business_logic_record_page"]
+                    page["total_is_complete"] = False
+                    if page["status"] == "available":
+                        page["status"] = "inventory_incomplete"
+                found["graph_issues"] = graph_issues[:128]
         selected = []
         for item in found["records"]:
             record = item["record"]
@@ -1230,7 +1252,9 @@ def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, 
                 return {"success": False, "status_code": 409, "error": "Knowledge changed during query",
                         "terminal": False, "retryable": True}
             refs = record["evidence"]
-            checked = [EvidenceStore.portable_source_status(ref, root=root) for ref in refs[:2]]
+            captured = page_source_checks.get(_page_source_key(current)) if page_target is not None else None
+            checked = (captured[:2] if captured is not None else
+                       [EvidenceStore.portable_source_status(ref, root=root) for ref in refs[:2]])
             freshness = ("stale" if "stale" in checked else
                          "matching_sources" if checked and len(checked) == len(refs)
                          and all(state == "matching_file" for state in checked) else "unknown")
