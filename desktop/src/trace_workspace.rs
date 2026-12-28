@@ -1364,6 +1364,215 @@ fn is_rag_search_trace(session: &Value) -> bool {
         .is_some_and(|path| path.trim_end_matches('/') == "/api/rag/search")
 }
 
+fn is_business_logic_context_trace(session: &Value) -> bool {
+    session["kind"] == "api_request" && matches!(session["action"].as_str(),
+        Some("/api/context/pack" | "/api/generate_tests" | "/api/solve/repo" | "/api/delegate/repo"))
+}
+
+fn business_logic_context_trace_metadata(session: &Value) -> Option<(&Value, bool)> {
+    if !is_business_logic_context_trace(session) || is_active(session) {
+        return None;
+    }
+    let response = &session["response"];
+    let direct = match session["action"].as_str() {
+        Some("/api/context/pack" | "/api/generate_tests") => &response["business_logic_context"],
+        Some("/api/solve/repo" | "/api/delegate/repo") => &response["repo_context"]["business_logic_context"],
+        _ => return None,
+    };
+    if direct.is_object() {
+        return Some((direct, false));
+    }
+    // Only the trace store's oversized JSON preview carries this aggregate.
+    // Do not mistake unrelated response fields for captured claim provenance.
+    if response["truncated"] == true
+        && response["original_chars"].as_u64().is_some_and(|count| count > 8192)
+        && response["preview"].as_str().is_some_and(|text| text.chars().count() == 8192)
+        && response["business_logic_context_summary"].is_object()
+    {
+        return Some((&response["business_logic_context_summary"], true));
+    }
+    None
+}
+
+fn business_logic_trace_count(value: &Value) -> Option<u64> {
+    value.as_u64().filter(|count| *count <= 8)
+}
+
+fn business_logic_trace_origin_counts(metadata: &Value, aggregate: bool) -> Option<(u64, u64)> {
+    let count = business_logic_trace_count(&metadata["included_count"])?;
+    if aggregate {
+        let origins = metadata["origin_counts"].as_object()?;
+        if origins.len() != 2 {
+            return None;
+        }
+        let source = business_logic_trace_count(&metadata["origin_counts"]["source_candidate"])?;
+        let generated = business_logic_trace_count(&metadata["origin_counts"]["generated_draft"])?;
+        return (source + generated == count).then_some((source, generated));
+    }
+    let included = metadata["included"].as_array()?;
+    if included.len() as u64 != count {
+        return None;
+    }
+    let (mut source, mut generated) = (0, 0);
+    for claim in included {
+        match claim["origin_kind"].as_str() {
+            Some("source_candidate") if claim["source_candidate"] == true => source += 1,
+            Some("generated_draft") if claim["source_candidate"] != true => generated += 1,
+            _ => return None,
+        }
+    }
+    Some((source, generated))
+}
+
+fn business_logic_trace_status_copy(status: Option<&str>, generated_tests: bool) -> &'static str {
+    match status {
+        Some("available") => "Available",
+        Some("budget_limited") => "Context budget limited",
+        Some("search_incomplete") => "Business logic search incomplete",
+        Some("no_match") => "No matching claims reported",
+        Some("unavailable" | "store_unavailable") => "Business logic unavailable",
+        Some("invalid_query") => "Invalid business logic search query",
+        Some("search_changed") => "Business logic search changed",
+        Some("search_scan_budget_exceeded") => "Business logic search scan budget exceeded",
+        Some("not_requested") if generated_tests => "Provisional draft search not requested",
+        Some("reviewed_duplicates_only") if generated_tests => "Only overlapping provisional claims found",
+        _ => "Not reported",
+    }
+}
+
+fn business_logic_trace_scan_copy(status: Option<&str>) -> &'static str {
+    match status {
+        Some("pending") => "Pending",
+        Some("complete") => "Completed",
+        Some("partial") => "Partial",
+        Some("disabled") => "Disabled",
+        Some("authorization_unavailable") => "Project authorization unavailable",
+        Some("publication_unavailable") => "Source publication unavailable",
+        _ => "Not reported",
+    }
+}
+
+fn business_logic_declaration_trace_count(value: &Value, maximum: u64) -> Option<u64> {
+    value.as_u64().filter(|count| *count <= maximum)
+}
+
+fn business_logic_declaration_trace_status(status: Option<&str>) -> &'static str {
+    match status {
+        Some("available") => "Available",
+        Some("partial") => "Partial",
+        Some("uninitialized") => "Declaration catalog not initialized",
+        Some("skipped") => "Declaration lookup skipped",
+        Some("unavailable") => "Declaration context unavailable",
+        Some("budget_omitted") => "Declaration context omitted by budget",
+        Some("publication_pending_or_changed") => "Declaration publication pending or changed",
+        Some("changed_during_read") => "Declarations changed during read",
+        _ => "Not reported",
+    }
+}
+
+fn render_business_logic_declaration_trace(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    metadata: &Value,
+) {
+    let declaration = &metadata["declaration_context"];
+    if !declaration.is_object() {
+        ui.small(translations::text(locale, "Reviewed declaration context was not captured."));
+        return;
+    }
+    ui.separator();
+    ui.strong(translations::text(locale, "Declaration context for generated tests"));
+    ui.small(translations::text(locale, "Current reviewed declarations match checked sources; runtime behavior is unverified."));
+    ui.label(format!("{} · {}", translations::text(locale, "Recorded declaration status"),
+        translations::text(locale, business_logic_declaration_trace_status(declaration["status"].as_str()))));
+    let included = business_logic_declaration_trace_count(&declaration["included_count"], 4);
+    let reviewed = included.and_then(|total|
+        business_logic_declaration_trace_count(&declaration["reviewed_current_count"], total));
+    let stale = business_logic_declaration_trace_count(&declaration["excluded_stale_count"], 12);
+    let conflicts = business_logic_declaration_trace_count(&declaration["declared_conflict_candidate_count"], 12);
+    let count_text = |count: Option<u64>| count.map(|count| count.to_string())
+        .unwrap_or_else(|| translations::text(locale, "Not reported").to_owned());
+    ui.label(translations::text(locale, "Included declarations: {included}; current reviewed: {reviewed}")
+        .replace("{included}", &count_text(included))
+        .replace("{reviewed}", &count_text(reviewed)));
+    ui.small(translations::text(locale, "Stale declarations excluded: {stale}; potential conflicts: {conflicts}")
+        .replace("{stale}", &count_text(stale))
+        .replace("{conflicts}", &count_text(conflicts)));
+    if let Some(duplicates) = reviewed.and_then(|count|
+        business_logic_declaration_trace_count(&metadata["reviewed_duplicate_count"], count))
+    {
+        ui.small(translations::text(locale, "Overlapping provisional claims omitted: {count}")
+            .replace("{count}", &duplicates.to_string()));
+    }
+    ui.label(translations::text(locale, match declaration["needs_revalidation"].as_bool() {
+        Some(true) => "Declaration context requires revalidation.",
+        Some(false) => "Declaration context did not report a revalidation requirement.",
+        None => "Declaration revalidation status was not reported.",
+    }));
+}
+
+fn render_business_logic_context_trace(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    session: &Value,
+) {
+    if !is_business_logic_context_trace(session) {
+        return;
+    }
+    theme::card(ui).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.heading(translations::text(locale, "Business logic context receipt"));
+        ui.small(translations::text(locale, "Recorded server response; this does not prove that the client received or used these claims."));
+        let Some((metadata, aggregate)) = business_logic_context_trace_metadata(session) else {
+            ui.label(translations::text(locale, if is_active(session) {
+                "Business logic context has not been captured for this active request."
+            } else if session["response"]["preview"].is_string() {
+                "Business logic metadata is not captured in this response preview. Open Raw to read retained response."
+            } else {
+                "Business logic metadata was not reported for this response."
+            }));
+            return;
+        };
+        let count_text = |value: &Value| business_logic_trace_count(value)
+            .map(|count| count.to_string())
+            .unwrap_or_else(|| translations::text(locale, "Not reported").to_owned());
+        let generated_tests = session["action"] == "/api/generate_tests";
+        ui.label(format!("{} · {}", translations::text(locale, "Recorded business logic status"),
+            translations::text(locale, business_logic_trace_status_copy(metadata["status"].as_str(), generated_tests))));
+        ui.label(translations::text(locale, "Included claims: {included}; omitted claims: {omitted}")
+            .replace("{included}", &count_text(&metadata["included_count"]))
+            .replace("{omitted}", &count_text(&metadata["omitted_count"])));
+        if let Some((source, generated)) = business_logic_trace_origin_counts(metadata, aggregate) {
+            ui.small(translations::text(locale, "Included source candidates: {source}; AI drafts: {generated}")
+                .replace("{source}", &source.to_string())
+                .replace("{generated}", &generated.to_string()));
+        } else {
+            ui.small(translations::text(locale, "Included claim origins were not fully captured."));
+        }
+        ui.small(format!("{} · {}", translations::text(locale, "Source synthesis scan"),
+            translations::text(locale, business_logic_trace_scan_copy(metadata["page_scan_status"].as_str()))));
+        let truncation = match metadata["search_truncated"].as_bool() {
+            Some(true) => "Business logic search was truncated.",
+            Some(false) => "Business logic search was not truncated.",
+            None => "Business logic search truncation was not reported.",
+        };
+        let coverage = match metadata["coverage_complete"].as_bool() {
+            Some(true) => "Business logic search coverage reported complete.",
+            Some(false) => "Business logic search coverage reported incomplete.",
+            None => "Business logic search coverage was not reported.",
+        };
+        ui.label(translations::text(locale, truncation));
+        ui.label(translations::text(locale, coverage));
+        if generated_tests {
+            render_business_logic_declaration_trace(ui, locale, metadata);
+        }
+        if aggregate {
+            ui.small(translations::text(locale, "Counts and status retained with the response preview; claims are not repeated here."));
+        }
+    });
+    ui.add_space(8.0);
+}
+
 fn trace_field_text(value: &Value, keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| {
         let value = value.get(*key)?;
@@ -2676,6 +2885,7 @@ impl Desktop {
                 let follow = self.trace_workspace.follow_output;
                 match self.trace_workspace.tab {
                     Tab::Overview => {
+                        render_business_logic_context_trace(ui, self.locale, session);
                         let effective = session.get("effective_payload").filter(|value| trace::capture_state(Some(value), "") == "Produced");
                         let original = session.get("request").filter(|value| trace::capture_state(Some(value), "") == "Produced");
                         let input = effective.or(original).or(projection.input);
@@ -2899,6 +3109,123 @@ mod tests {
                 "Chunk 3",
             ] {
                 assert!(labels.contains(expected), "missing {expected} at width {width}: {labels}");
+            }
+        }
+    }
+
+    #[test]
+    fn business_logic_context_trace_receipt_uses_exact_route_and_complete_origins() {
+        let metadata = json!({
+            "status":"budget_limited","included_count":2,"omitted_count":1,
+            "search_truncated":true,"coverage_complete":false,"page_scan_status":"partial",
+            "included":[
+                {"origin_kind":"source_candidate","source_candidate":true,"statement":"Do not display claim content"},
+                {"origin_kind":"generated_draft","statement":"Do not display draft content"}
+            ]
+        });
+        let mut session = json!({"kind":"api_request","action":"/api/context/pack","state":"done",
+            "response":{"business_logic_context":metadata}});
+        let (receipt, aggregate) = business_logic_context_trace_metadata(&session).unwrap();
+        assert!(!aggregate);
+        assert_eq!(business_logic_trace_origin_counts(receipt, aggregate), Some((1,1)));
+        session["action"] = json!("/api/solve/repo");
+        assert!(business_logic_context_trace_metadata(&session).is_none());
+        session["response"] = json!({"repo_context":{"business_logic_context":metadata}});
+        assert!(business_logic_context_trace_metadata(&session).is_some());
+        session["response"] = json!({"truncated":true,"preview":"x".repeat(8192),"original_chars":12000,
+            "business_logic_context_summary":{"status":"budget_limited","included_count":2,"omitted_count":1,
+                "origin_counts":{"source_candidate":1,"generated_draft":1},
+                "search_truncated":true,"coverage_complete":false,"page_scan_status":"partial"}});
+        let (receipt, aggregate) = business_logic_context_trace_metadata(&session).unwrap();
+        assert!(aggregate);
+        assert_eq!(business_logic_trace_origin_counts(receipt, aggregate), Some((1,1)));
+        session["response"]["business_logic_context_summary"]["origin_counts"]["generated_draft"] = json!(0);
+        let (receipt, aggregate) = business_logic_context_trace_metadata(&session).unwrap();
+        assert_eq!(business_logic_trace_origin_counts(receipt, aggregate), None);
+        session["state"] = json!("running");
+        assert!(business_logic_context_trace_metadata(&session).is_none());
+        session["state"] = json!("done");
+        session["kind"] = json!("tool");
+        assert!(!is_business_logic_context_trace(&session));
+        session["kind"] = json!("api_request");
+        session["action"] = json!("/api/rag/search");
+        assert!(!is_business_logic_context_trace(&session));
+        assert_eq!(business_logic_trace_count(&json!(0)), Some(0));
+        for malformed in [json!(false), json!("2"), json!(-1), json!(9), Value::Null] {
+            assert_eq!(business_logic_trace_count(&malformed), None);
+        }
+    }
+
+    #[test]
+    fn business_logic_context_trace_card_reports_only_captured_counts_in_both_locales() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            for width in [390.0, 1000.0] {
+                let context = egui::Context::default();
+                theme::install(&context);
+                let mut session = json!({"kind":"api_request","action":"/api/generate_tests","state":"done",
+                    "response":{"business_logic_context":{
+                        "status":"budget_limited","included_count":1,"omitted_count":2,
+                        "included":[{"origin_kind":"source_candidate","source_candidate":true,
+                            "statement":"Synthetic private claim","sources":[{"path":"private.py"}]}],
+                        "search_truncated":true,"coverage_complete":false,"page_scan_status":"partial",
+                        "reviewed_duplicate_count":1,"declaration_context":{
+                            "status":"partial","included_count":2,"reviewed_current_count":1,
+                            "excluded_stale_count":3,"declared_conflict_candidate_count":1,"needs_revalidation":true
+                        }
+                    }}});
+                let render = |session: &Value| {
+                    let output = crate::run_ui_frame(
+                        &context,
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO, egui::vec2(width, 1200.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| render_business_logic_context_trace(ui, locale, session),
+                    );
+                    output.shapes.iter().filter_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                        _ => None,
+                    }).collect::<Vec<_>>().join("\n")
+                };
+                let shown = render(&session);
+                for label in ["Business logic context receipt", "Context budget limited",
+                    "Business logic search was truncated.", "Business logic search coverage reported incomplete."] {
+                    assert!(shown.contains(translations::text(locale, label)), "{shown}");
+                }
+                let included = translations::text(locale, "Included claims: {included}; omitted claims: {omitted}")
+                    .replace("{included}", "1").replace("{omitted}", "2");
+                assert!(shown.contains(&included), "{shown}");
+                let origin = translations::text(locale, "Included source candidates: {source}; AI drafts: {generated}")
+                    .replace("{source}", "1").replace("{generated}", "0");
+                assert!(shown.contains(&origin), "{shown}");
+                let reviewed = translations::text(locale, "Included declarations: {included}; current reviewed: {reviewed}")
+                    .replace("{included}", "2").replace("{reviewed}", "1");
+                assert!(shown.contains(&reviewed), "{shown}");
+                assert!(shown.contains(&translations::text(locale, "Overlapping provisional claims omitted: {count}")
+                    .replace("{count}", "1")), "{shown}");
+                assert!(shown.contains(translations::text(locale, "Declaration context requires revalidation.")));
+                assert!(!shown.contains("Synthetic private claim") && !shown.contains("private.py"));
+                session["response"] = json!({"truncated":true,"preview":"x".repeat(8192),"original_chars":12000});
+                let shown = render(&session);
+                assert!(shown.contains(translations::text(locale,
+                    "Business logic metadata is not captured in this response preview. Open Raw to read retained response.")));
+                assert!(!shown.contains(&included));
+                session["response"] = json!({"business_logic_context":{"status":"available","included_count":"1",
+                    "reviewed_duplicate_count":1,"declaration_context":{"status":"partial",
+                        "included_count":1,"reviewed_current_count":2}}});
+                let shown = render(&session);
+                assert!(shown.contains(translations::text(locale, "Included claim origins were not fully captured.")));
+                assert!(!shown.contains(&included));
+                assert!(shown.contains(&translations::text(locale, "Included declarations: {included}; current reviewed: {reviewed}")
+                    .replace("{included}", "1").replace("{reviewed}", translations::text(locale, "Not reported"))));
+                assert!(!shown.contains(&translations::text(locale, "Overlapping provisional claims omitted: {count}")
+                    .replace("{count}", "1")));
+                session["action"] = json!("/api/context/pack");
+                assert!(!render(&session).contains(translations::text(locale, "Declaration context for generated tests")));
+                session["action"] = json!("/api/rag/search");
+                assert!(render(&session).is_empty());
             }
         }
     }
