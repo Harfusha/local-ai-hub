@@ -24,7 +24,8 @@ from .vision_contracts import (
 from .vision_inputs import _retired_field_error, prepare_vision_inputs
 from .vision_payload import vision_success_payload
 from .vision_request import build_vision_request, select_vision_model, vision_feature_error, vision_request_timeout
-from .vision_runtime import vision_capability_error, vision_generation_error
+from .vision_runtime import (vision_capability_error, vision_generation_error,
+                             vision_incomplete_error, vision_receipt_incomplete)
 from .telemetry_attempts import inference_attempt_callback
 
 
@@ -551,8 +552,8 @@ class VisionService:
                 if ticket is not None:
                     ticket.complete(input_tokens=measured_usage(res, "prompt_eval_count"),
                                     output_tokens=measured_usage(res, "eval_count"),
-                                    confirmed=res.get("done") is True and not res.get("_lah_retry_count") and not any(res.get(key) for key in
-                                        ("outcome_unknown", "cleanup_unconfirmed", "in_progress")))
+                                    confirmed=res.get("done") is True and not res.get("_lah_retry_count")
+                                        and not vision_receipt_incomplete(res))
                 return res
 
             if resident_context is not None:
@@ -568,14 +569,10 @@ class VisionService:
                 res = generate()
             if res.get("error_code") == "execution_budget_exceeded":
                 return res
-            if any(res.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response")):
-                return {"success": False, "complete": False, "model": model,
-                        "error": str(res.get("error") or "Vision worker cleanup is unconfirmed.")[:2000],
-                        "terminal": res.get("terminal") is True, "retryable": False,
-                        **({"cancelled": True} if is_cancelled() or res.get("cancelled") else {}),
-                        **{key: res[key] for key in ("error_code", "job_id", "scheduler_job_id", "scheduler_state", "admission",
-                            "outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response", "timed_out") if key in res}}
-            if is_cancelled() and not any(res.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress")):
+            incomplete = vision_incomplete_error(res, model, cancelled=is_cancelled())
+            if incomplete is not None:
+                return incomplete
+            if is_cancelled():
                 return self.cancelled_result(model)
             generation_error = vision_generation_error(res, model)
             if generation_error:

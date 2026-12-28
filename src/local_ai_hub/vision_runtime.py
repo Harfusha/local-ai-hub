@@ -91,6 +91,57 @@ def vision_capability_error(response: Any, model: str) -> dict[str, Any] | None:
     return None
 
 
+_VISION_PHYSICAL_UNCERTAINTY = ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response",
+                                "output_truncated", "partial")
+_VISION_STOPPED = ("timed_out", "preempted", "cancelled")
+
+
+def vision_receipt_incomplete(response: Any) -> bool:
+    """An explicit incomplete receipt cannot be confirmed by valid-looking text."""
+    return isinstance(response, dict) and any(
+        key in response and response[key] is not False for key in _VISION_PHYSICAL_UNCERTAINTY + _VISION_STOPPED
+    )
+
+
+def _safe_error_code(response: dict[str, Any]) -> dict[str, str]:
+    code = response.get("error_code")
+    # Machine-readable label only; never expose arbitrary provider payloads.
+    return ({"error_code": code} if isinstance(code, str) and 0 < len(code) <= 128
+            and code.isascii() and all(c.islower() or c.isdigit() or c == "_" for c in code) else {})
+
+
+def vision_incomplete_error(response: Any, model: str, *, cancelled: bool = False) -> dict[str, Any] | None:
+    """Discard incomplete physical results, preserving safe typed status."""
+    if not vision_receipt_incomplete(response):
+        return None
+    physical = any(key in response and response[key] is not False for key in _VISION_PHYSICAL_UNCERTAINTY)
+    malformed = any(key in response and type(response[key]) is not bool
+                    for key in _VISION_PHYSICAL_UNCERTAINTY + _VISION_STOPPED)
+    # Exact scheduler-not-started receipts have their own already-admitted
+    # retry policy. Incomplete/ambiguous physical evidence overrides that claim.
+    if not physical and not malformed and response.get("operation_not_started") is True:
+        return None
+    status = {key: response[key] for key in _VISION_PHYSICAL_UNCERTAINTY + _VISION_STOPPED
+              if type(response.get(key)) is bool}
+    if cancelled:
+        status["cancelled"] = True
+    unknown = any(status.get(key) is True for key in _VISION_PHYSICAL_UNCERTAINTY[:4])
+    if malformed:
+        error = "Vision runtime returned an invalid incomplete-result receipt."
+    elif unknown:
+        error = "Vision worker cleanup or outcome is unconfirmed; no complete result is available."
+    elif status.get("output_truncated") or status.get("partial"):
+        error = "Vision runtime returned incomplete output; the result was discarded."
+    else:
+        error = "Vision execution stopped before a complete result was available."
+    model_name = str(model or "").replace("\x00", "").strip()
+    return {"success": False, "complete": False, "model": model_name, "error": error,
+            "terminal": response.get("terminal") is True and not malformed, "retryable": False,
+            **_safe_error_code(response), **status,
+            **{key: response[key] for key in ("job_id", "scheduler_job_id", "scheduler_state", "admission")
+               if key in response}}
+
+
 def vision_generation_error(response: Any, model: str) -> dict[str, Any] | None:
     model_name = str(model or "").replace("\x00", "").strip()
     if not isinstance(response, dict):
@@ -156,10 +207,7 @@ def vision_generation_error(response: Any, model: str) -> dict[str, Any] | None:
             terminal = False
         if terminal:
             retryable = False
-        code = response.get("error_code")
-        # Machine-readable label only; never expose arbitrary provider payloads.
-        code_metadata = ({"error_code": code} if isinstance(code, str) and 0 < len(code) <= 128
-                         and code.isascii() and all(c.islower() or c.isdigit() or c == "_" for c in code) else {})
+        code_metadata = _safe_error_code(response)
         return {
             "success": False,
             "model": model_name,
