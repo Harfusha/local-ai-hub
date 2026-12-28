@@ -1502,6 +1502,29 @@ class ServiceDelegationMixin:
         return normalize_vision_error_envelope(result)
 
     @request_budgeted
+    def prepare_resident_vision(
+        self,
+        args: dict[str, Any],
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        """Explicitly prepare the configured resident-only vision model."""
+        reject_retired_tenancy_fields(args)
+        from .vision_service import VisionService
+
+        return VisionService(
+            config=self.config,
+            runtime=self.runtime,
+            artifacts=self.artifacts,
+            model_policy=self.model_policy,
+            repo_tools=self.repo_tools,
+            max_output_tokens=self._VISION_MAX_OUTPUT_TOKENS,
+            scheduler=getattr(self, "scheduler", None),
+            context_budget_factor=self._battery_context_budget_factor(),
+            telemetry=getattr(self, "telemetry", None),
+        ).prepare_resident(args, cancel_event=cancel_event)
+
+    @request_budgeted
     def transcribe(
         self,
         args: dict[str, Any],

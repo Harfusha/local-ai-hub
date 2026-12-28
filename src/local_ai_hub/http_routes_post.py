@@ -1570,6 +1570,16 @@ class HTTPPostRoutesMixin:
                 action = str(payload.get("action", "list"))
                 model_name = str(payload.get("model", ""))
                 self._send(200, self._handle_models_action(action, model_name)); return
+            if 'post_models_resident_prepare_1' in post_route_ids:
+                connection = getattr(self, "connection", None) if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1" else None
+                operation = services_module.APP.services.prepare_resident_vision
+                if connection is not None:
+                    result = services_module._invoke_cancellable_request(
+                        services_module._ACTIVE_DELEGATES, operation, payload, connection=connection,
+                    )
+                else:
+                    result = operation(payload)
+                self._send(200, result); return
             if 'post_reachability_dead_code_1' in post_route_ids:
                 root = str(payload.get("root", "."))
                 eps = payload.get("entrypoints")

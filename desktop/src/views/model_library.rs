@@ -982,6 +982,33 @@ impl Desktop {
             {
                 destination = Some(("Ollama management", None));
             }
+            if resident {
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+                if theme::quiet_button(
+                    ui,
+                    translations::text(self.locale, "Load vision model"),
+                )
+                .on_hover_text(translations::text(
+                    self.locale,
+                    "Loads the configured vision model for image requests. It may be unloaded when the Hub needs that GPU memory for another model.",
+                ))
+                .clicked()
+                {
+                    self.confirm(
+                        translations::text(self.locale, "Load the configured vision model"),
+                        request(
+                            "model_manage",
+                            json!({
+                                "action":"prepare_resident_vision",
+                                "role":"vision",
+                                "confirmed":true
+                            }),
+                        ),
+                    );
+                }
+            }
         });
         if self.last_model_activity().is_some_and(|(rows, events)| {
             super::recent_model_activity(rows, events).len() > 0

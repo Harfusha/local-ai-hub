@@ -144,6 +144,7 @@ POST_ROUTE_REGISTRY: tuple[RouteRule, ...] = (
     RouteRule('post_scaffold_1', frozenset(('/api/task/scaffold',))),
     RouteRule('post_db_query_1', frozenset(('/api/db/query',))),
     RouteRule('post_models_manage_1', frozenset(('/api/models/manage',))),
+    RouteRule('post_models_resident_prepare_1', frozenset(('/api/models/resident/prepare',))),
     RouteRule('post_reachability_dead_code_1', frozenset(('/api/repo/reachability_dead_code',))),
     RouteRule('post_mutation_test_1', frozenset(('/api/repo/mutation_test',))),
     RouteRule('post_repo_type_stubs_1', frozenset(('/api/repo/type_stubs',))),

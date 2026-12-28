@@ -299,6 +299,134 @@ class VisionService:
 
         return compare_screens(screenshots[0], screenshots[1], review=review)
 
+    def prepare_resident(self, args: Any, *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
+        """Explicitly load and verify the configured resident-only vision route."""
+        def unstarted(code: str, message: str, *, model: str = "") -> dict[str, Any]:
+            return {"success": False, "role": "vision", "error_code": code, "error": message,
+                    "operation_not_started": True, "request_not_sent": True,
+                    "terminal": True, "retryable": False,
+                    **({"model": model} if model else {})}
+
+        if not isinstance(args, dict) or set(args) != {"role"} or args.get("role") != "vision":
+            return unstarted("invalid_request", "Resident preparation accepts only role=vision.")
+        if not self.is_vision_enabled():
+            return unstarted("vision_disabled", "Vision is disabled in the active Hub configuration.")
+        llama = self.config.get("llama_cpp", {})
+        if not isinstance(llama, dict) or llama.get("explicit_model_loads") is not True:
+            return unstarted("resident_vision_unsupported", "The explicit native vision-load policy is not enabled.")
+        model, error = select_vision_model({}, self.config)
+        if error is not None or not model:
+            return unstarted("vision_model_unavailable", "No configured vision model is available.")
+        if self.scheduler is None or not callable(getattr(self.scheduler, "submit", None)):
+            return unstarted("resident_vision_scheduler_unavailable", "The shared scheduler is unavailable.", model=model)
+        native_router = getattr(self.runtime, "llama_cpp", None)
+        ensure_model = getattr(native_router, "ensure_model", None)
+        candidate_fn = getattr(type(self.runtime), "managed_vision_candidate", None)
+        preflight = getattr(self.runtime, "managed_vision_preflight", None)
+        managed = getattr(self.runtime, "llama_cpp_managed", None)
+        ensure_running = getattr(self.runtime, "ensure_running", None)
+        explicit_identity = getattr(managed, "explicit_vision_load_identity", None)
+        if not all(callable(value) for value in (ensure_model, candidate_fn, preflight, ensure_running, explicit_identity)):
+            return unstarted("resident_vision_unsupported", "The exact managed native vision load path is unavailable.", model=model)
+        model_entries = llama.get("models")
+        entry = model_entries.get(model) if isinstance(model_entries, dict) else None
+        context_tokens = entry.get("context_length") if isinstance(entry, dict) else None
+        if type(context_tokens) is not int or not 1 <= context_tokens <= 131072:
+            return unstarted("resident_vision_context_unavailable", "The configured vision context is not valid for resident admission.", model=model)
+        timeout = llama.get("model_load_timeout_seconds", 600)
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+            return unstarted("resident_vision_timeout_invalid", "The configured model-load timeout is invalid.", model=model)
+        timeout = float(timeout)
+        caller_cap = getattr(self.scheduler, "max_caller_wait_timeout", timeout)
+        if (isinstance(caller_cap, bool) or not isinstance(caller_cap, (int, float))
+                or not math.isfinite(caller_cap) or caller_cap <= 0):
+            caller_cap = timeout
+        timeout = min(timeout, float(caller_cap))
+        stopped = cancel_event.is_set if cancel_event is not None else (lambda: False)
+
+        def prepare() -> dict[str, Any]:
+            deadline_state = current_deadline()
+            deadline = deadline_state.deadline if deadline_state is not None else None
+            if stopped():
+                return {**unstarted("cancelled", "Resident vision preparation was cancelled before loading.", model=model),
+                        "cancelled": True}
+            load_started = False
+            try:
+                candidate = candidate_fn(self.runtime, model)
+                if not isinstance(candidate, dict) or candidate.get("success") is False:
+                    return unstarted("resident_vision_unsupported", "The exact configured managed vision route could not be verified.", model=model)
+                if not ensure_running(should_stop=stopped, deadline=deadline):
+                    status = getattr(managed, "startup_failure_status", lambda: {})()
+                    status = status if isinstance(status, dict) else {}
+                    reason = status.get("reason")
+                    result = unstarted("native_explicit_load_unavailable", "The managed native vision runtime could not establish its configured generation.", model=model)
+                    if status.get("attempted") is True and status.get("cleanup_confirmed") is not True:
+                        result.pop("operation_not_started", None)
+                        result.pop("request_not_sent", None)
+                        result.update(outcome_unknown=True, cleanup_unconfirmed=True)
+                    if isinstance(reason, str):
+                        result["startup_reason"] = reason
+                    return result
+                if explicit_identity(model) is None:
+                    result = {"success": False, "role": "vision", "model": model,
+                              "error_code": "native_explicit_load_unavailable",
+                              "error": "The Hub does not own the exact explicit-load vision process generation.",
+                              "load_attempted": False, "terminal": True, "retryable": False}
+                    status = getattr(managed, "startup_failure_status", lambda: {})()
+                    if not isinstance(status, dict) or status.get("attempted") is not True:
+                        result.update(operation_not_started=True, request_not_sent=True)
+                    else:
+                        result["runtime_started"] = True
+                    return result
+                already_loaded = preflight(model, candidate, resident_context_tokens=context_tokens,
+                                           should_stop=stopped, deadline=deadline)
+                if already_loaded is None:
+                    return {"success": True, "role": "vision", "model": model,
+                            "context_tokens": context_tokens, "resident": True,
+                            "load_performed": False, "terminal": True, "retryable": False}
+                load_started = True
+                loaded = ensure_model(model, timeout=timeout, should_stop=stopped, deadline=deadline)
+                verified = preflight(model, candidate, resident_context_tokens=context_tokens,
+                                     should_stop=stopped, deadline=deadline)
+                if verified is None:
+                    return {"success": True, "role": "vision", "model": model,
+                            "context_tokens": context_tokens, "resident": True,
+                            "load_performed": loaded is True, "terminal": True, "retryable": False}
+                return {"success": False, "role": "vision", "model": model,
+                        "error_code": (verified.get("error_code") if isinstance(verified, dict) else None)
+                            or "resident_vision_unavailable",
+                        "error": "The native vision route did not confirm the requested model as resident.",
+                        "load_attempted": True, "outcome_unknown": loaded is not True,
+                        "terminal": True, "retryable": False}
+            except Exception:
+                if not load_started:
+                    return unstarted("resident_vision_prepare_failed", "The exact native vision route could not be verified before loading.", model=model)
+                return {"success": False, "role": "vision", "model": model,
+                        "error_code": "resident_vision_prepare_failed",
+                        "error": "Resident vision preparation failed; inspect the local Hub status before retrying.",
+                        "load_attempted": True, "outcome_unknown": True,
+                        "terminal": True, "retryable": False}
+
+        try:
+            return self.scheduler.submit(model, source="vision:resident-prepare", execute=prepare,
+                                         priority=5, wait_timeout=timeout,
+                                         cancel_event=cancel_event, request_context_tokens=context_tokens)
+        except QueueFullError as exc:
+            return {"success": False, "role": "vision", "model": model,
+                    "operation_not_started": True, "request_not_sent": True,
+                    "terminal": exc.terminal, "retryable": exc.retryable,
+                    "error_code": exc.reason, "error": str(exc)}
+        except SchedulerAdmissionTimeoutError as exc:
+            return exc.result(model)
+        except (SchedulerCancelledError, SchedulerTimeoutError) as exc:
+            pending = exc.state == "pending"
+            return {"success": False, "role": "vision", "model": model,
+                    "error_code": exc.error_code, "error": str(exc),
+                    "terminal": pending or (isinstance(exc, SchedulerCancelledError) and exc.job.done.is_set()),
+                    "retryable": False,
+                    **({"operation_not_started": True, "request_not_sent": True} if pending else
+                       {"in_progress": True, "outcome_unknown": True})}
+
     @request_budgeted
     def run(
         self,

@@ -548,6 +548,7 @@ def _http_admin_action(method: str, path: str) -> str | None:
             "/api/updates": "maintenance",
             "/api/db/query": "db.query",
             "/api/models/manage": "model.manage",
+            "/api/models/resident/prepare": "model.manage",
             "/api/show": "status.read",
         }.get(path)
     return None

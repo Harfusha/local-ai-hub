@@ -2084,6 +2084,10 @@ class AffinityScheduler:
         relevance_deadline = current_resident_relevance_deadline()
         if relevance_deadline is not None:
             request_deadline = min(request_deadline, relevance_deadline.deadline)
+        if resident_vision_context is not None:
+            with self._cond:
+                if not self._resident_vision_idle_locked(model):
+                    return self._resident_vision_unstarted()
         if background:
             # Background work cannot smuggle itself above foreground work through a
             # caller-supplied priority.

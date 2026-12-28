@@ -101,6 +101,17 @@ def dispatch_models(bridge: Any, control: Any, op: str, args: dict[str, Any]) ->
         if args.get("confirmed") is not True:
             raise ValueError("Explicit confirmation required")
         action = args.get("action")
+        if action == "prepare_resident_vision":
+            if args.get("role") != "vision":
+                raise ValueError("Resident model preparation supports only the configured vision role")
+            # Keep the load explicitly user-initiated. The Hub owns exact model
+            # selection, scheduler admission, and proof that it is resident.
+            return _result_post(
+                control,
+                "/api/models/resident/prepare",
+                {"role": "vision"},
+                timeout=900.0,
+            )
         if action not in ("pull", "delete"):
             raise ValueError("Unsupported model operation")
         name = bridge.text_field(args, "model", 256)
