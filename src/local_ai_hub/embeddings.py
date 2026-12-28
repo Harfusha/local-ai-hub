@@ -1776,22 +1776,46 @@ class EmbeddingModel:
             return denied("reservation_data_invalid")
         return digest, generation
 
-    def _defer_failed_owned_load(self, reservation: tuple[str, str]) -> None:
-        """Keep the exact capacity lease until the failed worker is confirmed closed."""
+    def _defer_failed_owned_load(self, reservation: tuple[str, str], failed_owner: Any = None) -> threading.Event:
+        """Keep this lease and shared key until this exact failed worker is closed."""
+        failed_owner = self._model if failed_owner is None else failed_owner
+        drained = threading.Event()
+        try:
+            cleanup_event = getattr(failed_owner, "cleanup_event", None)
+        except Exception:
+            cleanup_event = None
+
         def drain() -> None:
             from .gpu_sharing import capacity_guard
 
-            with capacity_guard(self._gpu_reservation_store, *reservation):
+            confirmed = False
+            with capacity_guard(self._gpu_reservation_store, *reservation) as lost:
                 while True:
                     try:
-                        if self.release(timeout_seconds=0.1) or self._model is None:
-                            if self._release_embedding_gpu(reservation):
-                                return
+                        if not confirmed:
+                            # The encoder lock is reentrant and release takes
+                            # the normal encoder -> load lock order. Never use
+                            # a replacement (or absent current model) as proof.
+                            with acquire_locks((self._encoder_lock,), 0.1) as acquired:
+                                if acquired:
+                                    if self._model is failed_owner and getattr(self, "_failed_owned_load", False):
+                                        confirmed = self.release(timeout_seconds=0.1)
+                                    elif isinstance(cleanup_event, threading.Event) and cleanup_event.is_set():
+                                        confirmed = True
+                                    elif (failed_owner is not None and self._model is not failed_owner
+                                          and getattr(failed_owner, "owned_process", False) is True):
+                                        failed_owner.close()
+                                        confirmed = True
+                        if confirmed and ((lost is not None and lost.is_set())
+                                          or self._release_embedding_gpu(reservation)):
+                            drained.set()
+                            return
                     except Exception:
                         pass
                     threading.Event().wait(1.0)
 
         threading.Thread(target=drain, name="embedding-failed-load-cleanup", daemon=True).start()
+        return drained
 
     def _release_embedding_gpu(self, reservation: tuple[str, str]) -> bool:
         store = getattr(self, "_gpu_reservation_store", None)
@@ -2072,6 +2096,7 @@ class EmbeddingModel:
                             if gpu_gate is None:
                                 return gpu_denied()
 
+                    failed_owner = None
                     if ready is None and gpu_gate is not None:
                         reservation = None
                         try:
@@ -2125,15 +2150,22 @@ class EmbeddingModel:
                                                     return {"success": False, "error_code": "gpu_reservation_lost",
                                                             "operation_not_started": True, "retryable": True}
                                                 ready = load_model(True)
-                                                if lost is not None and lost.is_set():
+                                                if getattr(self, "_failed_owned_load", False):
+                                                    failed_owner = self._model
+                                                elif lost is not None and lost.is_set():
                                                     self.release()
                                                     return {"success": False, "error_code": "gpu_reservation_lost",
                                                             "operation_not_started": True, "retryable": True}
                         finally:
                             if isinstance(reservation, tuple):
-                                self._release_embedding_gpu(reservation)
-                            elif isinstance(reservation, tuple) and getattr(self, "_failed_owned_load", False):
-                                self._defer_failed_owned_load(reservation)
+                                if failed_owner is not None:
+                                    work.retain_until(self._defer_failed_owned_load(reservation, failed_owner))
+                                else:
+                                    self._release_embedding_gpu(reservation)
+                    if failed_owner is not None:
+                        return {"success": False, "error_code": "embedding_worker_cleanup_unconfirmed",
+                                "error": "embedding worker cleanup unconfirmed", "outcome_unknown": True,
+                                "cleanup_unconfirmed": True, "terminal": False, "retryable": False}
                     if work.cancel_event.is_set():
                         return {"success": False, "cancelled": True}
                     return {"success": bool(ready), "error": None if ready else self._load_error or "embedding model disabled"}
