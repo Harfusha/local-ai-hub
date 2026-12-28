@@ -146,21 +146,31 @@ def test_tail_gate_requires_clean_bound_source_and_active_candidate(monkeypatch,
     root = tmp_path / "repo"
     root.mkdir()
     clock = [0.0]
+    production_streaming = token_accounting._streaming_json_tokens
+    production_candidate = token_accounting.json_tokens
 
-    def baseline(_value):
+    def baseline(value):
         clock[0] += 0.002
-        return 42
+        return production_streaming(value)
 
-    def candidate(_value):
+    def candidate(value):
         clock[0] += 0.001
-        return 42
+        return production_candidate(value)
 
+    # Synthetic serializer uses the same canonical spelling as stdlib.
+    # An installed-module marker or a mocked result alone is not dispatch proof.
+    serializer = SimpleNamespace(
+        OPT_NON_STR_KEYS=0, JSONEncodeError=ValueError,
+        dumps=lambda value, **_kwargs: json.dumps(
+            value, ensure_ascii=False, separators=(",", ":"), default=str
+        ).encode("utf-8"),
+    )
     monkeypatch.setattr(benchmark, "time", SimpleNamespace(perf_counter=lambda: clock[0]))
     monkeypatch.setattr(benchmark, "_get_git_commit", lambda _root: "abc123")
     monkeypatch.setattr(benchmark, "_get_git_dirty", lambda _root: dirty)
     monkeypatch.setattr(token_accounting, "_streaming_json_tokens", baseline)
     monkeypatch.setattr(token_accounting, "json_tokens", candidate)
-    monkeypatch.setattr(token_accounting, "_orjson", object() if backend_active else None)
+    monkeypatch.setattr(token_accounting, "_orjson", serializer if backend_active else None)
     module_file = (root if source_bound else tmp_path) / "src/local_ai_hub/token_accounting.py"
     module_file.parent.mkdir(parents=True, exist_ok=True)
     module_file.write_text("# fixture", encoding="utf-8")

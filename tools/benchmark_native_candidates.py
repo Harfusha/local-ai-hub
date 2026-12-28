@@ -131,6 +131,45 @@ def _measure_simhash_candidate(native_kernels: Any, text: str) -> tuple[int, flo
         native_kernels._python_simhash_votes = original_fallback
 
 
+def _measure_json_candidate(token_accounting: Any, value: Any) -> tuple[int, float, dict[str, int]]:
+    """Observe the canonical fast-path decision and actual fallback calls."""
+    original_canonical = token_accounting._orjson_matches_canonical
+    original_streaming = token_accounting._streaming_json_tokens
+    original_estimate = token_accounting.estimate_tokens
+    observed = {"canonical_calls": 0, "canonical_accepted": 0,
+                "streaming_fallback_calls": 0, "estimate_fallback_calls": 0}
+
+    def observe_canonical(current: Any, **kwargs: Any) -> bool:
+        # This decision is reached only after the actual serializer returned.
+        # Avoid intercepting every scalar serialization inside the walk.
+        observed["canonical_calls"] += 1
+        accepted = original_canonical(current, **kwargs)
+        if accepted is True:
+            observed["canonical_accepted"] += 1
+        return accepted
+
+    def observe_streaming(current: Any) -> int:
+        observed["streaming_fallback_calls"] += 1
+        return original_streaming(current)
+
+    def observe_estimate(text: str) -> int:
+        observed["estimate_fallback_calls"] += 1
+        return original_estimate(text)
+
+    token_accounting._orjson_matches_canonical = observe_canonical
+    token_accounting._streaming_json_tokens = observe_streaming
+    token_accounting.estimate_tokens = observe_estimate
+    try:
+        started = time.perf_counter()
+        tokens = token_accounting.json_tokens(value)
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        return tokens, elapsed_ms, observed
+    finally:
+        token_accounting._orjson_matches_canonical = original_canonical
+        token_accounting._streaming_json_tokens = original_streaming
+        token_accounting.estimate_tokens = original_estimate
+
+
 def run_benchmark_case(
     case: str,
     root: Path,
@@ -169,6 +208,9 @@ def run_benchmark_case(
     pairs: list[dict[str, Any]] = []
     simhash_dispatch = {"native_calls": 0, "fallback_calls": 0,
                         "accepted_pairs": 0, "fallback_pairs": 0, "unexercised_pairs": 0}
+    json_dispatch = {"canonical_calls": 0, "canonical_accepted": 0,
+                     "streaming_fallback_calls": 0, "estimate_fallback_calls": 0,
+                     "accepted_pairs": 0, "fallback_pairs": 0, "unexercised_pairs": 0}
 
     # Execute paired workload observations
     for epoch in range(repetitions):
@@ -219,7 +261,7 @@ def run_benchmark_case(
                               "native_calls": native_calls, "fallback_calls": fallback_calls})
 
         elif case == "json-budget":
-            from local_ai_hub.token_accounting import _streaming_json_tokens, json_tokens
+            from local_ai_hub import token_accounting
 
             sample_payload = {
                 "epoch": epoch,
@@ -227,13 +269,26 @@ def run_benchmark_case(
                 "evidence": ["evidence_id_abc123", "evidence_id_def456"],
             }
             observations: dict[str, tuple[int, float]] = {}
-            operations = (("baseline", _streaming_json_tokens), ("candidate", json_tokens))
-            if epoch % 2:
-                operations = tuple(reversed(operations))
-            for label, operation in operations:
-                started = time.perf_counter()
-                tokens = operation(sample_payload)
-                observations[label] = (tokens, (time.perf_counter() - started) * 1000.0)
+            order = ("baseline", "candidate") if epoch % 2 == 0 else ("candidate", "baseline")
+            for label in order:
+                if label == "candidate":
+                    tokens, elapsed_ms, observed = _measure_json_candidate(token_accounting, sample_payload)
+                    for key, count in observed.items():
+                        json_dispatch[key] += count
+                    fallback = bool(observed["streaming_fallback_calls"] or observed["estimate_fallback_calls"])
+                    accepted = (observed["canonical_calls"] == observed["canonical_accepted"] == 1
+                                and not fallback)
+                    if accepted:
+                        json_dispatch["accepted_pairs"] += 1
+                    elif fallback:
+                        json_dispatch["fallback_pairs"] += 1
+                    else:
+                        json_dispatch["unexercised_pairs"] += 1
+                else:
+                    started = time.perf_counter()
+                    tokens = token_accounting._streaming_json_tokens(sample_payload)
+                    elapsed_ms = (time.perf_counter() - started) * 1000.0
+                observations[label] = (tokens, elapsed_ms)
             baseline_tokens, base_ms = observations["baseline"]
             candidate_tokens, cand_ms = observations["candidate"]
             if baseline_tokens != candidate_tokens:
@@ -241,7 +296,8 @@ def run_benchmark_case(
             baseline_samples.append(base_ms)
             candidate_samples.append(cand_ms)
             pairs.append({"epoch": epoch, "baseline_ms": round(base_ms, 6),
-                          "candidate_ms": round(cand_ms, 6), "tokens": candidate_tokens})
+                          "candidate_ms": round(cand_ms, 6), "tokens": candidate_tokens,
+                          "candidate_fast_path": accepted, "candidate_fallback": fallback})
 
         elif case == "watcher":
             from local_ai_hub.preprocess import _get_cached_project_extensions
@@ -276,7 +332,11 @@ def run_benchmark_case(
                                   simhash_dispatch["accepted_pairs"] == len(candidate_samples))
     simhash_qualified = (case != "simhash" or
                          (candidate_backend_active and simhash_all_pairs_accepted))
-    comparable_speedup = measured_baseline and simhash_qualified
+    json_all_pairs_accepted = (bool(candidate_samples) and
+                               json_dispatch["accepted_pairs"] == len(candidate_samples))
+    json_qualified = (case != "json-budget" or
+                      (candidate_backend_active and json_all_pairs_accepted))
+    comparable_speedup = measured_baseline and simhash_qualified and json_qualified
     p95_speedup = round(p95_ratio, 2) if comparable_speedup else None
     p99_speedup = round(p99_ratio, 2) if comparable_speedup else None
     tail_gate_met = (
@@ -306,6 +366,8 @@ def run_benchmark_case(
             "note": ("Synthetic reference; diagnostic only" if not measured_baseline else
                      "Native SimHash dispatch not verified for every pair; diagnostic timings only"
                      if not simhash_qualified else
+                     "Native JSON canonical dispatch not verified for every pair; diagnostic timings only"
+                     if not json_qualified else
                      "sample_count < 1000 represents diagnostic cohort only, not tail statistical acceptance gate"
                      if not is_tail_run else "1000+ independently measured pairs"),
             "baseline_provenance": "measured_reference" if measured_baseline else "synthetic_diagnostic",
@@ -325,6 +387,10 @@ def run_benchmark_case(
                                      "all_pairs_accepted": simhash_all_pairs_accepted},
                 "simhash_observer_note": "One optional-module and fallback observer; counters are inside candidate timing."}
                if case == "simhash" else {}),
+            **({"json_dispatch": {**json_dispatch, "measured_pairs": len(candidate_samples),
+                                  "all_pairs_accepted": json_all_pairs_accepted},
+                "json_observer_note": "Canonical decision and fallback counters are inside candidate timing; scalar serialization unchanged."}
+               if case == "json-budget" else {}),
         },
     }
 
