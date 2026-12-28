@@ -39,7 +39,7 @@ from .request_budget import BudgetExceededError, current_execution_budget
 from .auxiliary_execution import (
     AuxiliaryAdmissionError, admit_auxiliary, auxiliary_boundary, auxiliary_call, auxiliary_identity,
     auxiliary_model_tokens, auxiliary_preflight, auxiliary_timeout, auxiliary_tokens, check_auxiliary_budget,
-    reject_auxiliary_model_input_too_long, run_auxiliary_shared,
+    reject_auxiliary_model_input_too_long, run_auxiliary_shared, auxiliary_result_is_terminal,
 )
 from .telemetry_attempts import run_auxiliary_inference_attempt
 
@@ -2587,21 +2587,15 @@ class EmbeddingModel:
                         "outcome_unknown": True,
                     })
                     output.pop("embeddings", None)
-                uncertainty_flags = (
-                    "outcome_unknown", "timed_out", "cancelled", "preempted",
-                    "cleanup_unconfirmed", "_lah_partial_response", "in_progress",
-                    "output_truncated", "partial",
-                )
-                uncertain = any(key in output and output[key] is not False for key in uncertainty_flags)
                 terminal_response = (
-                    (type(output.get("success")) is bool or output.get("operation_not_started") is True)
-                    and not uncertain
-                    and not self._execution_local.ollama_gpu_fenced
+                    auxiliary_result_is_terminal(output) and not self._execution_local.ollama_gpu_fenced
                 )
             return output
         except (AuxiliaryAdmissionError, BudgetExceededError) as error:
             output = error.result()
-            terminal_response = not any(output.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress")) and not self._execution_local.ollama_gpu_fenced
+            terminal_response = (
+                auxiliary_result_is_terminal(output) and not self._execution_local.ollama_gpu_fenced
+            )
             return output
         finally:
             self._execution_local.gpu_fence_digest = None

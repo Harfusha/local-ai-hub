@@ -84,6 +84,13 @@ def test_embedding_renews_gpu_fence_until_long_inference_finishes(tmp_path, monk
     ({"success": False, "timed_out": True}, False),
     ({"success": False, "partial": True}, False),
     ({"success": False, "preempted": True}, False),
+    ({"success": False, "cancelled": True}, False),
+    ({"success": False, "cleanup_unconfirmed": True}, False),
+    ({"success": False, "_lah_partial_response": True}, False),
+    ({"success": False, "in_progress": True}, False),
+    ({"success": False, "output_truncated": True}, False),
+    ({"success": False, "outcome_unknown": None}, False),
+    ({"success": False, "outcome_unknown": False, "partial": False}, True),
 ])
 @pytest.mark.parametrize("raised", [False, True])
 def test_embedding_releases_terminal_cpu_fallback_but_retains_uncertain_lease(monkeypatch, result, should_release, raised):
@@ -122,6 +129,58 @@ def test_embedding_releases_terminal_cpu_fallback_but_retains_uncertain_lease(mo
 
     assert output["success"] is False
     assert bool(release_calls) is should_release
+
+
+@pytest.mark.parametrize("flag", ["timed_out", "partial", "preempted"])
+def test_raised_uncertain_embedding_keeps_real_capacity_until_exact_drain(tmp_path, monkeypatch, flag):
+    import local_ai_hub.embeddings as module
+
+    model = EmbeddingModel({
+        "server": {"state_dir": str(tmp_path)},
+        "models": {"embedding": "fixture/embedding", "embedding_backend": "sentence-transformers",
+                   "embedding_device": "cuda"},
+        "cache": {"embeddings": False},
+    })
+    cleanup = threading.Event()
+    model._model = SimpleNamespace(owned_process=True, cleanup_event=cleanup)
+    model.active_backend, model.active_device = "sentence-transformers", "cuda"
+    model._loaded_model_name = model.model_name
+    store = ExternalGpuReservationStore(tmp_path / "gpu")
+    model._gpu_reservation_store = store
+    claims = []
+
+    def claim():
+        lease = store.acquire_capacity_lease(
+            owner=f"auxiliary-share:embedding:{threading.get_ident()}", requested_bytes=100,
+            total_bytes=1000, available_bytes=900, require_unreserved=True,
+        )
+        assert lease
+        claims.append(lease["lease_id"])
+        return f"capacity:{lease['lease_id']}:{lease['owner']}", lease["generation"]
+
+    monkeypatch.setattr(model, "_claim_embedding_gpu", claim)
+    monkeypatch.setattr(model, "_candidate_specs", lambda **_kwargs: [("sentence-transformers", "cuda")])
+    monkeypatch.setattr(model, "_encode_request_key", lambda *_args: "synthetic-physical-request")
+    calls = []
+
+    def fail(*_args, **_kwargs):
+        calls.append(True)
+        raise module.AuxiliaryAdmissionError({"success": False, flag: True})
+
+    monkeypatch.setattr(model, "_encode_uncached", fail)
+    def live():
+        return [r["lease_id"] for r in (store.capacity_snapshot() or {}).get("leases", [])]
+
+    try:
+        result = model._encode_owned_impl(["synthetic text"])
+        assert result["success"] is False and result[flag] is True and calls == [True]
+        assert len(claims) == 1 and live() == claims
+    finally:
+        cleanup.set()
+    until = time.monotonic() + 3
+    while live() and time.monotonic() < until:
+        time.sleep(.01)
+    assert not live()
 
 
 pytestmark = pytest.mark.slow
