@@ -2999,6 +2999,29 @@ def validate_operation_output(tool: str, action: str, result: Any) -> str | None
     return None
 
 
+def operation_output_contract_failure(tool: str, action: str, error: str) -> dict[str, Any]:
+    """Fail closed when an already-invoked operation returns malformed output."""
+    result = {
+        "success": False,
+        "status_code": 502 if tool == "local_ai_repo" and action == "code_index" else 500,
+        "terminal": True,
+        "retryable": False,
+        "error": f"MCP output contract failed: {error}",
+        "failure_kind": "output_contract_violation",
+    }
+    contract = operation_contract(tool) or {}
+    action_contract = contract.get("actions", {}).get(action, {})
+    if action_contract.get("side_effects") != "read_only":
+        # A non-read-only operation may have committed before its response
+        # became invalid. A malformed receipt cannot authorize a native replay.
+        result.update(
+            outcome_unknown=True,
+            do_not_retry=True,
+            next_action="inspect_operation_state_before_retry",
+        )
+    return result
+
+
 def operation_enabled(features: Any, tool: str) -> bool:
     """Resolve a contract's named feature gate against a FeatureSet-like object."""
     contract = operation_contract(tool)

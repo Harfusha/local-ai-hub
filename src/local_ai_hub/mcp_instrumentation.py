@@ -13,7 +13,7 @@ import uuid
 
 from .client import CURRENT_REQUEST_ATTEMPTS
 from .telemetry_modes import telemetry_mode_settings
-from .operation_contracts import mcp_accounting_labels
+from .operation_contracts import mcp_accounting_labels, operation_output_contract_failure
 
 
 class ClientRootResolutionError(ValueError):
@@ -1036,13 +1036,7 @@ def _instrumented_tool(services_module: Any = None):
             output_error = services_module.validate_operation_output(fn.__name__, str(contract_action), clean)
             if output_error is not None:
                 compacted_result = clean
-                clean = {
-                    "success": False, "status_code": (
-                        502 if fn.__name__ == "local_ai_repo" and contract_action == "code_index" else 500
-                    ), "terminal": True, "retryable": False,
-                    "error": f"MCP output contract failed: {output_error}",
-                    "failure_kind": "output_contract_violation",
-                }
+                clean = operation_output_contract_failure(fn.__name__, str(contract_action), output_error)
                 for source in (identity_source, compacted_result):
                     if not isinstance(source, dict):
                         continue

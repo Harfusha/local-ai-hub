@@ -8,7 +8,7 @@ import uuid
 
 from .mcp_response_budget import _PENDING_WIRE_CONTEXT_REUSE, _finish_wire_context_reuse
 from .mcp_instrumentation import _CURRENT_WIRE_ADOPTION, _PendingWireAdoption, _record_wire_adoption_item
-from .operation_contracts import operation_parameters_schema
+from .operation_contracts import operation_parameters_schema, operation_output_contract_failure
 
 
 _OPENCODE_MCP_PROCESS_INSTANCE_ID = uuid.uuid4().hex
@@ -3142,13 +3142,7 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
             action = available_actions[0] if available_actions else ""
         output_error = services_module.validate_operation_output(name, action, raw)
         if output_error is not None:
-            payload = {
-                "success": False, "status_code": (
-                    502 if name == "local_ai_repo" and action == "code_index" else 500
-                ),
-                "terminal": True, "retryable": False,
-                "error": f"MCP output contract failed: {output_error}",
-            }
+            payload = operation_output_contract_failure(name, action, output_error)
             # Keep a safe correlation ID on failures; never echo malformed output.
             request_id = raw.get("request_id") if isinstance(raw, dict) else None
             if isinstance(request_id, str) and 0 < len(request_id) <= 160 and all(
