@@ -1457,7 +1457,10 @@ impl Desktop {
                     match action {
                         global::Action::Trace(id) => trace_request = Some(id),
                         global::Action::View(view) => target = Some(view),
-                        global::Action::Project(_) | global::Action::Endpoints(_) => {}
+                        global::Action::Project(_)
+                        | global::Action::Endpoints(_)
+                        | global::Action::LinkedTrace(_)
+                        | global::Action::RequestHistory => {}
                     }
                 }
             }
