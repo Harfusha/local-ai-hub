@@ -30,7 +30,7 @@ class HttpStreamMixin:
             try:
                 path = str(getattr(self, "_request_path", services_module.urlparse(self.path).path))
                 elapsed_ms = max(0.0, (services_module.time.perf_counter() - float(getattr(self, "_request_started", services_module.time.perf_counter()))) * 1000)
-                services_module.APP.telemetry.record_http(agent=self._agent(), request_id=str(getattr(self, "_trace_request_id", "")), trace_id=str(getattr(self, "_trace_id", "")), action=path, duration_ms=elapsed_ms, success=success, status_code=status_code, response_bytes=0, model="", cache_hit=False, fallback_used=False, degraded=False, route="stream", evidence_count=0, error_type="stream_error" if error else "")
+                services_module.APP.telemetry.record_http(agent=self._agent(), request_id=str(getattr(self, "_trace_request_id", "")), trace_id=str(getattr(self, "_trace_id", "")), debug_trace_id=str(getattr(self, "_debug_trace_id", "")), action=path, duration_ms=elapsed_ms, success=success, status_code=status_code, response_bytes=0, model="", cache_hit=False, fallback_used=False, degraded=False, route="stream", evidence_count=0, error_type="stream_error" if error else "")
                 if error:
                     services_module.APP.telemetry.record_error("http", path, error, request_id=str(getattr(self, "_trace_request_id", "")), agent=self._agent(), error_type_override="HttpStreamError", error_code_override="http_stream_failed", retryable=True)
                 self._telemetry_finished = True

@@ -35,8 +35,8 @@ def test_status_tool_accepts_actual_reranker_states(monkeypatch, backend, expect
 
 
 def test_adapter_disable_does_not_replace_server_evaluation_or_advertise_actions(monkeypatch):
-    adapter = FeatureSet({"features": {"bounded_local_work": False}})
-    remote = FeatureSet({}).capability_status()
+    adapter = FeatureSet({"models": {"primary": "fixture-text"}, "features": {"bounded_local_work": False}})
+    remote = FeatureSet({"models": {"primary": "fixture-text"}}).capability_status()
     remote["bounded_local_work"].update(state="red", evidence_reason="latency_budget_exceeded")
     monkeypatch.setattr(mcp_server, "FEATURES", adapter)
     monkeypatch.setattr(mcp_server.CLIENT, "get", lambda *_a, **_kw: {
@@ -82,7 +82,7 @@ def test_status_tool_accepts_missing_text_model(monkeypatch):
 
 @pytest.mark.parametrize("profile", ["minimal", "standard"])
 def test_invalid_availability_is_not_coerced_or_allowed_to_hide_other_capabilities(monkeypatch, profile):
-    features = FeatureSet({})
+    features = FeatureSet({"models": {"primary": "fixture-text"}})
     monkeypatch.setattr(mcp_server, "FEATURES", features)
     caps = features.capability_status()
     caps["reranking"]["available"] = "false"
@@ -121,7 +121,7 @@ def test_backend_unavailability_remains_authoritative():
 
 
 def test_legacy_search_summary_flag_does_not_hide_advisory_tool(monkeypatch):
-    adapter = FeatureSet({"hardware": {"profile": "high"}, "features": {"search_summaries": False}})
+    adapter = FeatureSet({"models": {"primary": "fixture-text"}, "hardware": {"profile": "high"}, "features": {"search_summaries": False}})
     monkeypatch.setattr(mcp_server, "FEATURES", adapter)
     monkeypatch.setattr(mcp_server.CLIENT, "get", lambda *args, **kwargs: {
         "hub_online": True,
@@ -134,7 +134,7 @@ def test_legacy_search_summary_flag_does_not_hide_advisory_tool(monkeypatch):
 
 
 def test_advisory_status_omits_qualification_fields_when_no_quality_gate(monkeypatch):
-    features = FeatureSet({"hardware": {"profile": "high"}})
+    features = FeatureSet({"models": {"primary": "fixture-text"}, "hardware": {"profile": "high"}})
     monkeypatch.setattr(mcp_server, "FEATURES", features)
     monkeypatch.setattr(mcp_server.CLIENT, "get", lambda *_args, **_kwargs: {
         "hub_online": True,
@@ -153,7 +153,7 @@ def test_advisory_status_omits_qualification_fields_when_no_quality_gate(monkeyp
 
 
 def test_generated_summary_guidance_defers_to_connected_adapter_schema():
-    features = FeatureSet({"hardware": {"profile": "high"}, "features": {"search_summaries": True}})
+    features = FeatureSet({"models": {"primary": "fixture-text"}, "hardware": {"profile": "high"}, "features": {"search_summaries": True}})
     assert features.search_summaries
     assert any("summarize_results" in line for line in features.specialized_trigger_lines())
 
@@ -164,6 +164,7 @@ def test_generated_summary_guidance_defers_to_connected_adapter_schema():
     )
 
     features = FeatureSet({
+        "models": {"primary": "fixture-text"},
         "hardware": {"profile": "high"}, "features": {"search_summaries": True},
         "_assist_manifest": {"tasks": {"summarize": {"state": "green", "routes": [{
             "purpose": REPOSITORY_SEARCH_PURPOSE,
@@ -178,7 +179,7 @@ def test_generated_summary_guidance_defers_to_connected_adapter_schema():
 
 
 @pytest.mark.parametrize("diagnostics_enabled", [False, True])
-def test_status_freshness_metadata_is_detail_gated_over_mcp_wire(monkeypatch, diagnostics_enabled):
+def test_status_freshness_metadata_is_operational_over_mcp_wire(monkeypatch, diagnostics_enabled):
     features = FeatureSet({})
     monkeypatch.setattr(mcp_server, "FEATURES", features)
     monkeypatch.setattr(mcp_server, "agent_diagnostics_enabled", lambda *_args: diagnostics_enabled)
@@ -191,10 +192,28 @@ def test_status_freshness_metadata_is_detail_gated_over_mcp_wire(monkeypatch, di
 
     result = asyncio.run(mcp_server.mcp.call_tool("local_ai_status", {"response_profile": "compact"}))[1]
 
-    if diagnostics_enabled:
-        assert result["snapshot_cached"] is True
-        assert result["snapshot_stale"] is False
-        assert result["status_age_ms"] == 250
-    else:
-        assert result["snapshot_stale"] is False
-        assert not {"snapshot_cached", "status_age_ms"} & result.keys()
+    assert result["snapshot_cached"] is True
+    assert result["snapshot_stale"] is False
+    assert result["status_age_ms"] == 250
+    assert result["active_model_source"] == "scheduler"
+    assert result["active_model_is_residency_proof"] is False
+
+
+@pytest.mark.parametrize("metadata", [
+    {},
+    {"snapshot_cached": "false", "snapshot_stale": 0, "status_age_ms": -1},
+])
+def test_status_does_not_invent_snapshot_freshness(monkeypatch, metadata):
+    features = FeatureSet({})
+    monkeypatch.setattr(mcp_server, "FEATURES", features)
+    monkeypatch.setattr(mcp_server.CLIENT, "get", lambda *_a, **_kw: {
+        "success": True, "hub_online": True, "capabilities": features.capability_status(),
+        "scheduler": {"active_model": "fixture-text"}, **metadata,
+    })
+    result = asyncio.run(mcp_server.mcp.call_tool("local_ai_status", {}))[1]
+    assert result["snapshot_cached"] is None
+    assert result["snapshot_stale"] is None
+    assert result["status_age_ms"] is None
+    assert result["active_model"] == "fixture-text"
+    assert result["active_model_source"] == "scheduler"
+    assert result["active_model_is_residency_proof"] is False

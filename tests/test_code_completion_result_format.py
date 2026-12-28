@@ -70,7 +70,10 @@ def test_python_fim_completion_marks_syntax_checked_result_validated():
 
 
 def test_mcp_code_completion_forwards_explicit_language(monkeypatch):
-    from local_ai_hub import mcp_server, mcp_tools_task
+    import asyncio
+
+    from local_ai_hub import mcp_server
+    from local_ai_hub.features import FeatureSet
 
     class Client:
         payload = None
@@ -83,8 +86,11 @@ def test_mcp_code_completion_forwards_explicit_language(monkeypatch):
     client = Client()
     monkeypatch.setattr(mcp_server, "CLIENT", client)
 
-    mcp_tools_task.local_ai_task(
-        action="complete_code", prompt="x = ", candidate="", language="python", max_tokens=64,
-    )
-
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet({
+        "features": {"tasks": True}, "ollama": {"enabled": True}, "models": {"fast_code": "fixture-model"},
+    }))
+    response = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {
+        "action": "complete_code", "prompt": "x = ", "candidate": "", "language": "python", "max_tokens": 64,
+    }))
+    assert response[1]["success"], response[1].get("error", response[1])
     assert client.payload["language"] == "python"

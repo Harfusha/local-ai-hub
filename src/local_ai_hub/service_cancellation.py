@@ -73,7 +73,7 @@ def resolve_request_cancel_event(cancel_event: Any | None = None) -> Any | None:
         return None
     def stopped() -> bool:
         return any(event.is_set() for event in parents) or bool(job_stop and job_stop())
-    return _LinkedCancelEvent(threading.Event(), stopped)
+    return _LinkedCancelEvent(cancel_event if cancel_event is not None else threading.Event(), stopped)
 
 
 def is_cancel_requested(cancel_event: Any | None) -> bool:

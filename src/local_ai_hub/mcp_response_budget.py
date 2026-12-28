@@ -7,6 +7,7 @@ from .mcp_context_guard import get_mcp_server_module
 from .projection import EVIDENCE_PROVENANCE_FIELDS, has_evidence_provenance, mark_evidence_projection_partial
 from .token_accounting import _projection_raw_tokens
 from .batch_contract import BATCH_RECOVERY_FIELDS as _BATCH_RECOVERY_FIELDS
+from .search_page_metadata import exact_search_metadata
 
 
 # Evidence pages are a source receipt, not a generic artifact summary. The
@@ -437,6 +438,9 @@ def _relation_prefix_fitting(
 
 def restore_search_page_metadata(source: dict[str, Any], target: dict[str, Any]) -> None:
     """Preserve typed search coverage/continuation, not diagnostic internals."""
+    for field in ("count_unit", "matching_lines", "retained_matches", "truncation_reasons"):
+        target.pop(field, None)
+    target.update(exact_search_metadata(source))
     for field in ("offset", "limit", "returned_count", "total_matches", "next_offset"):
         if field in source and (source[field] is None or type(source[field]) is int and source[field] >= 0):
             target[field] = source[field]
@@ -457,12 +461,14 @@ def _search_page_with_prefix(
     total = raw.get("total_matches")
     requested_limit = raw.get("limit", 24)
     source_more = raw.get("has_more")
+    pageable_total = (raw.get("retained_matches") if raw.get("count_unit") == "snippet_bucket"
+                      and type(raw.get("retained_matches")) is int and raw["retained_matches"] >= 0 else total)
     exact_total = (
         type(total) is int and total >= 0 and type(offset) is int
         and (raw.get("count_exact") is True
              or "count_exact" not in raw and "has_more" not in raw)
     )
-    if count < len(results) or source_more is True or (exact_total and offset + count < total):
+    if count < len(results) or source_more is True or (exact_total and type(pageable_total) is int and offset + count < pageable_total):
         has_more = True
     elif type(source_more) is bool:
         has_more = source_more
@@ -523,6 +529,11 @@ def _search_prefix_fitting(
             for exact_field in ("evidence_id", "start_line", "end_line", *provenance):
                 if exact_field in item:
                     projected[exact_field] = item[exact_field]
+            # Projection may strip a trailing newline from an otherwise complete
+            # short snippet. Preserve its exact source text within the text cap.
+            for key in ("text", "raw"):
+                if isinstance(item.get(key), str) and len(item[key]) <= services_module.MAX_TEXT:
+                    projected[key] = item[key]
             if any(isinstance(item.get(key), str) and item[key] != projected.get(key) for key in ("text", "raw")):
                 mark_evidence_projection_partial(projected, item, "evidence_projection_limit")
         projected_results.append(projected)
@@ -532,14 +543,16 @@ def _search_prefix_fitting(
         fields = {
             "path", "start_line", "end_line", "score", "evidence_id", "partial", "truncated",
             "content_hash", "snapshot_verified", "revision_verified", "read_at", "slice_recovery",
-            "repository_revision", "requested_end_line", "omitted_lines", "truncation_reason",
-            "projection_truncated", "projection_truncation_reason",
+            "repository_revision", "requested_end_line", "returned_end_line", "omitted_lines", "truncation_reason",
+            "projection_truncated", "projection_truncation_reason", "projection_incomplete_ranges",
         }
         out = {key: value for key, value in item.items() if key in fields}
         text = item.get("text")
         if isinstance(text, str) and text_limit:
             out["text"] = text if len(text) <= text_limit else text[:text_limit] + "..."
-        if any(isinstance(item.get(key), str) and item[key] != out.get(key) for key in ("text", "raw")):
+        if has_evidence_provenance(item) and any(
+            isinstance(item.get(key), str) and item[key] != out.get(key) for key in ("text", "raw")
+        ):
             mark_evidence_projection_partial(out, item, "response_budget")
         # In a reduced page the exact range and digest already identify this
         # projection. Avoid duplicating the same hash and range in the receipt.

@@ -151,6 +151,8 @@ def _seed_canonical_project_memory(root: Path, record: MemoryRecord) -> None:
 
 
 def test_http_task_checkpoint_cannot_replace_server_memory_context(tmp_path: Path, monkeypatch):
+    # This test checks snapshot immutability, independently of Windows Git latency.
+    monkeypatch.setattr("local_ai_hub.agent_task_memory._MEMORY_LOOKUP_TIMEOUT_SECONDS", 10.0)
     config = tmp_path / "config.toml"
     config.write_text(
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind="127.0.0.1"\nstate_dir="{(tmp_path / "state").as_posix()}"\n'
@@ -221,7 +223,7 @@ def test_http_task_checkpoint_cannot_replace_server_memory_context(tmp_path: Pat
         )
         assert status == 200 and created["success"] is True, created
         authoritative = created["task"]["checkpoint"]["state_data"]["memory_context"]
-        assert [item["id"] for item in authoritative["items"]] == [record.record_id]
+        assert [item["id"] for item in authoritative["items"]] == [record.record_id], authoritative.get("warnings")
 
         before = app.agent_tasks.get(task_id)
         assert before is not None

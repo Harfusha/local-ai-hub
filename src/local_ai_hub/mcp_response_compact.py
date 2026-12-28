@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Any
 
+from .search_page_metadata import exact_search_metadata
+
 
 def _shorter_business_pages(draft: dict[str, Any]) -> Iterator[dict[str, Any]]:
     """Reduce an already paged HTTP draft without rebasing its absolute cursor."""
@@ -300,6 +302,10 @@ def _compact(
         extra_fields=compact_extra_fields,
     )
     compacted = services_module._preserve_contract_state(raw_value, compacted)
+    if task_kind == "search" and isinstance(raw_value, dict) and isinstance(compacted, dict):
+        for field in ("count_unit", "matching_lines", "retained_matches", "truncation_reasons"):
+            compacted.pop(field, None)
+        compacted.update(exact_search_metadata(raw_value))
     if (
         tool == "local_ai_rag"
         and action == "list"
@@ -453,7 +459,8 @@ def _compact(
             *(services_module._COMPLEXITY_PROTECTED_KEYS if task_kind == "complexity" else ()),
             *(services_module._TOPOLOGY_PROTECTED_KEYS if task_kind == "topology" else ()),
             *(('offset', 'limit', 'total_matches', 'has_more') if task_kind in {"search", "code_index"} or page_key in {"callers", "callees", "implementations"} else ()),
-            *(('search_mode', 'result_source', 'count_exact', 'coverage_complete', 'index_state', 'index_coverage',
+            *(('count_unit', 'matching_lines', 'retained_matches', 'truncation_reasons',
+               'search_mode', 'result_source', 'count_exact', 'coverage_complete', 'index_state', 'index_coverage',
                'candidate_freshness', 'stale_candidate_count', 'index_revision',
                'lexical_total_matches', 'lexical_count_exact', 'lexical_priority', 'candidate_count', 'candidate_count_exact',
                'rag_candidate_count', 'rag_candidate_count_exact', 'degraded', 'degradation_reason', 'reranker',

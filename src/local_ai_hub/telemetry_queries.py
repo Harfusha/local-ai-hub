@@ -5,7 +5,7 @@ from contextlib import closing
 from typing import Any
 
 from .telemetry import (
-    _percentile,
+    _percentile, _safe_debug_trace_id,
 )
 from .telemetry_attempts import (
     inference_attempt_count_status, inference_attempt_error_type, inference_attempt_status,
@@ -156,7 +156,7 @@ class TelemetryQueryMixin:
         try:
             with closing(self._connect()) as con:
                 rows = con.execute(
-                    """SELECT id,created_at,request_id,agent,root,action,status_code,duration_ms,success,error_type,route,success_measured,duration_measured
+                    """SELECT id,created_at,request_id,agent,root,action,status_code,duration_ms,success,error_type,route,success_measured,duration_measured,debug_trace_id
                        FROM events WHERE event_type='http'""" + time_filter + " ORDER BY id DESC LIMIT ?", parameters
                 ).fetchall()
         except (sqlite3.OperationalError, sqlite3.DatabaseError):
@@ -169,6 +169,7 @@ class TelemetryQueryMixin:
                 "root": row[4], "action": row[5], "status_code": int(row[6] or 0),
                 "duration_ms": float(row[7]) if row[12] == 1 else None, "success": bool(row[8]) if row[11] == 1 else None, "error_type": row[9],
                 "route": str(row[10] or "") or None,
+                "debug_trace_id": _safe_debug_trace_id(row[13]) or None,
             }
             for row in rows
         ]

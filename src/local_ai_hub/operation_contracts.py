@@ -1070,7 +1070,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
                 "computed_styles", "runtime", "viewport", "page", "bundle", "json_schema", "operation",
             ),
             "eval_drift": ("task", "model"),
-            "complete_code": ("prompt", "candidate", "max_tokens", "model"),
+            "complete_code": ("prompt", "candidate", "language", "max_tokens", "model"),
             "scaffold": ("prompt", "context", "language", "max_tokens", "model"),
             "transcribe": ("candidate", "model", "language"),
             "eval_suite": ("task", "model", "cases"),

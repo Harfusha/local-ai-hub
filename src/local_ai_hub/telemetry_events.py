@@ -82,6 +82,7 @@ class TelemetryEventMixin:
                 and raw_request_id == safe_request_id
             ),
             "trace_id": _telemetry._safe_metadata(event.get("trace_id", ""), 96),
+            "debug_trace_id": _telemetry._safe_debug_trace_id(event.get("debug_trace_id")) if event_type == "http" else "",
             "action": _telemetry._safe_metadata(event.get("action", "unknown"), preserve_route=preserve_action_route),
             "stage": _telemetry._safe_metadata(event.get("stage", ""), 80),
             "task_type": _telemetry._safe_metadata(event.get("task_type", ""), 80),

@@ -77,6 +77,10 @@ def local_ai_status(
         "version": status.get("version"),
         "ollama_online": status.get("ollama_online"),
         "active_model": scheduler.get("active_model"),
+        # Scheduler selection can outlive provider residency. Consult /api/ps
+        # for a fresh provider inventory instead of treating this as proof.
+        "active_model_source": "scheduler",
+        "active_model_is_residency_proof": False,
         "gpu_admission_state": gpu_admission_state,
         "degraded": status.get("degraded") is True or len(valid_capabilities) != len(raw_capabilities),
         "hardware_profile": hardware_profile,
@@ -84,9 +88,11 @@ def local_ai_status(
     }
     if "hub_online" in status:
         result["hub_online"] = status["hub_online"]
-    for stale_key in ("snapshot_cached", "snapshot_stale", "status_age_ms"):
-        if stale_key in status:
-            result[stale_key] = status[stale_key]
+    for stale_key in ("snapshot_cached", "snapshot_stale"):
+        value = status.get(stale_key)
+        result[stale_key] = value if type(value) is bool else None
+    age = status.get("status_age_ms")
+    result["status_age_ms"] = age if type(age) is int and age >= 0 else None
     vram_pressure = status.get("vram_pressure")
     if not isinstance(vram_pressure, str) or vram_pressure not in {
         "nominal", "moderate", "high", "critical", "unknown",

@@ -6,7 +6,9 @@ import subprocess
 import threading
 from contextlib import closing
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlencode
+from urllib.request import urlopen
 
 from local_ai_hub import http_server, mcp_server
 from local_ai_hub.app import LocalAIApp
@@ -63,6 +65,41 @@ def test_registered_operation_pages_across_surfaces(tmp_path, monkeypatch):
         client = HubClient(config_path=str(config), auto_start=False)
         monkeypatch.setattr(mcp_server, 'CLIENT', client)
         monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, 'record', lambda *a, **k: None)
+        catalog_url = client.base_url + '/api/coord/plan-catalog'
+        with urlopen(catalog_url + '?page_size=1', timeout=10) as response:
+            first_catalog = json.load(response)
+            assert response.status == 200 and first_catalog['success'], first_catalog
+        assert first_catalog['projects'][0]['root'] == str(roots[0])
+        assert first_catalog['next_root_offset'] == 1
+        catalog_query = urlencode({'page_size': 1, 'root_offset': 1,
+                                   'registry_revision': first_catalog['registry_revision']})
+        with urlopen(catalog_url + '?' + catalog_query, timeout=10) as response:
+            second_catalog = json.load(response)
+            assert response.status == 200 and second_catalog['success'], second_catalog
+        assert second_catalog['projects'][0]['root'] == str(roots[1])
+        assert second_catalog['next_root_offset'] is None
+        for query, expected_status, code in (
+            ('page_size=0', 400, 'invalid_catalog_pagination'),
+            ('root_offset=1&registry_revision=' + '0' * 64, 409, 'catalog_changed'),
+        ):
+            try:
+                response = urlopen(catalog_url + '?' + query, timeout=10)
+            except HTTPError as exc:
+                response = exc
+            with response:
+                rejected_catalog = json.load(response)
+                assert response.status == expected_status, rejected_catalog
+                assert rejected_catalog['error_code'] == code, rejected_catalog
+        for query in ('kind=unknown', 'kind=work_orders&limit=0', 'kind=work_orders&kind=swarms'):
+            try:
+                response = urlopen(client.base_url + '/api/operations/inventory?' + query, timeout=10)
+            except HTTPError as exc:
+                response = exc
+            with response:
+                rejected = json.load(response)
+                assert response.status == 400
+                assert rejected['error_code'] == 'invalid_operation_inventory_query'
+                assert rejected['terminal'] is True and rejected['retryable'] is False
         for kind, field in [('async_jobs', 'job_id'), ('work_orders', 'work_id'), ('swarms', 'swarm_id')]:
             seen = []
             for offset in range(2):

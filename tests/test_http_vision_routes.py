@@ -536,6 +536,23 @@ def test_tokenless_bridge_and_review_require_configured_origin(tmp_path: Path) -
             assert response.headers["Access-Control-Allow-Origin"] == "chrome-extension://token-only"
             assert "X-LocalAI-Token" not in response.headers["Access-Control-Allow-Headers"]
 
+        namespace_preflight = urllib.request.Request(
+            f"{base}/api/browser/unknown-fixture",
+            headers={"Origin": "chrome-extension://token-only", "Access-Control-Request-Method": "POST"},
+            method="OPTIONS",
+        )
+        with urllib.request.urlopen(namespace_preflight) as response:
+            assert response.status == 204
+        unlisted_preflight = urllib.request.Request(
+            f"{base}/api/browser/capture",
+            headers={"Origin": "chrome-extension://unlisted", "Access-Control-Request-Method": "POST"},
+            method="OPTIONS",
+        )
+        with pytest.raises(urllib.error.HTTPError) as rejected:
+            urllib.request.urlopen(unlisted_preflight)
+        assert rejected.value.code == 403
+        rejected.value.close()
+
         browser_preflight = urllib.request.Request(
             f"{base}/api/browser/capture",
             headers={

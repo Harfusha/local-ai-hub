@@ -676,6 +676,8 @@ class HttpPostHelpersMixin:
             and isinstance(data, dict)
         ):
             page_key = "results" if response_path == "/api/search" else "symbols"
+            from .search_page_metadata import exact_search_metadata
+            search_metadata = exact_search_metadata(data) if page_key == "results" else {}
             data = {
                 "success": False,
                 "status_code": 413,
@@ -687,6 +689,7 @@ class HttpPostHelpersMixin:
                 "limit": data.get("limit", 24),
                 "total_matches": data.get("total_matches", 0),
                 "has_more": data.get("has_more", False),
+                **search_metadata,
                 page_key: [],
             }
             status = 413
@@ -737,10 +740,20 @@ class HttpPostHelpersMixin:
                         stages = pipeline.get("stages", []) if isinstance(pipeline.get("stages"), list) else []
                         phase_latency = services_module._response_phase_latency(data)
                         req_root = getattr(self, "_request_root", "") or (data.get("root") if isinstance(data, dict) else "")
+                        retrieval_execution = data.get("retrieval_execution") if isinstance(data, dict) else None
+                        retrieval_retry = {}
+                        if (path == "/api/rag/search" and isinstance(retrieval_execution, dict)
+                                and retrieval_execution.get("scope") == "uncached_retrieval"
+                                and retrieval_execution.get("retry_count_measured") is True
+                                and type(retrieval_execution.get("retry_count")) is int
+                                and retrieval_execution["retry_count"] >= 0):
+                            retrieval_retry = {"retry_count": retrieval_execution["retry_count"]}
                         services_module.APP.telemetry.record_http(
+                            **retrieval_retry,
                             agent=self._agent(),
                             request_id=str(getattr(self, "_trace_request_id", "")),
                             trace_id=str(getattr(self, "_trace_id", "")),
+                            debug_trace_id=str(getattr(self, "_debug_trace_id", "")),
                             action=path,
                             stage=http_delivery_stage(
                                 path, getattr(self, "command", "GET"), status, data,

@@ -106,3 +106,15 @@ def test_runtime_override_update_rejects_stale_revision_without_overwriting(tmp_
         )
 
     assert runtime_path.read_bytes() == changed
+
+
+@pytest.mark.parametrize("version", [False, 0, 2, "1"])
+def test_runtime_override_rejects_schema_change_without_overwriting(tmp_path, version):
+    config_path = tmp_path / "config.toml"
+    runtime_path = save_runtime_overrides(config_path, {"features": {"tasks": True}})
+    original = runtime_path.read_bytes()
+
+    with pytest.raises(ConfigError, match="config_schema_version"):
+        save_runtime_overrides(config_path, {"local_ai_hub": {"config_schema_version": version}})
+
+    assert runtime_path.read_bytes() == original

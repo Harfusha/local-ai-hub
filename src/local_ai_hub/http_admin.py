@@ -90,6 +90,22 @@ class HTTPAdminMixin:
                 "retryable": conflict,
             })
             return
+        if result.get("changed") is True:
+            # The watcher may be disabled or offline. Request a full inventory
+            # for registered roots so the new policy takes effect promptly.
+            from . import http_server as services_module
+
+            preprocessor = getattr(getattr(services_module, "APP", None), "preprocessor", None)
+            request_inventory = getattr(preprocessor, "request_project_inventory", None)
+            refresh = "unavailable"
+            if callable(request_inventory):
+                try:
+                    refresh = "accepted" if request_inventory(payload["root"]) else "not_scheduled"
+                except Exception:
+                    # The configuration write already committed. Report the
+                    # scheduling failure without suggesting the write failed.
+                    refresh = "unavailable"
+            result = {**result, "inventory_refresh": refresh}
         self._send(200, result)
 
     def _handle_post_config_update(self, payload: dict[str, Any]) -> None:

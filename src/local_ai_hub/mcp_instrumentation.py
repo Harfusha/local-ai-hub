@@ -384,8 +384,9 @@ def _project_minimal_agent_response(result: dict[str, Any], tool: str, action: s
 
                 hits = []
                 for item in result[key][:24]:
-                    if isinstance(item, dict) and any(
-                        field in item for field in ("snapshot_verified", "revision_verified", "slice_recovery", "read_at")
+                    if isinstance(item, dict) and (
+                        any(field in item for field in EVIDENCE_PROVENANCE_FIELDS)
+                        or ("start_line" in item and "end_line" in item)
                     ):
                         fields = {"path", "start_line", "end_line", "evidence_id"} | EVIDENCE_PROVENANCE_FIELDS
                         hit = {field: value for field, value in item.items() if field in fields}

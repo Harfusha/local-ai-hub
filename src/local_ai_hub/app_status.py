@@ -141,6 +141,13 @@ class AppStatusMixin:
         }
 
     def realtime_status(self, *, light: bool = False, scope: str = "process") -> dict[str, Any]:
+        from .trace_references import filter_recent_http_trace_refs
+
+        return filter_recent_http_trace_refs(
+            self._realtime_status(light=light, scope=scope), getattr(self, "debug_traces", None),
+        )
+
+    def _realtime_status(self, *, light: bool = False, scope: str = "process") -> dict[str, Any]:
         if type(scope) is not str or scope not in {"process", "window"}:
             raise ValueError("scope must be 'process' or 'window'")
         import hashlib
@@ -544,6 +551,11 @@ class AppStatusMixin:
             return dict(result)
 
     def status(self, *, scope: str = "process") -> dict[str, Any]:
+        from .trace_references import filter_recent_http_trace_refs
+
+        return filter_recent_http_trace_refs(self._status(scope=scope), getattr(self, "debug_traces", None))
+
+    def _status(self, *, scope: str = "process") -> dict[str, Any]:
         deadline = time.monotonic() + max(0.0, float(_STATUS_DEPENDENCY_TIMEOUT_SECONDS))
         scope = str(scope).strip().lower()
         if scope not in {"process", "window"}:

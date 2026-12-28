@@ -3317,7 +3317,7 @@ def test_batch_http_returns_completed_items_when_another_item_fails(running_http
         else {"success": False, "error": "model unavailable", "operation_not_started": True}
     ))
     request = urllib_request.Request(
-        f"{base_url}/api/delegate/batch",
+        base_url + "/api/delegate/batch",
         data=json.dumps({"tasks": [{"id": "a", "task": "first"}, {"id": "b", "task": "second"}]}).encode(),
         headers={"Content-Type": "application/json"}, method="POST",
     )
@@ -3424,7 +3424,7 @@ def test_http_named_source_product_opt_in(running_http_hub, monkeypatch, tmp_pat
         if opt_in is not None:
             payload["publish_task_products"] = opt_in
         request = urllib_request.Request(
-            f"{base_url}/api/solve/repo", data=json.dumps(payload).encode("utf-8"),
+            base_url + "/api/solve/repo", data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json"}, method="POST",
         )
         with urllib_request.urlopen(request, timeout=4) as response:
@@ -3451,7 +3451,7 @@ def test_http_named_source_solve_with_pipeline_disabled(running_http_hub, monkey
     payload = {"root": str(tmp_path), "task": "Explain the value",
                "evidence_gaps": [{"name": "answer", "path": "named.py", "start_line": 1, "end_line": 1}]}
     request = urllib_request.Request(
-        f"{base_url}/api/solve/repo", data=json.dumps(payload).encode("utf-8"),
+        base_url + "/api/solve/repo", data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"}, method="POST",
     )
     with urllib_request.urlopen(request, timeout=4) as response:
@@ -3692,6 +3692,10 @@ def test_app_startup_reuses_configured_hardware_snapshot(tmp_path, monkeypatch):
 def test_http_supplied_task_without_replay_key_does_not_require_journal(
     running_http_hub, monkeypatch, tmp_path, path, method, payload,
 ):
+    assert path in {
+        "/api/assist", "/api/task/vision", "/api/task/scaffold",
+        "/api/task/speculative_draft", "/api/task/transcribe",
+    }
     base_url, app = running_http_hub
     calls = []
 

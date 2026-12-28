@@ -206,6 +206,14 @@ def test_generate_mocks_scope_through_mcp_http(running_http_hub, tmp_path, monke
     client = HubClient(config_path=str(tmp_path / "config.toml"), auto_start=False)
     client._http_port = int(base_url.rsplit(":", 1)[1])
     client.base_url = base_url
+    posts = []
+    original_post = client.post
+
+    def record_post(path, *args, **kwargs):
+        posts.append(path)
+        return original_post(path, *args, **kwargs)
+
+    monkeypatch.setattr(client, "post", record_post)
     monkeypatch.setattr(mcp_server, "CLIENT", client)
     monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda _event: None)
 
@@ -253,5 +261,6 @@ def test_generate_mocks_scope_through_mcp_http(running_http_hub, tmp_path, monke
         assert trace["success"] is True and trace["top_functions"][0]["function"] == "render", trace
         denied_trace = asyncio.run(analyze("profile_digest", "../outside-trace.json")).structuredContent
         assert denied_trace["success"] is False and "top_functions" not in denied_trace, denied_trace
+        assert {"/api/code/generate_mocks", "/api/code/ast_rename"} <= set(posts), posts
     finally:
         client.close()

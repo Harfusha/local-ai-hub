@@ -428,6 +428,24 @@ class DebugTraceStore:
         except sqlite3.Error:
             return False
 
+    def retained_ids(self, trace_ids: set[str]) -> set[str]:
+        """Check only requested IDs without creating or changing the trace store."""
+        from .trace_references import valid_debug_trace_id
+
+        ids = sorted(value for value in trace_ids if valid_debug_trace_id(value))[:200]
+        if not self.enabled or not ids or not self.path.is_file():
+            return set()
+        try:
+            uri = self.path.resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=0.25)) as con:
+                rows = con.execute(
+                    "SELECT trace_id FROM traces WHERE trace_id IN (" + ",".join("?" for _ in ids)
+                    + ") AND expires_at > ?", (*ids, time.time()),
+                ).fetchall()
+            return {row[0] for row in rows}
+        except (OSError, sqlite3.Error):
+            return set()
+
     def request_id_for_trace(self, trace_id: str) -> str | None:
         """Return the metadata-only request identity linked to a trace."""
         trace_id = str(trace_id or "").strip()[:160]

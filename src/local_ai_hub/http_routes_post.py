@@ -1089,14 +1089,20 @@ class HTTPPostRoutesMixin:
                 root = str(payload.get("root", "."))
                 edits = payload.get("edits") or []
                 dry_run = bool(payload.get("dry_run", False))
-                self._send(200, services_module.APP.services.batch_replace(
+                result = services_module.APP.services.batch_replace(
                     root,
                     edits if isinstance(edits, list) else [],
                     dry_run=dry_run,
                     owner=payload.get("owner"),
                     lease_id=payload.get("lease_id"),
                     lease_store=services_module.APP.leases,
-                ))
+                )
+                code = result.get("error_code")
+                if result.get("conflict") is True or code == "batch_replace_target_missing":
+                    result = {**result, "status_code": 409, "terminal": True, "retryable": False}
+                elif code == "batch_replace_target_ambiguous":
+                    result = {**result, "status_code": 422, "terminal": True, "retryable": False}
+                self._send(200, result)
                 return
             if 'post_maintenance_optimize_db_1' in post_route_ids:
                 self._send(200, services_module.APP.services.optimize_databases())
@@ -1413,9 +1419,22 @@ class HTTPPostRoutesMixin:
                 self._handle_post_lease_renew(payload)
                 return
             if 'post_memory_put_1' in post_route_ids:
-                self._send(200, services_module.APP.memory.put(str(payload.get("root", ".")), str(payload.get("key", "")), str(payload.get("value", "")), ttl_seconds=payload.get("ttl_seconds"), metadata=payload.get("metadata") if isinstance(payload.get("metadata"), dict) else None, expected_version=payload.get("expected_version"))); return
+                result = services_module.APP.memory.put(
+                    str(payload.get("root", ".")), str(payload.get("key", "")), str(payload.get("value", "")),
+                    ttl_seconds=payload.get("ttl_seconds"),
+                    metadata=payload.get("metadata") if isinstance(payload.get("metadata"), dict) else None,
+                    expected_version=payload.get("expected_version"),
+                )
+                if result.get("version_conflict") is True:
+                    result = {**result, "status_code": 409, "error_code": "memo_version_conflict",
+                              "terminal": True, "retryable": False}
+                self._send(200, result); return
             if 'post_memory_get_1' in post_route_ids:
-                self._send(200, services_module.APP.memory.get(str(payload.get("root", ".")), str(payload.get("key", "")))); return
+                result = services_module.APP.memory.get(str(payload.get("root", ".")), str(payload.get("key", "")))
+                if result.get("success") is False and result.get("error") == "memo not found":
+                    result = {**result, "status_code": 404, "error_code": "memo_not_found",
+                              "terminal": True, "retryable": False}
+                self._send(200, result); return
             if 'post_memory_search_1' in post_route_ids:
                 self._send(200, services_module.APP.memory.search(str(payload.get("root", ".")), str(payload.get("query", "")), int(payload.get("limit", 12)))); return
             if path == "/api/memory/delete":
@@ -1510,8 +1529,13 @@ class HTTPPostRoutesMixin:
                     options["language"] = payload["language"]
 
                 def search_with_lexical_fallback(cancel_event=None):
-                    return run_rag_search_with_fallback(services_module.APP.rag.search, query, options,
-                                                        deadline, cancel_event, telemetry=services_module.APP.telemetry)
+                    with services_module.APP.services.scheduler.auxiliary_foreground(semantic_deadline) as gpu_ready:
+                        if not gpu_ready:
+                            return {"success": False, "error_code": "gpu_preemption_unconfirmed",
+                                    "terminal": True, "retryable": False, "operation_not_started": True,
+                                    "results": []}
+                        return run_rag_search_with_fallback(services_module.APP.rag.search, query, options,
+                                                            deadline, cancel_event, telemetry=services_module.APP.telemetry)
 
                 if connection is None:
                     result = search_with_lexical_fallback()

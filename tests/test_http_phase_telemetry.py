@@ -100,6 +100,41 @@ def test_json_response_records_live_http_completion(monkeypatch):
     assert events[0]["response_bytes"] > 0
 
 
+def test_rag_http_records_only_measured_retrieval_retries(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import time
+    import local_ai_hub.http_server as http_server
+
+    telemetry = Mock()
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(
+        telemetry=telemetry, config={"observability": {"exclude_http_paths": []}},
+        debug_traces=None, endpoint_stats=None,
+    ))
+    handler = object.__new__(Handler)
+    handler.headers = {}
+    handler.command = "POST"
+    handler.path = handler._request_path = "/api/rag/search"
+    handler._request_started = time.perf_counter()
+    handler._telemetry_finished = False
+    handler._trace_request_id = "request-rag"
+    handler._trace_id = "trace-rag"
+    handler._finish_debug_trace = lambda *_a, **_kw: None
+    handler._close_trace_context = lambda: None
+    handler._agent = lambda: "codex"
+    handler.close_connection = False
+    handler.wfile = SimpleNamespace(write=lambda body: len(body))
+    handler.send_response = lambda _status: None
+    handler.send_header = lambda _name, _value: None
+    handler.end_headers = lambda: None
+    handler._common_headers = lambda **_kwargs: None
+    handler._send(200, {"success": True, "retrieval_execution": {
+        "scope": "uncached_retrieval", "computations": 2,
+        "retry_count": 1, "retry_count_measured": True,
+    }})
+    assert telemetry.record_http.call_args.kwargs["retry_count"] == 1
+
+
 def test_json_response_records_safe_project_name_in_http_history(tmp_path, monkeypatch):
     from types import SimpleNamespace
     import time

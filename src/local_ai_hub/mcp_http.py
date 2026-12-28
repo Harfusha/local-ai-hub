@@ -100,6 +100,13 @@ class _DisconnectCancellation:
         del buffer
         try:
             message = json.loads(body)
+        except RecursionError:
+            # Excessively nested JSON must not escape the transport guard.
+            await JSONResponse({
+                "jsonrpc": "2.0", "id": None,
+                "error": {"code": -32700, "message": "JSON nesting limit exceeded"},
+            }, status_code=400)(scope, receive, send)
+            return
         except (ValueError, UnicodeError):
             message = None
         method = message.get("method") if isinstance(message, dict) and message.get("jsonrpc") == "2.0" else None

@@ -24,12 +24,13 @@ EVIDENCE_PROVENANCE_FIELDS = frozenset({
     "original_end_line", "truncation_reason", "read_at", "slice_recovery", "revision_verified",
     "snapshot_verified", "content_hash", "repository_revision", "revision", "freshness",
     "source_kind", "original_source_kind", "fallback_reason", "projection_truncated",
-    "projection_truncation_reason", "projection_recovery",
+    "projection_truncation_reason", "projection_recovery", "projection_incomplete_ranges",
 })
 
 
 def mark_evidence_projection_partial(out: dict[str, Any], source: dict[str, Any], reason: str) -> None:
     """Describe projection loss without claiming the displayed text covers the full range."""
+    out.pop("projection_recovery", None)
     out.update(partial=True, truncated=True)
     if any(field in source for field in ("snapshot_verified", "revision_verified", "slice_recovery", "read_at")):
         out.update(projection_truncated=True, projection_truncation_reason=reason)
@@ -37,6 +38,28 @@ def mark_evidence_projection_partial(out: dict[str, Any], source: dict[str, Any]
     if digest is None and isinstance(source.get("slice_recovery"), dict):
         digest = source["slice_recovery"].get("content_hash")
     start, end = source.get("start_line"), source.get("end_line")
+    if type(start) is int and type(end) is int and 1 <= start <= end:
+        # Only complete, unchanged physical lines are represented by this projection.
+        prefix = ""
+        for key in ("text", "raw"):
+            original, shown = source.get(key), out.get(key)
+            if isinstance(original, str) and isinstance(shown, str):
+                limit = min(len(original), len(shown))
+                count = 0
+                while count < limit and original[count] == shown[count]:
+                    count += 1
+                if count > len(prefix):
+                    prefix = original[:count]
+        if prefix.endswith("\r"):
+            prefix = prefix[:-1]
+        complete_lines = len(re.findall(r"\r\n|[\r\n]", prefix))
+        returned_end = min(end, start + complete_lines - 1)
+        requested_end = source.get("requested_end_line")
+        requested_end = max(end, requested_end) if type(requested_end) is int else end
+        out["returned_end_line"] = returned_end
+        out["requested_end_line"] = requested_end
+        out["omitted_lines"] = requested_end - returned_end
+        out["projection_incomplete_ranges"] = [{"start_line": returned_end + 1, "end_line": requested_end}]
     if (source.get("snapshot_verified") is True and isinstance(digest, str)
             and re.fullmatch(r"[0-9a-f]{64}", digest)
             and type(start) is int and type(end) is int and 1 <= start <= end):

@@ -3,6 +3,79 @@ import asyncio
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from local_ai_hub import mcp_server
+from tests.test_http_route_operation_acceptance import running_http_hub as running_http_hub
+
+
+def test_mcp_batch_replace_roundtrip(running_http_hub, tmp_path, monkeypatch):
+    import json
+    import subprocess
+    from urllib.parse import urlsplit
+
+    from local_ai_hub.client import HubClient
+    from local_ai_hub.features import FeatureSet
+
+    base_url, app = running_http_hub
+    subprocess.run(["git", "init", "--initial-branch=master", str(tmp_path)], check=True, capture_output=True)
+    target = tmp_path / "sample.py"
+    target.write_text("value = 'old'\n", encoding="utf-8")
+    config = tmp_path / "client.toml"
+    config.write_text(
+        '[local_ai_hub]\nconfig_schema_version=1\n[server]\n'
+        + f'port={urlsplit(base_url).port}\nstate_dir={json.dumps((tmp_path / "client-state").as_posix())}\n',
+        encoding="utf-8",
+    )
+    client = HubClient(config_path=str(config), auto_start=False)
+    monkeypatch.setattr(mcp_server, "CLIENT", client)
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet.from_config(app.config))
+    edits = [{"path": "sample.py", "old": "'old'", "new": "'new'"}]
+
+    async def call_tool(name, arguments):
+        async with create_connected_server_and_client_session(mcp_server.mcp) as session:
+            response = await session.call_tool(name, arguments)
+            assert not response.isError
+            return response.structuredContent
+
+    def replace(dry_run, lease_id=None):
+        arguments = {
+            "action": "batch_replace", "root": str(tmp_path),
+            "edits": edits, "dry_run": dry_run,
+        }
+        if lease_id:
+            arguments.update(owner="test-owner", lease_id=lease_id)
+        return asyncio.run(call_tool("local_ai_repo", arguments))
+
+    def coordinate(action, **fields):
+        arguments = {"action": action, "root": str(tmp_path), **fields}
+        if action != "leases":
+            arguments["owner"] = "test-owner"
+        return asyncio.run(call_tool("local_ai_coord", arguments))
+
+    lease_id = None
+    try:
+        claim = coordinate("claim", paths=["sample.py"], purpose="isolated replacement test")
+        assert claim["success"] is True, claim
+        lease_id = claim["lease_id"]
+        listed = coordinate("leases")
+        assert any(row["lease_id"] == lease_id for row in listed["leases"]), listed
+        renewed = coordinate("renew", lease_id=lease_id, ttl_seconds=1200)
+        assert renewed["success"] is True and renewed["expires_at"] > claim["expires_at"], renewed
+        preview = replace(True, lease_id)
+        assert preview["success"] is True, preview
+        assert target.read_text(encoding="utf-8") == "value = 'old'\n"
+        denied = replace(False)
+        assert denied["success"] is False, denied
+        assert target.read_text(encoding="utf-8") == "value = 'old'\n"
+        applied = replace(False, lease_id)
+        assert applied["success"] is True and applied["applied"] is True, applied
+        assert target.read_text(encoding="utf-8") == "value = 'new'\n"
+        conflict = replace(False, lease_id)
+        assert conflict["success"] is False, conflict
+        assert target.read_text(encoding="utf-8") == "value = 'new'\n"
+    finally:
+        if lease_id:
+            released = coordinate("release", lease_id=lease_id)
+            assert released["success"] is True, released
+        client.close()
 
 
 def test_repo_source_minimal_preserves_identity_and_continuation(tmp_path, mcp_diagnostics_enabled):

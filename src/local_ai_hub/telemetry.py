@@ -539,6 +539,11 @@ def _safe_metadata(value: Any, limit: int = _MAX_METADATA_LENGTH, *, preserve_ro
     return " ".join(text.split())[:limit]
 
 
+def _safe_debug_trace_id(value: Any) -> str:
+    """Accept only the server-generated debug store identifier."""
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) else ""
+
+
 def _safe_request_id(value: Any, limit: int = 96) -> str:
     """Preserve canonical correlation IDs while redacting other long metadata."""
     raw = str(value or "")
@@ -1026,7 +1031,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
     """
 
     _EVENT_COLUMNS = (
-        "created_at", "event_type", "agent", "request_id", "trace_id",
+        "created_at", "event_type", "agent", "request_id", "trace_id", "debug_trace_id",
         "action", "stage", "task_type", "complexity", "route", "model",
         "cache_hit", "coalesced", "cache_hit_measured", "coalesced_measured", "cache_layer", "input_tokens", "cache_read_tokens", "cache_read_tokens_measured", "output_tokens",
         "avoided_cloud_tokens", "duration_ms", "duration_measured", "queue_wait_ms", "wait_count", "wait_duration_ms", "service_ms",
@@ -1118,6 +1123,8 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
         self._queue: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue(maxsize=max(100, int(queue_size)))
         self._stop = threading.Event()
         self._stats_lock = threading.Lock()
+        # Serialize reset with producers while the writer drains and storage is cleared.
+        self._reset_lock = threading.RLock()
         self._stats = {
             "queued": 0, "processed": 0, "written": 0, "dropped": 0,
             "writer_errors": 0, "batches": 0,
@@ -1332,7 +1339,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                     actual = {str(row[1]) for row in con.execute(f"PRAGMA table_info({table})")}
                     if not expected.issubset(actual):
                         prior_error_columns = (expected - {"request_id_exact"} if table == "errors" else
-                                           expected - {"cache_hit_measured", "coalesced_measured", "success_measured", "retry_count_measured", "load_duration_measured", "cache_read_tokens_measured", "duration_measured", "queue_age_measured"} if table == "events" else
+                                           expected - {"debug_trace_id", "cache_hit_measured", "coalesced_measured", "success_measured", "retry_count_measured", "load_duration_measured", "cache_read_tokens_measured", "duration_measured", "queue_age_measured"} if table == "events" else
                                            expected - {"outcomes_observed", "outcomes_unknown", "failures_observed"} if table == "daily_rollups" else set())
                         if not prior_error_columns or not prior_error_columns.issubset(actual):
                             return False
@@ -1371,6 +1378,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                     agent TEXT NOT NULL DEFAULT '',
                     request_id TEXT NOT NULL DEFAULT '',
                     trace_id TEXT NOT NULL DEFAULT '',
+                    debug_trace_id TEXT NOT NULL DEFAULT '',
                     stage TEXT NOT NULL DEFAULT '',
                     task_type TEXT NOT NULL DEFAULT '',
                     complexity TEXT NOT NULL DEFAULT '',
@@ -1500,6 +1508,8 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                 """
             )
             event_columns = {str(row[1]) for row in con.execute("PRAGMA table_info(events)")}
+            if "debug_trace_id" not in event_columns:
+                con.execute("ALTER TABLE events ADD COLUMN debug_trace_id TEXT NOT NULL DEFAULT ''")
             for name in ("cache_hit_measured", "coalesced_measured", "success_measured", "retry_count_measured", "load_duration_measured", "duration_measured", "queue_age_measured"):
                 if name not in event_columns:
                     con.execute(f"ALTER TABLE events ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0 CHECK({name} IN (0,1))")
@@ -1589,13 +1599,53 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
 
 
 
+    def _enqueue(self, kind: str, payload: dict[str, Any]) -> bool:
+        with self._reset_lock:
+            return super()._enqueue(kind, payload)
+
+    def record(self, **event: Any) -> bool:
+        with self._reset_lock:
+            return super().record(**event)
+
+    def record_live(self, kind: str = "live", **event: Any) -> None:
+        with self._reset_lock:
+            super().record_live(kind, **event)
+
     def reset(self) -> bool:
         """Purge all recorded events, rollups, snapshots, errors, and reset in-memory caches."""
+        with self._reset_lock:
+            return self._reset_locked()
+
+    def _reset_locked(self) -> bool:
         if not self.enabled:
             return False
         try:
-            self.flush(0.5)
+            # Keep persisted and in-memory state intact if the writer cannot drain.
+            if not self.flush(0.5):
+                return False
+            # Commit storage first. Failed transactions must leave live counters intact.
+            if self.mode != "minimal":
+                with closing(self._connect()) as con, con:
+                    con.execute("DELETE FROM events")
+                    con.execute("DELETE FROM daily_rollups")
+                    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retrieval_daily'").fetchone():
+                        con.execute("DELETE FROM retrieval_daily")
+                    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retrieval_histogram'").fetchone():
+                        con.execute("DELETE FROM retrieval_histogram")
+                    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retrieval_quality_daily'").fetchone():
+                        con.execute("DELETE FROM retrieval_quality_daily")
+                    con.execute("DELETE FROM errors")
+                    con.execute("DELETE FROM snapshots")
+                    con.commit()
+                    try:
+                        con.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                    except sqlite3.Error as exc:
+                        logger.warning("telemetry reset checkpoint failed: %s", exc)
             with self._stats_lock:
+                if self.mode == "minimal":
+                    for key in self._minimal_stats:
+                        self._minimal_stats[key] = 0
+                    self._minimal_stats["start_time"] = time.time()
                 self._stats = {
                     "queued": 0, "processed": 0, "written": 0, "dropped": 0,
                     "writer_errors": 0, "batches": 0,
@@ -1614,19 +1664,10 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                 self._summary_cache.clear()
             self.process_started_at = time.time()
             self._process_started_monotonic = time.monotonic()
-            with closing(self._connect()) as con, con:
-                con.execute("DELETE FROM events")
-                con.execute("DELETE FROM daily_rollups")
-                if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retrieval_daily'").fetchone():
-                    con.execute("DELETE FROM retrieval_daily")
-                if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retrieval_histogram'").fetchone():
-                    con.execute("DELETE FROM retrieval_histogram")
-                if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retrieval_quality_daily'").fetchone():
-                    con.execute("DELETE FROM retrieval_quality_daily")
-                con.execute("DELETE FROM errors")
-                con.execute("DELETE FROM snapshots")
-                con.commit()
-                con.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            # Minimal mode has no SQLite store or writer. Preserve any historical
+            # full-mode database and reset only this process's in-memory counters.
+            if self.mode == "minimal":
+                return True
             return True
         except Exception as exc:
             logger.warning("telemetry store reset failed: %s", exc)

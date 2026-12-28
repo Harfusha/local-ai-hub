@@ -140,6 +140,17 @@ class TelemetryWriterMixin:
         if not math.isfinite(duration) or duration <= 0:
             raise ValueError("timeout_seconds must be a positive finite number")
         deadline = time.monotonic() + min(10.0, duration)
+        if self.mode == "minimal" and not self.path.exists():
+            resolved_events = 0
+            with self._live_lock:
+                for event in self._live_events:
+                    if not event.get("success", True):
+                        event["success"] = True
+                        event["error_type"] = ""
+                        event["resolved"] = True
+                        resolved_events += 1
+            return {"success": True, "resolved_events": resolved_events, "cleared_errors": 0,
+                    "cleaned_sessions": 0, "storage": "memory_only"}
 
         def remaining() -> float:
             budget = deadline - time.monotonic()
