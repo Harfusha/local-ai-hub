@@ -373,6 +373,14 @@ class HttpPostHelpersMixin:
         """Convert eligible long foreground work into an existing durable job when requested."""
         if path == "/api/chat/completions":
             return None
+        if path == "/api/reason":
+            # The direct HTTP contract is identical for sync, async and auto.
+            # Do not let delivery normalization invent task input or queue it.
+            from .service_delegation import reason_request_error
+
+            error = reason_request_error(payload)
+            if error is not None:
+                return error["status_code"], error
         if services_module.APP is None:
             return None
         action_by_path = HTTP_DELIVERY_ACTIONS
@@ -458,7 +466,7 @@ class HttpPostHelpersMixin:
             job_payload.pop("name", None)
             job_payload["workspace"] = f"docset:{docset_name}"
         if job_action == "reason":
-            job_payload["task"] = str(job_payload.get("problem", job_payload.get("task", "")))
+            job_payload["task"] = job_payload["problem"]
         elif job_action == "review":
             job_payload["task"] = str(job_payload.get("instructions", job_payload.get("task", "Report actionable defects only.")))
             job_payload["context"] = str(job_payload.get("code", job_payload.get("context", "")))

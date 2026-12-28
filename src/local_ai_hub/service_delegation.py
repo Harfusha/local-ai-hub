@@ -26,6 +26,25 @@ from .speculative_lint import apply_path_coverage, normalize_changed_paths
 logger = logging.getLogger("local_ai_hub.services")
 
 
+def reason_request_error(args: dict[str, Any]) -> dict[str, Any] | None:
+    """Reject malformed public reason input before either delivery path starts."""
+    if "task" in args:
+        code, error = "invalid_reason_input", "reason accepts problem; task is not an alias"
+    else:
+        problem = args.get("problem", "")
+        if not isinstance(problem, str):
+            code, error = "invalid_reason_input", "problem must be a string"
+        elif not problem.strip():
+            code, error = "empty_reason_input", "reason requires a non-empty problem"
+        else:
+            return None
+    return {
+        "success": False, "status_code": 400, "terminal": True, "retryable": False,
+        "operation_not_started": True, "outcome_unknown": False,
+        "error_code": code, "error": error,
+    }
+
+
 class ServiceDelegationMixin:
     def _request_laya_model_route(
         self,
@@ -768,19 +787,10 @@ class ServiceDelegationMixin:
     @request_budgeted
     def reason(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         reject_retired_tenancy_fields(args)
-        if "task" in args:
-            return {"success": False, "error": "reason accepts problem; task is not an alias"}
-        problem = args.get("problem", "")
-        if not isinstance(problem, str):
-            return {"success": False, "error": "problem must be a string"}
-        if not problem.strip():
-            return {
-                "success": False,
-                "terminal": True,
-                "retryable": False,
-                "error_code": "empty_reason_input",
-                "error": "reason requires a non-empty problem",
-            }
+        error = reason_request_error(args)
+        if error is not None:
+            return error
+        problem = args["problem"]
         payload = {key: value for key, value in args.items() if key != "problem"}
         payload["task_type"] = "reasoning"
         payload["task"] = problem
