@@ -439,6 +439,7 @@ def publish_source_business_page(
     """Publish at most 16 observations. A failed page can be replayed safely."""
     from .repo_task_handoff import _safe_relative_path
     from .source_business_guards import BUSINESS_SOURCE_MAX_BYTES, _BusinessParserUnavailable
+    from .source_slice import MAX_SOURCE_BYTES
 
     def result(status: str, next_offset: int | None = None) -> dict[str, Any]:
         return {"status": status, "next_offset": next_offset}
@@ -455,9 +456,14 @@ def publish_source_business_page(
     if source is None:
         return result("source_unavailable")
     try:
+        # Publication requires a portable locator that can be verified by the
+        # canonical source reader. Parsing larger files cannot establish it.
+        publication_limit = min(BUSINESS_SOURCE_MAX_BYTES, MAX_SOURCE_BYTES)
+        if source.stat().st_size > publication_limit:
+            return result("analysis_limited")
         with source.open("rb") as stream:
-            data = stream.read(BUSINESS_SOURCE_MAX_BYTES + 1)
-        if len(data) > BUSINESS_SOURCE_MAX_BYTES:
+            data = stream.read(publication_limit + 1)
+        if len(data) > publication_limit:
             return result("analysis_limited")
         if hashlib.sha256(data).hexdigest() != source_digest:
             return result("source_changed")
