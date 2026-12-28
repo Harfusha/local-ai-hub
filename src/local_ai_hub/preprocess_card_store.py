@@ -752,8 +752,12 @@ class PreprocessCardStoreMixin:
         parts = path.replace("\\", "/").split("/")
         return parts[0] if len(parts) > 1 else "<root>"
 
-    def _modules_needing_card(self, root: str, *, prefix_limit: int | None = None) -> list[tuple[str, str, list[dict[str, Any]]]]:
+    def _modules_needing_card(self, root: str, *, prefix_limit: int | None = None,
+                              needed_limit: int | None = None) -> list[tuple[str, str, list[dict[str, Any]]]]:
+        """Return the sorted changed modules, optionally bounded by the current work batch."""
         from . import preprocess as services_module
+        if needed_limit is not None and needed_limit <= 0:
+            return []
         card_limit = int(self.cfg.get("module_max_files", 80)) if prefix_limit is None else prefix_limit
         compact = prefix_limit is not None and card_limit >= 0
 
@@ -836,6 +840,12 @@ class PreprocessCardStoreMixin:
             })
             if existing.get(module) != revision:
                 needed.append((module, revision, cards))
+                # Only changed modules consume a slot. Earlier current modules
+                # must still compare their exact revision, but later modules
+                # cannot be dispatched by this microstep. The next step reads
+                # its own fresh SQLite snapshot; no cross-step cache is used.
+                if needed_limit is not None and len(needed) >= needed_limit:
+                    break
         return needed
 
     def _store_module_card(self, root: str, module: str, revision: str, module_data: dict[str, Any]) -> None:

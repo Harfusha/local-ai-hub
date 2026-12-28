@@ -3015,15 +3015,29 @@ class PreprocessCardsMixin:
         root = str(row["root"])
         # Pin the exact revision/synthesis prefix for this microstep.
         card_limit = int(self.cfg.get("module_max_files", 80))
-        needed = self._modules_needing_card(root, prefix_limit=card_limit)
+
+        def configured_batch_size() -> int:
+            bg_cfg = self.config.get("background_gpu", {})
+            return max(1, int(bg_cfg.get("module_batch_size", bg_cfg.get("parallel", 4))))
+
+        try:
+            needed_limit = configured_batch_size()
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            # Historically invalid batch configuration mattered only if there
+            # was work. Preserve the empty-project phase transition and let the
+            # existing post-selection conversion report an invalid active cap.
+            needed_limit = None
+        needed = self._modules_needing_card(root, prefix_limit=card_limit, needed_limit=needed_limit)
         if not needed:
             if row.get("phase") == "file_card_enrichment":
                 return self._step_project(row)
             self._set_project(root, phase="project")
             return True
 
-        bg_cfg = self.config.get("background_gpu", {})
-        batch_size = max(1, int(bg_cfg.get("module_batch_size", bg_cfg.get("parallel", 4))))
+        # Respect a reduced current cap if settings changed during selection.
+        # An increased cap applies to the next fresh batch; it cannot expand
+        # the already selected snapshot or require a second database read.
+        batch_size = configured_batch_size()
         background_model = self._configured_preprocessing_model()
         module_system = (
             "Synthesize a compact module card. Only deterministic_fact and source_verified_fact inputs are verified; "

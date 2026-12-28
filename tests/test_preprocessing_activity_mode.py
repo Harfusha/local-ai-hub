@@ -771,7 +771,7 @@ def test_module_cards_use_preprocessing_admission():
     processor.deterministic = None
     processor._stats_lock = threading.Lock()
     processor._stats = {"module_generations": 0}
-    processor._modules_needing_card = lambda root, *, prefix_limit=None: [("module", "revision", [{
+    processor._modules_needing_card = lambda root, *, prefix_limit=None, needed_limit=None: [("module", "revision", [{
         "path": "a.py", "card": {"purpose": "model claim", "epistemic_class": "llm_draft"},
     }])]
     processor._store_module_card = lambda *args: stored.append(args)
