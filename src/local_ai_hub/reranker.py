@@ -115,17 +115,25 @@ def _bounded_rerank(reranker: Any, query: str, documents: list[str], options: di
 
     def accepted_result(result: Any) -> dict[str, Any]:
         if cancelled():
-            return _cancelled_result()
+            return stopped_result(_cancelled_result(), observed=result)
         if _deadline_expired(deadline):
-            return _deadline_failure()
+            return stopped_result(_deadline_failure(), observed=result)
         return result if isinstance(result, dict) else {"success": False, "error": "reranker failed"}
 
-    def stopped_result(result: dict[str, Any]) -> dict[str, Any]:
+    def stopped_result(result: dict[str, Any], *, observed: Any = None) -> dict[str, Any]:
+        from .auxiliary_execution import auxiliary_result_is_terminal
+
         not_started = future.cancel()
         done = future.done()
-        return {**result, "terminal": done, "retryable": False,
+        if done and not not_started and observed is None:
+            try:
+                observed = future.result(timeout=0)
+            except Exception:
+                observed = None
+        uncertain = not done or (not not_started and not auxiliary_result_is_terminal(observed))
+        return {**result, "terminal": not uncertain, "retryable": False,
                 "operation_not_started": not_started, "request_not_sent": not_started,
-                "outcome_unknown": not done, "cleanup_unconfirmed": not done}
+                "outcome_unknown": uncertain, "cleanup_unconfirmed": uncertain}
 
     while True:
         if cancelled():
@@ -346,6 +354,8 @@ class Reranker:
         finally:
             if cleanup_confirmed and lost is not None and not lost.is_set():
                 self._release_gpu_reservation(reservation)
+            elif not cleanup_confirmed:
+                self._retain_gpu_until_drained(reservation, getattr(self._model, "cleanup_event", None))
 
     def active_model_name(self) -> str:
         return self.model_name
@@ -1038,6 +1048,9 @@ class Reranker:
                 self.active_device = None
             raise
         except Exception as exc:
+            from .owned_model import ModelLoadCleanupUnconfirmed
+            if isinstance(exc, ModelLoadCleanupUnconfirmed):
+                self._model = exc.owner
             cleanup_confirmed = self._discard_failed_owned_load(backend, device)
             self._snapshot_path = None
             self._loaded_model_path = None
@@ -1145,6 +1158,16 @@ class Reranker:
                 if self._release_is_pending():
                     return False
             return False
+
+    def expire_idle_cuda_worker(self) -> bool:
+        """Keep the lazy wrapper and its identity. Never block an active prediction."""
+        with acquire_locks((self._predict_lock, self._load_lock), 0.0) as acquired:
+            if (not acquired or self._release_is_pending()
+                    or not uses_torch_cuda(self.active_backend, self.active_device)):
+                return False
+            from .owned_model import OwnedNLPModel
+            model = self._model
+            return isinstance(model, OwnedNLPModel) and model.expire_idle_worker()
 
     def release(self, timeout_seconds: float = 3.0) -> bool:
         """Detach the reranker model; CUDA allocator cleanup remains best-effort."""
@@ -1400,6 +1423,23 @@ class Reranker:
         if isinstance(self._model, OwnedNLPModel):
             return self._model.resident_cuda_storage()
         return 0, None
+
+    def _retain_gpu_until_drained(self, reservation: tuple[str, str], drained: Any) -> None:
+        """Continue lease renewal until this exact worker confirms cleanup."""
+        from .gpu_sharing import capacity_guard
+
+        def drain() -> None:
+            with capacity_guard(self._gpu_reservation_store, *reservation) as lost:
+                # Without a cleanup event, retain the lease until it is lost or
+                # the process exits. No unverified release is safe.
+                event = drained if isinstance(drained, threading.Event) else threading.Event()
+                while not event.wait(1.0):
+                    if lost is not None and lost.is_set():
+                        return
+                if lost is None or not lost.is_set():
+                    self._release_gpu_reservation(reservation)
+
+        threading.Thread(target=drain, name="reranker-gpu-drain", daemon=True).start()
 
     def _release_gpu_reservation(self, reservation: tuple[str, str]) -> bool:
         store = getattr(self, "_gpu_reservation_store", None)
@@ -1745,12 +1785,7 @@ class Reranker:
             if isinstance(reservation, tuple) and not uncertain and not (lease_lost is not None and lease_lost.is_set()):
                 self._release_gpu_reservation(reservation)
             elif isinstance(reservation, tuple) and uncertain:
-                drained = getattr(self._model, "cleanup_event", None)
-                if isinstance(drained, threading.Event):
-                    def release_after_drain() -> None:
-                        drained.wait()
-                        self._release_gpu_reservation(reservation)
-                    threading.Thread(target=release_after_drain, name="reranker-gpu-drain", daemon=True).start()
+                self._retain_gpu_until_drained(reservation, getattr(self._model, "cleanup_event", None))
 
     def _rerank_without_admission(
         self,

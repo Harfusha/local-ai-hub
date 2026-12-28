@@ -12,6 +12,7 @@ import stat
 import sys
 import tempfile
 import time
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -351,15 +352,29 @@ def _check_limits(size: int, *, max_source_bytes: int, category: str) -> None:
         raise ValueError(f"diagnostic {category} exceeds configured source limit ({max_source_bytes} bytes)")
 
 
-def _snapshot_database(path: Path, destination: Path, *, cancelled: Callable[[], bool] | None) -> None:
-    source = connect_sqlite(path, timeout_seconds=1.0, read_only=True, foreign_keys=False)
-    snapshot = connect_sqlite(
-        destination,
-        timeout_seconds=5.0,
-        isolation_level="DEFERRED",
-        foreign_keys=False,
-        wal=False,
-    )
+def _sqlite_source_metadata(path: Path, root: Path) -> os.stat_result:
+    if _has_reparse_component(root, path) or path.resolve(strict=True) != path or not _inside(root, path):
+        raise ValueError("SQLite diagnostics source escapes approved root")
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+        raise ValueError("SQLite diagnostics source must be a regular file")
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = path.with_name(path.name + suffix)
+        try:
+            side_info = sidecar.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(side_info.st_mode) or getattr(side_info, "st_file_attributes", 0) & 0x400:
+            raise ValueError("SQLite diagnostics sidecar must be a regular file")
+    return info
+
+
+def _snapshot_database(path: Path, destination: Path, *, cancelled: Callable[[], bool] | None,
+                       approved_root: Path | None = None) -> None:
+    # SQLite owns its file handles and WAL locks. Do not open/close a raw
+    # descriptor to the database here. On POSIX that can release SQLite locks
+    # held by other connections in this process.
+    root = approved_root or path.parent
     started = time.monotonic()
 
     def progress(status: int, remaining: int, total: int) -> None:
@@ -367,13 +382,19 @@ def _snapshot_database(path: Path, destination: Path, *, cancelled: Callable[[],
         if time.monotonic() - started > 300.0:
             raise TimeoutError(f"SQLite snapshot timed out: {path.name}")
 
-    try:
-        source.backup(snapshot, pages=256, progress=progress, sleep=0.01)
-        snapshot.execute("PRAGMA journal_mode=DELETE")
-        snapshot.commit()
-    finally:
-        snapshot.close()
-        source.close()
+    expected = _sqlite_source_metadata(path, root)
+    with closing(connect_sqlite(path, timeout_seconds=1.0, read_only=True, foreign_keys=False)) as source:
+        databases = source.execute("PRAGMA database_list").fetchall()
+        main = next((row[2] for row in databases if row[1] == "main"), None)
+        current = _sqlite_source_metadata(path, root)
+        if (not main or os.path.normcase(os.path.abspath(main)) != os.path.normcase(os.path.abspath(path))
+                or not os.path.samestat(expected, current)):
+            raise ValueError("SQLite diagnostics source changed before snapshot")
+        with closing(connect_sqlite(destination, timeout_seconds=5.0, isolation_level="DEFERRED",
+                                    foreign_keys=False, wal=False)) as snapshot:
+            source.backup(snapshot, pages=256, progress=progress, sleep=0.01)
+            snapshot.execute("PRAGMA journal_mode=DELETE")
+            snapshot.commit()
 
 
 _LAYA_PRIVATE_TABLES = {
@@ -765,7 +786,7 @@ def create_diagnostics_archive(
                 _cancelled(cancelled)
                 relative = path.relative_to(root).as_posix()
                 snapshot = temp_root / f"snapshot-{index}.sqlite3"
-                _snapshot_database(path, snapshot, cancelled=cancelled)
+                _snapshot_database(path, snapshot, cancelled=cancelled, approved_root=root)
                 if path.name == "agent_state.sqlite":
                     aggregate = _laya_candidate_metadata(snapshot)
                     laya_aggregate["candidate_data_status"] = aggregate["candidate_data_status"]

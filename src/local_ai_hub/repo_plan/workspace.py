@@ -208,6 +208,7 @@ class RepoPlanWorkspace:
             raise RepoPlanValidationError("Authorized repository root changed")
         scope = {"expected_canonical_root": expected_canonical_root} if expected_canonical_root is not None else {}
         config_res = resolve_project_config(self.repo_root, **scope)
+        self._config_digest = config_res.config_digest
         self.settings = config_res.settings.workspace
         self._validate_workspace_paths()
         self.plans_dir = self.repo_root / self.settings.plans_dir
@@ -221,6 +222,11 @@ class RepoPlanWorkspace:
 
     def init_workspace(self, force: bool = False) -> dict[str, Any]:
         """Initialize project workspace folder structure, README, and .gitignore."""
+        current = resolve_project_config(self.repo_root)
+        if current.error_codes:
+            raise RepoPlanValidationError("Project configuration unavailable")
+        if current.config_digest != self._config_digest:
+            raise RepoPlanValidationError("Project configuration changed; reopen the workspace")
         self._validate_workspace_paths()
         created_paths: list[str] = []
         existing_paths: list[str] = []
@@ -231,8 +237,12 @@ class RepoPlanWorkspace:
         self.intents_dir.mkdir(parents=True, exist_ok=True)
 
         readme_file = workspace_dir / "README.md"
+        if readme_file.is_symlink() or getattr(readme_file, "is_junction", lambda: False)():
+            raise RepoPlanValidationError("Project workspace README.md must not be a link or junction")
+        if readme_file.exists() and not readme_file.is_file():
+            raise RepoPlanValidationError("Project workspace README.md must be a regular file")
         if not readme_file.exists() or force:
-            readme_file.write_text(DEFAULT_README_CONTENT, encoding="utf-8")
+            self.storage._atomic_write_bytes(readme_file, DEFAULT_README_CONTENT.encode("utf-8"))
             created_paths.append(".local-ai-hub/README.md")
         else:
             existing_paths.append(".local-ai-hub/README.md")

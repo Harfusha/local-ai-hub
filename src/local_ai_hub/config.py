@@ -857,9 +857,12 @@ def save_runtime_overrides(
             current = {"local_ai_hub": {"config_schema_version": 1}}
         text = _dump_toml_tables(deep_merge(current, patch))
         try:
-            tomllib.loads(text)
+            serialized = tomllib.loads(text)
         except tomllib.TOMLDecodeError as exc:
             raise ConfigError("serialized runtime overrides are invalid TOML") from exc
+        hub = serialized.get("local_ai_hub")
+        if not isinstance(hub, dict) or type(hub.get("config_schema_version")) is not int or hub["config_schema_version"] != 1:
+            raise ConfigError("runtime override config_schema_version is missing or unsupported")
         descriptor, temporary = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=target.parent)
         tmp = Path(temporary)
         try:

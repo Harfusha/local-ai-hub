@@ -614,6 +614,8 @@ class EmbeddingModel:
                             finally:
                                 if cleanup_confirmed:
                                     self._release_embedding_gpu(reservation)
+                                elif getattr(self, "_failed_owned_load", False):
+                                    self._defer_failed_owned_load(reservation)
                         else:
                             cpu_gate = getattr(self, "_cpu_gate", None)
                             if cpu_gate is None:
@@ -1010,6 +1012,28 @@ class EmbeddingModel:
         candidates = [("sentence-transformers", self.device)]
         return candidates
 
+    def _finish_owned_embedding(self, model: Any, precision: str | None, device: str,
+                                verified_e5: Any, snapshot_pin: Any) -> str:
+        from .owned_model import ModelLoadCleanupUnconfirmed
+
+        try:
+            if precision is not None:
+                observed_revision = self._resolved_model_revision(model)
+                if (getattr(model, "cuda_precision_contract", None) != precision
+                        or getattr(model, "cuda_device", None) != str(device).lower()
+                        or (observed_revision is not None and observed_revision != _E5_REVISION)
+                        or not verified_e5.still_matches()):
+                    raise AuxiliaryAdmissionError({"success": False, "error": "Verified E5 CUDA receipt or source changed",
+                        "error_code": "embedding_model_identity_invalid", "terminal": True,
+                        "retryable": False, "operation_not_started": True})
+            return self.model_name if snapshot_pin is not None or verified_e5 is not None else model.model_name
+        except Exception:
+            try:
+                model.close()
+            except Exception as cleanup_error:
+                raise ModelLoadCleanupUnconfirmed(model) from cleanup_error
+            raise
+
     def _load_candidate(self, index: int, *, ollama_fallback: bool = False) -> bool:
         candidates = self._candidate_specs(ollama_fallback=ollama_fallback)
         if index < 0 or index >= len(candidates):
@@ -1190,17 +1214,9 @@ class EmbeddingModel:
                         allow_downloads=(resolved_model_name == self.model_name
                                          and self.config.get("models", {}).get("allow_hf_downloads") is True),
                         **owned_options)
-                    if precision is not None:
-                        observed_revision = self._resolved_model_revision(model)
-                        if (getattr(model, "cuda_precision_contract", None) != precision
-                                or getattr(model, "cuda_device", None) != str(device).lower()
-                                or (observed_revision is not None and observed_revision != _E5_REVISION)
-                                or not verified_e5.still_matches()):
-                            model.close()
-                            raise AuxiliaryAdmissionError({"success": False, "error": "Verified E5 CUDA receipt or source changed",
-                                "error_code": "embedding_model_identity_invalid", "terminal": True,
-                                "retryable": False, "operation_not_started": True})
-                    loaded_model_name = self.model_name if snapshot_pin is not None or verified_e5 is not None else model.model_name
+                    loaded_model_name = self._finish_owned_embedding(
+                        model, precision, device, verified_e5, snapshot_pin,
+                    )
                     return model
                 try:
                     model, export_cache_path, loaded_from_export_cache = _load_openvino_or_source(self.model_name, kwargs)
@@ -1286,6 +1302,15 @@ class EmbeddingModel:
             self._st_candidate_index = previous_index
             raise
         except Exception as exc:
+            from .owned_model import ModelLoadCleanupUnconfirmed
+            if isinstance(exc, ModelLoadCleanupUnconfirmed):
+                self._model = exc.owner
+                self._failed_owned_load = True
+                self.active_backend, self.active_device = backend, device
+                self._snapshot_pin = snapshot_pin
+                self._load_error = "embedding worker cleanup unconfirmed"
+                self._load_error_time = time.time()
+                return False
             if snapshot_pin is not None:
                 snapshot_pin.close()
             self._load_error = f"{backend}/{device}: {exc}"
@@ -1296,6 +1321,8 @@ class EmbeddingModel:
             return False
 
     def _ensure_st_model(self, *, ollama_fallback: bool = False) -> bool:
+        if getattr(self, "_failed_owned_load", False):
+            return False
         if self._model is not None:
             return True
         with self._load_lock:
@@ -1313,6 +1340,8 @@ class EmbeddingModel:
             for index in range(start, len(candidates)):
                 if self._load_candidate(index, ollama_fallback=ollama_fallback):
                     return True
+                if getattr(self, "_failed_owned_load", False):
+                    return False
             return False
 
     def release(self, timeout_seconds: float = 3.0) -> bool:
@@ -1325,6 +1354,7 @@ class EmbeddingModel:
                 return False
             if getattr(model, "owned_process", False) is True:
                 model.close()
+            self._failed_owned_load = False
             shape = model_static_shape(model)
             if shape is not None:
                 shape.release()
@@ -1350,6 +1380,8 @@ class EmbeddingModel:
         return self.release(timeout_seconds) or self._model is None
 
     def _ensure_model(self) -> bool:
+        if getattr(self, "_failed_owned_load", False):
+            return False
         if not getattr(self, "enabled", True):
             return False
         if self.backend == "ollama":
@@ -1382,6 +1414,8 @@ class EmbeddingModel:
         while True:
             attempts += 1
             if attempts > 3:
+                return None, self.active_backend or "sentence-transformers"
+            if getattr(self, "_failed_owned_load", False):
                 return None, self.active_backend or "sentence-transformers"
             fenced = bool(getattr(self._execution_local, "ollama_gpu_fenced", False))
             if fenced and self._model is not None and uses_torch_cuda(
@@ -1681,6 +1715,23 @@ class EmbeddingModel:
         except ValueError:
             return denied("reservation_data_invalid")
         return digest, generation
+
+    def _defer_failed_owned_load(self, reservation: tuple[str, str]) -> None:
+        """Keep the exact capacity lease until the failed worker is confirmed closed."""
+        def drain() -> None:
+            from .gpu_sharing import capacity_guard
+
+            with capacity_guard(self._gpu_reservation_store, *reservation):
+                while True:
+                    try:
+                        if self.release(timeout_seconds=0.1) or self._model is None:
+                            if self._release_embedding_gpu(reservation):
+                                return
+                    except Exception:
+                        pass
+                    threading.Event().wait(1.0)
+
+        threading.Thread(target=drain, name="embedding-failed-load-cleanup", daemon=True).start()
 
     def _release_embedding_gpu(self, reservation: tuple[str, str]) -> bool:
         store = getattr(self, "_gpu_reservation_store", None)
@@ -2024,6 +2075,8 @@ class EmbeddingModel:
                         finally:
                             if isinstance(reservation, tuple) and cleanup_confirmed:
                                 self._release_embedding_gpu(reservation)
+                            elif isinstance(reservation, tuple) and getattr(self, "_failed_owned_load", False):
+                                self._defer_failed_owned_load(reservation)
                     if work.cancel_event.is_set():
                         return {"success": False, "cancelled": True}
                     return {"success": bool(ready), "error": None if ready else self._load_error or "embedding model disabled"}

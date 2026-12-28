@@ -123,7 +123,12 @@ CHECKS = {
         "tests/test_semantic_quality.py", "tests/unit/test_semantic_quality_and_services_edge_cases.py",
         "tests/test_auxiliary_action_policy.py",
     ),
-    "qualification": ("tests/test_task_qualification.py", "tests/test_qualification_harness_integration.py"),
+    "qualification": ("tests/test_task_qualification.py", "tests/test_qualification_harness_integration.py",
+                      "tests/test_magnitude_qualification_deadlines.py",
+                      "tests/test_magnitude_benchmark_scheduler.py",
+                      "tests/test_magnitude_benchmark_owned_identity.py",
+                      "tests/test_magnitude_benchmark_payload.py",
+                      "tests/test_magnitude_benchmark_preverification.py"),
     "laya": ("tests/test_laya_candidates.py", "tests/test_laya_mcp_contract.py",
              "tests/test_laya_evaluation_policy.py"),
     "execution_budget": ("tests/test_request_budget.py", "tests/test_generation_execution_policy.py",
@@ -230,6 +235,42 @@ def _test_counts(report: Path) -> dict[str, int] | None:
         return None
 
 
+def _selector_coverage(report: Path, selectors: tuple[str, ...]) -> bool:
+    """Require unambiguous executed evidence for every requested selector."""
+    try:
+        if report.stat().st_size > 64 * 1024 * 1024:
+            return False
+        tree = ET.parse(report)
+        if tree.getroot().tag not in {"testsuite", "testsuites"}:
+            return False
+        matched = dict.fromkeys(selectors, 0)
+        seen: set[tuple[str, str]] = set()
+        for case in tree.iter("testcase"):
+            classname, name = case.get("classname", ""), case.get("name", "")
+            if (classname, name) in seen:
+                return False
+            seen.add((classname, name))
+            matches = []
+            for selector in selectors:
+                path, *nodes = selector.split("::")
+                module = Path(path).with_suffix("").as_posix().replace("/", ".")
+                expected_class = ".".join([module, *nodes[:-1]]) if nodes else module
+                if nodes:
+                    matches_node = (classname == expected_class
+                                    and (name == nodes[-1] or name.startswith(nodes[-1] + "[")))
+                else:
+                    matches_node = classname == module or classname.startswith(module + ".")
+                if matches_node:
+                    matches.append(selector)
+            if len(matches) != 1 or not name:
+                return False
+            if all(case.find(tag) is None for tag in ("skipped", "failure", "error")):
+                matched[matches[0]] += 1
+        return bool(matched) and all(count > 0 for count in matched.values())
+    except (OSError, ET.ParseError, ValueError):
+        return False
+
+
 def run_candidate_checks(root: Path, names: list[str]) -> dict[str, Any]:
     if not names or len(set(names)) != len(names) or any(name not in CHECKS for name in names):
         raise ValueError("Select distinct known checks")
@@ -237,13 +278,16 @@ def run_candidate_checks(root: Path, names: list[str]) -> dict[str, Any]:
     before = candidate_identity(root, include_file_fingerprints=True)
     results = []
     for name in names:
-        command = [sys.executable, "-m", "pytest", "-q", "-n", "0", *CHECKS[name]]
+        command = [sys.executable, "-m", "pytest", "-q", "-n", "0", "-o", "addopts=",
+                   "--import-mode=importlib", *CHECKS[name]]
         started = time.monotonic()
         with tempfile.TemporaryFile() as output, tempfile.TemporaryDirectory() as report_dir:
             report = Path(report_dir) / "pytest.xml"
             command.append(f"--junitxml={report}")
             try:
-                process = subprocess.run(command, cwd=root, stdout=output, stderr=subprocess.STDOUT, timeout=600)
+                environment = os.environ.copy()
+                environment.pop("PYTEST_ADDOPTS", None)
+                process = subprocess.run(command, cwd=root, env=environment, stdout=output, stderr=subprocess.STDOUT, timeout=600)
                 code, status = process.returncode, "passed" if process.returncode == 0 else "failed"
             except subprocess.TimeoutExpired:
                 code, status = None, "timed_out"
@@ -257,6 +301,8 @@ def run_candidate_checks(root: Path, names: list[str]) -> dict[str, Any]:
                     status = "failed"
                 elif not counts["passed"]:
                     status = "no_tests_executed"
+                elif not _selector_coverage(report, CHECKS[name]):
+                    status = "incomplete_selector_coverage"
             output.seek(0)
             digest = hashlib.sha256()
             while chunk := output.read(65536):

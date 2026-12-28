@@ -2677,6 +2677,7 @@ def test_evaluate_snapshot_rejects_unknown_or_out_of_scope_snapshot(candidate_en
     ("category", "laya_suggestion", "baseline_suggestion", "target"),
     [
         (DecisionCategory.MODEL_ROUTE, "smart", "fast", "smart"),
+        (DecisionCategory.COMPLETION_GAP, "missing_verification", "not_ready", "missing_verification"),
         (
             DecisionCategory.WATCHDOG,
             "recommend_continue",
@@ -2745,6 +2746,19 @@ def test_evaluate_snapshot_reports_paired_test_metrics_without_example_identifie
         {"action": "evaluate_snapshot", "snapshot_id": snapshot_id},
         root=str(repo), task_store=task_store, evidence_store=evidence_store,
     )
+
+    if category is DecisionCategory.COMPLETION_GAP:
+        assert report["evaluation_status"] == "INSUFFICIENT DATA"
+        assert report["paired_rows"] == 0
+        assert report["test_rows"] == 1
+        assert report["excluded_reasons"] == {"baseline_task_mismatch": 1}
+        assert report["threshold_status"] == "NOT_PREDECLARED"
+        frozen = store.handle({"action": "prepare_splits", "evaluation_policy_id": declared},
+                              root=str(repo), task_store=task_store)
+        assessed = store.handle({"action": "evaluate_snapshot", "snapshot_id": frozen["snapshot_id"]},
+                                root=str(repo), task_store=task_store, evidence_store=evidence_store)
+        assert assessed["threshold_status"] == "THRESHOLDS_NOT_MET"
+        return
 
     assert report["evaluation_status"] == "DESCRIPTIVE_ONLY"
     assert report["promotion_status"] == "NOT_EVALUATED"

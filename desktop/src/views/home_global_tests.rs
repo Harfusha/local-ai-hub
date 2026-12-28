@@ -1444,6 +1444,25 @@ fn overview_keeps_source_counts_visible_when_work_rows_are_missing() {
 }
 
 #[test]
+fn overview_ignores_stale_work_rows_from_disabled_sources() {
+    let mut snapshot = observed();
+    snapshot["observability"]["enabled"] = json!(false);
+    snapshot["observability"]["active_requests"] = json!([{"request_id":"stale", "action":"local_ai_repo"}]);
+    snapshot["observability"]["active_request_count"] = json!(42);
+    snapshot["scheduler"]["enabled"] = json!(false);
+    snapshot["scheduler"]["inflight"] = json!(43);
+    snapshot["scheduler"]["pending_jobs_total"] = json!(44);
+    snapshot["scheduler"]["inflight_jobs"] = json!([{"source":"stale-worker"}]);
+    let mut desktop = app(snapshot);
+    let output = frame(&mut desktop, &context(), egui::vec2(1000.0, 1000.0), vec![], false);
+    let visible = labels(&output);
+    assert!(!visible.contains(&"API request"));
+    assert!(!visible.contains(&"Scheduler running"));
+    assert!(!visible.iter().any(|label| label.contains(": 42") || label.contains(": 43") || label.contains(": 44")));
+    assert!(!visible.contains(&"No current work reported"));
+}
+
+#[test]
 fn overview_does_not_claim_idle_when_zero_counts_conflict_with_rows_or_pagination() {
     for case in 0..4 {
         let mut snapshot = observed();
@@ -3097,6 +3116,8 @@ fn recent_request_route_fallback_and_details_are_bilingual() {
 
         let tree = output.platform_output.accesskit_update.as_ref().unwrap();
         let technical_details = translations::text(locale, "Technical details");
+        assert!(tree.nodes.iter().any(|(_, node)| node.label() == Some(technical_details)
+            && node.is_expanded() == Some(false)));
         let details = tree
             .nodes
             .iter()
@@ -3127,6 +3148,8 @@ fn recent_request_route_fallback_and_details_are_bilingual() {
             );
         }
         let expanded = frame(&mut app, &ctx, size, vec![], false);
+        assert!(expanded.platform_output.accesskit_update.as_ref().unwrap().nodes.iter()
+            .any(|(_, node)| node.label() == Some(technical_details) && node.is_expanded() == Some(true)));
         assert!(labels(&expanded).contains(&route_detail), "{route_detail}: {:?}", labels(&expanded));
     }
 }

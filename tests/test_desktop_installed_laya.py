@@ -56,6 +56,9 @@ def test_installed_laya_probe_and_prediction_worker_share_install_root(tmp_path:
         def __init__(self, **kwargs) -> None:
             worker_args.update(kwargs)
 
+    from local_ai_hub import background_gpu
+
+    monkeypatch.setattr(background_gpu, "_host_memory_admission", lambda _required: None)
     monkeypatch.setattr(laya_runtime.subprocess, "run", fake_run)
     monkeypatch.setattr(laya_runtime, "_LayaWorkerSession", FakeWorkerSession)
 

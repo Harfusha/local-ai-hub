@@ -373,7 +373,7 @@ class _PreparedRuntime:
             or getattr(runtime, "_supports_http_attempt_telemetry", False) is True
         )
         self.native_identity = dict(native_identity) if native_identity else None
-        self.magnitude = magnitude
+        self.is_magnitude = magnitude
         self.observed_identity: dict[str, Any] | None = None
         self.cpu_threads = cpu_threads
         self.output_format = output_format
@@ -491,7 +491,7 @@ class _PreparedRuntime:
                 # keep_alive=0 can unload before the post-response inventory read.
                 # Observe once while generation still owns the runner.
                 placement_pending = False
-                if self.magnitude:
+                if self.is_magnitude:
                     provider = getattr(self.runtime, "magnitude", None)
                     snapshot = provider.inventory() if provider is not None else {}
                     self._cold_placement = snapshot.get("models", []) if snapshot.get("complete") is True else []
@@ -504,7 +504,7 @@ class _PreparedRuntime:
         with execution_budget_scope(self.budget) as budget:
             ticket = budget.reserve(payload["model"], estimate_tokens(self.system) + estimate_tokens(self.prompt) + 32,
                                     self.output_tokens)
-            if self.magnitude:
+            if self.is_magnitude:
                 # The scheduler prepared this job's private service. Observe
                 # identity while the job still owns its GPU lease.
                 before = self.runtime.execution_identity(payload["model"], provider="magnitude", payload=applied)
@@ -548,7 +548,7 @@ class _PreparedRuntime:
             return result
 
     def model_digest(self, model: str) -> Any:
-        if getattr(self, "magnitude", False):
+        if getattr(self, "is_magnitude", False):
             return self.observed_identity.get("model_digest") if self.observed_identity else None
         if self.native_identity is not None:
             observed = observe_llama_cpp_identity(self.runtime, model, payload=self.payload, deadline=self.deadline)

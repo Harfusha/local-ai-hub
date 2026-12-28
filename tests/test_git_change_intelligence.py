@@ -26,6 +26,27 @@ def _plan(root: Path, paths=None, cache=None, **comparison):
     )
 
 
+def test_python_suffix_match_outside_import_roots_remains_soft():
+    from local_ai_hub.change_dependencies import annotate_dependencies, _python_import_path_confirmed
+    from local_ai_hub.change_source_facts import import_candidates
+
+    names, _ = import_candidates("app.py", "import unique_gci_probe\n")
+    semantic = {"status": "observed", "method": "python_ast_v3", "imports_after": names}
+    groups = [
+        {"group_key": "consumer", "files": ["app.py"], "risks": [],
+         "changes": [{"path": "app.py", "atoms": [{"semantic": semantic}]}]},
+        {"group_key": "provider", "files": ["tests/unique_gci_probe.py"], "risks": [],
+         "changes": [{"path": "tests/unique_gci_probe.py", "atoms": []}]},
+    ]
+    result = annotate_dependencies(groups)
+    assert result["hard_dependencies"] == []
+    assert len(result["soft_dependencies"]) == 1
+    assert _python_import_path_confirmed("pkg.foo", "src/pkg/foo.py")
+    assert _python_import_path_confirmed("pkg.foo", "pkg/foo.py")
+    assert _python_import_path_confirmed(".foo", "pkg/foo.py")
+    assert not _python_import_path_confirmed("pkg.foo", "tests/pkg/foo.py")
+
+
 def test_git_change_path_selection_uses_only_canonical_changed_paths_name():
     from local_ai_hub.deterministic_editing import DeterministicEditingMixin
     from local_ai_hub.services import ServiceRepositoryMixin

@@ -567,6 +567,37 @@ def project_agent_response(
                 ),
             )
         )
+    if (
+        _top_level and not enabled and not _aggregate
+        and type(value.get("success")) is bool
+        and value.get("search_mode") in ("lexical", "rag", "hybrid")
+        and isinstance(value.get("results"), list)
+    ):
+        # Search source and count certainty qualify the results. Preserve these
+        # bounded protocol fields through repeated HTTP response projection.
+        sources = {"lexical", "rag", "hybrid", "lexical_fallback", "rag_fallback"}
+        projected["search_mode"] = value["search_mode"]
+        if isinstance(value.get("result_source"), str) and value["result_source"] in sources:
+            projected["result_source"] = value["result_source"]
+        if "count_exact" in value and type(value["count_exact"]) is bool:
+            projected["count_exact"] = value["count_exact"]
+        if "total_matches" in value and (
+            value["total_matches"] is None or type(value["total_matches"]) is int and value["total_matches"] >= 0
+        ):
+            projected["total_matches"] = value["total_matches"]
+        shown = projected.get("results")
+        if isinstance(shown, list) and len(shown) == len(value["results"]):
+            for original, result in zip(value["results"], shown):
+                if not isinstance(original, dict) or not isinstance(result, dict):
+                    continue
+                source = original.get("result_source")
+                if isinstance(source, str) and source in sources:
+                    result["result_source"] = source
+                source_list = original.get("sources")
+                if isinstance(source_list, list) and len(source_list) <= 2 and all(
+                    isinstance(source, str) and source in {"lexical", "rag"} for source in source_list
+                ):
+                    result["sources"] = list(source_list)
     return projected
 
 

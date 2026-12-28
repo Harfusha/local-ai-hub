@@ -121,8 +121,13 @@ def load_model(owner: Any, *, uses_cuda: bool, factory: Callable[[], Any], lock_
             if getattr(model, "owned_process", False) is True:
                 _CUDA_PROCESS_MODELS[owner] = model
             return model
-        except BaseException:
-            if not already_tracked:
+        except BaseException as error:
+            from .owned_model import ModelLoadCleanupUnconfirmed
+
+            if isinstance(error, ModelLoadCleanupUnconfirmed):
+                # The failed constructor still owns a live process.
+                _CUDA_PROCESS_MODELS[owner] = error.owner
+            elif not already_tracked:
                 _CUDA_MODELS.discard(owner)
             raise
 

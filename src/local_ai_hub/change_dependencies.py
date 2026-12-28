@@ -110,6 +110,16 @@ def _js_module_paths(path: str, name: str, available: set[str]) -> set[str]:
     return available & targets
 
 
+def _python_import_path_confirmed(name: str, target: str) -> bool:
+    # Absolute imports can resolve under arbitrary sys.path entries. A suffix
+    # match outside the repository or conventional src root is only a lead.
+    if name.startswith("."):
+        return True
+    tail = name.replace(".", "/")
+    paths = {tail + ".py", tail + "/__init__.py"}
+    return target in paths or (target.startswith("src/") and target[4:] in paths)
+
+
 def _hard_python_import(fact: dict[str, Any], suffix: str, *, provider_removed: bool = False) -> bool:
     return (suffix == ".py" and fact.get("status") == "observed"
             and fact.get("method") == "python_ast_v3" and not provider_removed)
@@ -348,7 +358,8 @@ def annotate_dependencies(
                         unresolved_removed_imports += 1
                         group["risks"] = sorted(set(group["risks"]) | {"import_candidate_points_to_removed_path"})
                     edges[key].add(other)
-                    hard_python_import = _hard_python_import(semantic, suffix, provider_removed=target in removed_paths)
+                    hard_python_import = (_hard_python_import(semantic, suffix, provider_removed=target in removed_paths)
+                                          and _python_import_path_confirmed(name, target))
                     hard_js_ts_import = _hard_js_ts_import(semantic, suffix, provider_removed=target in removed_paths)
                     hard_import = hard_python_import or hard_js_ts_import
                     if hard_import:
@@ -424,7 +435,8 @@ def annotate_dependencies(
                     other = owner[target]
                     if target not in removed_paths or other == key:
                         continue
-                    hard_python_removal = suffix == ".py" and semantic.get("method") == "python_ast_v3"
+                    hard_python_removal = (suffix == ".py" and semantic.get("method") == "python_ast_v3"
+                                           and _python_import_path_confirmed(name, target))
                     hard_js_ts_removal = _hard_js_ts_import(semantic, suffix)
                     hard_removal = hard_python_removal or hard_js_ts_removal
                     if hard_removal:
@@ -1014,7 +1026,8 @@ def _advance_snapshot_dependency_edges(
                     stats["unresolved_removed"] += 1
                     add_risk(group_key, "import_candidate_points_to_removed_path")
                 add_edge(group_key, target_group)
-                hard_python_import = _hard_python_import(fact, suffix, provider_removed=target.get("removed") is True)
+                hard_python_import = (_hard_python_import(fact, suffix, provider_removed=target.get("removed") is True)
+                                      and _python_import_path_confirmed(name, target_path))
                 hard_js_ts_import = _hard_js_ts_import(fact, suffix, provider_removed=target.get("removed") is True)
                 hard_import = hard_python_import or hard_js_ts_import
                 if hard_import:
@@ -1055,7 +1068,8 @@ def _advance_snapshot_dependency_edges(
             if not target.get("removed") or target["group_key"] == group_key:
                 continue
             target_group = target["group_key"]
-            hard_python = suffix == ".py" and fact.get("method") == "python_ast_v3"
+            hard_python = (suffix == ".py" and fact.get("method") == "python_ast_v3"
+                           and _python_import_path_confirmed(name, target_path))
             hard_js_ts = _hard_js_ts_import(fact, suffix)
             hard = hard_python or hard_js_ts
             if hard:

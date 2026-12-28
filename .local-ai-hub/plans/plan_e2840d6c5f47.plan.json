@@ -47,7 +47,7 @@
         "Native Ollama compatibility business results: /api/show must use installed provider metadata and digest evidence; /api/ps must expose only observed resident identity/context/placement and preserve unknown or incomplete values. Synthetic route tests do not prove live provider or inference behavior.",
         "Business-level Ollama loopback: one local HTTP flow must exercise GET /api/tags and /api/ps, POST /api/show and POST /api/chat, then assert a completed assistant result and usage fields. Synthetic proxy fixtures do not prove live provider dispatch or model inference."
       ],
-      "blocker": "Magnitude benchmark payload, pre-eviction validation, reranker drain and owned-worker startup cleanup passed 11 focused tests on unchanged candidate a063e4e77c20c9208b20bccadb6efed80cc5a3f0eeb31cf15c1dbdf7488f66c2. This was fake-only; live 95B inference and full candidate acceptance remain unverified.",
+      "blocker": "A 13-area run passed 12 groups but concurrent changes invalidated candidate identity and exposed one stale GPU-only test. After its correction knowledge passed 509 tests, also with concurrent changes. A separate stable candidate 6c50f63f8f808c5bf83fa21bbd2b5dad17e3197e13baf7ba82125a2842b108d4 passed Laya, qualification, Git evidence, diagnostics and 79 focused regressions. Current candidate-wide proof remains open.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -65,7 +65,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030, 031–048, 049–075, 076–112, 113–140, audit rounds 3–6, plans and handoffs. Carry forward only current items. Preserve authentic history and receipts; report every remaining NOT_VERIFIED or fail-closed state with its evidence and resolution condition.\n\nCurrent user steering is authoritative over historical publication/release text in the broader plan: work only in the existing master checkout, preserve dirty and staged work, and do not create branches/worktrees/stashes, commit, push, release, install, restart services, pull models, or read/change real user data. Core owns backend, shared contracts, instructions, docs and tests; do not edit desktop-owned paths. Run targeted tests serially and use source/test/runtime evidence labels. Keep model role separate from model identity; preserve fine-tuned embeddings/preprocessing/reranker. Integrate adaptive hardware-aware model selection and actual runner capabilities without unqualified model promotion, silent context/modality reduction, or fabricated resource telemetry. Record concrete scenario, cause, changed paths, targeted verification, actual wiring and remaining boundary in Core00-integrace.md. No live adoption, user data, running installation or qualified model comparison without permitted direct evidence.",
       "kind": "code",
-      "next_action": "Coordinate a stable checkout window for full candidate acceptance and continue installed/runtime gates.",
+      "next_action": "Coordinate current source owners, then validate affected slices and obtain candidate-bound acceptance without disrupting external workloads.",
       "results": [
         {
           "evidence_id": "d0e6b367e510f9469cd7cb79d54646c4e8f9f5613e667b9257e6ee6bd7865c89",
@@ -142,7 +142,7 @@
         "Model/provider, GPU, export/privacy and installer safety constraints remain enforced.",
         "No duplicate implementation task is created."
       ],
-      "blocker": null,
+      "blocker": "Query embedding now preserves auxiliary admission uncertainty. Eight focused synthetic RAG tests passed. Model worker interruption and partial startup cleanup have six focused tests. Live model qualification and independent multilingual holdouts remain unverified.",
       "clarifications": [],
       "depends_on": [
         {
@@ -152,7 +152,7 @@
       ],
       "description": "Check encrypted diagnostic export (plan/task state mismatch and unbound session), cross-vendor retrieval acceleration, smart/polyglot and next-gen preprocessing, trace inspector, existing-card export, local fine-tuning scaffold, C10 ranking, GPU co-admission and installer requirements against source and acceptance. Newer Laya capture spec supersedes older Laya proposal; synthetic card-evaluation pilot is superseded and must not trigger model downloads.",
       "kind": "code",
-      "next_action": "See the expanded knowledge acceptance candidate passed unchanged as 2abff01d9598ad0ba65a2a0b5200c595ff20e067ab0e9e5d37ac36ccdeecdd8e. Independent labeling, multilingual holdouts and live runtime qualification remain open.",
+      "next_action": "Independently verify current cross-module retrieval and authorized live qualification; retain source and runtime evidence separately.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -164,7 +164,7 @@
       ],
       "title": "Reconcile remaining specification-led features",
       "work_phase": "verification",
-      "work_status": "done"
+      "work_status": "in_progress"
     },
     "task_host": {
       "acceptance_criteria": [
@@ -217,12 +217,12 @@
         "Measure integrity-hash checks at process start, genuine same-role weight replacement, and ordinary model switching. Ordinary switching must not repeat checks; use isolated counters/fixtures without modifying model files.",
         "For every claim distinguish current-source review, isolated test, installed runtime, real desktop UI, and production evidence. Preserve other owners' dirty WIP. No old patch replay, unattended deployment, destructive change, restart, model pull, training, or heavy benchmark without separate authorization and coordination."
       ],
-      "blocker": "Crosswalk HUB-001–140 reconciled against available historical handoffs and generator in docs/PLAN_TASK_RECONCILIATION_2026-12-16.md. Original individual criteria for HUB-003/004/030 remain unknown; historical claims and conflicting numbering are explicitly separated from current proof. Live and cross-platform gates remain open.",
+      "blocker": "Local master history search found HUB-003 only in reconciliation references and no HUB-030 or original roadmap files. Original individual criteria remain unproven; do not infer them from aggregate plan titles.",
       "clarifications": [],
       "depends_on": [],
       "description": "Crosswalk all current design specs (16 files at this checkout, including the 2026-11-19 managed-autoupdates spec), docs/superpowers/plans, audit rounds 1-6 and HUB-001-140, status/missing-work documents, all persisted plan records, and handoffs. Compare every claim with current HEAD and live task evidence. Mark DONE/OPEN/BLOCKED/SUPERSEDED with source and exact evidence. Preserve original task criteria and deduplicate overlap, especially HUB-001-030 across plan_8a8d211b8ccc and plan_a543955bee5d.\n\nF7 checkpoints are recorded in docs/REPO_WIDE_END_TO_END_AUDIT_2026-12-16.md and task_ops_release. Current isolated wheel smoke validates packaged source plus real local HTTP readiness; it does not prove a prior operator installation upgrade, service-manager registration or hosted CI. Prior service start and readiness now gate rollback confirmation.",
       "kind": "code",
-      "next_action": "Recover original individual requirements for HUB-003/004/030 if available; validate remaining acceptance against current candidate and installed native/host evidence.",
+      "next_action": "Recover original individual requirements for HUB-003/004/030 if the original roadmap becomes available; validate remaining acceptance against current candidate.",
       "results": [
         {
           "evidence_id": "2efbd29a9751e011906d430f5d7b4257e779f0b7ee571f9b998cc62c2236c6bb",
@@ -285,7 +285,7 @@
         "Evaluation reports candidate evidence without implicitly activating or promoting a model.",
         "Model/category promotion and training occur only through their explicit approved workflow."
       ],
-      "blocker": "Seven scoped Laya HTTP/MCP behavior tests passed with explicit curation defaults. Independent paired labels and verified live runtime remain unavailable; no rollout.",
+      "blocker": "Local Laya focused gate passed 156 tests on unchanged candidate 6c50f63f8f808c5bf83fa21bbd2b5dad17e3197e13baf7ba82125a2842b108d4 at HEAD b68dd4d4. Target-digest binding and explicit reconfirmation are covered. Independent paired labels and authorized live promotion remain unverified.",
       "clarifications": [],
       "depends_on": [
         {
@@ -295,7 +295,7 @@
       ],
       "description": "Verify explicit candidate inventory, authentic example/outcome links, provenance, independent labels, and group-safe paired evaluation. Ordinary configured Laya advisory remains available without candidate evaluation receipts. Model/category promotion or training remains a separate explicit decision; evaluation results describe evidence and do not silently promote.",
       "kind": "code",
-      "next_action": "Verify candidate promotion with independent paired labels and verified live runtime when available.",
+      "next_action": "Verify independent paired labels and authorized live promotion on current candidate.",
       "results": [
         {
           "evidence_id": "1c3b025609175089a25aa84cac62758cdf9dee8afd2aded32bf4a27ae77bf217",
@@ -391,7 +391,7 @@
         "Laya device preference follows NPU, GPU, iGPU, CPU where the exact provider supports each device. Embedding/reranker NPU routes and fallback require real capability and same-workload quality evidence; no silent CPU/iGPU promotion.",
         "Hash model/runtime assets at process start or actual same-role artifact replacement, not during ordinary model switching. Process-bound evidence must prove runtime identity and actual device placement."
       ],
-      "blocker": "Read-only Hub status req_ace159426c9e reports online, active qwen3-vl:4b-instruct-q4_K_M, nominal VRAM. Six selected installed on-disk modules match checkout SHA256 (HTTP server, scheduler, Magnitude, tiered, MCP, Agent OS); process started after their current mtimes. In-memory/full candidate identity and requested Qwen preprocessing workload remain unproven. No restart or inference performed.",
+      "blocker": "Earlier read-only Hub status reported online, nominal VRAM and active qwen3-vl:4b-instruct-q4_K_M; six installed on-disk modules matched checkout then. Subsequent source changes invalidate current runtime alignment proof. Separately, local Magnitude manifest, executable and configured NemoChonk 95B alias match supplied identity; synthetic benchmark payload accepted. No live inference here.",
       "clarifications": [],
       "depends_on": [
         {
@@ -401,7 +401,7 @@
       ],
       "description": "Resolve the release-copy/source mismatch using the supported service update path. Preserve state/config/provider and Active mode. Verify actual Hub process identity, background progress, file-card enrichment, RAG embedding space and a fresh query; restore cap 7 only after progress. Recheck Klinika SQLite write-budget/selector findings and endpoint reliability on current runtime.",
       "kind": "code",
-      "next_action": "Verify managed runtime with authorized real Qwen3.5 4B Q4 GPU preprocessing; retain actual placement and completed workload evidence.",
+      "next_action": "Verify managed preprocessing runtime identity and authorized GPU placement on current source. Reconcile user-owned NemoChonk live benchmark receipt separately.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -417,14 +417,15 @@
     },
     "task_visual_hub": {
       "acceptance_criteria": [],
-      "blocker": null,
+      "blocker": "Read actual Local AI Hub 8.2.1 window accessibility tree: overview, project navigation, cached refresh, not-reported model state, and usage controls present. Window was minimized again before project navigation could be verified. Installed binary predates current source; current native build deferred while external workloads run.",
       "clarifications": [],
       "depends_on": [],
       "description": "",
       "kind": "code",
-      "next_action": "Scoped native fixture proof: desktop source SHA256 b8988657e0b2a2c88396f5d4178d5bb7caa223441ce9abc2019c74fe6d020492, binary SHA256 562811f8d6c48757535b9a85fca8e97d7204eb724de249a285354bc28df82127. Offline build, 10 focused tests, 73-route render and pointer sweep passed. Report desktop/target/final-route-proof-a1fc30383a2e4fa99bb3d6783ad95631/report.json. Whole checkout changed outside desktop; installed/live acceptance remains separate.",
+      "next_action": "Verify current native source in a serialized test slot, then validate remaining live navigation and installed acceptance.",
       "title": "Native Hub visual hierarchy and interaction redesign across all areas",
-      "work_status": "completed"
+      "work_phase": "verification",
+      "work_status": "in_progress"
     }
   },
   "title": "Unified Local AI Hub completion plan"

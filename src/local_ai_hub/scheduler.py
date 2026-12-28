@@ -871,6 +871,33 @@ class AffinityScheduler:
             return None
         return self._record_profile_vram(rows).get(model_key) or None
 
+    def _make_room_for_managed_load(self, model: str, resource: dict[str, Any],
+                                    deadline: float) -> None:
+        """Reclaim only idle auxiliary memory before normal foreground admission."""
+        from .managed_routes import managed_model_names
+
+        expire = getattr(self, "expire_idle_reranker", None)
+        settings = self.config.get("llama_cpp", {})
+        if (not callable(expire) or model == self._active_model
+                or settings.get("managed_with_ollama") is not True
+                or model not in managed_model_names(settings)
+                or _gpu_telemetry_freshness_reason(resource) is not None):
+            return
+        capacity = _gpu_capacity_bytes(resource)
+        required = self._configured_model_vram_estimate(model)
+        balancer = getattr(self.runtime, "vram_balancer", None)
+        from .vram_balancer import VRAMBalancer
+        if (not capacity or not required or not capacity[1] < required <= capacity[0]
+                or not isinstance(balancer, VRAMBalancer) or time.monotonic() >= deadline):
+            return
+        try:
+            if expire():
+                # No speculative memory credit. Admission uses a new device sample.
+                balancer.status(force=True, after_unload=True,
+                                max_wait_seconds=max(0.0, deadline - time.monotonic()))
+        except (OSError, RuntimeError, ValueError):
+            logging.getLogger(__name__).warning("Idle reranker reclamation not confirmed")
+
     def _configured_model_vram_estimate(self, model_key: str) -> int | None:
         config = getattr(self, "config", {})
         scheduler_config = config.get("scheduler", {}) if isinstance(config, dict) else {}
@@ -2001,6 +2028,11 @@ class AffinityScheduler:
             if request_budget_remaining <= 0:
                 raise SchedulerAdmissionTimeoutError("async request completion reserve exhausted before scheduler admission")
             effective_wait_timeout = min(effective_wait_timeout, request_budget_remaining)
+        from .service_cancellation import resolve_request_cancel_event
+
+        # Own a signal even for callers without one. A timeout must reach the
+        # worker without mutating an event owned by the caller.
+        cancel_event = resolve_request_cancel_event(cancel_event) or threading.Event()
         request_deadline = time.monotonic() + effective_wait_timeout
         relevance_deadline = current_resident_relevance_deadline()
         if relevance_deadline is not None:
@@ -2031,6 +2063,8 @@ class AffinityScheduler:
                 # of probing again immediately while holding the queue lock.
                 if resource.get("telemetry_stale") is True:
                     stale_resource = resource
+                elif not background and not (cancel_event and cancel_event.is_set()):
+                    self._make_room_for_managed_load(model, resource, request_deadline)
         preempt_hook: Callable[[], bool | None] | None = None
         with self._cond:
             relevance_deadline = current_resident_relevance_deadline()
@@ -2048,15 +2082,9 @@ class AffinityScheduler:
                     result.update(resident_dispatch_stage="admission", resident_dispatch_reason=reason)
                 return result
             try:
-                from .service_cancellation import resolve_request_cancel_event
-
-                # The scheduler owns a cancellation signal even when the caller
-                # supplied none (for example a benchmark). Link parent signals
-                # without setting the caller's event on scheduler timeout.
-                job_cancel_event = resolve_request_cancel_event(cancel_event) or threading.Event()
                 job = self._queue_job_locked(
                     model, source=source, execute=execute, priority=priority,
-                    background=background, cancel_event=job_cancel_event, deadline=request_deadline,
+                    background=background, cancel_event=cancel_event, deadline=request_deadline,
                                     execution_resource=execution_resource,
                     cpu_memory_estimate=cpu_memory_estimate,
                     request_context_tokens=request_context_tokens,
@@ -2247,7 +2275,7 @@ class AffinityScheduler:
         with self._cond:
             job = self._queue_job_locked(
                 model, source=source, execute=execute, priority=priority, background=background,
-                cpu_memory_estimate=cpu_memory_estimate,
+                cpu_memory_estimate=cpu_memory_estimate, cancel_event=threading.Event(),
             )
             self._cond.notify_all()
             return job
@@ -4867,7 +4895,15 @@ class AffinityScheduler:
                 ]
                 for job in abandoned:
                     self._pending.remove(job)
+                    self._release_unstarted_gpu_capacity_locked(job)
+                    job.gpu_outcome_unknown = bool(
+                        job is getattr(self, "_preparing_gpu_job", None) and self._internal_gpu_uncertain
+                    )
+                    job.error = "model preparation cancelled before inference"
+                    job.finished_at = now
+                    job.done.set()
                     self._stats["cancelled_pending"] += 1
+                self._cond.notify_all()
                 self._stats["model_switch_cancellations"] = int(self._stats.get("model_switch_cancellations", 0)) + 1
                 # Preparation may already have unloaded the old model. Force the next
                 # dispatch to re-check residency instead of trusting a stale affinity.

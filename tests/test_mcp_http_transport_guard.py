@@ -12,6 +12,31 @@ from mcp.server.fastmcp import FastMCP
 from local_ai_hub.mcp_http import _DisconnectCancellation, create_app
 
 
+def test_excessively_nested_json_is_rejected_without_dispatch():
+    async def run():
+        async def sdk(scope, receive, send):
+            pytest.fail("Malformed request reached SDK")
+
+        body = b"[" * 10000 + b"]" * 10000
+        messages = []
+
+        async def receive():
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        async def send(message):
+            messages.append(message)
+
+        scope = {"type": "http", "method": "POST", "path": "/mcp",
+                 "headers": [(b"mcp-session-id", b"fixture")]}
+        guard = _DisconnectCancellation(sdk)
+        await guard(scope, receive, send)
+        assert messages[0]["status"] == 400
+        assert json.loads(messages[1]["body"])["error"]["code"] == -32700
+        assert not guard._active_requests
+
+    asyncio.run(run())
+
+
 def test_asgi_cancellation_notifies_sdk_for_active_tool():
     async def run():
         started, notified = asyncio.Event(), asyncio.Event()

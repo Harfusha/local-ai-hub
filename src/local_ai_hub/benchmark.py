@@ -975,6 +975,13 @@ class HardwareBenchmarkRunner:
                 "inference_attempts": result.get("inference_attempts"),
                 "inference_attempts_status": result.get("inference_attempts_status", "unknown"),
             }
+            if result.get("scheduler_state") in ("pending", "dispatching", "running"):
+                record["scheduler_state"] = result["scheduler_state"]
+            for key in ("wait_reason", "job_id"):
+                value = result.get(key)
+                if (isinstance(value, str) and value.isascii() and 0 < len(value) <= 80
+                        and all(char.isalnum() or char in "_-" for char in value)):
+                    record[key] = value
             self._persist_record(record)
             return {**result, "attempt_recorded": True}
         return result
@@ -1526,6 +1533,7 @@ class HardwareBenchmarkRunner:
                 if isinstance(exc, TimeoutError):
                     result.update(timed_out=True, outcome_unknown=True, retryable=False)
                     if isinstance(exc, SchedulerTimeoutError):
+                        result["error_code"] = exc.error_code
                         result["scheduler_state"] = exc.state
                         if isinstance(exc.wait_reason, str):
                             result["wait_reason"] = exc.wait_reason

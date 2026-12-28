@@ -164,3 +164,14 @@ def test_event_report_and_realtime_cache_hits_refresh_writer_status(tmp_path: Pa
     assert report["summary"]["detail"]["status"] == "incomplete"
     assert live["summary_cache_stale"] is True
     assert live["detail"]["status"] == "incomplete"
+
+
+def test_reset_preserves_state_when_writer_cannot_drain(tmp_path: Path, monkeypatch) -> None:
+    store = _store_without_writer(tmp_path)
+    assert store._enqueue("test", {"index": 1}) is True
+    before = dict(store._stats)
+    monkeypatch.setattr(store, "flush", lambda timeout: False)
+
+    assert store.reset() is False
+    assert store._stats == before
+    assert store._queue.qsize() == 1

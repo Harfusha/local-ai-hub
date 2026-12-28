@@ -33,7 +33,9 @@ class InlineScheduler:
     """Synchronous scheduler fixture matching the shared admission contract."""
 
     def submit(self, model, *, source, execute, priority=5, wait_timeout=None,
-               background=False, cancel_event=None):
+               queue_timeout_seconds=None, background=False, cancel_event=None,
+               execution_resource=None, cpu_context_tokens=None, request_context_tokens=None,
+               task_strategy=None, resident_basalt_context=None, resident_vision_context=None):
         assert model == "synthetic:1"
         assert source.startswith("tool-agent:")
         assert callable(execute)

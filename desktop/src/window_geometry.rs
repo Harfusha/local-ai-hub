@@ -24,11 +24,9 @@ fn corrected_size(size: Vec2, available: Vec2) -> (Vec2, Vec2) {
         DEFAULT_SIZE.min(available)
     } else if below(size, minimum) {
         size.max(minimum).min(available)
-    } else if minimum != MIN_SIZE {
-        // On very small displays, even the ordinary minimum may not fit.
-        size.min(available)
     } else {
-        size
+        // Restored windows must also fit a smaller monitor's work area.
+        size.min(available)
     };
     (minimum, resize)
 }
@@ -147,10 +145,9 @@ impl Recovery {
             self.reduced_minimum = reduced;
             ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(minimum));
         }
-        if (corrected - size).length() <= 0.5 {
-            return;
+        if (corrected - size).length() > 0.5 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(corrected));
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(corrected));
         if let Some(position) = outer
             .zip(work)
             .and_then(|(outer, work)| corrected_position(outer, corrected, chrome, work))
@@ -184,6 +181,15 @@ mod tests {
         assert_eq!(
             corrected_size(egui::vec2(390.0, 499.8), available).1,
             egui::vec2(390.0, 499.8)
+        );
+    }
+
+    #[test]
+    fn restored_window_larger_than_work_area_is_constrained() {
+        let available = egui::vec2(900.0, 620.0);
+        assert_eq!(
+            corrected_size(egui::vec2(1200.0, 760.0), available),
+            (MIN_SIZE, available)
         );
     }
 

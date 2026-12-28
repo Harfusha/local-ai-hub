@@ -111,6 +111,7 @@ class AppRuntimeMixin:
         self.reranker = Reranker(self.config, training_collector=self.training_collector)
         self.reranker._native_auxiliary_floor = self.scheduler.native_auxiliary_capacity_floor
         self.reranker._native_auxiliary_reclaim = self.scheduler.prepare_native_auxiliary_capacity
+        self.scheduler.expire_idle_reranker = getattr(self.reranker, "expire_idle_cuda_worker", None)
         bundles = self.config.get("bundles") or {}
         self.artifacts = ArtifactStore(
             state_dir,
@@ -492,6 +493,11 @@ class AppRuntimeMixin:
                 action()
             except Exception as exc:
                 self.logger.debug("watchdog: %s failed: %s", name, type(exc).__name__)
+
+        store = getattr(self.scheduler, "_external_gpu_store", None)
+        cleanup = getattr(store, "reap_dead_auxiliary_capacity_leases", None)
+        if callable(cleanup) and not self._shutdown.is_set():
+            run_step("startup auxiliary GPU cleanup", cleanup)
 
         while not self._shutdown.wait(interval):
             try:

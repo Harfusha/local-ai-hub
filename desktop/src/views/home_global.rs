@@ -1290,6 +1290,9 @@ pub(super) fn current_work(
     save_ctx: Option<(&egui::Context, u64)>,
 ) -> Option<Action> {
     let t = |label| translations::text(locale, label);
+    // Disabled sources can retain cached rows and counts. Treat both as unknown.
+    let observability = observability.filter(|source| source["enabled"] != false);
+    let scheduler = scheduler.filter(|source| source["enabled"] != false);
     let mut rows = Vec::new();
     let mut known_total = 0usize;
     let mut source_available = false;
@@ -1342,7 +1345,7 @@ pub(super) fn current_work(
     let last_reported = snapshot_stale || source_stale || snapshot.is_some_and(|value| {
         value["snapshot_cached"] == true || value["hub_online"] == false
     });
-    if let Some(obs) = observability {
+    if let Some(obs) = observability.filter(|obs| obs["enabled"] != false) {
         source_available = true;
         let requests = obs["active_requests"]
             .as_array()
@@ -1382,7 +1385,7 @@ pub(super) fn current_work(
             }
         }));
     }
-    if let Some(queue) = scheduler {
+    if let Some(queue) = scheduler.filter(|queue| queue["enabled"] != false) {
         source_available = true;
         let running = queue["inflight_jobs"]
             .as_array()
@@ -3164,6 +3167,7 @@ fn recent_requests(
                     expanded = !expanded;
                     ui.data_mut(|data| data.insert_temp(details_id, expanded));
                 }
+                ui.ctx().accesskit_node_builder(details.id, |node| node.set_expanded(expanded));
             };
             let width = ui.available_width();
             let gap = 6.0;

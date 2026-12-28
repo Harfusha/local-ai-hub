@@ -100,13 +100,14 @@ def _safe_worker_error(value: object) -> str:
     return "model worker reported an error"
 
 
+class _ModelProcessCleanupUnconfirmed(RuntimeError):
+    def __init__(self, transport: _ModelProcess) -> None:
+        super().__init__("model process startup cleanup unconfirmed")
+        self.transport = transport
+
+
 class _ModelProcess:
     def __init__(self, argv: list[str], *, env: dict[str, str] | None = None) -> None:
-        self.process = popen_managed(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-        if self.process.stdin is None or self.process.stdout is None or self.process.stderr is None:
-            terminate_tree(self.process.pid, process_handle=self.process, grace_seconds=0.2)
-            raise RuntimeError("model process pipes unavailable")
-        self._stdin, self._stdout, self._stderr = self.process.stdin, self.process.stdout, self.process.stderr
         self._responses: queue.Queue[Any] = queue.Queue(maxsize=2)
         self._lock = threading.Lock()
         self._close_lock = threading.Lock()
@@ -119,8 +120,19 @@ class _ModelProcess:
         self._stderr_ready = threading.Event()
         self._reader = threading.Thread(target=self._read, daemon=True, name="model-response")
         self._stderr_reader = threading.Thread(target=self._read_stderr, daemon=True, name="model-stderr")
-        self._stderr_reader.start()
-        self._reader.start()
+        self.process = popen_managed(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        self._stdin, self._stdout, self._stderr = self.process.stdin, self.process.stdout, self.process.stderr
+        try:
+            if self._stdin is None or self._stdout is None or self._stderr is None:
+                raise RuntimeError("model process pipes unavailable")
+            self._stderr_reader.start()
+            self._reader.start()
+        except BaseException:
+            try:
+                self.close()
+            except Exception as cleanup_error:
+                raise _ModelProcessCleanupUnconfirmed(self) from cleanup_error
+            raise
 
     def _read_stderr(self) -> None:
         try:
@@ -250,19 +262,22 @@ class _ModelProcess:
         with self._close_lock:
             if self._closed:
                 return
-            terminate_tree(self.process.pid, process_handle=self.process, grace_seconds=0.2)
+            if not getattr(self, "_tree_drained", False):
+                if not terminate_tree(self.process.pid, process_handle=self.process, grace_seconds=0.2):
+                    raise RuntimeError("model process tree cleanup unconfirmed")
+                self._tree_drained = True
             try:
                 self.process.wait(timeout=1.5)
             except subprocess.TimeoutExpired:
                 raise RuntimeError("model process cleanup unconfirmed") from None
             for thread in [self._reader, self._stderr_reader, *self._writers]:
-                if thread is not threading.current_thread():
+                if thread is not threading.current_thread() and thread.ident is not None:
                     thread.join(timeout=0.5)
             if any(thread.is_alive() for thread in [self._reader, self._stderr_reader, *self._writers]):
                 raise RuntimeError("model pipe cleanup unconfirmed")
-            self._stdin.close()
-            self._stdout.close()
-            self._stderr.close()
+            for stream in (self._stdin, self._stdout, self._stderr):
+                if stream is not None:
+                    stream.close()
             finalizer = getattr(self.process, "_local_ai_job_finalizer", None)
             if finalizer is not None:
                 finalizer()
@@ -272,6 +287,14 @@ class _ModelProcess:
 
 class DrainedModelLoadTimeout(TimeoutError):
     """The owned worker and its pipes were closed after a load timeout."""
+
+
+class ModelLoadCleanupUnconfirmed(RuntimeError):
+    """A failed constructor whose worker still needs an owner for cleanup."""
+
+    def __init__(self, owner: OwnedNLPModel) -> None:
+        super().__init__("model worker cleanup unconfirmed")
+        self.owner = owner
 
 
 class OwnedNLPModel:
@@ -302,23 +325,36 @@ class OwnedNLPModel:
         self._transport: _ModelProcess | None = None
         self._worker_ready = False
         self._finalizer: weakref.finalize[[], Any] | None = None
-        with self._worker_lock:
-            metadata = self._start_worker()
-            self._metadata = metadata
+        try:
+            with self._worker_lock:
+                metadata = self._start_worker()
+                self._metadata = metadata
+            self.model_name = metadata["model_name"]
+            self.prompts = metadata.get("prompts", {})
+            self.default_prompt_name = metadata.get("default_prompt_name")
+            self.config = SimpleNamespace(_commit_hash=metadata.get("revision"))
+            self.max_seq_length = metadata.get("max_seq_length", max_length)
+            self.cuda_precision_contract = metadata.get("cuda_precision_contract")
+            self.cuda_device = metadata.get("cuda_device")
             self._schedule_idle()
-        self.model_name = metadata["model_name"]
-        self.prompts = metadata.get("prompts", {})
-        self.default_prompt_name = metadata.get("default_prompt_name")
-        self.config = SimpleNamespace(_commit_hash=metadata.get("revision"))
-        self.max_seq_length = metadata.get("max_seq_length", max_length)
-        self.cuda_precision_contract = metadata.get("cuda_precision_contract")
-        self.cuda_device = metadata.get("cuda_device")
+        except BaseException:
+            if self._transport is not None:
+                try:
+                    self._stop_worker()
+                except Exception as cleanup_error:
+                    raise ModelLoadCleanupUnconfirmed(self) from cleanup_error
+            raise
 
     def _start_worker(self) -> dict[str, Any]:
         precision = self._spec.get("cuda_precision_contract")
         if precision is not None and (self._source_current is None or self._source_current() is not True):
             raise RuntimeError("verified E5 source changed before CUDA load")
-        transport = _ModelProcess(self._argv, env=self._env)
+        try:
+            transport = _ModelProcess(self._argv, env=self._env)
+        except _ModelProcessCleanupUnconfirmed as error:
+            self._transport = error.transport
+            self._finalizer = weakref.finalize(self, error.transport.close)
+            raise
         self._transport = transport
         self._finalizer = weakref.finalize(self, transport.close)
         self._worker_ready = False
@@ -372,6 +408,18 @@ class OwnedNLPModel:
                 owner._start_idle_timer(remaining)
                 return
             owner._stop_worker()
+
+    def expire_idle_worker(self) -> bool:
+        """Apply normal idle expiry early, without waiting behind inference."""
+        if not self._worker_lock.acquire(blocking=False):
+            return False
+        try:
+            if self._closed or self._transport is None or not self._worker_ready:
+                return False
+            self._stop_worker()
+            return True
+        finally:
+            self._worker_lock.release()
 
     def _schedule_idle(self) -> None:
         self._idle_deadline = time.monotonic() + _IDLE_WORKER_SECONDS

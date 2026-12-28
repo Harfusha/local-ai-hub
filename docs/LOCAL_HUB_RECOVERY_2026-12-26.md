@@ -1352,3 +1352,15 @@ The isolated candidate passed 266 focused tests across scheduler recovery, GPU a
 A real Qwen 7B Ollama benchmark completed with one inference, 3 backend-counted tokens, 71.92 tokens/s and 3900.17 ms TTFT. This short sample is not a quality evaluation. MiniCPM 15B request `req_06b11c52b5ab` ended after scheduler timeout with zero physical inference attempts. Mistral95B remains unverified. No uncertain request was replayed.
 
 Post-deployment inventory revision `081cc5b6a3f34eb32063db78c311eb5063cf14c0f3b849d682f118c1ebfd561b` had 75 registrations, including the new restore fixture. Status counts were 22 waiting, 4 running, 3 queued, 26 stale, 6 missing, 2 error and 12 paused. Content projection reported 1 indexed, 42 pending, 26 metadata-only and 6 unavailable. Full indexing remains unverified. The two errors concern paused synthetic restore fixtures.
+
+The Windows login entries for the managed supervisor and `Local AI Hub` desktop were present. The desktop entry targets the installed executable with `--tray`.
+
+A bounded live RAG search (`req_f2058c6ef4d6`) returned results with degraded retrieval. The reranker was GPU-reserved and the embedding-space rebuild was pending. A single explicit root index request (`req_f2b45506a3b5`) was accepted as durable job `95e770dcaaf74671b7666bf3d7217bc4`. Its wait result reported running at `embedding chunks (192/16255)`. Completion is unverified. No duplicate indexing request was submitted.
+
+The Hub-root index job ended with `source_changed_before_publish` and an unknown outcome. The source guard had rejected publication after a workspace change. The fix allows one rescan with cached exact vectors while preserving the original yield and cancellation callback. The job was not replayed.
+
+Wheel `f9be3d137671a410c8c6aea40e8fd98b9f6adea7db3ee41c27adb4e8973dca36` was installed with the managed service stopped and started. The previous wheel remains available. The pinned wheel passed 68 targeted RAG and benchmark tests with 3 symlink tests skipped on Windows. The new background-yield test passed as part of 5 atomic-rescan tests against the isolated wheel.
+
+The installed desktop again restored 2 files, 2 cards and 2 RAG chunks with HTTP 200. See `artifacts/build/verification/desktop-restore-e2e-20261222-01/master-rag-2a955f2166aa4e08ac653415953cf567.json`.
+
+The separate Harfusha index job `ae577b782c08470d9d50f5bda6199068` last reported all 33,197 embedding chunks processed, with publication still pending. Its completion remains unverified. Deployment and further live indexing are coordinated by the designated deployment owner.

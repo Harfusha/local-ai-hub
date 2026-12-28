@@ -3464,6 +3464,11 @@ def run_benchmark(
         rag_batch_root.mkdir(parents=True, exist_ok=True)
         rag_batch_path.parent.mkdir(parents=True, exist_ok=True)
         rag_batch_path.write_text("synthetic RAG batch source\n", encoding="utf-8")
+        # This synthetic benchmark instruments the legacy store directly.
+        # The application exposes a workspace router, whose private methods
+        # do not implement the store's instrumentation contract.
+        original_rag_router = app.rag
+        app.rag = getattr(original_rag_router, "legacy_store", original_rag_router)
         original_rag_chunks = app.rag._chunks
         original_embed = app.services.embed
         had_original_service_space_id = hasattr(app.services, "space_id")
@@ -3880,6 +3885,7 @@ def run_benchmark(
                     "query": clean_query,
                     "top_k": 10,
                     "reranker": False,
+                    "reranker_execution_identity": "unused",
                     "allow_cpu_fallback": allow_cpu_fallback,
                     "semantic_only": False,
                     "lexical_only": False,
@@ -3980,6 +3986,7 @@ def run_benchmark(
         finally:
             app.rag._chunks = original_rag_chunks
             app.rag._embedding_retrieval_route = original_embedding_retrieval_route
+            app.rag = original_rag_router
             app.services.embed = original_embed
             if had_original_service_space_id:
                 app.services.space_id = original_service_space_id
@@ -4394,7 +4401,8 @@ def run_benchmark(
 
         def chunk_synthetic_source(index: int) -> dict[str, int]:
             case = rag_chunk_cases[index]
-            return {"chunk_count": len(app.rag._chunks(case["content"], case["path"].name))}
+            store = getattr(app.rag, "legacy_store", app.rag)
+            return {"chunk_count": len(store._chunks(case["content"], case["path"].name))}
 
         if has_paired_rag_chunk_plan:
             rag_chunk_sample_ids = [case["sample_id"] for case in rag_chunk_cases]
@@ -4420,10 +4428,11 @@ def run_benchmark(
             )
         else:
             rag_sample = files[0].read_text(encoding="utf-8")
+            store = getattr(app.rag, "legacy_store", app.rag)
             stages["hub_rag_chunking"] = _measure_stage_regimes(
                 "RAGStore._chunks_chunker_only",
-                lambda _index: {"chunk_count": len(app.rag._chunks(rag_sample, files[0].name))},
-                lambda _index: {"chunk_count": len(app.rag._chunks(rag_sample, files[0].name))},
+                lambda _index: {"chunk_count": len(store._chunks(rag_sample, files[0].name))},
+                lambda _index: {"chunk_count": len(store._chunks(rag_sample, files[0].name))},
                 comparison_repetitions,
                 definition="Unpaired direct LocalAIApp RAGStore._chunks calls on one synthetic source file because corpus lacks enough distinct cases; no sample identities asserted.",
             )
@@ -4440,7 +4449,8 @@ def run_benchmark(
                 queued_at = time.perf_counter()
                 task_id = f"benchmark-{uuid.uuid4().hex}"
                 submitted = app.async_jobs.submit(
-                    "reason", {"task_id": task_id, "task": "T02 queue admission probe"},
+                    "route", {"task_id": task_id, "task": "T02 queue admission probe",
+                              "context": "Synthetic queue admission fixture", "root": str(repo_root)},
                     dispatch_delay_seconds=30.0,
                 )
                 if (

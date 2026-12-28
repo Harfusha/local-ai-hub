@@ -7,6 +7,23 @@ import pytest
 from local_ai_hub.vram_balancer import VRAMBalancer
 
 
+def test_future_gpu_sample_is_never_fresh():
+    balancer = VRAMBalancer()
+    timestamp = time.time() + 60
+    with patch("local_ai_hub.vram_balancer.time.time", return_value=timestamp - 60):
+        sampled = balancer._status_from_telemetry({
+            "available": True, "timestamp": timestamp,
+            "vram_total_mb": 8192, "vram_used_mb": 1024,
+        })
+        assert sampled["telemetry_stale"] is True
+        assert sampled["sample_age_seconds"] is None
+        with balancer._condition:
+            balancer._last_status = {**sampled, "telemetry_stale": False}
+            cached = balancer._current_status_locked()
+        assert cached["telemetry_stale"] is True
+        assert cached["sample_age_seconds"] is None
+
+
 def test_cached_gpu_sample_age_advances_before_admission():
     balancer = VRAMBalancer()
     timestamp = time.time() - 3

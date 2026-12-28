@@ -486,6 +486,17 @@ def test_repo_search_and_evidence_get_bind_routes_in_real_evidence_store(tmp_pat
         [evidence_ids[0]], ["artifact"], root=str(tmp_path)
     ) is False
 
+    # A retained evidence ID must report stale after its source changes.
+    assert fetched["source_verified"] is True and fetched["stale"] is False
+    (root / "indexed.py").write_text("changed source", encoding="utf-8")
+    stale = agent._execute_tool(
+        "evidence_get", {"evidence_id": evidence_ids[0]}, str(root), str(root)
+    )
+    assert stale["success"] is True
+    assert stale["stale"] is True and stale["source_verified"] is False
+    assert stale["text"] == fetched["text"]
+    assert evidence.get(evidence_ids[0], root=str(tmp_path))["success"] is False
+
 
 @pytest.mark.parametrize("capture_fails", [True, False])
 @pytest.mark.parametrize("session_id", ["session-1", None])

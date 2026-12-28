@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
+
+from tests.test_http_route_operation_acceptance import running_http_hub
 from local_ai_hub.service_bounded_assist import (
     BOUNDED_ASSIST_PROMPT_CONTRACT, ServiceBoundedAssistMixin, _classification_schema, _structured_assist_schema,
     build_assist_prompt,
@@ -602,3 +605,44 @@ def test_assist_uses_primary_without_legacy_role_identity():
                     "text": "INFO Ready.", "labels": ["INFO", "ERROR"]})
     assert service.calls[0][0][0] == "primary-text"
     assert service.calls[0][1]["route"]["model"] == "primary-text"
+
+
+def test_bounded_assist_through_mcp_and_http(running_http_hub, monkeypatch, mcp_diagnostics_enabled):
+    from local_ai_hub import mcp_server
+    from local_ai_hub.client import HubClient
+    from local_ai_hub.features import FeatureSet
+
+    base_url, app = running_http_hub
+    app.config["models"] = {"primary": "fixture-model", "fast_code": "fixture-model"}
+    app.config["ollama"] = {"enabled": True}
+    app.config.setdefault("features", {}).update({"tasks": True, "local_models": True})
+    client = HubClient(auto_start=False)
+    client.base_url = base_url
+    client._http_port = int(base_url.rsplit(":", 1)[1])
+    monkeypatch.setattr(mcp_server, "CLIENT", client)
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet(app.config))
+    monkeypatch.setattr(mcp_server, "ADOPTION_METRICS", None)
+    monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda *a, **k: None)
+    output = [json.dumps({"label": "INFO", "spans": ["INFO"]})]
+    calls = []
+
+    def generate(model, *args, **kwargs):
+        calls.append(model)
+        return {"success": True, "model": model, "text": output[0]}
+
+    monkeypatch.setattr(app.services, "_generate", generate)
+
+    def classify():
+        _, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {
+            "action": "assist", "task_kind": "classify", "purpose": "log_level",
+            "text": "INFO Ready.", "labels": ["INFO", "ERROR"],
+        }))
+        return result
+
+    result = classify()
+    assert result["success"] and result["complete"], result
+    assert result["result"]["label"] == "INFO" and calls == ["fixture-model"]
+    output[0] = json.dumps({"label": "INFO", "spans": ["invented"]})
+    rejected = classify()
+    assert rejected["success"] is False and rejected["complete"] is False, rejected
+    assert "result" not in rejected

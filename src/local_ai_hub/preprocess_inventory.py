@@ -12,7 +12,17 @@ class PreprocessInventoryMixin:
         root = str(row["root"])
         force_options = {"_force_generation": _force_generation} if _force_generation is not None else {}
         base = services_module.Path(root)
-        settings = self._project_settings(root)
+        _, project_context = self._project_config_context(root)
+        policy_digest = getattr(project_context, "config_digest", None)
+        errors = getattr(getattr(project_context, "resolution", None), "error_codes", None)
+        if (getattr(project_context, "settings", None) is None
+                or str(getattr(project_context, "root", "")) != root
+                or type(policy_digest) is not str or len(policy_digest) != 64
+                or any(char not in "0123456789abcdef" for char in policy_digest)
+                or type(errors) is not tuple or errors
+                or not callable(getattr(project_context, "config_is_current", None))):
+            return False
+        settings = project_context.settings
         now = services_module.time.time()
         paths = sorted(set(str(x).replace("\\", "/") for x in dirty_paths if x))
         if not paths:
@@ -151,6 +161,10 @@ class PreprocessInventoryMixin:
             # Keep project-wide derived caches intact. Per-path source rows above
             # are invalidated precisely; a broad change must never clear every
             # module/project cache in one operation.
+        # A policy change can affect files outside this dirty batch. Defer
+        # to full inventory rather than publishing under the old policy.
+        if project_context.config_is_current() is not True:
+            return False
         self._write_retry(_apply)
 
         structural_hash = row.get("structural_hash")
@@ -161,7 +175,7 @@ class PreprocessInventoryMixin:
                 "structure": [(path, services_module.Path(path).suffix.lower()) for path in all_paths],
                 "models": {k: self.config.get("models", {}).get(k) for k in ("fast_code", "heavy_code", "reasoning")},
                 "analyzer": services_module.PREPROCESS_ANALYZER_VERSION,
-                "project_config": getattr(self._project_config_context(root)[1], "config_digest", ""),
+                "project_config": policy_digest,
                 "project_type": getattr(settings, "project_type", None),
                 "solution_path": getattr(settings, "solution_path", None),
                 "language_overrides": getattr(settings, "language_overrides", {}),

@@ -1300,7 +1300,8 @@ def _patch_toml_source(raw: bytes, patch: dict[str, Any]) -> bytes:
             top_level_end = first_table.start() if first_table else len(text)
             assignment = re.search(rf"(?m)^[ \t]*{re.escape(key)}[ \t]*=", text[:top_level_end])
             if assignment:
-                root_patch[key] = {nested_key: nested_value for nested_key, nested_value in value.items() if nested_value is not None}
+                existing = tomllib.loads(text).get(key, {})
+                root_patch[key] = _apply_project_config_patch(existing, value)
             else:
                 missing_tables[key] = value
     first_table = re.search(r"(?m)^[ \t]*\[", text)

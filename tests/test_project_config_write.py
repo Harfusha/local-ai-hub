@@ -12,6 +12,19 @@ from local_ai_hub.project_config import (
 )
 
 
+def test_inline_table_patch_preserves_unedited_siblings(tmp_path):
+    path = tmp_path / ".local-ai.toml"
+    path.write_text('custom_extensions = { text = [".abc"], binary = [".blob"] }\n', encoding="utf-8")
+    result = patch_project_config(
+        tmp_path, expected_revision=project_config_file_revision(tmp_path),
+        patch={"custom_extensions": {"text": [".xyz"]}},
+    )
+    assert result["changed"] is True
+    settings = resolve_project_config(tmp_path).settings
+    assert settings.text_extensions == (".xyz",)
+    assert settings.binary_extensions == (".blob",)
+
+
 def test_project_config_patch_preserves_other_fields_and_returns_new_revision(tmp_path):
     path = tmp_path / ".local-ai.toml"
     original = (

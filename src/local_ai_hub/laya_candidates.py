@@ -187,6 +187,24 @@ def _export_label_provenance(candidate: Mapping[str, Any], targets: Mapping[str,
     }
 
 
+def _require_bound_label(con: sqlite3.Connection, scope: str, task_id: str, candidate_id: str,
+                         candidate: Mapping[str, Any]) -> None:
+    """Require the current label to match an explicit persisted operator confirmation."""
+    category = candidate.get("category")
+    targets = candidate.get("targets")
+    if not isinstance(category, str) or not isinstance(targets, Mapping) or category not in targets:
+        raise ValueError("verified candidate has no valid Laya label")
+    provenance = _export_label_provenance(candidate, {category: targets[category]})
+    row = con.execute(
+        "SELECT metadata_json FROM laya_candidate_events WHERE repository_scope=? AND task_id=? "
+        "AND candidate_id=? AND action='label' ORDER BY rowid DESC LIMIT 1",
+        (scope, task_id, candidate_id),
+    ).fetchone()
+    event = json.loads(row["metadata_json"]) if row is not None else None
+    if not isinstance(event, dict) or any(event.get(key) != value for key, value in provenance.items() if key != "status"):
+        raise ValueError("Laya label requires explicit operator re-review to bind its target")
+
+
 def _human_label_locked(candidate: Mapping[str, Any], status: str) -> bool:
     if status not in {"verified", "exported"}:
         return False
@@ -1115,6 +1133,7 @@ class LayaCandidateStore:
                             task_id=str(row["task_id"]),
                             session_id=str(row["session_id"]),
                         )
+                    _require_bound_label(con, scope, str(row["task_id"]), str(row["candidate_id"]), candidate)
                     question_id = candidate["category"]
                     target = candidate.get("targets", {}).get(question_id)
                     if not isinstance(target, str) or target not in candidate["questions"][question_id]["criteria"]:
@@ -1500,6 +1519,7 @@ class LayaCandidateStore:
                         task_id=str(row["task_id"]),
                         session_id=str(row["session_id"]),
                     )
+                _require_bound_label(con, scope, str(row["task_id"]), str(row["candidate_id"]), candidate)
                 question_id = candidate["category"]
                 target = candidate.get("targets", {}).get(question_id)
                 if not isinstance(target, str) or target not in candidate["questions"][question_id]["criteria"]:
@@ -1637,6 +1657,7 @@ class LayaCandidateStore:
             runtime_bindings = []
             for row in rows:
                 candidate = json.loads(row["candidate_json"])
+                _require_bound_label(con, scope, str(row["task_id"]), str(row["candidate_id"]), candidate)
                 group_root = group_roots[row["group_id"]]
                 split_name = _split_for_group(group_root)
                 record_hash = hashlib.sha256(row["candidate_json"].encode("utf-8")).hexdigest()
@@ -1883,6 +1904,7 @@ class LayaCandidateStore:
                         or not _candidate_hash_matches(row["current_hash"], scope, str(row["task_id"]),
                                                        str(row["session_id"]), encoded)):
                     raise ValueError("non-test candidate content changed since snapshot")
+                _require_bound_label(con, scope, str(row["task_id"]), str(row["candidate_id"]), json.loads(encoded))
 
             category_rows: dict[str, list[dict[str, Any]]] = {}
             category_tests: dict[str, int] = {}
@@ -1907,6 +1929,7 @@ class LayaCandidateStore:
                 ):
                     raise ValueError("test candidate content changed since snapshot")
                 candidate = json.loads(encoded)
+                _require_bound_label(con, scope, str(row["task_id"]), str(row["candidate_id"]), candidate)
                 category = candidate.get("category")
                 if type(category) is not str or type(candidate.get("targets")) is not dict:
                     raise ValueError("test candidate label is malformed")
@@ -1980,6 +2003,11 @@ class LayaCandidateStore:
                     expected_method = _RUNTIME_BASELINE_METHODS.get(category)
                     allowed_baseline = {"ready", "not_ready"} if category == DecisionCategory.COMPLETION_GAP.value else set(options)
                     expected_baseline = baseline_method == expected_method and baseline_suggestion in allowed_baseline
+                # A completion gate predicts readiness; Laya predicts which action to take.
+                # These labels have different meanings and cannot support paired accuracy.
+                if category == DecisionCategory.COMPLETION_GAP.value and expected_baseline:
+                    excluded_reasons["baseline_task_mismatch"] = excluded_reasons.get("baseline_task_mismatch", 0) + 1
+                    continue
                 if (
                     output.get("success") is not True
                     or type(suggestion) is not str
@@ -2332,6 +2360,15 @@ class LayaCandidateStore:
                 current = row["status"]
                 now = time.time()
                 if action == "label":
+                    if current in {"verified", "exported"}:
+                        target = _identity(op["target"], "review target")
+                        if (candidate.get("targets") != {candidate["category"]: target}
+                                or target not in candidate["questions"][candidate["category"]]["criteria"]):
+                            raise ValueError("re-review must confirm the existing allowed label")
+                        provenance = _export_label_provenance(candidate, {candidate["category"]: target})
+                        self._event(con, candidate_id, scope, row["task_id"], action,
+                                    {key: value for key, value in provenance.items() if key != "status"}, now)
+                        return {"success": True, "candidate_id": candidate_id, "status": current}
                     if current not in {"pending", "reviewed", "ambiguous"}:
                         raise ValueError("candidate cannot be labeled in current state")
                     target = _identity(op["target"], "review target")
@@ -2354,7 +2391,8 @@ class LayaCandidateStore:
                     )
                     self._event(
                         con, candidate_id, scope, row["task_id"], action,
-                        {"method": "local_operator_confirmation", "rubric_version": _LABEL_RUBRIC_VERSION}, now,
+                        {"method": "local_operator_confirmation", "rubric_version": _LABEL_RUBRIC_VERSION,
+                         "target_sha256": targets_sha256}, now,
                     )
                     return {"success": True, "candidate_id": candidate_id, "status": "verified"}
                 if action == "reject":

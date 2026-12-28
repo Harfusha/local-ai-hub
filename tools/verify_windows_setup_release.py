@@ -12,6 +12,9 @@ def verify_setup_release(artifact: Path, revision: str) -> tuple[Path, Path, Pat
     binary = artifact / "LocalAIHub-Setup.exe"
     signing = artifact / "windows-setup-signing.json"
     acceptance = artifact / "windows-setup-acceptance.json"
+    for path in (binary, signing, acceptance):
+        if path.is_symlink() or getattr(path, "is_junction", lambda: False)() or not path.is_file():
+            raise ValueError(f"Windows setup release asset is not a regular unlinked file: {path.name}")
     receipt = json.loads(signing.read_text(encoding="utf-8-sig"))
     acceptance_bytes = acceptance.read_bytes()
     smoke = json.loads(acceptance_bytes.decode("utf-8-sig"))
@@ -31,15 +34,21 @@ def verify_setup_release(artifact: Path, revision: str) -> tuple[Path, Path, Pat
     return binary, signing, acceptance
 
 
+def copy_setup_release(artifact: Path, destination: Path, revision: str) -> None:
+    """Verify the published copies as well as the downloaded release artifacts."""
+    assets = verify_setup_release(artifact, revision)
+    for asset in assets:
+        shutil.copy2(asset, destination / asset.name)
+    verify_setup_release(destination, revision)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("artifact", type=Path)
     parser.add_argument("destination", type=Path)
     parser.add_argument("--revision", required=True)
     args = parser.parse_args()
-    assets = verify_setup_release(args.artifact, args.revision)
-    for asset in assets:
-        shutil.copy2(asset, args.destination / asset.name)
+    copy_setup_release(args.artifact, args.destination, args.revision)
 
 
 if __name__ == "__main__":

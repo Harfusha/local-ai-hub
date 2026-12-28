@@ -334,6 +334,15 @@ class ExternalGpuReservationStore:
             self._remove_preparing_metadata_unlocked(record["generation"], token_digest)
             return None
 
+    def reap_dead_auxiliary_capacity_leases(self) -> None:
+        """Run acquisition's orphan cleanup at startup, outside exclusive reservations."""
+        with self._locked():
+            if any(path.exists() or path.is_symlink() for path in (self.path, self.metadata_path)):
+                return
+            capacity = self._read_capacity_leases_unlocked()
+            if capacity is not None and self._reap_dead_auxiliary_capacity_leases_unlocked(capacity) is None:
+                raise RuntimeError("auxiliary capacity cleanup unconfirmed")
+
     def acquire_capacity_lease(
         self,
         *,

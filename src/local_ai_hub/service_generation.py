@@ -1595,7 +1595,7 @@ class ServiceGenerationMixin:
                     "_lah_backend_completed": result.get("_lah_backend_completed") is True,
                     "_lah_repetition_loop_detected": repetition_loop,
                     **{key: result[key] for key in (
-                        "timed_out", "outcome_unknown", "cleanup_unconfirmed", "_lah_partial_response", "terminal", "operation_not_started",
+                        "timed_out", "outcome_unknown", "cleanup_unconfirmed", "_lah_partial_response", "terminal", "operation_not_started", "request_not_sent",
                     ) if type(result.get(key)) is bool},
                     "admission": result.get("admission") if isinstance(result.get("admission"), dict) else {},
                     **{key: result[key] for key in ("scheduler_job_id", "scheduler_state") if key in result},
@@ -1680,6 +1680,8 @@ class ServiceGenerationMixin:
                 failure.update({"terminal": False, "retryable": True})
             elif attempt_failures and attempt_failures[-1].get("retryable") is False:
                 failure["retryable"] = False
+            if attempt_failures and all(item.get("request_not_sent") is True for item in attempt_failures):
+                failure["request_not_sent"] = True
             if attempt_failures and all(item.get("operation_not_started") is True for item in attempt_failures):
                 failure.update(operation_not_started=True)
                 if not retryable_error:
@@ -1840,14 +1842,15 @@ class ServiceGenerationMixin:
             raw.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response")
         )
         if parent_deadline is not None and not uncertain:
-            known_unstarted = (warm_relevance and isinstance(raw, dict) and raw.get("success") is False
+            known_unstarted = (isinstance(raw, dict) and raw.get("success") is False
                                and (raw.get("request_not_sent") is True or (raw.get("operation_not_started") is True
                                     and raw.get("request_not_sent") is not False)))
             if known_unstarted:
                 # Preserve the typed no-send rejection; a generic deadline error
                 # must not erase definitive predispatch authority. Late success
                 # remains unusable, and unknown outcomes retain their fence.
-                record_resident_relevance_reason(raw.get("error_code"))
+                if warm_relevance:
+                    record_resident_relevance_reason(raw.get("error_code"))
             else:
                 parent_deadline.check("model generation")
         origin = str(raw.get("_lah_cache_origin", "")) if isinstance(raw, dict) else ""

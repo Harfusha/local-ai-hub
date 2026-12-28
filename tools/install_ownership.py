@@ -39,7 +39,8 @@ def _relative_paths(paths: list[str] | None) -> list[str]:
         if not isinstance(raw, str) or not raw or "\x00" in raw:
             raise ValueError("managed paths must be non-empty relative strings")
         path = PurePosixPath(raw.replace("\\", "/"))
-        if path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
+        if (not path.parts or path.is_absolute() or ":" in raw
+                or any(part in {"", ".", ".."} or part.endswith((" ", ".")) for part in path.parts)):
             raise ValueError(f"unsafe managed path: {raw}")
         result.add(path.as_posix())
     return sorted(result)

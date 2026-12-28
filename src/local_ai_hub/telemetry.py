@@ -1594,7 +1594,9 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
         if not self.enabled:
             return False
         try:
-            self.flush(0.5)
+            # Keep persisted and in-memory state intact if the writer cannot drain.
+            if not self.flush(0.5):
+                return False
             with self._stats_lock:
                 self._stats = {
                     "queued": 0, "processed": 0, "written": 0, "dropped": 0,

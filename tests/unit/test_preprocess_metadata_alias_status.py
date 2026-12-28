@@ -69,6 +69,7 @@ def test_status_projection_marks_only_metadata_alias_stale(tmp_path: Path, monke
     ])
     con.execute("ALTER TABLE projects ADD COLUMN retry_after REAL DEFAULT 0")
     con.execute("ALTER TABLE projects ADD COLUMN next_check_at REAL DEFAULT 0")
+    con.execute("ALTER TABLE projects ADD COLUMN paused INTEGER DEFAULT 0")
     monkeypatch.setattr("local_ai_hub.preprocess_status.fetch_rag_workspace_stats", lambda *a: None)
     monkeypatch.setattr("local_ai_hub.preprocess_status.fetch_file_and_external_counts",
                         lambda **kw: ({str(alias): (55, 55, 55, 55)}, {}, {}, {}, {}, {}))
@@ -102,6 +103,7 @@ def test_status_projection_distinguishes_unavailable_route_from_measured_empty_a
     con.executemany("INSERT INTO projects VALUES (?, 'complete', 'complete', ?, 0, '{}', 0, '')", [(str(root),name) for name,root in roots.items()])
     con.execute("ALTER TABLE projects ADD COLUMN retry_after REAL DEFAULT 0")
     con.execute("ALTER TABLE projects ADD COLUMN next_check_at REAL DEFAULT 0")
+    con.execute("ALTER TABLE projects ADD COLUMN paused INTEGER DEFAULT 0")
     con.commit()
     con.close()
 

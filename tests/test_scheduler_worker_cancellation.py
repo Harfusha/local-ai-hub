@@ -1,0 +1,78 @@
+import threading
+
+import pytest
+
+from local_ai_hub.client import CURRENT_REQUEST_CANCEL_EVENT
+from local_ai_hub.monotonic_deadline import current_deadline
+from local_ai_hub.scheduler import Job, SchedulerTimeoutError
+from tests.test_scheduler_execution_timing import _scheduler
+
+
+@pytest.mark.parametrize("explicit_event", [False, True])
+def test_timeout_signals_worker_without_mutating_caller_event(tmp_path, explicit_event):
+    scheduler, _ = _scheduler(tmp_path, loaded=True)
+    caller_event = threading.Event() if explicit_event else None
+    started, stopped = threading.Event(), threading.Event()
+    observed = {}
+
+    def execute():
+        event = CURRENT_REQUEST_CANCEL_EVENT.get()
+        observed["deadline"] = current_deadline()
+        observed["event"] = event
+        started.set()
+        if event is not None and event.wait(3):
+            stopped.set()
+        return {"success": False, "cancelled": True}
+
+    try:
+        with pytest.raises(SchedulerTimeoutError):
+            scheduler.submit("model", source="benchmark", execute=execute,
+                             wait_timeout=0.5, cancel_event=caller_event)
+        assert started.is_set()
+        assert stopped.wait(2)
+        assert observed["deadline"] is not None
+        assert observed["event"].is_set()
+        assert caller_event is None or not caller_event.is_set()
+    finally:
+        scheduler.close()
+
+
+def test_cancelled_switch_finishes_abandoned_waiter_and_releases_unstarted_lease(tmp_path, monkeypatch):
+    scheduler, _ = _scheduler(tmp_path, loaded=True)
+    cancelled = threading.Event()
+    cancelled.set()
+    lease = {"lease_id": "lease", "owner": "scheduler-job:1", "generation": "generation"}
+    job = Job(id=1, model="other", source="test", priority=0, execute=lambda: {},
+              cancel_event=cancelled, gpu_capacity_lease=lease)
+    releases = []
+    monkeypatch.setattr(scheduler, "release_gpu_capacity_lease", lambda *identity: releases.append(identity) or True)
+    try:
+        with scheduler._cond:
+            scheduler._pending.append(job)
+            assert not scheduler._perform_switch("other", should_stop=lambda: True)
+            assert job.done.is_set() and job not in scheduler._pending
+            assert job.gpu_capacity_lease is None
+            assert releases == [("lease", "scheduler-job:1", "generation")]
+    finally:
+        scheduler.close()
+
+
+def test_shutdown_signals_detached_enqueued_worker(tmp_path):
+    scheduler, _ = _scheduler(tmp_path, loaded=True)
+    started, stopped = threading.Event(), threading.Event()
+
+    def execute():
+        event = CURRENT_REQUEST_CANCEL_EVENT.get()
+        started.set()
+        if event is not None and event.wait(3):
+            stopped.set()
+        return {"success": False, "cancelled": True}
+
+    try:
+        job = scheduler.enqueue("model", source="detached", execute=execute, background=False)
+        assert started.wait(2)
+        scheduler.close()
+        assert stopped.wait(2)
+        assert job.done.wait(2)
+    finally:
+        scheduler.close()

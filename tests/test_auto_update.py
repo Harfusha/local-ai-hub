@@ -7,8 +7,21 @@ from pathlib import Path
 
 import pytest
 
-from tools import auto_update
+from tools import auto_update, update_install
 from tools.install_ownership import write_install_manifest
+
+
+def test_update_downloads_use_release_constraints(monkeypatch, tmp_path):
+    commands = []
+    monkeypatch.setattr(update_install, "run", lambda command, **kwargs: commands.append(command))
+    requirements = tmp_path / "source" / "requirements-core.txt"
+    wheel = tmp_path / "source" / "hub.whl"
+    update_install.prepare_dependencies(tmp_path / "python", requirements, wheel, tmp_path / "wheels")
+    assert len(commands) == 2
+    for command in commands:
+        assert command[command.index("--constraint") + 1] == str(
+            requirements.parent / "tools" / "release-runtime-constraints.txt"
+        )
 
 
 def test_retired_dashboard_update_argument_is_rejected(monkeypatch):

@@ -23,6 +23,17 @@ def client(tmp_path):
     instance.close()
 
 
+@pytest.mark.parametrize("body", [b"[" * 10000 + b"]" * 10000, b"1" * 5000])
+@pytest.mark.parametrize("mutation", [False, True])
+def test_unparseable_response_preserves_mutation_uncertainty(client, monkeypatch, body, mutation):
+    monkeypatch.setattr(client, "_open", lambda *args, **kwargs: body)
+    result = client.request("/api/command", {}) if mutation else client.get("/health")
+    assert result["error"] == "invalid JSON response"
+    assert result.get("outcome_unknown", False) is mutation
+    if mutation:
+        assert result["retryable"] is False
+
+
 def _http_error(client, monkeypatch, status, body):
     stream = body if isinstance(body, BytesIO) else BytesIO(body)
     calls = []

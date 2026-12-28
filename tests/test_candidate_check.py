@@ -79,6 +79,55 @@ def test_candidate_check_rejects_all_skipped_and_missing_reports(tmp_path, monke
     assert not result["success"]
 
 
+def test_candidate_check_requires_each_selector_and_clears_ambient_options(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    selectors = ("tests/test_alpha.py::test_one", "tests/test_beta.py")
+    monkeypatch.setitem(candidate_check.CHECKS, "coverage_probe", selectors)
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k test_one")
+    monkeypatch.setattr(candidate_check, "candidate_identity", lambda *_args, **_kwargs: {"sha256": "same"})
+
+    def run(command, *, env, **_kwargs):
+        assert "PYTEST_ADDOPTS" not in env
+        assert "addopts=" in command
+        report = Path(next(arg.split("=", 1)[1] for arg in command if arg.startswith("--junitxml=")))
+        report.write_text('<testsuite><testcase classname="tests.test_alpha" name="test_one" />'
+                          '<testcase classname="tests.test_beta" name="test_two"><skipped /></testcase>'
+                          '</testsuite>', encoding="utf-8")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(candidate_check.subprocess, "run", run)
+    result = candidate_check.run_candidate_checks(tmp_path, ["coverage_probe"])
+    assert not result["success"]
+    assert result["checks"][0]["status"] == "incomplete_selector_coverage"
+
+
+def test_qualification_checks_include_magnitude_contracts():
+    selected = candidate_check.CHECKS["qualification"]
+    assert {
+        "tests/test_magnitude_qualification_deadlines.py",
+        "tests/test_magnitude_benchmark_scheduler.py",
+        "tests/test_magnitude_benchmark_owned_identity.py",
+        "tests/test_magnitude_benchmark_payload.py",
+        "tests/test_magnitude_benchmark_preverification.py",
+    }.issubset(selected)
+
+
+def test_selector_coverage_rejects_missing_ambiguous_and_accepts_parameterized(tmp_path):
+    report = tmp_path / "report.xml"
+    report.write_text('<testsuite><testcase classname="tests.test_alpha.C" name="test_one[1]" />'
+                      '<testcase classname="tests.test_alpha.C" name="test_one[2]" />'
+                      '</testsuite>', encoding="utf-8")
+    selector = "tests/test_alpha.py::C::test_one"
+    assert candidate_check._selector_coverage(report, (selector,))
+    assert not candidate_check._selector_coverage(report, (selector, "tests/test_beta.py"))
+    assert not candidate_check._selector_coverage(report, (selector, "tests/test_alpha.py"))
+    report.write_text('<testsuite><testcase classname="tests.test_alpha.C" name="test_one" />'
+                      '<testcase classname="tests.test_alpha.C" name="test_one" /></testsuite>',
+                      encoding="utf-8")
+    assert not candidate_check._selector_coverage(report, (selector,))
+
+
 def test_candidate_check_reports_selected_node_failure_without_parameters():
     selected = candidate_check.CHECKS["project_transport_lifecycle"]
     tail = (b"FAILED tests/test_preprocess_unregister_fence.py::"
@@ -134,7 +183,7 @@ def test_candidate_check_rejects_changed_candidate(tmp_path, monkeypatch):
     ])
     monkeypatch.setattr(candidate_check, "candidate_identity", lambda _root, **_kwargs: next(identities))
 
-    def run(command, *, cwd, stdout, stderr, timeout):
+    def run(command, *, cwd, env, stdout, stderr, timeout):
         assert cwd == tmp_path.resolve() and timeout == 600
         assert command[1:4] == ["-m", "pytest", "-q"]
         stdout.write(b"passed")
@@ -144,6 +193,7 @@ def test_candidate_check_rejects_changed_candidate(tmp_path, monkeypatch):
     monkeypatch.setattr(candidate_check, "_test_counts", lambda _report: {
         "passed": 1, "skipped": 0, "failed": 0, "errors": 0,
     })
+    monkeypatch.setattr(candidate_check, "_selector_coverage", lambda *_args: True)
     result = candidate_check.run_candidate_checks(tmp_path, ["knowledge"])
     assert result["success"] is False and result["candidate"]["unchanged"] is False
     assert result["candidate"]["sha256"] == "first"

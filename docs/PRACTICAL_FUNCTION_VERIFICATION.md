@@ -7685,3 +7685,188 @@ The MCP/HTTP test also generated a regression-test skeleton from a supplied
 diff using synthetic model output. It verified that the result remains marked
 unvalidated and requires review. Migration drift and read-only database
 preservation passed alongside 21 focused migration tests.
+## Asynchronous job lifecycle
+
+A real isolated HTTP job routed supplied text without model inference,
+completed, returned its result and cancelled a delayed job. Revoking the
+repository scope denied cancellation until scope was restored. The broader
+async selection passed 304 tests, including budgets, replay, cancellation,
+reliability and admission. Initial failures came from test configurations
+without a configured text model; the affected fixtures now declare a
+synthetic model. No live model was used for this roundtrip.
+The additional process-crash and SQLite writer-lock checks passed five tests.
+They used owned child processes and temporary databases. Their fixtures also
+needed an explicit synthetic model route. Crash recovery and lease behavior
+were exercised without live inference.
+
+## Laya advisory and evidence provenance
+
+The focused decision, advisory reuse, runtime baseline, gate, provenance and
+dataset merge selection passed 137 tests. The source provenance, service
+integration, observation telemetry, optional context, consent, evaluation
+policy, candidate and MCP contract selection passed 225 tests.
+
+The source provenance integration test additionally changed a temporary
+source file after fetching its evidence. The retained evidence reported stale,
+preserved its original text and rejected a different root. The updated
+integration file passed 23 tests.
+
+These checks used synthetic checkpoint identities and fake runtime adapters.
+They establish application contracts, including evidence freshness, and
+do not establish live Laya inference quality or hardware performance.
+
+## Live bounded summarization attempt
+
+The connected Hub accepted the corrected `assist` request with
+`task_kind=summarize`, one permitted model call and a 45-second budget.
+Request `req_d91e562980fa` returned HTTP 504
+`request_deadline_exceeded`, with zero reported physical and logical model
+calls. No summary was produced. The first request was rejected before execution
+because its purpose was not a lowercase task label.
+
+The Hub status reported an active Qwen 2.5 7B model and nominal pressure.
+A separate GPU observation showed 4,559 MiB free of 16,303 MiB. Neither
+observation establishes why the request exhausted its deadline. No repeat
+inference was issued. The deadline check in `service_generation.py` can
+replace a late result with a deadline error, so the precise predispatch
+cause remains unverified.
+
+A separate live `assist` classification of `17 * 6 = 101` returned
+`incorrect` with `deterministic_arithmetic`, complete and with zero model
+calls. This verifies the arithmetic route only. The focused bounded-assist,
+field binding, exception boundary and language tests passed 51 tests with
+synthetic backends.
+
+The MCP-to-HTTP bounded-assist roundtrip also passed with an isolated
+server and a synthetic generation response. It accepted a source-grounded
+classification and rejected an invented span. This does not resolve the live
+summarization timeout.
+
+A separate selection of generation, transport, monotonic deadline and workflow
+budget tests passed 118 tests. No live inference was repeated.
+
+## Benchmark source-checkout verification
+
+The benchmark selection initially reported 9 failures and 192 passes.
+A standalone Python import resolved `local_ai_hub` from
+`.venv/Lib/site-packages`. This was initially mistaken for pytest's import
+behavior. A pytest session identity probe subsequently confirmed imports from
+`src/local_ai_hub`, consistent with the existing `pyproject.toml` pythonpath
+setting. Explicit `PYTHONPATH=<checkout>/src` was also used for reverification.
+This confirms the current pytest configuration, not every historical run.
+
+The synthetic surface benchmark now accesses the legacy RAG store through
+the workspace router for instrumentation and restores the router afterward.
+Its cache verification includes the reranker execution identity. The queue
+probe uses a deterministic route without requiring a configured reasoning
+model. Updated mock runtimes no longer falsely advertise Magnitude support,
+and the embedding metric fixture supplies a successful final sample.
+
+With the source path set, the benchmark selection passed 201 tests in
+81.78 seconds. These are synthetic and local contract checks. They do not
+establish Mistral 95B inference, throughput or GPU placement. The prior
+source-sensitive checks need revalidation against the checkout.
+
+A source-pinned run of the coordination, plan, SSE, repository analysis,
+evaluation, async, Laya provenance, bounded assist and one benchmark test
+passed 71 tests in 118.83 seconds. The pytest import probe confirmed the
+checkout's `src/local_ai_hub` path. This covers those tests only.
+
+A GPU observation showed 13,701 MiB free of 16,303 MiB. The Mistral 95B
+benchmark's 13 GiB incremental requirement plus 2 GiB reserve exceeds this
+observation. No large inference was started.
+
+## Verification gate acceptance
+
+A source-pinned selection of verification rules, command opt-in, receipt
+integrity and task completion tests produced 345 passes and three failures
+in 527.84 seconds. The command fixture lacked its configuration, the mocked
+completion returned a non-TaskState object, and the HTTP fixture lacked its
+memory audit. These fixtures were corrected.
+
+The HTTP completion then exceeded the fixture's five-second client timeout.
+A read-only check of the temporary event store showed the transition to
+completed had persisted. The isolated fixture timeout was adjusted to 30
+seconds. Three focused reruns passed in 24.93 seconds and Ruff passed.
+This does not establish a production latency bound.
+
+## Magnitude provider contracts
+
+The source-pinned candidate, ownership, provenance race, scheduler, provider
+safety, qualification deadline, service and transport selection passed 84
+tests in 6.68 seconds. These use controlled fixtures and do not load model
+weights. No Mistral 95B inference or throughput measurement was established.
+
+A GPU observation showed 13,286 MiB free out of 16,303 MiB. This remained below
+the previously identified combined 15,360 MiB requirement (13,312 MiB
+incremental admission and 2,048 MiB reserve). No user process was stopped and no benchmark was dispatched.
+
+## Model lifecycle and catalog observation
+
+The source-pinned release, hash-switch, idle-boundary and resident-model
+selection passed 58 tests in 24.90 seconds. These include controlled backend
+fixtures and do not establish live unload behavior for every provider.
+
+`ollama list` showed no Mistral 95B entry, and `ollama ps` showed no loaded
+Ollama model at observation time. A metadata-only scan of canonical GGUF files
+larger than 15 GiB found one file named
+`NemoChonk-Nano-95B-A7B-Preview-IQ2_XXS.gguf` (27.68 GiB). Its GGUF header
+reported architecture `nemochonk`, name `nano`, 41 blocks and 512 experts
+with 10 selected. This does not establish Mistral provenance or compatibility.
+No weights were hashed, loaded, copied or downloaded for this observation.
+
+## Predispatch deadline evidence
+
+A controlled scheduler reproduced loss of a definitive no-send rejection
+when the parent deadline expired. The generation path now retains that
+rejection for ordinary requests and preserves `request_not_sent` only when
+all recorded attempts report it. Unknown or partially dispatched outcomes
+remain fenced.
+
+The regression failed before the change and passed afterward. The focused
+generation policy, deadline and transport selection passed 147 tests in
+49.72 seconds. Ruff passed. This reproduces an error-reporting defect; it
+does not establish the cause of the earlier live summarization timeout.
+
+## Native desktop accessibility observation
+
+The installed Local AI Hub desktop exposed an accessibility tree with Home,
+Projects, Work, Knowledge, Models, Diagnostics and Settings navigation.
+After activation, the Home tree reported Hub online and cached current-work
+data. A subsequent observation showed Diagnostics / Observability and a
+cached preprocessing probe timeout. The attempted navigation was rejected
+because user input was detected, then the window reported minimized.
+The user-visible navigation was not performed by the agent. No further input
+was issued. Visual layout and complete navigation remain unverified.
+
+### Preprocessing status wire and metadata fixtures
+
+The focused status suite returned 55 passed and one failed. The failing SQLite
+fixture lacked the `paused` column used by the status reader. Added the column to
+both metadata fixtures and reran `tests/unit/test_preprocess_metadata_alias_status.py`
+with 6 passed. This verifies the fixture repair. The live diagnostics probe timeout
+observed in the desktop remains unexplained and unverified by these tests.
+
+### Installed desktop verification and bridge regression
+
+The installed 8.2.1 executable ran its documented `--verify-installed` check
+without changing the interactive window. It exited 1 with `hub_online=false`
+and `Hub is offline`; the Projects read was not reached. Report saved at
+`C:\Users\Adam\AppData\Local\Temp\local-ai-hub-installed-check-3007a8ca2a524e2e8654cf250e89db42.json`.
+This observation does not establish why readiness failed or whether cached
+Home status was current. No service restart was performed.
+
+The desktop observability, bridge and installed-Laya test selection initially
+returned 295 passed and one failed. A synthetic CPU worker test depended on
+real host memory admission. Mocked admission in that test only. The same
+selection then passed all 296 tests; Ruff passed on the changed test. This is
+source-level coverage and does not resolve the installed readiness failure.
+
+
+
+
+
+
+
+
+

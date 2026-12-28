@@ -198,7 +198,26 @@ def merge_overlapping_evidence(
 
         for cluster_start, cluster_end, cluster in clusters:
             if len(cluster) == 1 and cluster_end - cluster_start + 1 <= MAX_MERGED_LINES:
-                result.append(cluster[0])
+                item = cluster[0]
+                claims_current = (item.get("snapshot_verified") is True or item.get("revision_verified") is True
+                                  or item.get("freshness") == "verified" or bool(item.get("slice_recovery"))
+                                  or bool(item.get("projection_recovery")))
+                if root is not None and claims_current:
+                    failure = "missing_content_hash" if not chash else "disk_read_failed"
+                    try:
+                        if resolved_root is not None and chash:
+                            raw = _read_verified_source(resolved_root, path)
+                            failure = "" if hashlib.sha256(raw).hexdigest() == chash else "disk_hash_mismatch"
+                    except (OSError, ValueError):
+                        pass
+                    if failure:
+                        item = dict(item)
+                        item.update(snapshot_verified=False, revision_verified=False,
+                                    freshness="stale" if failure == "disk_hash_mismatch" else "unverified",
+                                    fallback_reason=failure)
+                        for field in ("slice_recovery", "projection_recovery", "read_at"):
+                            item.pop(field, None)
+                result.append(item)
                 continue
 
             full_end_line = cluster_end

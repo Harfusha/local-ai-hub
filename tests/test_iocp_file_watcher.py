@@ -96,7 +96,16 @@ def test_debounce_preserves_different_actions_for_same_path(tmp_path):
     for action in (1, 3, 3):
         notification = struct.pack("<III", 0, action, len(name)) + name
         assert watcher._parse_notifications(notification, len(notification))
-    assert [event.action for event in watcher.poll_events()] == ["created", "modified"]
+    assert [event.action for event in watcher.poll_events()] == ["created", "modified", "modified"]
+
+
+def test_debounce_preserves_recreation_after_delete(tmp_path):
+    watcher = IOCPFileWatcher(directory=tmp_path, debounce_ms=5000)
+    name = "sample.py".encode("utf-16le")
+    for action in (1, 2, 1):
+        notification = struct.pack("<III", 0, action, len(name)) + name
+        assert watcher._parse_notifications(notification, len(notification))
+    assert [event.action for event in watcher.poll_events()] == ["created", "deleted", "created"]
 
 
 def test_debounce_cache_is_bounded(monkeypatch, tmp_path):

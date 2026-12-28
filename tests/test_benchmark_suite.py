@@ -4,6 +4,7 @@ import json
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 import pytest
 
@@ -126,6 +127,7 @@ def test_benchmark_runner_metrics_and_persistence(tmp_path: Path) -> None:
 
     # Mock runtime that simulates token streaming
     mock_runtime = MagicMock()
+    mock_runtime.fast = SimpleNamespace(magnitude=None)
 
     def fake_stream(model, prompt, options=None):
         time.sleep(0.05)  # Simulate 50ms TTFT
@@ -173,6 +175,7 @@ def test_benchmark_runner_metrics_and_persistence(tmp_path: Path) -> None:
 
 def test_benchmark_records_backend_reported_model_digest_and_exact_loaded_vram(tmp_path: Path) -> None:
     runtime = MagicMock()
+    runtime.fast = SimpleNamespace(magnitude=None)
     runtime.generate_stream.side_effect = lambda *_args, **_kwargs: iter(["one ", "two ", "three"])
     runtime.model_digest.return_value = "a" * 64
     runtime.loaded_model_details.return_value = [
@@ -196,6 +199,7 @@ def test_benchmark_records_backend_reported_model_digest_and_exact_loaded_vram(t
 
 def test_benchmark_marks_model_evidence_unavailable_without_exact_runtime_data(tmp_path: Path) -> None:
     runtime = MagicMock()
+    runtime.fast = SimpleNamespace(magnitude=None)
     runtime.generate_stream.side_effect = lambda *_args, **_kwargs: iter(["one ", "two ", "three"])
     runtime.model_digest.return_value = "invalid-digest"
     runtime.loaded_model_details.return_value = [
@@ -214,6 +218,7 @@ def test_benchmark_marks_model_evidence_unavailable_without_exact_runtime_data(t
 
 def test_benchmark_does_not_report_planned_or_ambiguous_vram_as_observed(tmp_path: Path) -> None:
     runtime = MagicMock()
+    runtime.fast = SimpleNamespace(magnitude=None)
     runtime.generate_stream.side_effect = lambda *_args, **_kwargs: iter(["one"])
     runtime.loaded_model_details.return_value = [
         {"name": "selected-model", "vram_bytes": 1234, "placement_observed": False},
@@ -226,6 +231,7 @@ def test_benchmark_does_not_report_planned_or_ambiguous_vram_as_observed(tmp_pat
 
 def test_benchmark_preserves_observed_zero_vram(tmp_path: Path) -> None:
     runtime = MagicMock()
+    runtime.fast = SimpleNamespace(magnitude=None)
     runtime.generate_stream.side_effect = lambda *_args, **_kwargs: iter(["one"])
     runtime.loaded_model_details.return_value = [
         {"name": "selected-model", "vram_bytes": 0, "placement_observed": True},
@@ -282,6 +288,7 @@ def test_benchmark_excludes_placement_metadata_from_latency(tmp_path: Path, monk
 
 def test_benchmark_rejects_duplicate_placement(tmp_path: Path) -> None:
     runtime = MagicMock()
+    runtime.fast = SimpleNamespace(magnitude=None)
     runtime.generate_stream.side_effect = lambda *_args, **_kwargs: iter(["one"])
     runner = HardwareBenchmarkRunner(benchmarks_path=tmp_path / "benchmarks.json", runtime=runtime)
     runtime.loaded_model_details.return_value = [
@@ -379,6 +386,7 @@ def test_benchmark_uses_callback_streaming_runtime_for_true_ttft(tmp_path: Path)
 def test_benchmark_runner_handles_offline_runtime(tmp_path: Path) -> None:
     benchmarks_file = tmp_path / "benchmarks.json"
     mock_runtime = MagicMock()
+    mock_runtime.fast = SimpleNamespace(magnitude=None)
     mock_runtime.generate_stream.side_effect = ConnectionError("Ollama offline")
 
     runner = HardwareBenchmarkRunner(

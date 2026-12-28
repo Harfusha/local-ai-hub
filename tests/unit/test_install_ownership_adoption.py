@@ -23,6 +23,16 @@ setup = importlib.util.module_from_spec(_setup_spec)
 _setup_spec.loader.exec_module(setup)
 
 
+class ManagedPathValidationTests(unittest.TestCase):
+    def test_rejects_windows_drive_stream_and_ambiguous_paths(self) -> None:
+        for path in ("C:outside", "C:/outside", "file:stream", ".", ".. /outside", "folder./file"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                install_ownership._relative_paths([path])
+
+    def test_accepts_relative_paths(self) -> None:
+        self.assertEqual(install_ownership._relative_paths(["folder/file", "folder/file"]), ["folder/file"])
+
+
 class ExternalBlockAdoptionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()

@@ -322,10 +322,10 @@ class VRAMBalancer:
         timestamp = result.get("sample_timestamp")
         if (isinstance(timestamp, (int, float)) and not isinstance(timestamp, bool)
                 and math.isfinite(timestamp)):
-            age = max(0.0, time.time() - float(timestamp))
-            result["sample_age_seconds"] = round(age, 4)
+            age = time.time() - float(timestamp)
+            result["sample_age_seconds"] = round(age, 4) if age >= 0 else None
             result["telemetry_stale"] = bool(
-                result.get("telemetry_stale") or age > self._sample_wait_timeout_seconds
+                result.get("telemetry_stale") or age < 0 or age > self._sample_wait_timeout_seconds
             )
         elif result.get("available") is True:
             result["sample_age_seconds"] = None
@@ -703,7 +703,8 @@ class VRAMBalancer:
                 and math.isfinite(sample_ts)
             ):
                 sample_timestamp = float(sample_ts)
-                sample_age_seconds = max(0.0, round(time.time() - sample_timestamp, 4))
+                age = time.time() - sample_timestamp
+                sample_age_seconds = round(age, 4) if age >= 0 else None
             else:
                 sample_timestamp = None
                 sample_age_seconds = None

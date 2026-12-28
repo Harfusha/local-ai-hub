@@ -411,6 +411,7 @@ fn sync_navigation_search(
 impl Desktop {
     pub(super) fn shell_shortcuts(&mut self, ctx: &egui::Context) {
         if self.can_navigate()
+            && !ctx.egui_wants_keyboard_input()
             && !self.shell.command_open
             && !self.shell.project_open
             && !self.shell.results_open

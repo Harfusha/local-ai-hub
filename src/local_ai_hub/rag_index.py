@@ -1111,6 +1111,7 @@ class RAGIndexMixin:
         should_yield: Any | None = None,
         document_languages: dict[str, str | None] | None = None,
         _space_override: str | None = None, _identity_retry: bool = False,
+        _rescan_vectors: dict[tuple[str, str, str], Any] | None = None,
     ) -> dict[str, Any]:
         from .async_jobs import current_job_should_stop
         from .rag_index_wait import RAGIndexStopped
@@ -1760,6 +1761,23 @@ class RAGIndexMixin:
                         pending_by_hash.setdefault(str(record["hash"]), []).append(index)
                 changed_indices = [indices[0] for indices in pending_by_hash.values()]
 
+        if changed_indices and _rescan_vectors:
+            # Reuse only within this unpublished build, after final chunk splitting.
+            # The chunk hash includes language and route. Require exact text too.
+            remaining_indices = []
+            for index in changed_indices:
+                record = changed_records[index]
+                vector = _rescan_vectors.get((embedding_space, record["hash"], record["text"]))
+                if vector is None:
+                    remaining_indices.append(index)
+                    continue
+                for duplicate in pending_by_hash[record["hash"]]:
+                    changed_records[duplicate]["embedding"] = vector
+                    changed_records[duplicate]["embedding_space"] = embedding_space
+                    reused_chunks += 1
+            changed_indices = remaining_indices
+            _rescan_vectors.clear()
+
         if changed_indices:
             observed_embedding_space: str | None = None
             total_embedding_chunks = len(changed_indices)
@@ -2113,6 +2131,28 @@ class RAGIndexMixin:
         except RAGIndexStopped as exc:
             return dict(exc.result, workspace=workspace, processed_paths=[])
         except _RAGSourceChangedBeforePublish as exc:
+            # A long interactive rebuild can race an editor. The publication
+            # transaction has not committed. Re-read the workspace once with
+            # the same budget, then enforce the full source checks again.
+            if (_rescan_vectors is None and embedding_space
+                    and len(changed_indices) > _INDEX_EMBED_BATCH_SIZE
+                    and not current_job_should_stop()):
+                vectors_by_text = {
+                    (embedding_space, record["hash"], record["text"]): record["embedding"]
+                    for record in changed_records
+                    if record["embedding_space"] == embedding_space and record["embedding"]
+                }
+                report_progress(85.0, "rechecking changed sources before publication")
+                changed_records.clear()
+                old_chunks.clear()
+                verified_raw_by_path.clear()
+                rescanned = self._index_locked(
+                    str(root_path), workspace, should_yield=should_yield, document_languages=document_languages,
+                    _space_override=embedding_space, _identity_retry=True,
+                    _rescan_vectors=vectors_by_text,
+                )
+                return {**rescanned, "source_rescanned": True,
+                        "first_pass_embedded_chunks": len(changed_indices)}
             return {
                 "success": False, "retryable": True, "workspace": workspace,
                 "error": "source_changed_before_publish",

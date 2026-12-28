@@ -1253,7 +1253,7 @@ class HubClient:
                         **open_options,
                     ).decode("utf-8")
                 )
-            except (UnicodeDecodeError, json.JSONDecodeError):
+            except (ValueError, RecursionError):
                 return self._invalid_json_response(request_id, outcome_unknown=async_submit or not replay_safe)
             if not isinstance(result, dict):
                 return self._invalid_json_response(request_id, outcome_unknown=async_submit or not replay_safe)
@@ -1438,7 +1438,7 @@ class HubClient:
                         **open_options,
                     ).decode("utf-8")
                 )
-            except (UnicodeDecodeError, json.JSONDecodeError):
+            except (ValueError, RecursionError):
                 return self._invalid_json_response(request_id, outcome_unknown=False)
             return result if isinstance(result, dict) else self._invalid_json_response(request_id, outcome_unknown=False)
 

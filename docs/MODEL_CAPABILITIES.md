@@ -16,6 +16,14 @@ preset, pinned model file, exact alias, measured placement and context size.
 A missing or stale record leaves normal VRAM admission in force. This record
 does not authorize unloading a model or controlling another process.
 
+On Windows, startup verifies large managed files with the system SHA-256
+provider. The catalog pins and file identity checks still apply. Before a
+foreground managed load that exceeds measured free VRAM, the scheduler may
+expire an idle CUDA reranker worker. It skips busy workers and samples device
+memory again before admission. Pressure and context limits still apply even
+when inference succeeds. Check `admission_state` independently of
+`fallback_used`, retries and model output.
+
 Set `models.primary` to an installed, suitable text model ID to use one
 foreground identity for coding, reasoning, general assistance and configured OpenCode.
 Task strategy still controls the request's reasoning and context settings.
