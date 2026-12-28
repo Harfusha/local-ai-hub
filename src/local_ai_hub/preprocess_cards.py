@@ -847,6 +847,18 @@ def _project_generation_prompt(profile: Any, repo_map: Any, modules: list[Any],
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")), ids
 
 
+def _business_page_system(citation_retry_round: int) -> str:
+    """The exact production system text shared by page generation and preflight."""
+    system = ("Return business_logic only. Write concise rules, processes, entities, relationships, and a short summary. "
+              "Use the exact titles of listed entities for relationships. Cite evidence for each claim. "
+              "Use the supplied evidence IDs (E1, E2) for every claim. "
+              "Describe source observations as unverified drafts. Do not invent runtime behavior.")
+    if citation_retry_round > 0:
+        system += (" For each remaining supported excerpt prefer an individually cited rule, process or entity over a summary-only claim. "
+                   "Combine citations only when they support the same claim; leave unsupported excerpts uncited.")
+    return system
+
+
 def _fit_project_business_prompt(profile: Any, repo_map: Any, modules: list[Any], inventory: dict[str, Any],
                                  schema_for_count: Any, policy: Any, model: str, system: str,
                                  output_tokens: int) -> tuple[str, set[str], Any] | None:
@@ -3169,13 +3181,7 @@ class PreprocessCardsMixin:
                     # do not change the configured model or call budget.
                     batch = remaining[:(16 if citation_retry_round <= 0 else 8 if citation_retry_round == 1 else 4)]
                     model = self._configured_preprocessing_model()
-                    system = ("Return business_logic only. Write concise rules, processes, entities, relationships, and a short summary. "
-                              "Use the exact titles of listed entities for relationships. Cite evidence for each claim. "
-                              "Use the supplied evidence IDs (E1, E2) for every claim. "
-                              "Describe source observations as unverified drafts. Do not invent runtime behavior.")
-                    if citation_retry_round > 0:
-                        system += (" For each remaining supported excerpt prefer an individually cited rule, process or entity over a summary-only claim. "
-                                   "Combine citations only when they support the same claim; leave unsupported excerpts uncited.")
+                    system = _business_page_system(citation_retry_round)
                     output_tokens = int(self.cfg.get("project_business_logic_output_tokens", 1400))
                     fitted = _fit_project_business_prompt(
                         {}, {}, [], {**inventory, "evidence": batch},
