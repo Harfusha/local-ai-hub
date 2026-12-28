@@ -1121,7 +1121,9 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
                 "description": "Operation to run for action=submit; submit itself is asynchronous.",
             },
             "max_tokens": {"type": "integer", "default": 0},
-            "context_tokens": {"type": "integer", "minimum": 4096, "maximum": 32768},
+            "context_tokens": {"type": "integer", "minimum": 4096, "maximum": 262144,
+                               "anyOf": [{"maximum": 32768}, {"enum": [65536, 131072, 262144]}],
+                               "description": "Above 32768 requires the exact configured, admitted fixed native model and context."},
             "evaluation_days": {"type": "integer", "default": 30},
             "latency_budget_ms": {"type": "number", "default": 0},
             "timeout_seconds": {"type": "number", "default": 90},
@@ -3956,6 +3958,11 @@ def validate_operation_arguments(
             return error
         if tool == "local_ai_repo" and action == "search" and arguments.get("summarize_results"):
             return "execution_budget cannot cover client-side search plus summary; request each server operation separately"
+
+    if tool == "local_ai_task" and action == "hardware_benchmark" and arguments.get("context_tokens") is not None:
+        context = arguments["context_tokens"]
+        if type(context) is not int or not (4096 <= context <= 32768 or context in (65536, 131072, 262144)):
+            return "hardware_benchmark context_tokens must be 4096..32768 or an exact native 65536/131072/262144"
 
     if tool == "local_ai_repo" and action == "preprocess_status":
         error = _preprocess_status_argument_error(arguments)

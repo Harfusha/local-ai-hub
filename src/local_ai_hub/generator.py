@@ -412,7 +412,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
     if "benchmark" in advertised_task_actions:
         task_action_notes.append("`benchmark` runs the configured model suite with a fixed prompt and does not accept per-input `model`, `prompt`, `timeout_seconds`, or `execution_budget`.")
     if "hardware_benchmark" in advertised_task_actions:
-        task_action_notes.append("`hardware_benchmark` accepts `model`, `prompt`, `max_tokens`, and `context_tokens` (4096–32768), with no `timeout_seconds`.")
+        task_action_notes.append("`hardware_benchmark` accepts `model`, `prompt`, `max_tokens`, and `context_tokens` (4096–32768, or exact configured/admitted fixed native 65536/131072/262144), with no `timeout_seconds`.")
     task_action_contract = "For `local_ai_task`, action inputs are strict: " + " ".join(task_action_notes) if task_action_notes else ""
     recipe_lines = "\n".join(fs.recipe_lines())
 

@@ -399,6 +399,21 @@ class ModelExecutionPolicy:
             background_ctx = min(background_ctx, model_ctx_limit)
         return default_ctx, large_ctx, max_ctx, background_ctx, runtime_ctx_limit
 
+    def native_benchmark_context_allowed(self, model: str, context: int) -> bool:
+        """An exact allocated native benchmark may replace only an inherited context cap."""
+        if context not in (65536, 131072, 262144) or self._configured_runtime_context_limit(model) != context:
+            return False
+        cfg = self._tier_cfg("generic")
+        _default, _large, limit, _background, _runtime = self._configured_context_range(model, "generic", cfg)
+        explicit = self.config.get("_explicit_model_execution_limits")
+        keys = explicit.get("generic") if isinstance(explicit, Mapping) else None
+        if isinstance(keys, (list, tuple)):
+            if "max_context_tokens" not in keys:
+                return True
+            declared = cfg.get("max_context_tokens")
+            return type(declared) is int and declared >= context and limit >= context
+        return limit >= context
+
     def profile(
         self,
         model: str,
@@ -416,6 +431,7 @@ class ModelExecutionPolicy:
         resident_context_tokens: int | None = None,
         fixed_resident_context_tokens: int | None = None,
         requested_reasoning_effort: str | None = None,
+        native_benchmark_context: int | None = None,
         explicit_native_context_limit: int | None = None,
         explicit_plain_native_context_limit: int | None = None,
         native_output_fit_allowed: bool = True,
@@ -442,6 +458,13 @@ class ModelExecutionPolicy:
         inherited_prompt = isinstance(explicit_keys, (list, tuple)) and "max_prompt_tokens" not in explicit_keys
         if plain_context and inherited_context and explicit_plain_native_context_limit is not None:
             max_ctx = explicit_plain_native_context_limit
+        # The benchmark runner supplies this only after exact scheduler-owned
+        # native residency. This is not a generic context or prompt-cap override.
+        if (role_l == "benchmark" and tier == "generic" and gpu_foreground and not mini
+                and type(native_benchmark_context) is int and requested_ctx == native_benchmark_context
+                and resident_context_tokens == native_benchmark_context
+                and self.native_benchmark_context_allowed(model, native_benchmark_context)):
+            max_ctx = native_benchmark_context
         if max_ctx > 65536:
             # A larger already-resident cache is measured capacity, not a model-name guess.
             # Cold loads remain bounded until the specific runner/context is proven.
@@ -624,6 +647,7 @@ class ModelExecutionPolicy:
         explicit_native_context_limit: int | None = None,
         explicit_plain_native_context_limit: int | None = None,
         native_output_fit_allowed: bool = True,
+        native_benchmark_context: int | None = None,
     ) -> tuple[dict[str, Any], ExecutionProfile]:
         clean = dict(payload) if isinstance(payload, Mapping) else {}
         raw_options = clean.get("options")
@@ -661,6 +685,7 @@ class ModelExecutionPolicy:
             explicit_native_context_limit=explicit_native_context_limit if is_basalt else None,
             explicit_plain_native_context_limit=explicit_plain_native_context_limit if mini else None,
             native_output_fit_allowed=native_output_fit_allowed,
+            native_benchmark_context=native_benchmark_context,
         )
         # Free RAM/VRAM alone cannot establish reclaimable model memory.
         # The scheduler owns admission and safe unloading of its own idle

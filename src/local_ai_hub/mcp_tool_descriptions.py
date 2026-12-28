@@ -128,7 +128,7 @@ def describe_task(
         )
     if "hardware_benchmark" in supported_actions:
         benchmark_hints.append(
-            "`hardware_benchmark` accepts `model`, `prompt`, `max_tokens`, and `context_tokens` (4096–32768), but no `timeout_seconds`"
+            "`hardware_benchmark` accepts `model`, `prompt`, `max_tokens`, and `context_tokens` (4096–32768, or exact configured/admitted fixed native 65536/131072/262144), but no `timeout_seconds`"
         )
     benchmark_note = f"Action inputs are strict: {'; '.join(benchmark_hints)}. " if benchmark_hints else ""
     compress_note = (
