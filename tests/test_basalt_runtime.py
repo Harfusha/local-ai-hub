@@ -112,13 +112,16 @@ def test_ownership_checks_listener_pid_and_loopback(tmp_path):
     child.cmdline.return_value=[str(runtime.config.python),'-m','serve.server','--engine-bin',str(runtime.config.executable),'--config',str(tmp_path/'config.json'),'--api-key-file',str(tmp_path/'api-key')]
     foreign=Mock(pid=89);foreign.create_time.return_value=101.0;foreign.is_running.return_value=True;foreign.parent.return_value=None
     foreign.cmdline.return_value=child.cmdline.return_value
-    connection=Mock(status='LISTEN',pid=77);connection.laddr.ip='127.0.0.1';connection.laddr.port=32123
+    # psutil returns a tuple-like address with named ip/port fields.
+    from collections import namedtuple
+    Address = namedtuple("Address", "ip port")
+    connection=Mock(status='LISTEN',pid=77,laddr=Address('127.0.0.1',32123))
     with patch('local_ai_hub.basalt_runtime.psutil.net_connections',return_value=[connection]), patch('local_ai_hub.basalt_runtime.psutil.Process',side_effect=lambda pid:{77:root,88:child,89:foreign}[pid]):
         assert runtime._owns_listener()
         connection.pid=88;assert runtime._owns_listener()
         connection.pid=89;assert not runtime._owns_listener()
-        connection.pid=88;connection.laddr.ip='0.0.0.0';assert not runtime._owns_listener()
-        connection.laddr.ip='127.0.0.1'
+        connection.pid=88;connection.laddr=Address('0.0.0.0',32123);assert not runtime._owns_listener()
+        connection.laddr=Address('127.0.0.1',32123)
         correct=child.cmdline.return_value
         child.cmdline.return_value=correct[:-1]+[str(tmp_path/'foreign-key')];assert not runtime._owns_listener()
         child.cmdline.return_value=correct

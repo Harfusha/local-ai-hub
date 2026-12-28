@@ -18,11 +18,14 @@ def cfg():
     return BasaltConfig(Path('fake.exe'),Path('fake-python.exe'),Path('fake-pack'), 'native-model',context=262144,kv='nvfp4',vram_reserve_mib=2560)
 
 
-def setup(tmp_path,*,has_resident=True):
+def setup(tmp_path,*,has_resident=True,resident_uuid='GPU-12345678-1234'):
     store=ExternalGpuReservationStore(tmp_path/'gpu')
     if has_resident:
-        aux=store.acquire_capacity_lease(owner='preprocess-runtime:test',requested_bytes=5*GIB,total_bytes=16*GIB,available_bytes=14*GIB)
-        aux=store.reconcile_preprocessing_capacity_lease(aux,3*GIB,time.time());assert aux is not None
+        # Only a resident lease proven on the same physical GPU contributes
+        # existing allocation credit to the next measured capacity sample.
+        identity=gpu_capacity_identity(resident_uuid) if resident_uuid is not None else None
+        aux=store.acquire_capacity_lease(owner='preprocess-runtime:test',requested_bytes=5*GIB,total_bytes=16*GIB,available_bytes=14*GIB,capacity_gpu_identity=identity)
+        aux=store.reconcile_preprocessing_capacity_lease(aux,3*GIB,time.time(),capacity_gpu_identity=identity);assert aux is not None
     else:aux=None
     s=AffinityScheduler.__new__(AffinityScheduler);s._external_gpu_store=store;s._internal_gpu_digest=None
     s._cpu_model_leases={};s._native_cold_shared_config=lambda job:cfg();s._cond=threading.Condition()
@@ -45,6 +48,19 @@ def test_native_planning_claim_then_exact_bind(tmp_path,has_resident):
     assert j.gpu_capacity_lease['requested_bytes']==7*GIB+2560*MIB
     if aux:assert aux in store.capacity_snapshot()['leases']
     assert store.capacity_snapshot()['reservation'] is None
+
+@pytest.mark.parametrize("resident_uuid", [None, "GPU-87654321-4321"])
+def test_legacy_or_foreign_gpu_residency_is_never_counted_for_native_fit(tmp_path,resident_uuid):
+    s,j,store,aux=setup(tmp_path,resident_uuid=resident_uuid)
+    assert s._claim_job_capacity(j)
+    assert j.gpu_capacity_lease["requested_bytes"]==7*GIB
+    grant=s._native_capacity_grant(j)
+    assert grant.model_budget_bytes==7*GIB-2560*MIB
+    before=store.capacity_snapshot()
+    sample=ResourceSample(0,'GPU-12345678-1234',5*GIB,11*GIB,16*GIB,0,20*GIB,20*GIB,time.monotonic())
+    assert not grant.bind(7*GIB,sample)
+    assert store.capacity_snapshot()==before and aux in before["leases"]
+
 
 def test_native_bind_refuses_new_pressure_or_stale_sample(tmp_path):
     s,j,store,aux=setup(tmp_path);assert s._claim_job_capacity(j)

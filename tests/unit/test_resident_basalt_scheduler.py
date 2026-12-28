@@ -245,11 +245,38 @@ def test_resident_native_high_occupancy_admits_zero_increment(scheduler, monkeyp
         wait_timeout=2, execute=lambda: {"success": True})
     assert result["success"] is True, result
     for overrides in ({"battery_saver": True}, {"host_ram_available_bytes": 0}, {"telemetry_stale": True},
-                      {"host_ram_sample_timestamp": 0}, {"host_commit_sample_timestamp": 0}):
+                      {"host_ram_sample_timestamp": 0}):
         with manager._cond:
             rejected = manager._admission(background=True, model=MODEL, resource=resources(**overrides),
                                           resident_basalt_context=4096)
         assert rejected["state"] == "rejected", (overrides, rejected)
+    # Windows requires fresh commit evidence in addition to physical RAM;
+    # POSIX does not expose a Windows commit limit. Exercise both explicit
+    # host contracts without changing the actual OS or skipping any guard.
+    from local_ai_hub import scheduler as scheduler_module
+    actual_os = scheduler_module.os
+    class HostOS:
+        def __init__(self, name): self.name = name
+        def __getattr__(self, key): return getattr(actual_os, key)
+    with monkeypatch.context() as platform:
+        platform.setattr(scheduler_module, "os", HostOS("nt"))
+        with manager._cond:
+            admitted = manager._admission(background=True, model=MODEL, resource=resources(),
+                                          resident_basalt_context=4096)
+        assert admitted["vram_estimate_source"] == "resident_basalt"
+        for overrides in ({"host_commit_sample_timestamp": 0}, {"host_commit_sample_state": "unavailable"},
+                          {"host_commit_available_bytes": 0}):
+            with manager._cond:
+                rejected = manager._admission(background=True, model=MODEL, resource=resources(**overrides),
+                                              resident_basalt_context=4096)
+            assert rejected["state"] == "rejected", (overrides, rejected)
+    with monkeypatch.context() as platform:
+        platform.setattr(scheduler_module, "os", HostOS("posix"))
+        with manager._cond:
+            admitted = manager._admission(background=True, model=MODEL,
+                resource=resources(host_commit_sample_timestamp=0, host_commit_sample_state="unavailable"),
+                resident_basalt_context=4096)
+        assert admitted["vram_estimate_source"] == "resident_basalt" and admitted["vram_incremental_required_bytes"] == 0
     native.resident_capacity_available = lambda context: False
     assert manager._admission(background=True, model=MODEL, resident_basalt_context=4096)["state"] == "rejected"
 
