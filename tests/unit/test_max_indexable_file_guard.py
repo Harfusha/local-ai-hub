@@ -203,7 +203,10 @@ def test_bounded_snapshot_detects_file_growth_after_stat(
 
     assert grew is True
     assert target.stat().st_size == max_bytes + 1
-    assert read_sizes == [max_bytes + 1]
+    # First allocate from the observed 8-byte stat, then use the exact
+    # remaining cap on the same descriptor after detecting growth.
+    assert read_sizes == [8 + 1, max_bytes + 1 - (8 + 1)]
+    assert sum(read_sizes) == max_bytes + 1
     assert bytes_returned == max_bytes + 1
 
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 import hashlib
+import operator
 import os
 from pathlib import Path, PureWindowsPath
 import shutil
@@ -1000,7 +1001,15 @@ class RepoToolsInventoryMixin(RepoToolsContract):
             raw = path.read_bytes()
         else:
             with path.open("rb") as source:
-                raw = source.read(max_bytes + 1)
+                # The existing stat supplies an allocation hint, not a new
+                # freshness proof. Steady small files need only size+1 bytes;
+                # if the first read fills, consume the remaining bounded
+                # stream from the same descriptor to handle concurrent growth.
+                read_limit = operator.index(max_bytes + 1)
+                first_read = min(read_limit, stat.st_size + 1)
+                raw = source.read(first_read)
+                if len(raw) == first_read and first_read < read_limit:
+                    raw += source.read(read_limit - first_read)
             if len(raw) > max_bytes:
                 raise FileTooLargeError(f"{path} exceeds {max_bytes} bytes")
         digest = hashlib.sha256(raw).hexdigest()
