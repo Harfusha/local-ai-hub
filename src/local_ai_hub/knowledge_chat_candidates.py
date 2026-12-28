@@ -10,7 +10,15 @@ from .repo_knowledge_privacy import contains_private_project_data
 from .repo_task_handoff import _safe_relative_path
 
 
-def draft_chat_statements(result: Mapping[str, Any], limit: int) -> list[dict[str, Any]]:
+def _citation_identity(kind: str, statement: str, sources: list[dict[str, Any]]) -> tuple[Any, ...]:
+    """Exact statement and complete portable source locator set, no fuzzy suppression."""
+    return kind, statement.strip(), tuple(sorted({(source["path"], source["content_digest"],
+                                                  source["start_line"], source["end_line"]) for source in sources}))
+
+
+def draft_chat_statements(result: Mapping[str, Any], limit: int, *,
+                          exclude_reviewed: set[tuple[Any, ...]] | None = None,
+                          excluded_seen: set[tuple[Any, ...]] | None = None) -> list[dict[str, Any]]:
     """Project freshly checked draft claims with complete portable citations only.
 
     The preprocessing search rechecks source freshness before returning matches.
@@ -64,6 +72,12 @@ def draft_chat_statements(result: Mapping[str, Any], limit: int) -> list[dict[st
                     if locator not in sources:
                         sources.append(locator)
                 else:
+                    if exclude_reviewed:
+                        citation_identity = _citation_identity(kind, statement, sources)
+                        if citation_identity in exclude_reviewed:
+                            if excluded_seen is not None:
+                                excluded_seen.add(citation_identity)
+                            continue
                     identity = hashlib.sha256(repr((kind, statement, sources)).encode("utf-8")).hexdigest()
                     if identity in seen:
                         continue
@@ -80,7 +94,8 @@ def draft_chat_statements(result: Mapping[str, Any], limit: int) -> list[dict[st
 
 
 def append_business_logic_context(
-    packed: Mapping[str, Any], search_result: Mapping[str, Any], max_tokens: int,
+    packed: Mapping[str, Any], search_result: Mapping[str, Any], max_tokens: int, *,
+    reviewed_records: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Append only whole, source-cited drafts that fit the existing task context budget."""
     from .budget import estimate_tokens
@@ -89,7 +104,12 @@ def append_business_logic_context(
     current = result.get("context")
     if result.get("success") is not True or not isinstance(current, str):
         return result
-    drafts = draft_chat_statements(search_result, 8)
+    reviewed_keys = {
+        _citation_identity(row["kind"], row["statement"], row["source_refs"])
+        for row in reviewed_records or [] if row.get("review_status") == "reviewed_current"
+    }
+    duplicate_keys: set[tuple[Any, ...]] = set()
+    drafts = draft_chat_statements(search_result, 8, exclude_reviewed=reviewed_keys, excluded_seen=duplicate_keys)
     metadata: dict[str, Any] = {
         "status": str(search_result.get("status") or "unavailable"),
         "epistemic_class": "llm_draft",
@@ -103,13 +123,16 @@ def append_business_logic_context(
     if search_result.get("match_mode") == "relevant":
         metadata.update(match_mode="relevant", query_term_count=search_result.get("query_term_count"),
                         minimum_claim_overlap=search_result.get("minimum_claim_overlap"))
+    if reviewed_keys:
+        metadata["reviewed_duplicate_count"] = len(duplicate_keys)
     if not drafts:
         if search_result.get("status") == "available":
             incomplete_ranked = (search_result.get("match_mode") == "relevant"
                                  and (search_result.get("truncated") is True
                                       or search_result.get("page_scan_status") != "complete"
                                       or bool(search_result.get("stale_candidates"))))
-            metadata["status"] = "search_incomplete" if incomplete_ranked else "no_match"
+            metadata["status"] = ("search_incomplete" if incomplete_ranked else
+                                  "reviewed_duplicates_only" if duplicate_keys else "no_match")
         metadata["omitted_count"] = 0
         result["business_logic_context"] = metadata
         return result

@@ -6,6 +6,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
+from .business_logic_record_pages import OVERVIEW_KINDS, is_business_record
 from .evidence import _evidence_path_under_root
 from .repo_knowledge import RepoKnowledgeStore, _DIR, _KINDS, _MANIFEST, _identifier
 from .repo_plan.schema_validation import RepoPlanConflictError, RepoPlanValidationError
@@ -35,7 +36,8 @@ def preview_knowledge_metadata(repo_root: str) -> dict[str, Any]:
         if (manifest_path.exists() or _evidence_path_under_root(repo_root, _MANIFEST, strict=False) != manifest_path):
             raise RepoPlanConflictError("Knowledge metadata manifest changed")
         return {**base, "project_id": None, "mode": None, "state": "not_initialized",
-                "checked_records": 0, "invalid_records": 0, "complete": False, "kinds": []}
+                "checked_records": 0, "invalid_records": 0, "complete": False, "kinds": [],
+                "business_declaration_sample": None}
 
     def directory_identity(directory: Path, relative: str) -> tuple[str, tuple[int, int, int, int] | None]:
         if _evidence_path_under_root(repo_root, relative, strict=False) != directory:
@@ -70,6 +72,8 @@ def preview_knowledge_metadata(repo_root: str) -> dict[str, Any]:
                        "checked": 0, "invalid": 0, "capped": len(entries) > KIND_LIMIT,
                        "deferred": False, "records": []}
     remaining = RECORD_LIMIT
+    business_records = 0
+    review_markers_recorded = 0
     for offset in range(KIND_LIMIT):
         for kind in _KINDS:
             entries = samples[kind]
@@ -92,6 +96,12 @@ def preview_knowledge_metadata(repo_root: str) -> dict[str, Any]:
                         or record["payload"]["layer"] not in {"intended", "observed", "interpretation"}):
                     raise RepoPlanValidationError("Foreign declaration metadata")
                 group["records"].append({"record_id": record["id"], "layer": record["payload"]["layer"]})
+                if is_business_record(record):
+                    business_records += 1
+                    provenance = record.get("provenance", {})
+                    if isinstance(provenance, dict) and (provenance.get("origin_kind") == "human_review"
+                            or bool(provenance.get("review_ref"))):
+                        review_markers_recorded += 1
             except (OSError, KeyError, TypeError, RepoPlanValidationError):
                 group["invalid"] += 1
 
@@ -107,4 +117,10 @@ def preview_knowledge_metadata(repo_root: str) -> dict[str, Any]:
     store.require_read_epoch(epoch)
     return {**base, "project_id": manifest["project_id"], "mode": manifest["mode"], "state": "available",
             "checked_records": RECORD_LIMIT - remaining, "invalid_records": sum(row["invalid"] for row in kinds.values()),
-            "complete": all(row["complete"] for row in kinds.values()), "kinds": list(kinds.values())}
+            "complete": all(row["complete"] for row in kinds.values()), "kinds": list(kinds.values()),
+            # This is only declaration envelope metadata from the same
+            # bounded sample. A review marker does not establish freshness.
+            "business_declaration_sample": {
+                "records": business_records, "review_markers_recorded": review_markers_recorded,
+                "complete": all(kind in kinds and kinds[kind]["complete"] for kind in OVERVIEW_KINDS),
+            }}

@@ -368,6 +368,16 @@ fn project_business_logic_draft(
     egui::CollapsingHeader::new(translations::text(locale, "Generated business logic draft"))
         .default_open(true)
         .show(ui, |ui| {
+            if draft["generation_method"] == "php_graph_unavailable" {
+                let message = match draft["status"].as_str() {
+                    Some("scan_limit") => "PHP static-reference scan reached its limit; no partial links are shown.",
+                    Some("source_incomplete") | Some("parser_unavailable") => "PHP static references require all indexed PHP sources to be parsed. Check syntax and parser availability.",
+                    Some("unsupported_line_endings") => "PHP source line endings cannot be cited reliably. Use LF or CRLF and refresh.",
+                    _ => "PHP static references could not verify all indexed PHP sources. Check preprocessing and refresh.",
+                };
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale, message));
+                return;
+            }
             if draft["generation_method"] == "go_graph_unavailable" {
                 ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale,
                     "Go calls could not be verified within the source scan limits."));
@@ -454,6 +464,18 @@ fn project_business_logic_draft(
                 }
                 if draft["relationships"].as_array().is_some_and(|items| items.is_empty()) {
                     ui.label(translations::text(locale, "No uniquely resolved direct imported calls."));
+                }
+            }
+            if let Some(graph) = draft.get("php_graph") {
+                if let Some(count) = graph["scanned_files"].as_u64() {
+                    ui.small(translations::text(locale, "PHP files checked: {count}")
+                        .replace("{count}", &count.to_string()));
+                } else {
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale, "PHP file coverage is unavailable."));
+                }
+                ui.small(translations::text(locale, "PHP static references are source observations, not verified runtime calls."));
+                if draft["relationships"].as_array().is_some_and(|items| items.is_empty()) {
+                    ui.label(translations::text(locale, "No uniquely resolved explicit PHP static references."));
                 }
             }
             if let Some(graph) = draft.get("go_graph") {
@@ -2446,6 +2468,10 @@ impl Desktop {
                 }
                 if self.business_logic_draft_page_button(ui, &context, "Cross-file Go calls",
                     "business logic go calls", ready) {
+                    return;
+                }
+                if self.business_logic_draft_page_button(ui, &context, "Cross-file PHP static references",
+                    "business logic php calls", ready) {
                     return;
                 }
                 if ui.add_enabled(ready, egui::Button::new(translations::text(self.locale, "Search generated business logic"))).clicked() {
@@ -6255,7 +6281,7 @@ mod tests {
                     |ui| project_business_logic_draft(app, ui, &context, draft),
                 )
             };
-            let count = |key: &str, value: &str| translations::text(locale, key).replace("{count}", value);
+            let count = |key: &'static str, value: &str| translations::text(locale, key).replace("{count}", value);
             let shown = rendered_text(&render(&mut app, &draft));
             assert!(shown.contains(&count("Indexed paths scanned: {count}", "0")));
             assert!(shown.contains(&count("Current file observations processed: {count}", "32")));
@@ -6280,6 +6306,52 @@ mod tests {
                 .replace("{covered}", unknown).replace("{total}", unknown)));
             assert!(shown.contains(translations::text(locale, "Source publication scan status is unknown.")));
             assert!(shown.contains(translations::text(locale, "Source synthesis scan status is unknown.")));
+        }
+    }
+
+    #[test]
+    fn business_logic_php_static_references_render_in_both_locales() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            let source = r"Calls.php:App\Controller\OrdersController::approve";
+            let target = r"Rules.php:App\Service\Eligibility::check";
+            let draft = json!({
+                "status":"source_candidates", "generation_method":"source_candidates",
+                "epistemic_class":"source_observation",
+                "php_graph":{"scanned_files":2,"unparsed_files":0},
+                "relationships":[{"source_entity":source,"target_entity":target,
+                    "statement":"Explicit static source reference; verify runtime and business meaning.",
+                    "source_candidate":true,"evidence_ids":["PHP1"]}],
+                "evidence":[{"id":"PHP1","source":{"path":"Calls.php","start_line":6,"end_line":6,
+                    "content_digest":"a".repeat(64),"quote":"Policy::check($order);"}}]
+            });
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let output = crate::run_ui_frame(&ctx, egui::RawInput::default(),
+                |ui| project_business_logic_draft(&mut app, ui, &ctx, &draft));
+            let visible = rendered_text(&output);
+            assert!(visible.contains(&format!("{source} → {target}")));
+            assert!(visible.contains(&translations::text(locale, "PHP files checked: {count}").replace("{count}", "2")));
+            assert!(visible.contains(translations::text(locale,
+                "PHP static references are source observations, not verified runtime calls.")));
+
+            for (status, message) in [
+                ("scan_limit", "PHP static-reference scan reached its limit; no partial links are shown."),
+                ("source_incomplete", "PHP static references require all indexed PHP sources to be parsed. Check syntax and parser availability."),
+                ("parser_unavailable", "PHP static references require all indexed PHP sources to be parsed. Check syntax and parser availability."),
+                ("unsupported_line_endings", "PHP source line endings cannot be cited reliably. Use LF or CRLF and refresh."),
+                ("source_unavailable", "PHP static references could not verify all indexed PHP sources. Check preprocessing and refresh."),
+            ] {
+                let unavailable = json!({"status":status,"generation_method":"php_graph_unavailable"});
+                let ctx = egui::Context::default();
+                theme::install(&ctx);
+                let output = crate::run_ui_frame(&ctx, egui::RawInput::default(),
+                    |ui| project_business_logic_draft(&mut app, ui, &ctx, &unavailable));
+                let visible = rendered_text(&output);
+                assert!(visible.contains(translations::text(locale, message)));
+                assert!(!visible.contains(source));
+            }
         }
     }
 

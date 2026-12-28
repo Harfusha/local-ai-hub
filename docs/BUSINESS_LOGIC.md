@@ -114,12 +114,27 @@ declaration are cited. Resolving calls to methods remains unsupported. Dot or
 blank imports, dynamic dispatch, external modules and ambiguous exports are
 excluded. Syntax errors are counted and skipped. The scan uses the same 4096-file, 64 MiB,
 256 KiB-per-file and 15-second limits.
+Select **Cross-file PHP static references**, or use the knowledge query
+`business logic php calls`, for cross-file static method references from named
+classes to uniquely indexed classes with explicitly public static method
+definitions. Test paths are excluded from this production-source view. Only fully
+qualified class names and direct namespace class
+imports (including aliases) are resolved; caller, class, method, namespace,
+import and call source locations are cited as applicable. Dynamic, relative,
+instance, inherited and first-class callable references, ambiguous names,
+and unmodeled class-import groups are not resolved. Unparsed eligible PHP
+files or changed source invalidate the scan rather than suggesting uniqueness.
+The same 4096-file, 64 MiB total, 256 KiB-per-file and 15-second limits apply.
+These are literal source references, not verified PHP runtime/autoload
+behavior or a complete business-flow analysis.
 These scans reuse bounded, in-memory syntax observations keyed by language and
 source content. Changed content is parsed again. Cache eviction can increase
 scan time.
 Project synthesis also receives bounded selections of verified Python call,
-JavaScript/TypeScript call, C# call, Rust call, Go call, SQL foreign-key and
-SQL view-reference groups. A generated claim using a group
+JavaScript/TypeScript call, C# call, Rust call, Go call, PHP static-reference,
+SQL foreign-key and SQL view-reference groups. Existing project drafts gain
+new PHP groups on an explicit refresh or normal new source generation; this
+does not force a global draft regeneration. A generated claim using a group
 must cite every excerpt in it.
 Changed sources invalidate the claim on refresh.
 The source appendix traverses supported production-source rules, process flows,

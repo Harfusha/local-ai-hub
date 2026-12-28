@@ -1293,6 +1293,17 @@ class PreprocessStorageMixin:
         except (services_module.sqlite3.Error, OSError, ValueError, TypeError):
             return {"status": "store_unavailable", "relationships": [], "evidence": []}
 
+    def project_business_logic_php_graph(self, root: str) -> dict[str, Any]:
+        from . import preprocess as services_module
+        from .business_logic_php_graph import project_php_graph
+
+        deadline = services_module.time.monotonic() + 15.0
+        try:
+            with services_module.closing(self._read_connection(deadline=deadline)) as con:
+                return project_php_graph(con, self._root(root), deadline=deadline)
+        except (services_module.sqlite3.Error, OSError, ValueError, TypeError):
+            return {"status": "store_unavailable", "relationships": [], "evidence": []}
+
     def project_business_logic_javascript_graph(self, root: str) -> dict[str, Any]:
         from . import preprocess as services_module
         from .business_logic_js_graph import project_js_graph

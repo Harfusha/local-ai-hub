@@ -1,4 +1,13 @@
 const CATALOG: &[(&str, &str)] = &[
+    ("Cross-file PHP static references", "Statické odkazy PHP mezi soubory"),
+    ("PHP files checked: {count}", "Zkontrolované soubory PHP: {count}"),
+    ("PHP file coverage is unavailable.", "Pokrytí souborů PHP není dostupné."),
+    ("PHP static references are source observations, not verified runtime calls.", "Statické odkazy PHP jsou pozorování ve zdrojích, nikoli ověřená volání za běhu."),
+    ("No uniquely resolved explicit PHP static references.", "Žádné jednoznačně určené explicitní statické odkazy PHP."),
+    ("PHP static-reference scan reached its limit; no partial links are shown.", "Kontrola statických odkazů PHP dosáhla limitu; částečné vazby se nezobrazují."),
+    ("PHP static references require all indexed PHP sources to be parsed. Check syntax and parser availability.", "Statické odkazy PHP vyžadují zpracování všech indexovaných zdrojů PHP. Zkontrolujte syntaxi a dostupnost parseru."),
+    ("PHP source line endings cannot be cited reliably. Use LF or CRLF and refresh.", "Konce řádků zdrojů PHP nelze spolehlivě citovat. Použijte LF nebo CRLF a obnovte zobrazení."),
+    ("PHP static references could not verify all indexed PHP sources. Check preprocessing and refresh.", "Nelze ověřit všechny indexované zdroje PHP pro statické odkazy. Zkontrolujte předzpracování a obnovte zobrazení."),
     ("Cross-file Go calls", "Volání Go mezi soubory"),
     ("Go files checked: {count}", "Zkontrolované soubory Go: {count}"),
     ("Go calls could not be verified within the source scan limits.", "Volání Go nelze ověřit v mezích kontroly zdrojů."),

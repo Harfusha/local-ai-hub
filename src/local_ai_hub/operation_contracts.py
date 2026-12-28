@@ -2485,12 +2485,12 @@ def operation_tool_input_schema(
                     then["properties"]["root"] = {"minLength": 1}
                     then["properties"]["max_chars"] = {"minimum": 512, "maximum": 12000}
             if tool == "local_ai_repo" and action == "batch_replace":
-                focused_then["properties"] = {"staged": False}
-                focused_then["dependentRequired"] = {"owner": ["lease_id"], "lease_id": ["owner"]}
-            if required or "properties" in focused_then:
+                then["properties"] = {"staged": False}
+                then["dependentRequired"] = {"owner": ["lease_id"], "lease_id": ["owner"]}
+            if required or "properties" in then:
                 constraints.append({
                     "if": {"properties": {selector: {"const": action}}, "required": [selector]},
-                    "then": focused_then,
+                    "then": then,
                 })
         if constraints:
             schema["if"], schema["then"] = {}, {"allOf": constraints}

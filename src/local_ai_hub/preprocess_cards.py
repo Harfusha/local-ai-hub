@@ -718,7 +718,7 @@ def _include_verified_source_links(
     sources = {item["id"]: item["source"] for item in graph.get("evidence", [])
                if isinstance(item, dict) and isinstance(item.get("source"), dict)}
     groups = []
-    group_budget = min(limit, 16, max(12 if kind in {"csharp", "rust"} else 4, limit // 3))
+    group_budget = min(limit, 16, max(12 if kind in {"csharp", "rust", "php"} else 4, limit // 3))
     seen_groups: set[str] = set()
     for relation in graph.get("relationships", []):
         refs = relation.get("evidence_ids", [])
@@ -847,6 +847,18 @@ def _project_generation_prompt(profile: Any, repo_map: Any, modules: list[Any],
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")), ids
 
 
+def _business_page_system(citation_retry_round: int) -> str:
+    """The exact production system text shared by page generation and preflight."""
+    system = ("Return business_logic only. Write concise rules, processes, entities, relationships, and a short summary. "
+              "Use the exact titles of listed entities for relationships. Cite evidence for each claim. "
+              "Use the supplied evidence IDs (E1, E2) for every claim. "
+              "Describe source observations as unverified drafts. Do not invent runtime behavior.")
+    if citation_retry_round > 0:
+        system += (" For each remaining supported excerpt prefer an individually cited rule, process or entity over a summary-only claim. "
+                   "Combine citations only when they support the same claim; leave unsupported excerpts uncited.")
+    return system
+
+
 def _fit_project_business_prompt(profile: Any, repo_map: Any, modules: list[Any], inventory: dict[str, Any],
                                  schema_for_count: Any, policy: Any, model: str, system: str,
                                  output_tokens: int) -> tuple[str, set[str], Any] | None:
@@ -874,7 +886,7 @@ def _fit_project_business_prompt(profile: Any, repo_map: Any, modules: list[Any]
         ordinary = [i for i, item in enumerate(evidence)
                     if item.get("retrieval_hint") not in {"shared_identifier", "direct_python_link", "direct_sql_link",
                                                           "direct_javascript_link", "direct_csharp_link", "direct_rust_link",
-                                                          "direct_go_link"}]
+                                                          "direct_go_link", "direct_php_link"}]
         largest = max(ordinary or range(len(evidence)),
                       key=lambda i: len(json.dumps(evidence[i], ensure_ascii=False, separators=(",", ":"))))
         group = evidence[largest].get("source_relation_id")
@@ -1152,6 +1164,123 @@ def _business_logic_cited_ids(draft: dict[str, Any]) -> set[str]:
     return cited
 
 
+def _business_route_alias(value: Any) -> str | None:
+    """Expose a bounded route alias, not a model artifact identity."""
+    if (not isinstance(value, str) or not value or value.strip() != value
+            or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+        return None
+    try:
+        return value if len(value.encode("utf-8")) + value.count('"') + value.count("\\") <= 128 else None
+    except UnicodeEncodeError:
+        return None
+
+
+_BUSINESS_RECEIPT_COUNTERS = ("confirmed_responses", "supplied_evidence_occurrences",
+                              "validated_claim_occurrences", "newly_retained_citations")
+
+
+def _valid_business_receipt_counter(value: Any) -> bool:
+    return type(value) is int and 0 <= value <= 65535
+
+
+def _valid_business_synthesis_receipt(value: Any) -> bool:
+    if (not isinstance(value, dict) or set(value) != {
+            "version", "prompt_version", "prior_attribution_unknown", "attribution_incomplete",
+            "unattributed_responses", "routes", "generation_coverage", *_BUSINESS_RECEIPT_COUNTERS}
+            or type(value.get("version")) is not int or value["version"] != 1
+            or type(value.get("prompt_version")) is not int or value["prompt_version"] != PROJECT_PROMPT_VERSION
+            or type(value.get("prior_attribution_unknown")) is not bool
+            or type(value.get("attribution_incomplete")) is not bool
+            or not all(_valid_business_receipt_counter(value.get(key)) for key in
+                       (*_BUSINESS_RECEIPT_COUNTERS, "unattributed_responses"))):
+        return False
+    rows = value.get("routes")
+    if (not isinstance(rows, list) or len(rows) > 4 or not all(
+        isinstance(row, dict) and set(row) == {"requested_model", "execution_model", *_BUSINESS_RECEIPT_COUNTERS}
+        and all(row.get(key) is None or _business_route_alias(row[key]) == row[key]
+                for key in ("requested_model", "execution_model"))
+        and all(_valid_business_receipt_counter(row.get(key)) for key in _BUSINESS_RECEIPT_COUNTERS)
+        for row in rows
+    )):
+        return False
+    if (len({(row["requested_model"], row["execution_model"]) for row in rows}) != len(rows)
+            or any(sum(row[key] for row in rows) > value[key] for key in _BUSINESS_RECEIPT_COUNTERS)
+            or value["unattributed_responses"] > value["confirmed_responses"]):
+        return False
+    coverage = value.get("generation_coverage")
+    return (isinstance(coverage, dict) and set(coverage) == {
+        "inventory_evidence_count", "retained_cited_evidence_count", "uncited_evidence_count"}
+        and all(type(count) is int and 0 <= count <= 64 for count in coverage.values())
+        and coverage["retained_cited_evidence_count"] + coverage["uncited_evidence_count"] == coverage["inventory_evidence_count"]
+        and value["newly_retained_citations"] <= coverage["retained_cited_evidence_count"])
+
+def _business_generation_completed(result: dict[str, Any]) -> bool:
+    """Only a confirmed, complete response can contribute model draft claims."""
+    return (result.get("success") is True and _completed_cache_result(result)
+            and not file_card_outcome_uncertain(result)
+            and ("_business_response_complete" not in result or result["_business_response_complete"] is True)
+            and not (isinstance(result.get("prompt_budget"), dict)
+                     and result["prompt_budget"].get("truncated") is True))
+
+
+def _record_business_synthesis_receipt(
+    draft: dict[str, Any], requested_model: str, result: dict[str, Any],
+    supplied_ids: set[str], validated: dict[str, Any], cited_before: set[str],
+    cited_after: set[str], *, resumed: bool = False,
+) -> None:
+    """Summarize confirmed generation-time attribution without recording prompts."""
+    if not _business_generation_completed(result):
+        return
+    receipt = draft.get("synthesis_receipt")
+    if not _valid_business_synthesis_receipt(receipt):
+        receipt = {"version": 1, "prompt_version": PROJECT_PROMPT_VERSION,
+                   "prior_attribution_unknown": resumed or receipt is not None,
+                   "attribution_incomplete": resumed or receipt is not None,
+                   "unattributed_responses": 0, "routes": [],
+                   **dict.fromkeys(_BUSINESS_RECEIPT_COUNTERS, 0)}
+        draft["synthesis_receipt"] = receipt
+    requested = _business_route_alias(requested_model)
+    selected = _business_route_alias(result.get("_business_execution_model", result.get("model")))
+    counts = {
+        "confirmed_responses": 1,
+        "supplied_evidence_occurrences": len(supplied_ids),
+        "validated_claim_occurrences": int(bool(validated.get("summary"))) + sum(
+            len(validated[group]) for group in ("rules", "processes", "entities", "relationships")
+            if isinstance(validated.get(group), list)
+        ),
+        "newly_retained_citations": len((cited_after - cited_before).intersection(supplied_ids)),
+    }
+
+    def increment(target: dict[str, Any], key: str, amount: int) -> None:
+        total = target[key] + amount
+        if total > 65535:
+            receipt["attribution_incomplete"] = True
+        target[key] = min(65535, total)
+
+    for key, amount in counts.items():
+        increment(receipt, key, amount)
+    route = next((row for row in receipt["routes"]
+                  if row.get("requested_model") == requested and row.get("execution_model") == selected), None)
+    if route is None and len(receipt["routes"]) < 4:
+        route = {"requested_model": requested, "execution_model": selected,
+                 **dict.fromkeys(_BUSINESS_RECEIPT_COUNTERS, 0)}
+        receipt["routes"].append(route)
+    if requested is None or selected is None or route is None:
+        receipt["attribution_incomplete"] = True
+        increment(receipt, "unattributed_responses", 1)
+    if route is not None:
+        for key, amount in counts.items():
+            increment(route, key, amount)
+    # This describes the retained model-cited source coverage at generation,
+    # before deterministic fallbacks or read-time freshness filtering.
+    inventory_ids = {item["id"] for item in draft.get("evidence", [])
+                     if isinstance(item, dict) and isinstance(item.get("id"), str)}
+    cited_count = len(cited_after.intersection(inventory_ids))
+    receipt["generation_coverage"] = {"inventory_evidence_count": len(inventory_ids),
+                                      "retained_cited_evidence_count": cited_count,
+                                      "uncited_evidence_count": len(inventory_ids) - cited_count}
+
+
 def _finalize_project_business_logic_page(
     draft: dict[str, Any], evidence: list[dict[str, Any]], *, failed: int,
     stop_reason: str | None, max_citation_retries: int = 2,
@@ -1261,7 +1390,7 @@ def _source_business_logic_candidates(inventory: dict[str, Any], *, per_kind_lim
         if (isinstance(item, dict) and isinstance(item.get("source_relation_id"), str)
                 and item.get("retrieval_hint") in {
                     "direct_python_link", "direct_javascript_link", "direct_csharp_link",
-                    "direct_rust_link", "direct_go_link",
+                    "direct_rust_link", "direct_go_link", "direct_php_link",
                 }):
             direct_groups.setdefault(item["source_relation_id"], []).append(item)
     entity_limit = 16 if per_kind_limit is None else per_kind_limit
@@ -1691,6 +1820,11 @@ class PreprocessCardsMixin:
                 }
             return {
                 "success": True, "model": result.get("model", model), "data": data,
+                # Preserve actual returned route identity separately from the legacy
+                # requested-model fallback; no model artifact attestation.
+                **({"_business_execution_model": result.get("model"),
+                    "_business_response_complete": _completed_cache_result(result)} if source in {
+                    "preprocess:project", "preprocess:project_business_page"} else {}),
                 "prompt_budget": result.get("prompt_budget"),
                 "fallback_used": bool(result.get("fallback_used", False)),
             }
@@ -1797,6 +1931,9 @@ class PreprocessCardsMixin:
                 return {"success": False, "model": model, **failure,
                         **({"_lah_backend_completed": True} if response.get("done") is True else {})}
             return {"success": True, "model": model, "data": data,
+                    **({"_business_execution_model": model,
+                        "_business_response_complete": response.get("done") is True and _completed_cache_result(response)}
+                       if source in {"preprocess:project", "preprocess:project_business_page"} else {}),
                     "prompt_budget": {"estimated_tokens": prepared.estimated_tokens,
                                       "original_estimated_tokens": prepared.original_tokens,
                                       "truncated": prepared.truncated},
@@ -3028,6 +3165,7 @@ class PreprocessCardsMixin:
                 except (ValueError, TypeError, AttributeError):
                     pass
             if draft is None or draft.get("status") == "in_progress":
+                resumed_draft = draft is not None
                 if draft is None:
                     draft = {**inventory, "status": "in_progress", "generation_method": "project_page_synthesis",
                          "summary": "", "summary_evidence_ids": [], "rules": [], "processes": [], "entities": [], "relationships": []}
@@ -3043,13 +3181,7 @@ class PreprocessCardsMixin:
                     # do not change the configured model or call budget.
                     batch = remaining[:(16 if citation_retry_round <= 0 else 8 if citation_retry_round == 1 else 4)]
                     model = self._configured_preprocessing_model()
-                    system = ("Return business_logic only. Write concise rules, processes, entities, relationships, and a short summary. "
-                              "Use the exact titles of listed entities for relationships. Cite evidence for each claim. "
-                              "Use the supplied evidence IDs (E1, E2) for every claim. "
-                              "Describe source observations as unverified drafts. Do not invent runtime behavior.")
-                    if citation_retry_round > 0:
-                        system += (" For each remaining supported excerpt prefer an individually cited rule, process or entity over a summary-only claim. "
-                                   "Combine citations only when they support the same claim; leave unsupported excerpts uncited.")
+                    system = _business_page_system(citation_retry_round)
                     output_tokens = int(self.cfg.get("project_business_logic_output_tokens", 1400))
                     fitted = _fit_project_business_prompt(
                         {}, {}, [], {**inventory, "evidence": batch},
@@ -3071,6 +3203,10 @@ class PreprocessCardsMixin:
                             result = {**result, "success": False}
                         elif result.get("preempted"):
                             return False
+                        elif result.get("success") and not _business_generation_completed(result):
+                            # Do not retry a response already reporting incomplete output.
+                            result = {**result, "success": False, "terminal": True, "retryable": False,
+                                      "error_code": result.get("error_code") or "backend_output_incomplete"}
                         elif (result.get("cancelled") or result.get("incomplete")
                               or result.get("output_truncated") is True or result.get("stop_reason") == "length"
                               or (isinstance(result.get("prompt_budget"), dict)
@@ -3092,7 +3228,7 @@ class PreprocessCardsMixin:
                             draft["generation_failure_code"] = _business_logic_failure_code(result)
                         subset = [item for item in batch if item["id"] in supplied]
                         cited_before = _business_logic_cited_ids(draft)
-                        data = self._generated_card_data(result) if result.get("success") else {}
+                        data = self._generated_card_data(result) if result.get("success") is True else {}
                         validated = _validated_project_business_logic(
                             data.get("business_logic") if isinstance(data, dict) else None,
                             {**inventory, "evidence": subset},
@@ -3132,13 +3268,19 @@ class PreprocessCardsMixin:
                             for group in ("rules", "processes", "entities", "relationships"):
                                 draft.setdefault(group, [])
                                 _merge_business_logic_claims(draft[group], validated[group])
+                        if result.get("success") is True:
+                            cited_after = _business_logic_cited_ids(draft)
+                            _record_business_synthesis_receipt(
+                                draft, model, result, supplied, validated, cited_before, cited_after,
+                                resumed=resumed_draft,
+                            )
                         processed.update(supplied)
                         remaining = [item for item in remaining if item["id"] not in processed]
                         if stop_reason:
                             failed += len(remaining)
                             remaining = []
                         elif not failed and result.get("success") is True:
-                            cited = _business_logic_cited_ids(draft)
+                            cited = cited_after
                             if not (cited - cited_before).intersection(supplied):
                                 # No new retained citation: try the next size,
                                 # never repeat an unproductive minimum batch.
@@ -3190,20 +3332,42 @@ class PreprocessCardsMixin:
                     return False
                 con.execute("DELETE FROM project_business_logic_pages WHERE root=? AND path=? AND input_digest<>?",
                             (root, selected["path"], digest))
+                # A verified cached page is already the current search snapshot.
+                # Replacing identical bytes would churn terms and invalidate cursors.
                 con.execute(
-                    """INSERT OR REPLACE INTO project_business_logic_pages
-                       (root,path,input_digest,draft_json,updated_at) VALUES(?,?,?,?,?)""",
+                    """INSERT INTO project_business_logic_pages
+                       (root,path,input_digest,draft_json,updated_at) VALUES(?,?,?,?,?)
+                       ON CONFLICT(root,path,input_digest) DO UPDATE SET
+                       draft_json=excluded.draft_json,updated_at=excluded.updated_at
+                       WHERE project_business_logic_pages.draft_json IS NOT excluded.draft_json""",
                     (root, selected["path"], digest, services_module.json_dumps(draft, ensure_ascii=False),
                      services_module.time.time()),
                 )
                 if draft.get("status") == "in_progress":
                     return True
-                con.execute("DELETE FROM project_business_logic_terms WHERE root=? AND path=?", (root, selected["path"]))
-                if draft.get("status") in {"generated_draft", "partial_evidence"}:
+                desired_terms = (
+                    {(term, digest) for term in _business_logic_draft_terms(str(selected["path"]), draft)}
+                    if draft.get("status") in {"generated_draft", "partial_evidence"} else set()
+                )
+                current_terms = {(item["term"], item["input_digest"]) for item in con.execute(
+                    "SELECT term,input_digest FROM project_business_logic_terms WHERE root=? AND path=?",
+                    (root, selected["path"]),
+                )}
+                removed = current_terms - desired_terms
+                added = desired_terms - current_terms
+                if removed == current_terms and removed:
+                    # Changed input digest invalidates the entire prior term set.
+                    con.execute("DELETE FROM project_business_logic_terms WHERE root=? AND path=?",
+                                (root, selected["path"]))
+                elif removed:
                     con.executemany(
-                        """INSERT INTO project_business_logic_terms(root,term,path,input_digest) VALUES(?,?,?,?)""",
-                        ((root, term, selected["path"], digest)
-                         for term in _business_logic_draft_terms(str(selected["path"]), draft)),
+                        "DELETE FROM project_business_logic_terms WHERE root=? AND path=? AND term=? AND input_digest=?",
+                        ((root, selected["path"], term, input_digest) for term, input_digest in sorted(removed)),
+                    )
+                if added:
+                    con.executemany(
+                        "INSERT INTO project_business_logic_terms(root,term,path,input_digest) VALUES(?,?,?,?)",
+                        ((root, term, selected["path"], input_digest) for term, input_digest in sorted(added)),
                     )
             updated = dict(card)
             progress = dict(scan)
@@ -3338,12 +3502,13 @@ class PreprocessCardsMixin:
         from .business_logic_csharp_graph import project_csharp_graph
         from .business_logic_rust_graph import project_rust_graph
         from .business_logic_go_graph import project_go_graph
+        from .business_logic_php_graph import project_php_graph
 
         inventory = _project_business_logic_evidence(root, rows, total_files=total_files, max_evidence=limit)
         kinds = [("python", ".py", project_python_graph), ("sql", ".sql", project_sql_graph),
                  ("javascript", (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"), project_js_graph),
                  ("csharp", ".cs", project_csharp_graph), ("rust", ".rs", project_rust_graph),
-                 ("go", ".go", project_go_graph)]
+                 ("go", ".go", project_go_graph), ("php", ".php", project_php_graph)]
         if limit < 3:
             return inventory
         paths = [str(row["path"]).lower() for row in rows]
@@ -3351,7 +3516,7 @@ class PreprocessCardsMixin:
         for kind, suffix, scan in kinds:
             if not any(path.endswith(suffix) for path in paths):
                 continue
-            deadline = services_module.time.monotonic() + (15.0 if kind in {"javascript", "csharp", "rust", "go"} else 5.0)
+            deadline = services_module.time.monotonic() + (15.0 if kind in {"javascript", "csharp", "rust", "go", "php"} else 5.0)
             try:
                 with services_module.closing(self._read_connection(deadline=deadline)) as con:
                     graph = scan(con, root, deadline=deadline)
@@ -3544,7 +3709,10 @@ class PreprocessCardsMixin:
                     "Project generation output was truncated",
                     error_code="backend_output_truncated",
                 )
-            if not generated.get("success"):
+            if generated.get("success") and not _business_generation_completed(generated):
+                generated = {**generated, "success": False, "terminal": True, "retryable": False,
+                             "error_code": generated.get("error_code") or "backend_output_incomplete"}
+            if generated.get("success") is not True:
                 delay = self._file_card_deferral_delay(generated)
                 if delay is not None:
                     raise services_module._RetryablePreprocessingError(
@@ -3595,6 +3763,10 @@ class PreprocessCardsMixin:
                         generated_project_data.get("business_logic"), supplied_inventory,
                     )
                     business_logic = {**validated, "evidence": business_logic["evidence"]}
+                    _record_business_synthesis_receipt(
+                        business_logic, bg_model, generated, supplied_ids, validated, set(),
+                        _business_logic_cited_ids(validated),
+                    )
             with self._stats_lock:
                 self._stats["project_generations"] += 1
         business_logic = _source_business_logic_candidates(business_logic)

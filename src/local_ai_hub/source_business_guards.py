@@ -104,7 +104,7 @@ def source_business_rule_evidence(source: Path, expected_digest: str, *, strict:
                                                     include_test_code=include_test_code, limit=observation_limit))
     else:
         observations = _parsed_business_observations(source, expected_digest, strict=strict,
-                                                      full=observation_limit is None)
+                                                      full=observation_limit is None, include_test_code=include_test_code)
         guards = observations.get("business_guards", [])
         guard_quotes = {(item.get("line_start"), item.get("quote")) for item in guards if isinstance(item, dict)}
         items = (guards + [item for item in observations.get("business_decisions", []) if (item.get("line_start"), item.get("quote")) not in guard_quotes]
@@ -118,7 +118,7 @@ def source_business_rule_evidence(source: Path, expected_digest: str, *, strict:
 
 
 def _parsed_business_observations(source: Path, expected_digest: str, *, strict: bool = False,
-                                  full: bool = False) -> _BusinessObservations:
+                                  full: bool = False, include_test_code: bool = False) -> _BusinessObservations:
     language = BUSINESS_LANGUAGES.get(source.suffix.lower())
     if language is None:
         return {}
@@ -135,7 +135,13 @@ def _parsed_business_observations(source: Path, expected_digest: str, *, strict:
             raise _BusinessParserUnavailable from None
         return {}
     try:
-        return (_cached_full_business_observations(text, language) if full
+        # Explicit test evidence and production candidates must not share a
+        # cached receipt. Other parsed languages retain their existing policy.
+        include_test_code = include_test_code and language in {"rust", "csharp"}
+        if full:
+            return (_cached_full_business_observations(text, language, True) if include_test_code
+                    else _cached_full_business_observations(text, language))
+        return (_cached_parsed_business_observations(text, language, True) if include_test_code
                 else _cached_parsed_business_observations(text, language))
     except _BusinessParserUnavailable:
         if strict:
@@ -156,20 +162,22 @@ class _BusinessParserUnavailable(Exception):
 
 
 @lru_cache(maxsize=64)
-def _cached_parsed_business_observations(text: str, language: str) -> _BusinessObservations:
-    return _parse_business_observations(text, language)
+def _cached_parsed_business_observations(text: str, language: str, include_test_code: bool = False) -> _BusinessObservations:
+    return _parse_business_observations(text, language, include_test_code=include_test_code)
 
 
 @lru_cache(maxsize=2)
-def _cached_full_business_observations(text: str, language: str) -> _BusinessObservations:
-    return _parse_business_observations(text, language, full=True)
+def _cached_full_business_observations(text: str, language: str, include_test_code: bool = False) -> _BusinessObservations:
+    return _parse_business_observations(text, language, full=True, include_test_code=include_test_code)
 
 
-def _parse_business_observations(text: str, language: str, full: bool = False) -> _BusinessObservations:
+def _parse_business_observations(text: str, language: str, full: bool = False, *,
+                                 include_test_code: bool = False) -> _BusinessObservations:
     from .treesitter_parser import parse_treesitter_with_status
 
-    result = (parse_treesitter_with_status(text, language, include_business_guards=True, full_business=True)
-              if full else parse_treesitter_with_status(text, language, include_business_guards=True))
+    flags = {"include_test_code": True} if include_test_code else {}
+    result = (parse_treesitter_with_status(text, language, include_business_guards=True, full_business=True, **flags)
+              if full else parse_treesitter_with_status(text, language, include_business_guards=True, **flags))
     if result.get("status") != "ok" or result.get("business_status") != "ok":
         # Failed or unavailable parsers must remain retryable after recovery.
         reason = result.get("fallback_reason") or result.get("business_status") or result.get("status")

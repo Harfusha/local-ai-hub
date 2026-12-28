@@ -649,9 +649,14 @@ struct DeclarationKind {
 }
 
 #[derive(Debug)]
+struct BusinessDeclarationSample {
+    records:u64, review_markers_recorded:u64, complete:bool,
+}
+
+#[derive(Debug)]
 struct KnowledgePreview {
     initialized:bool, mode:Option<String>, checked:u64, invalid:u64,
-    complete:bool, kinds:Vec<DeclarationKind>,
+    complete:bool, kinds:Vec<DeclarationKind>, business:Option<BusinessDeclarationSample>,
 }
 
 fn knowledge_metadata_request(root: &str) -> Option<Value> {
@@ -676,7 +681,7 @@ fn declaration_layer_label(layer:&str)->Option<&'static str> {
 fn knowledge_metadata_preview(value: &Value, root: &str) -> Option<KnowledgePreview> {
     if !catalog_root(root) || value["success"]!=true || value["root"].as_str()!=Some(root)
         || value["scope"]!="declared_knowledge_metadata" || value["record_limit"].as_u64()!=Some(12)
-        || value["kind_limit"].as_u64()!=Some(2) || value.as_object()?.len()!=12 {
+        || value["kind_limit"].as_u64()!=Some(2) || value.as_object()?.len()!=13 {
         return None;
     }
     let kinds=value["kinds"].as_array()?;
@@ -686,8 +691,9 @@ fn knowledge_metadata_preview(value: &Value, root: &str) -> Option<KnowledgePrev
     if checked>12 || invalid>checked { return None; }
     if value["state"]=="not_initialized" {
         return (value["project_id"].is_null() && value["mode"].is_null() && kinds.is_empty()
+            && value.get("business_declaration_sample").is_some_and(Value::is_null)
             && checked==0 && invalid==0 && !complete).then_some(KnowledgePreview {
-                initialized:false,mode:None,checked,invalid,complete,kinds:Vec::new()});
+                initialized:false,mode:None,checked,invalid,complete,kinds:Vec::new(),business:None});
     }
     if value["state"]!="available" || canonical_project_id(&value["project_id"]).is_none() || kinds.len()!=11 {
         return None;
@@ -727,7 +733,33 @@ fn knowledge_metadata_preview(value: &Value, root: &str) -> Option<KnowledgePrev
     if checked!=parsed.iter().map(|kind|kind.checked).sum::<u64>()
         || invalid!=parsed.iter().map(|kind|kind.invalid).sum::<u64>()
         || complete!=parsed.iter().all(|kind|kind.complete) { return None; }
-    Some(KnowledgePreview {initialized:true,mode:Some(mode.into()),checked,invalid,complete,kinds:parsed})
+    let sample=&value["business_declaration_sample"];
+    if sample.as_object()?.len()!=3 { return None; }
+    let records=sample["records"].as_u64()?;
+    let review_markers_recorded=sample["review_markers_recorded"].as_u64()?;
+    let business_complete=sample["complete"].as_bool()?;
+    // The six canonical kinds are business declarations; only the backend
+    // can classify observations by domain without exposing their contents.
+    let mut minimum=0u64;
+    let mut observation_count=0u64;
+    let mut expected_business_complete=true;
+    for kind in &parsed {
+        match kind.kind.as_str() {
+            "requirement"|"process"|"entity"|"feature"|"business_rule"|"integration" => {
+                minimum+=kind.rows.len() as u64;
+                expected_business_complete &= kind.complete;
+            }
+            "observation" => {
+                observation_count=kind.rows.len() as u64;
+                expected_business_complete &= kind.complete;
+            }
+            _=>{}
+        }
+    }
+    if records<minimum || records>minimum+observation_count || review_markers_recorded>records
+        || business_complete!=expected_business_complete { return None; }
+    Some(KnowledgePreview {initialized:true,mode:Some(mode.into()),checked,invalid,complete,kinds:parsed,
+        business:Some(BusinessDeclarationSample {records,review_markers_recorded,complete:business_complete})})
 }
 
 #[derive(Debug)]
@@ -1583,7 +1615,7 @@ impl Desktop {
             CatalogKind::TaskBlackboard => "Up to five recently updated recorded tasks per exact checkout and three section markers per task by name. Contents and older tasks are not checked. Open a task board for its shared notes.",
             CatalogKind::AgentEventStream => "Up to five recent recorded tasks per checkout. At most ten retained rows are checked per task; only creation and checkpoint events with their own exact scope evidence appear, up to three. Other events are not shown; this is not a live feed or event total.",
             CatalogKind::Changes => "Last successful Git observations already recorded by the Hub at registered root paths. Current changes and HEAD are not checked here; canonical Hub progress paths are excluded. Open a project to measure its current changes and inspect commits.",
-            CatalogKind::Knowledge => "Bounded canonical declaration metadata, up to 12 records and two sampled entries per kind per checkout. Contents, source freshness and RAG are not checked. Open project knowledge for declarations, evidence and search.",
+            CatalogKind::Knowledge => "Bounded canonical declaration metadata, up to 12 records and two sampled entries per kind per checkout. Contents and source-generated drafts are not shown; source freshness, full coverage and RAG are not checked. Open project knowledge for declarations, evidence and search.",
             CatalogKind::ManagedProcesses => "Up to five recent recorded tasks per checkout and three checkout-bound process records per task from a bounded registry sample. Recovered or unverified records may be omitted. Live process status is not checked. Open a task's process view for current status.",
             CatalogKind::Tasks => "Open a project to edit its tasks.",
         }));
@@ -1960,6 +1992,17 @@ impl Desktop {
                             t("Declaration metadata loaded"),loaded));
                         if preview.invalid>0 { ui.small(format!("{}: {}",t("Invalid declaration entries"),preview.invalid)); }
                         if loaded==0 && preview.complete { ui.small(t("No canonical declarations observed in checked directories.")); }
+                        if let Some(business)=&preview.business {
+                            ui.label(t("Business declarations in sample: {records}; with review marker: {reviewed}")
+                                .replace("{records}",&business.records.to_string())
+                                .replace("{reviewed}",&business.review_markers_recorded.to_string()));
+                            ui.small(t(if business.complete {
+                                "Business-kind declaration metadata checked completely; review freshness not checked."
+                            } else {
+                                "Business declaration sample incomplete; additional declarations may exist."
+                            }));
+                            ui.small(t("Review markers are recorded provenance, not proof of a current review."));
+                        }
                         for kind in preview.kinds.iter().filter(|kind|!kind.rows.is_empty() || !kind.complete) {
                             ui.push_id(("global_knowledge_kind",root,&kind.kind),|ui| {
                                 ui.strong(t(declaration_kind_label(&kind.kind).unwrap_or("Unknown")));
@@ -3452,7 +3495,8 @@ mod tests {
         }).collect();
         json!({"success":true,"scope":"declared_knowledge_metadata","root":root,"record_limit":12,"kind_limit":2,
             "project_id":"12345678-1234-1234-1234-123456789abc","mode":"shared","state":"available",
-            "checked_records":1,"invalid_records":0,"complete":true,"kinds":kinds})
+            "checked_records":1,"invalid_records":0,"complete":true,"kinds":kinds,
+            "business_declaration_sample":{"records":1,"review_markers_recorded":0,"complete":true}})
     }
 
     #[test]
@@ -3484,6 +3528,32 @@ mod tests {
         let parsed=knowledge_metadata_preview(&data,&root).unwrap();
         assert!(parsed.initialized && parsed.complete && parsed.checked==1);
         assert_eq!(parsed.kinds[0].rows[0].id,"sample");
+        let business=parsed.business.as_ref().unwrap();
+        assert_eq!((business.records,business.review_markers_recorded,business.complete),(1,0,true));
+        let mut wrong=data.clone();
+        wrong["business_declaration_sample"]["records"]=json!(0);
+        assert!(knowledge_metadata_preview(&wrong,&root).is_none());
+        let mut wrong=data.clone();
+        wrong["business_declaration_sample"]["records"]=json!(2);
+        assert!(knowledge_metadata_preview(&wrong,&root).is_none());
+        let mut wrong=data.clone();
+        wrong["business_declaration_sample"]["review_markers_recorded"]=json!(2);
+        assert!(knowledge_metadata_preview(&wrong,&root).is_none());
+        let mut wrong=data.clone();
+        wrong["business_declaration_sample"]["complete"]=json!(false);
+        assert!(knowledge_metadata_preview(&wrong,&root).is_none());
+        let mut partial=data.clone();
+        partial["kinds"][5]=json!({"kind":"observation","state":"available","checked":1,"invalid":0,
+            "capped":true,"deferred":false,"records":[{"record_id":"unknown-domain","layer":"observed"}],"complete":false});
+        partial["checked_records"]=json!(2);
+        partial["complete"]=json!(false);
+        partial["business_declaration_sample"]=json!({"records":1,"review_markers_recorded":1,"complete":false});
+        let partial_parsed=knowledge_metadata_preview(&partial,&root).unwrap();
+        assert!(!partial_parsed.business.as_ref().unwrap().complete);
+        partial["business_declaration_sample"]["records"]=json!(2);
+        assert!(knowledge_metadata_preview(&partial,&root).is_some());
+        partial["business_declaration_sample"]["complete"]=json!(true);
+        assert!(knowledge_metadata_preview(&partial,&root).is_none());
         let mut wrong=data.clone();
         wrong["root"]=json!("foreign");
         assert!(knowledge_metadata_preview(&wrong,&root).is_none());
@@ -3498,9 +3568,9 @@ mod tests {
         assert!(knowledge_metadata_preview(&wrong,&root).is_none());
         let missing=json!({"success":true,"scope":"declared_knowledge_metadata","root":root,
             "record_limit":12,"kind_limit":2,"project_id":null,"mode":null,"state":"not_initialized",
-            "checked_records":0,"invalid_records":0,"complete":false,"kinds":[]});
+            "checked_records":0,"invalid_records":0,"complete":false,"kinds":[],"business_declaration_sample":null});
         let parsed=knowledge_metadata_preview(&missing,&root).unwrap();
-        assert!(!parsed.initialized && !parsed.complete);
+        assert!(!parsed.initialized && !parsed.complete && parsed.business.is_none());
         let mut state=State::default();
         state.projects.insert(root.clone(),Project::new(root.clone()));
         state.accept(Job::KnowledgePreview {root:root.clone()},Ok(missing));
@@ -3535,6 +3605,8 @@ mod tests {
         };
         for _ in 0..3 {frame(&mut app,vec![]);}
         let tree=frame(&mut app,vec![]);
+        let business_label="Business declarations in sample: 1; with review marker: 0";
+        assert_eq!(tree.nodes.iter().filter(|(_,node)|node.label().or_else(||node.value())==Some(business_label)).count(),2);
         let mut buttons:Vec<_>=tree.nodes.iter().filter(|(_,node)|
             node.role()==egui::accesskit::Role::Button && node.label()==Some("Open project knowledge") && !node.is_disabled())
             .filter_map(|(_,node)|node.bounds()).collect();

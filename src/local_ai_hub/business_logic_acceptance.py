@@ -462,13 +462,76 @@ def assess(candidate: dict[str, Any], gold: dict[str, Any], mapping: dict[str, A
             "promotion_reason": "offline_evaluator_does_not_authorize_promotion"}
 
 
+def _pair_preflight_input(stream: Any) -> dict[str, Any]:
+    """Bounded explicit input only; no config discovery, filesystem or runtime."""
+    from .business_logic_qualification import prepare_business_synthesis_pair
+    from .operational_mode import OperationalModeSnapshot, is_valid_operational_mode
+
+    limit = 32 * 1024 * 1024
+    raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("pair preflight input exceeds bound")
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate preflight JSON field")
+            result[key] = value
+        return result
+
+    def nonfinite(_: str) -> None:
+        raise ValueError("nonfinite preflight JSON")
+
+    def finite_float(value: str) -> float:
+        parsed = float(value)
+        if not math.isfinite(parsed):
+            raise ValueError("nonfinite preflight JSON")
+        return parsed
+
+    data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=nonfinite,
+                      parse_float=finite_float)
+    if not isinstance(data, dict) or set(data) != {"manifest", "inventories", "config_snapshot", "mode_snapshot", "budget"}:
+        raise ValueError("explicit preflight envelope required")
+    mode = data["mode_snapshot"]
+    if mode is not None:
+        if (not isinstance(mode, dict) or set(mode) != {"mode", "revision", "degraded"}
+                or not is_valid_operational_mode(mode["mode"])
+                or type(mode["revision"]) is not int or mode["revision"] < 0
+                or type(mode["degraded"]) is not bool):
+            raise ValueError("explicit declared mode required")
+        mode = OperationalModeSnapshot(mode["mode"], mode["revision"], None, mode["degraded"])
+    budget = data["budget"]
+    required = {"max_calls", "max_input_tokens", "max_output_tokens", "timeout_seconds"}
+    if not isinstance(budget, dict) or not required <= set(budget) or set(budget) - required - {"citation_retry_round"}:
+        raise ValueError("explicit pair budget required")
+    return prepare_business_synthesis_pair(data["manifest"], data["inventories"], config=data["config_snapshot"],
+                                           mode=mode, **budget)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("extract", "prepare", "digest", "assess", "signature-payloads"))
+    parser.add_argument("action", choices=("extract", "prepare", "digest", "assess", "signature-payloads", "preflight-pair"))
     parser.add_argument("--policy-sha256")
     parser.add_argument("--config")
     parser.add_argument("--source-root", type=Path)
     args = parser.parse_args()
+    if args.action == "preflight-pair":
+        try:
+            if any(value is not None for value in (args.policy_sha256, args.config, args.source_root)):
+                raise ValueError("pair preflight uses only the explicit stdin snapshot")
+            result = _pair_preflight_input(sys.stdin.buffer)
+            invalid = result["error_code"] in {"invalid_pair_budget", "invalid_pair_configuration",
+                "invalid_business_output_budget", "invalid_source_manifest", "source_manifest_mismatch",
+                "invalid_canonical_batch", "invalid_canonical_evidence"}
+            print(json.dumps({"status": "invalid" if invalid else "unverified", **result}, ensure_ascii=False,
+                             allow_nan=False, separators=(",", ":")))
+            return 2 if invalid else 3
+        except (ValueError, KeyError, TypeError, OSError, UnicodeError, RecursionError, OverflowError):
+            print(json.dumps({"status": "invalid", "error_code": "invalid_preflight_input",
+                              "operation_not_started": True, "physical_calls": 0, "qualified": False},
+                             separators=(",", ":")))
+            return 2
     try:
         data = json.load(sys.stdin)
         if args.source_root is not None and args.action not in {"extract", "assess"}:
