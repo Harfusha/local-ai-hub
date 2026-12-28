@@ -2785,12 +2785,30 @@ class EmbeddingModel:
                 observed_space = self._embedding_cache_space(cache_identity)
                 if observed_space[1] is not None:
                     read_space = observed_space
+            read_keys: dict[int, tuple[str, str]] = {}
             for text in texts:
                 clean_text = str(text).replace("\r\n", "\n")
                 if read_space is None:
                     batch_keys.append(self._embedding_cache_key(cache_identity, query, clean_text))
+                elif type(text) is str:
+                    # Equal normalized text in this verified read space has
+                    # the same exact key. Retain the original string reference,
+                    # not a second potentially large normalized copy. A hash
+                    # collision cannot authorize reuse without full equality.
+                    text_hash = hash(clean_text)
+                    previous = read_keys.get(text_hash)
+                    if previous is not None and (
+                        previous[0] == text or previous[0].replace("\r\n", "\n") == clean_text
+                    ):
+                        key = previous[1]
+                    else:
+                        key = self._embedding_key_for_space(read_space[0], query, clean_text, qualification="")
+                        if previous is None:
+                            read_keys[text_hash] = (text, key)
+                    batch_keys.append(key)
                 else:
                     batch_keys.append(self._embedding_key_for_space(read_space[0], query, clean_text, qualification=""))
+            read_keys.clear()
             if not read_space_current():
                 return changed_read_space()
             get_many = getattr(self.cache, "get_many", None)
