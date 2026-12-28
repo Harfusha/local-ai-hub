@@ -299,7 +299,10 @@ class TestGlobalPolicyGeneration:
         skill = generate_skill_markdown({})
 
         assert 'Use the trusted repository root for `local_ai_repo(action="find_files")`' in skill
-        assert '`repository_inventory_incomplete` or `time_limit`' in skill
+        assert '`repository_inventory_incomplete` or `repository_inventory_unavailable`' in skill
+        assert 'an incomplete inventory can report `time_limit`' in skill
+        assert 'changing only `pattern` cannot recover the whole-root scan' in skill
+        assert 'root or query' not in skill
         assert 'never repeat the same broad root' in skill
 
     def test_global_policy_references_single_owner_contract_in_installed_skill(self):

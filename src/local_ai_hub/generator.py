@@ -504,7 +504,10 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
     if "find_files" in fs.supported_repo_actions():
         repo_gate_lines.append(
             'Use the trusted repository root for `local_ai_repo(action="find_files")`. Never search a home/profile root or broad parent. '
-            'On `repository_inventory_incomplete` or `time_limit`, narrow the root or query and never repeat the same broad root or infer absence from partial results.'
+            'On `repository_inventory_incomplete` or `repository_inventory_unavailable` (an incomplete inventory can report `time_limit`), '
+            'changing only `pattern` cannot recover the whole-root scan. Use an authorized narrower directory root if the task permits, '
+            'or an indexed/native file lookup; never repeat the same broad root immediately or infer absence from incomplete inventory. '
+            'For `page_window_limit` on a successful page, narrow `pattern` to reduce matches.'
         )
     repo_gate_section = "\n".join(repo_gate_lines)
 

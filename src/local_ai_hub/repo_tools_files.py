@@ -11,6 +11,13 @@ from .process_utils import hidden_run_kwargs, run_hidden
 RepositoryTools = None
 
 
+_ROOT_INVENTORY_RECOVERY = (
+    "Changing only the pattern cannot repair an incomplete whole-root inventory. "
+    "Use an authorized narrower directory root if the task permits, or an indexed/native file lookup. "
+    "Do not immediately retry the same root or infer absence from incomplete inventory."
+)
+
+
 from .repo_tools_contract import RepoToolsContract
 
 
@@ -88,7 +95,7 @@ class RepoToolsFilesMixin(RepoToolsContract):
                 "success": False,
                 "error_code": "repository_inventory_incomplete",
                 "status_code": 422,
-                "error": "file inventory exceeded its path limit; narrow the pattern",
+                "error": "Git file inventory for this root is incomplete. " + _ROOT_INVENTORY_RECOVERY,
                 "terminal": True,
                 "retryable": False,
             }
@@ -104,7 +111,9 @@ class RepoToolsFilesMixin(RepoToolsContract):
                 return {
                     "success": False,
                     "status_code": 503,
-                    "error": "Git file inventory timed out; narrow the pattern or use a repository file index",
+                    "error_code": "repository_inventory_unavailable",
+                    "error": "Git file inventory for this root is in cooldown after a timeout or I/O error. "
+                             + _ROOT_INVENTORY_RECOVERY,
                     "terminal": True,
                     "retryable": False,
                 }
@@ -168,7 +177,8 @@ class RepoToolsFilesMixin(RepoToolsContract):
                 "success": False,
                 "error_code": "repository_inventory_incomplete",
                 "status_code": 422,
-                "error": "file inventory was incomplete: " + ", ".join(inventory_status["reasons"]),
+                "error": "File inventory for this root was incomplete: " + ", ".join(inventory_status["reasons"])
+                         + ". " + _ROOT_INVENTORY_RECOVERY,
                 "terminal": True,
                 "retryable": False,
             }
