@@ -48,6 +48,55 @@ def _source_newlines(text: str) -> str:
     return "\r" if "\r" in text else "\n"
 
 
+def _splice_collapses_newline(source: str, raw_start: int, raw_end: int, raw_replacement: str) -> bool:
+    """Detect a new CRLF formed across a splice of complete logical units."""
+    prefix_cr = raw_start > 0 and source[raw_start - 1] == "\r"
+    suffix_lf = raw_end < len(source) and source[raw_end] == "\n"
+    return (
+        prefix_cr and (raw_replacement.startswith("\n") if raw_replacement else suffix_lf)
+        or raw_replacement.endswith("\r") and suffix_lf
+    )
+
+
+def _normalized_git_hunk_ranges(
+    source: str, hunks: list[tuple[int, int]],
+) -> list[tuple[int, int]]:
+    """Project Git LF-delimited line ranges onto universal-newline source."""
+    full_file = [(1, 2**31 - 1)]
+    if not hunks or hunks == full_file:
+        return hunks
+    git_line_count = max(1, source.count("\n") + int(bool(source) and not source.endswith("\n")))
+    if any(start < 1 or end < start or end > git_line_count for start, end in hunks):
+        return full_file
+    if "\r" not in source or source.count("\r") == source.count("\r\n"):
+        return hunks
+
+    # A lone CR splits one physical Git line into multiple normalized lines.
+    # Capture only requested endpoints, walking the existing source once.
+    endpoints = {line for interval in hunks for line in interval}
+    bounds: dict[int, tuple[int, int]] = {}
+    git_line = normalized_start = 1
+    segment_start = 0
+    while endpoints:
+        lf = source.find("\n", segment_start)
+        segment_end = lf if lf >= 0 else len(source)
+        bare_cr = source.count("\r", segment_start, segment_end)
+        if lf >= 0 and segment_end > segment_start and source[segment_end - 1] == "\r":
+            bare_cr -= 1
+        normalized_end = normalized_start + bare_cr
+        if git_line in endpoints:
+            bounds[git_line] = (normalized_start, normalized_end)
+            endpoints.remove(git_line)
+        if lf < 0:
+            break
+        segment_start = lf + 1
+        git_line += 1
+        normalized_start = normalized_end + 1
+    if endpoints:
+        return full_file
+    return [(bounds[start][0], bounds[end][1]) for start, end in hunks]
+
+
 def _mutated_importlib(tree: ast.AST, names: set[str]) -> bool:
     """Literal imports cannot establish identity after an importlib mutation."""
     for node in ast.walk(tree):
@@ -1105,6 +1154,9 @@ class DeterministicSearchMixin:
                 except OSError:
                     return prewrite_failure(503, "batch_replace_source_read_failed",
                                             "Unable to read source before replacement", rel_path)
+                file_hunks = dirty_hunks.get(fpath)
+                if file_hunks is not None:
+                    dirty_hunks[fpath] = _normalized_git_hunk_ranges(source, file_hunks)
                 original_bytes[fpath] = raw
                 source_texts[fpath] = source
                 file_contents[fpath] = content
@@ -1155,6 +1207,7 @@ class DeterministicSearchMixin:
                     "retryable": False,
                     "path": p_str,
                 }
+            replacement = new_str.replace("\r\n", "\n").replace("\r", "\n")
             hunks = dirty_hunks.get(fpath)
             if hunks is not None:
                 first_line = current_text.count("\n", 0, current_text.find(old_str)) + 1
@@ -1172,12 +1225,32 @@ class DeterministicSearchMixin:
                             "retryable": False,
                             "path": p_str,
                         }
+                else:
+                    # An accepted disjoint edit can move later protected
+                    # intervals. Keep their original-line provenance in the
+                    # new coordinates for subsequent edits to this same file.
+                    delta = replacement.count("\n") - old_str.count("\n")
+                    if delta:
+                        dirty_hunks[fpath] = [
+                            (dirty_start + delta, dirty_end + delta)
+                            if dirty_start > last_line else (dirty_start, dirty_end)
+                            for dirty_start, dirty_end in hunks
+                        ]
             start = current_text.index(old_str)
             source = source_texts[fpath]
             raw_start = _source_offset(source, start)
             raw_end = _source_offset(source, start + len(old_str))
-            replacement = new_str.replace("\r\n", "\n").replace("\r", "\n")
-            source_texts[fpath] = source[:raw_start] + replacement.replace("\n", _source_newlines(source)) + source[raw_end:]
+            raw_replacement = replacement.replace("\n", _source_newlines(source))
+            # The captured source normalizes to current_text. Raw offsets do
+            # not split an existing CRLF, and raw_replacement normalizes to
+            # replacement. Only a new CRLF across a splice can break this
+            # invariant; reject it before any later edit uses raw offsets.
+            if _splice_collapses_newline(source, raw_start, raw_end, raw_replacement):
+                return prewrite_failure(
+                    422, "batch_replace_source_newline_conflict",
+                    "Replacement would change source newline structure outside the reviewed edit", p_str,
+                )
+            source_texts[fpath] = source[:raw_start] + raw_replacement + source[raw_end:]
             file_contents[fpath] = current_text[:start] + replacement + current_text[start + len(old_str):]
 
         # 4. Syntax preflight on modified Python files
