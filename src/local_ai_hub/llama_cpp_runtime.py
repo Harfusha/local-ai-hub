@@ -657,14 +657,47 @@ class LlamaCppManagedRuntime:
 
     @staticmethod
     def _sha256(path: Path) -> str:
-        digest = hashlib.sha256()
-        with path.open("rb") as source:
-            if sys.platform == "win32" and path.stat().st_size >= 8 * 1024 * 1024:
+        before = path.stat()
+        if not stat.S_ISREG(before.st_mode) or before.st_size < 0:
+            raise OSError("Model artifact is not a regular file")
+
+        def identity(info: os.stat_result, *, cross_source: bool = False) -> tuple[int, ...]:
+            change = info.st_ctime_ns
+            # Windows path stat and descriptor fstat may report different
+            # change times. Compare the stable birth time across sources,
+            # retaining each source's own change time before/after reading.
+            if cross_source and os.name == "nt":
+                birth = getattr(info, "st_birthtime_ns", None)
+                if sys.version_info >= (3, 12) and type(birth) is not int:
+                    raise OSError("Stable Windows artifact birth time is unavailable")
+                if birth is not None:
+                    change = birth
+            return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, change)
+
+        # Unbuffered reads prevent a shrinking/growing file from making even
+        # raw prefetch extend beyond the observed size and one EOF witness.
+        with path.open("rb", buffering=0) as source:
+            opened = os.fstat(source.fileno())
+            if not stat.S_ISREG(opened.st_mode) or identity(opened, cross_source=True) != identity(before, cross_source=True):
+                raise OSError("Model artifact changed before hashing")
+            if sys.platform == "win32" and before.st_size >= 8 * 1024 * 1024:
                 from .windows_model_digest import sha256_stream
-                return sha256_stream(source)
-            for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                digest.update(chunk)
-        return digest.hexdigest()
+                result = sha256_stream(source, expected_size=before.st_size)
+            else:
+                digest = hashlib.sha256()
+                remaining = before.st_size
+                while remaining:
+                    chunk = source.read(min(1024 * 1024, remaining))
+                    if not chunk or len(chunk) > remaining:
+                        raise OSError("Incomplete model artifact read")
+                    remaining -= len(chunk)
+                    digest.update(chunk)
+                if source.read(1):
+                    raise OSError("Model artifact grew while hashing")
+                result = digest.hexdigest()
+            if identity(os.fstat(source.fileno())) != identity(opened) or identity(path.stat()) != identity(before):
+                raise OSError("Model artifact changed while hashing")
+        return result
 
     def _verify_model_asset_once(self, path: Path, expected: str) -> bool:
         """Verify installed GGUF bytes once per process and exact artifact identity."""
