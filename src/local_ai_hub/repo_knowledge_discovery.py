@@ -10,6 +10,7 @@ import re
 import os
 import stat
 from collections.abc import Mapping
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import Any
@@ -20,7 +21,7 @@ from .repo_knowledge import RepoKnowledgeStore, _digest_value, _encode, _path_fo
 from .repo_knowledge_privacy import contains_private_project_data
 from .repo_plan.schema_validation import RepoPlanError
 from .repository_scope import RepositoryScopeError, authorized_repository_root, canonical_repository_root
-from .source_slice import locate_source_quotes
+from .source_slice import _line_break_count, locate_source_quotes
 from .source_business_guards import BUSINESS_SOURCE_SUFFIXES, PARSED_BUSINESS_SUFFIXES
 
 _GENERATOR = "preprocess-card-v1"
@@ -397,9 +398,46 @@ def publish_source_transition_process_candidate(config: Mapping[str, Any], root:
     return publish_process_card_candidate(config, root, path, source_digest, card, "source-ast-transition")
 
 
+def _legacy_process_identity(card: Mapping[str, Any]) -> tuple[str, tuple[int, int]] | None:
+    evidence = card.get("evidence")
+    if not isinstance(evidence, list) or len(evidence) != 1 or not isinstance(evidence[0], Mapping):
+        return None
+    item = evidence[0]
+    line, quote = item.get("line_start"), item.get("quote")
+    if type(line) is not int or line < 1 or not isinstance(quote, str) or not quote:
+        return None
+    signature = _digest_value([card.get("process_flow"),
+                               [{key: value for key, value in item.items() if key != "line_start"}]])
+    # Match the exact locator's physical CR/LF/CRLF semantics (a trailing
+    # newline belongs to its own line); Unicode separators are not source lines.
+    return signature, (line, line + _line_break_count(quote, 0, len(quote) - 1))
+
+
+def _legacy_process_locations(cards: list[dict[str, Any]]) -> dict[str, frozenset[tuple[int, int]]]:
+    groups: dict[str, set[tuple[int, int]]] = {}
+    for card in cards:
+        if card.get("attached_decision") is True:
+            continue  # This new source kind already has location-bound IDs.
+        identity = _legacy_process_identity(card)
+        if identity is not None:
+            signature, location = identity
+            groups.setdefault(signature, set()).add(location)
+    return {signature: frozenset(locations) for signature, locations in groups.items()}
+
+
+@dataclass(frozen=True)
+class _SourceCardIndex:
+    ids: frozenset[int]
+    locations: dict[str, frozenset[tuple[int, int]]]
+
+    @classmethod
+    def from_cards(cls, cards: list[dict[str, Any]]) -> "_SourceCardIndex":
+        return cls(frozenset(map(id, cards)), _legacy_process_locations(cards))
+
+
 @lru_cache(maxsize=2)
 def _source_publication_items(source_path: str, source_digest: str) -> tuple[
-    list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], frozenset[int], frozenset[int]
+    list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], _SourceCardIndex, _SourceCardIndex
 ]:
     """Reuse extraction across bounded publication pages for the same source."""
     from pathlib import Path
@@ -433,7 +471,7 @@ def _source_publication_items(source_path: str, source_digest: str) -> tuple[
                 )
             ]
     # The cached lists retain the objects while the identity indexes are used.
-    return rules, transitions, sequences, frozenset(map(id, transitions)), frozenset(map(id, sequences))
+    return rules, transitions, sequences, _SourceCardIndex.from_cards(transitions), _SourceCardIndex.from_cards(sequences)
 
 
 def _source_publication_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
@@ -578,7 +616,8 @@ def process_candidate_from_file_card(
 
 def _process_candidate_from_file_card(
     store: RepoKnowledgeStore, path: str, source_digest: str,
-    card: Mapping[str, Any], model: str, *, source_cards: list[dict[str, Any]] | frozenset[int] | None = None,
+    card: Mapping[str, Any], model: str, *, source_cards: list[dict[str, Any]] | _SourceCardIndex | None = None,
+    prior_records: dict[str, dict[str, Any] | None] | None = None,
 ) -> dict[str, Any] | None:
     """Build an unreviewed process interpretation from a grounded file card."""
     from .repo_task_handoff import _safe_relative_path
@@ -598,23 +637,25 @@ def _process_candidate_from_file_card(
     source = _evidence_path_under_root(str(store.root), path, strict=True)
     if source is None:
         return None
+    cards: list[dict[str, Any]] | _SourceCardIndex = []
     if model == "source-ast-transition":
-        from .source_business_guards import source_state_transition_processes
+        from .source_business_guards import source_business_rule_evidence, source_state_transition_processes
 
-        cards = source_cards if source_cards is not None else source_state_transition_processes(source, source_digest)
-        if not (id(card) in cards if isinstance(cards, frozenset) else card in cards):
+        cards = (source_cards if source_cards is not None else source_state_transition_processes(
+            source, source_digest, observations=source_business_rule_evidence(source, source_digest, observation_limit=None)))
+        if not (id(card) in cards.ids if isinstance(cards, _SourceCardIndex) else card in cards):
             return None
     elif model == "source-ast-decision":
         from .source_business_guards import source_attached_decision_processes
 
         cards = source_cards if source_cards is not None else source_attached_decision_processes(source, source_digest)
-        if not (id(card) in cards if isinstance(cards, frozenset) else card in cards):
+        if not (id(card) in cards.ids if isinstance(cards, _SourceCardIndex) else card in cards):
             return None
     elif model == "source-ast-sequence":
         from .source_business_sequences import source_call_sequence_processes
 
-        cards = source_cards if source_cards is not None else source_call_sequence_processes(source, source_digest)
-        if not (id(card) in cards if isinstance(cards, frozenset) else card in cards):
+        cards = source_cards if source_cards is not None else source_call_sequence_processes(source, source_digest, limit=None)
+        if not (id(card) in cards.ids if isinstance(cards, _SourceCardIndex) else card in cards):
             return None
     quotes = [item for item in evidence[:192]
               if isinstance(item, Mapping) and item.get("field") == "process_flow"
@@ -634,15 +675,63 @@ def _process_candidate_from_file_card(
         return None
     if _evidence_path_under_root(str(store.root), path, strict=True) != source:
         return None
+    identity_parts = ([_PROCESS_GENERATOR, path, model, card["process_flow"],
+                       (card["evidence"] if model == "source-ast-decision" else
+                        [{key: value for key, value in item.items() if key != "line_start"} for item in card["evidence"]])]
+                      if model in source_models else [_PROCESS_GENERATOR, path])
+    record_id = "auto-proc-" + _digest_value(identity_parts)[:24]
+    if model in {"source-ast-transition", "source-ast-sequence"}:
+        identity = _legacy_process_identity(card)
+        if identity is None:
+            return None
+        signature, _ = identity
+        groups = cards.locations if isinstance(cards, _SourceCardIndex) else _legacy_process_locations(cards)
+        locations = groups.get(signature, frozenset())
+        observed_location = (match["start_line"], match["end_line"])
+        if not locations:
+            return None
+        if len(locations) > 1:
+            if observed_location not in locations:
+                return None
+            # Keep the legacy ID at its already verified current source span,
+            # rather than moving an existing record just because earlier source
+            # order changed. Distinct other spans receive deterministic suffix IDs.
+            try:
+                prior = store.get("process", record_id, verify_sources=False)
+            except FileNotFoundError:
+                prior = None
+            if prior_records is not None:
+                prior_records[record_id] = prior
+            owner = min(locations)
+            if prior is not None:
+                current = prior["record"]
+                provenance = current["provenance"]
+                generated = (provenance.get("generator") == _PROCESS_GENERATOR
+                             and provenance.get("generated_digest") == _generation_digest(current)
+                             and "review_ref" not in provenance)
+                matching = {(ref["start_line"], ref["end_line"]) for ref in current["evidence"]
+                            if ref.get("path") == path and ref.get("content_digest") == source_digest
+                            and (ref.get("start_line"), ref.get("end_line")) in locations}
+                if len(matching) > 1:
+                    return None  # The legacy ID has no unique current owner.
+                if generated and current["payload"].get("flow") != flow:
+                    return None
+                if matching:
+                    owner = next(iter(matching))
+                elif not generated:
+                    # No exact current witness for the human's old location.
+                    # Preserve it untouched; every current duplicate gets its
+                    # own location ID instead of claiming the old review.
+                    owner = None
+                elif any(ref.get("path") == path and ref.get("content_digest") == source_digest
+                         for ref in current["evidence"]):
+                    return None  # A conflicting current generated location is not inferred.
+            if observed_location != owner:
+                record_id = "auto-proc-" + _digest_value([*identity_parts, match["start_line"]])[:24]
     manifest, _ = store.manifest()
     record: dict[str, Any] = {
         "schema_version": 1, "project_id": manifest["project_id"], "kind": "process",
-        "id": "auto-proc-" + _digest_value(
-            [_PROCESS_GENERATOR, path, model, card["process_flow"],
-             (card["evidence"] if model == "source-ast-decision" else
-              [{key: value for key, value in item.items() if key != "line_start"} for item in card["evidence"]])]
-            if model in source_models else [_PROCESS_GENERATOR, path]
-        )[:24],
+        "id": record_id,
         "payload": {
             "title": "Unreviewed process candidate",
             "statement": f"Process-flow interpretation from {path}; verify every step and transition against behavior.",
@@ -673,7 +762,7 @@ def publish_process_card_candidate(
 
 def _publish_process_card_candidate(
     config: Mapping[str, Any], root: str, path: str, source_digest: str,
-    card: Mapping[str, Any], model: str, *, source_cards: list[dict[str, Any]] | frozenset[int] | None = None,
+    card: Mapping[str, Any], model: str, *, source_cards: list[dict[str, Any]] | _SourceCardIndex | None = None,
 ) -> str:
     """Reuse only candidates extracted in the current source-publication batch."""
     if not auto_publish_authorized(config, root):
@@ -683,13 +772,18 @@ def _publish_process_card_candidate(
         manifest, manifest_revision = store.manifest()
         if manifest["mode"] != "shared":
             return "not_shared"
-        record = _process_candidate_from_file_card(store, path, source_digest, card, model, source_cards=source_cards)
+        prior_records: dict[str, dict[str, Any] | None] = {}
+        record = _process_candidate_from_file_card(store, path, source_digest, card, model,
+                                                   source_cards=source_cards, prior_records=prior_records)
         if record is None:
             return "no_candidate"
-        try:
-            prior = store.get("process", record["id"], verify_sources=False)
-        except FileNotFoundError:
-            prior = None
+        if record["id"] in prior_records:
+            prior = prior_records[record["id"]]
+        else:
+            try:
+                prior = store.get("process", record["id"], verify_sources=False)
+            except FileNotFoundError:
+                prior = None
         if prior is not None:
             current = prior["record"]
             provenance = current["provenance"]
