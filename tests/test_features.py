@@ -192,7 +192,7 @@ def test_capability_status_reports_profile_ceiling_and_non_quality_gates():
     bounded_work = FeatureSet({
         "features": {"bounded_local_work": True},
         "work_orchestrator": {"enabled": True},
-        "hardware": {"profile": "low"},
+        "hardware": {"profile": "balanced"},
     }).capability_status()["bounded_local_work"]
 
     assert low["search_summaries"]["available"] is True
@@ -225,7 +225,7 @@ def test_capability_status_reports_profile_ceiling_and_non_quality_gates():
     assert "qualified" not in balanced["repository_review"]
     assert "quality_gate" not in balanced["repository_review"]
     assert bounded_work["available"] is True
-    assert bounded_work["minimum_profile"] == "cpu"
+    assert bounded_work["minimum_profile"] == "balanced"
     assert bounded_work["reason"] is None
     assert "qualified" not in bounded_work
 
