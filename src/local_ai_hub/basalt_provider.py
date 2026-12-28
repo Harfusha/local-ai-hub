@@ -349,7 +349,13 @@ class BasaltProvider:
                 return unavailable("Basalt resident identity changed")
             if health.get("loaded") is not True:
                 return unavailable()
-            if health.get("model") != ready.alias:
+            # Managed native startup already requires this exact health
+            # contract, including unpinned routes. A fresh contradictory or
+            # incomplete receipt cannot authorize the old readiness object.
+            if (health.get("service") != "basalt" or health.get("api_key") is not True
+                    or health.get("model") != ready.alias or ready.alias != route.native.alias
+                    or type(health.get("max_context")) is not int
+                    or health["max_context"] != ready.context or ready.context != route.native.context):
                 return unavailable("Basalt resident identity changed")
             if route.allow_images and not native_image_metadata(health, getattr(ready, "model", None)):
                 return unavailable("Basalt native image capability changed")

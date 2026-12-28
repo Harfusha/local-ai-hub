@@ -7,9 +7,10 @@ from local_ai_hub.model_policy import observe_basalt_context
 def test_inventory_reports_only_worker_bound_digest(monkeypatch):
     ready = SimpleNamespace(alias="native", context=8192, plan={})
     provider = BasaltProvider.__new__(BasaltProvider)
-    provider.route = SimpleNamespace(logical_model="basalt:test", allow_images=False, identity_proof="fixture")
+    provider.route = SimpleNamespace(logical_model="basalt:test", allow_images=False, identity_proof="fixture",
+                                     native=SimpleNamespace(alias=ready.alias, context=ready.context))
     provider.runtime = SimpleNamespace(ready=ready, base_url="local",
-                                       request_json=lambda *_args, **_kwargs: {"loaded": True, "model": "native"})
+                                       request_json=lambda *_args, **_kwargs: {"loaded": True, "model": "native", "service": "basalt", "api_key": True, "max_context": ready.context})
     proof = {"pack": {"sha256": "a" * 64}}
     monkeypatch.setattr("local_ai_hub.basalt_provider.observe_basalt_identity",
                         lambda _route, _ready, value: {"model_digest": value["pack"]["sha256"]})

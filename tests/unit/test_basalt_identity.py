@@ -27,7 +27,7 @@ def pack(path, *, protocol=None, template=True, overlap=False, wrong_hash=False,
 
 def ready(cfg,architecture):
     return SimpleNamespace(alias=cfg.alias,architecture=architecture,context=cfg.context,gpu_index=cfg.gpu_index,
-        native_model='fixture',health={'loaded':True,'model':cfg.alias},
+        native_model='fixture',health={'loaded':True,'model':cfg.alias,'service':'basalt','api_key':True,'max_context':cfg.context},
         model={'id':cfg.alias,'owned_by':'basalt','status':{'value':'loaded'},'context_length':cfg.context,
                'basalt':{'gpu_ids':[0],'kv':cfg.kv}},
         plan={'arch':architecture,'model':'fixture','spec':cfg.spec,'memory':{'context':cfg.context,'kv':cfg.kv},
@@ -97,7 +97,7 @@ def test_inventory_does_not_verify_changed_renderer_or_weights(tmp_path, monkeyp
     cfg = BasaltConfig(exe, Path("python"), weights, "fixture")
     native_ready = ready(cfg, "qwen4exp")
     runtime = SimpleNamespace(ready=native_ready, base_url="local", request_json=lambda *_a, **_k: {
-        "loaded": True, "model": cfg.alias,
+        "loaded": True, "model": cfg.alias, "service": "basalt", "api_key": True, "max_context": cfg.context,
     })
     provider = BasaltProvider(BasaltRoute("basalt:test", cfg, identity_proof=receipt), runtime=runtime)
     provider._loaded_proof_binding = (native_ready, provider._proof_identity(proof))
@@ -143,7 +143,7 @@ def test_provider_identity_receipt_is_live_and_stat_bound(tmp_path):
     runtime.start = lambda **kwargs: setattr(runtime, 'ready', ready(cfg, 'gemma4'))
     provider.prepare('basalt:test', deadline=__import__('time').monotonic()+10,
                      should_stop=None, admit=lambda: {'state': 'admitted'})
-    runtime.request_json = lambda *_args, **_kwargs: {'loaded': True, 'model': cfg.alias}
+    runtime.request_json = lambda *_args, **_kwargs: {'loaded': True, 'model': cfg.alias, 'service': 'basalt', 'api_key': True, 'max_context': cfg.context}
     assert router.execution_identity('basalt:test')['identity_verified'] is True
     original = runtime.ready
     runtime.ready = ready(cfg, 'gemma4')

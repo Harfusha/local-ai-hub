@@ -13,7 +13,7 @@ from test_basalt_minicpm_experimental import pinned_mini
 def test_selected_pinned_minicpm_prepare_requires_a_bound_final_receipt(pinned_mini, case):
     cfg, proof, receipt = pinned_mini
     ready = SimpleNamespace(alias=cfg.alias, architecture='minicpm5', context=cfg.context, gpu_index=cfg.gpu_index,
-        native_model='fixture', health={'loaded':True,'model':cfg.alias,'images':False},
+        native_model='fixture', health={'loaded':True,'model':cfg.alias,'images':False,'service':'basalt','api_key':True,'max_context':cfg.context},
         model={'id':cfg.alias,'owned_by':'basalt','status':{'value':'loaded'},'context_length':cfg.context,
                'basalt':{'gpu_ids':[0],'kv':cfg.kv},'architecture':{'input_modalities':['text'],'output_modalities':['text']},
                'reasoning':{'supported_efforts':['none'],'default_effort':None}},
@@ -100,7 +100,7 @@ def test_mandatory_receipt_scope_preserves_optional_unpinned_route(tmp_path, mon
     route = BasaltRoute(model,cfg,identity_proof=tmp_path/"proof.json" if role=="explicit" else None)
     ready = SimpleNamespace(alias=cfg.alias, context=cfg.context,plan={})
     native = SimpleNamespace(ready=ready,base_url="http://127.0.0.1:1234",
-                             request_json=lambda *a,**k:{"loaded":True,"model":cfg.alias})
+                             request_json=lambda *a,**k:{"loaded":True,"model":cfg.alias,"service":"basalt","api_key":True,"max_context":cfg.context})
     provider = BasaltProvider(route,runtime=native)
     # Only the native artifact proof seam is synthetic; the real provider
     # supplies the row and worker-binding checks. The STQ3 exact pinned digest

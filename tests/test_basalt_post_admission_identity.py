@@ -14,7 +14,7 @@ from test_basalt_minicpm_experimental import pinned_mini
 
 def _ready(cfg):
     return SimpleNamespace(alias=cfg.alias,architecture="minicpm5",context=cfg.context,gpu_index=cfg.gpu_index,
-        native_model="fixture",health={"loaded":True,"model":cfg.alias,"images":False},
+        native_model="fixture",health={"loaded":True,"model":cfg.alias,"images":False,"service":"basalt","api_key":True,"max_context":cfg.context},
         model={"id":cfg.alias,"owned_by":"basalt","status":{"value":"loaded"},"context_length":cfg.context,
                "basalt":{"gpu_ids":[0],"kv":cfg.kv},"architecture":{"input_modalities":["text"],"output_modalities":["text"]},
                "reasoning":{"supported_efforts":["none"],"default_effort":None}},

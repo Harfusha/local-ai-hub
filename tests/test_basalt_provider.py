@@ -16,7 +16,8 @@ class Fake:
         self.calls += 1
         self.ready = SimpleNamespace(alias="native", context=32768, plan={})
     def request_json(self, path, **kwargs):
-        return {"loaded": True, "model": "native"}
+        return {"loaded": True, "model": "native", "service": "basalt", "api_key": True,
+                "max_context": self.ready.context}
     def close(self):
         self.ready = None
     @contextmanager
@@ -183,9 +184,9 @@ def test_model_capability_metadata_never_promotes_configured_image_permission(tm
     assert provider.request_stream("/api/generate",{"model":"vision","prompt":"describe","images":["YQ=="]},deadline=time.monotonic()+1)["request_not_sent"]
     fake.ready.health["images"]=True
     assert router.model_capability_metadata("vision")["capabilities"] == ["completion","vision"]
-    fake.request_json=lambda *a,**kw:{"loaded":True,"model":"native","images":True}
+    fake.request_json=lambda *a,**kw:{"loaded":True,"model":"native","images":True,"service":"basalt","api_key":True,"max_context":fake.ready.context}
     assert provider.inventory()["complete"] is True
-    fake.request_json=lambda *a,**kw:{"loaded":True,"model":"native","images":False}
+    fake.request_json=lambda *a,**kw:{"loaded":True,"model":"native","images":False,"service":"basalt","api_key":True,"max_context":fake.ready.context}
     assert provider.inventory()["complete"] is False
     text=BasaltProvider(BasaltRoute("text",BasaltConfig(Path("exe"),Path("py"),Path("pack"),"native")),runtime=Fake())
     assert text.model_capability_metadata("text")["capabilities"] == ["completion"]
@@ -246,10 +247,10 @@ def test_warm_inventory_joins_brief_registry_read_within_same_deadline():
     from local_ai_hub.basalt_provider import BasaltProviderRouter
     from local_ai_hub.monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope
     fake = Fake()
-    provider = BasaltProvider(BasaltRoute("logical", BasaltConfig(Path("exe"), Path("py"), Path("pack.basalt"), "native")), runtime=fake)
+    provider = BasaltProvider(BasaltRoute("logical", BasaltConfig(Path("exe"), Path("py"), Path("pack.basalt"), "native", context=262144)), runtime=fake)
     fake.ready = SimpleNamespace(alias="native", context=262144, plan={})
     probes = []
-    fake.request_json = lambda path, **kwargs: probes.append(path) or {"loaded": True, "model": "native"}
+    fake.request_json = lambda path, **kwargs: probes.append(path) or {"loaded": True, "model": "native", "service": "basalt", "api_key": True, "max_context": fake.ready.context}
     router = BasaltProviderRouter([provider])
     held = threading.Event()
     def own():
@@ -276,7 +277,7 @@ def test_warm_relevance_inventory_health_uses_remaining_deadline():
     def health(path, **kwargs):
         assert path == "/health" and 0 < kwargs["timeout"] <= 0.5
         assert not kwargs["should_stop"]()
-        return {"loaded": True, "model": "native"}
+        return {"loaded": True, "model": "native", "service": "basalt", "api_key": True, "max_context": fake.ready.context}
     fake.request_json = health
     with resident_relevance_deadline_scope(MonotonicDeadline(0.5)):
         assert provider.inventory()["complete"] is True
