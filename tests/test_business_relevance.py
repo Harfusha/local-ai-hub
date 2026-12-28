@@ -8,7 +8,8 @@ from contextlib import closing
 from types import SimpleNamespace
 import pytest
 from local_ai_hub.preprocess import ProjectPreprocessor
-from local_ai_hub.preprocess_cards import _business_logic_page_digest, _business_logic_draft_terms, _project_business_logic_evidence
+from local_ai_hub.preprocess_cards import (_business_logic_page_digest, _business_logic_draft_terms, _project_business_logic_evidence,
+                                           _validated_project_business_logic, _source_business_logic_candidates)
 from local_ai_hub.service_hybrid_context import _append_business_logic_context
 from local_ai_hub.repo_tools_search_backend import RepoToolsSearchBackendMixin
 
@@ -23,7 +24,7 @@ def fixture_store(state):
     p._init_db()
     return p
 
-def add(p,root,path,statements):
+def add(p,root,path,statements,*,generated_count=None,generated=None):
     file=root/path
     file.write_text("\n".join(statements)+"\n",encoding="utf-8")
     sha=hashlib.sha256(file.read_bytes()).hexdigest()
@@ -37,8 +38,13 @@ def add(p,root,path,statements):
         inventory=_project_business_logic_evidence(scope,[row],total_files=1,max_evidence=64,per_file_limit=64)
         assert len(inventory["evidence"])==len(statements),inventory
         digest=_business_logic_page_digest(inventory)
-        draft={**inventory,"status":"generated_draft","summary":"","summary_evidence_ids":[],"entities":[],"processes":[],"relationships":[],
-               "rules":[{"title":s,"statement":s,"evidence_ids":[e["id"]]} for s,e in zip(statements,inventory["evidence"])]}
+        if generated is None:
+            count=len(statements) if generated_count is None else generated_count
+            generated={"rules":[{"statement":s,"evidence_ids":[f"E{i+1}"]} for i,s in enumerate(statements[:count])]}
+        draft=_validated_project_business_logic(generated,inventory)
+        assert draft["status"]=="generated_draft",draft
+        assert all("title" not in rule for rule in draft["rules"])
+        draft=_source_business_logic_candidates(draft,per_kind_limit=64)
         con.execute("INSERT INTO project_business_logic_pages VALUES(?,?,?,?,?)",(scope,path,digest,json.dumps(draft),0))
         con.executemany("INSERT INTO project_business_logic_terms VALUES(?,?,?,?)",((scope,t,path,digest) for t in _business_logic_draft_terms(path,draft)))
         con.commit()
@@ -227,3 +233,63 @@ def test_incomplete_index_never_claims_no_match(prepared):
     result=_append_business_logic_context(f,{"success":True,"context":"Source context"},f.root,"unsupported fictitious topic",4096)
     assert result["business_logic_context"]["status"]=="search_incomplete"
     assert result["business_logic_context"]["coverage_complete"] is False
+
+def test_titleless_generated_rule_and_source_candidate_keep_distinct_citations(prepared):
+    from pathlib import Path
+    from local_ai_hub.knowledge_chat_candidates import draft_chat_statements
+    f=prepared
+    add(f.preprocessor,Path(f.root),"settlement.rules",[
+        "Settlement refund requires provider receipt",
+        "Settlement refund requires verified balance",
+    ],generated_count=1)
+    result=f.preprocessor.search_project_business_logic(f.root,"settlement refund",match_mode="relevant")
+    assert result["status"]=="available" and len(result["matches"])==1
+    raw=result["matches"][0]["business_logic"]["rules"]
+    assert len(raw)==2 and all("title" not in rule for rule in raw)
+    projected=draft_chat_statements(result,8)
+    assert len(projected)==2
+    assert {row["origin_kind"] for row in projected}=={"generated_draft","source_candidate"}
+    assert all(row["statement"]==row["title"] and row["sources"][0]["path"]=="settlement.rules" for row in projected)
+    packed=_append_business_logic_context(f,{"success":True,"context":"Source context"},f.root,"settlement refund",4096)
+    assert "source candidate" in packed["context"].lower()
+    assert packed["business_logic_context"]["included_count"]==2
+    assert {row["origin_kind"] for row in packed["business_logic_context"]["included"]}=={"generated_draft","source_candidate"}
+    assert packed["context"].count("Settlement refund requires provider receipt")==1
+    assert packed["context"].count("Settlement refund requires verified balance")==1
+
+def test_titleless_relationship_preserves_exact_endpoints_and_current_citation(prepared):
+    from pathlib import Path
+    from local_ai_hub.knowledge_chat_candidates import draft_chat_statements
+    f=prepared
+    statement="Payment account links Refund ledger under settlement"
+    generated={"entities":[{"title":"Payment account","statement":"Payment account links Refund ledger","evidence_ids":["E1"]},
+                            {"title":"Refund ledger","statement":"Refund ledger links Payment account","evidence_ids":["E1"]}],
+               "relationships":[{"source_entity":"Payment account","target_entity":"Refund ledger",
+                                 "statement":statement,"evidence_ids":["E1"]}]}
+    add(f.preprocessor,Path(f.root),"relation.rules",[statement],generated=generated)
+    result=f.preprocessor.search_project_business_logic(f.root,"payment refund",match_mode="relevant")
+    relationships=[row for page in result["matches"] for row in page["business_logic"]["relationships"]]
+    assert len(relationships)==1 and "title" not in relationships[0]
+    projected=[row for row in draft_chat_statements(result,8) if row["kind"]=="relationship"]
+    assert len(projected)==1 and projected[0]["title"]=="Payment account → Refund ledger"
+    assert projected[0]["statement"]==statement and projected[0]["origin_kind"]=="generated_draft"
+    assert projected[0]["sources"][0]["path"]=="relation.rules"
+    # Same indexed metadata cannot authorize changed source content.
+    (Path(f.root)/"relation.rules").write_text("changed relation fixture\n")
+    stale=f.preprocessor.search_project_business_logic(f.root,"payment refund",match_mode="relevant")
+    assert not any(row["kind"]=="relationship" for row in draft_chat_statements(stale,8))
+
+def test_title_derivation_never_waives_source_or_privacy_contract():
+    from local_ai_hub.knowledge_chat_candidates import draft_chat_statements
+    source={"path":"fixture.rules","content_digest":"a"*64,"start_line":1,"end_line":1}
+    draft={"rules":[{"statement":"Valid source candidate", "evidence_ids":["E1"], "source_candidate":True},
+                    {"statement":"No reference rule", "evidence_ids":["missing"]},
+                    {"statement":"password=synthetic-secret-credential", "evidence_ids":["E1"]},
+                    {"statement":"Invalid explicit title", "title":False, "evidence_ids":["E1"]},
+                    {"statement":"Invalid source digest", "evidence_ids":["E2"]}],
+           "relationships":[{"statement":"Missing endpoint", "source_entity":"Present", "evidence_ids":["E1"]}],
+           "evidence":[{"id":"E1","source":source},{"id":"E2","source":{**source,"content_digest":"bad"}}]}
+    projected=draft_chat_statements({"status":"available","matches":[{"business_logic":draft}]},8)
+    assert [row["statement"] for row in projected]==["Valid source candidate"]
+    assert projected[0]["origin_kind"]=="source_candidate" and projected[0]["source_candidate"] is True
+

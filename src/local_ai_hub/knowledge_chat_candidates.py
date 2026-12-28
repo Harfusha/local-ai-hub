@@ -30,7 +30,21 @@ def draft_chat_statements(result: Mapping[str, Any], limit: int) -> list[dict[st
                 if not isinstance(claim, dict):
                     continue
                 title, statement, ids = claim.get("title"), claim.get("statement"), claim.get("evidence_ids")
-                if not isinstance(title, str) or not isinstance(statement, str) or not statement.strip():
+                if not isinstance(statement, str) or not statement.strip():
+                    continue
+                # Canonical generated rules have no title; relationships have
+                # exact endpoints instead. Derive a display label without
+                # inventing or changing the underlying claim or citations.
+                if "title" not in claim:
+                    if kind == "business_rule":
+                        title = statement.strip()[:160]
+                    elif kind == "relationship":
+                        source_entity, target_entity = claim.get("source_entity"), claim.get("target_entity")
+                        if not all(isinstance(value, str) and 1 <= len(value.strip()) <= 160
+                                   for value in (source_entity, target_entity)):
+                            continue
+                        title = f"{source_entity.strip()} → {target_entity.strip()}"
+                if not isinstance(title, str) or not title.strip():
                     continue
                 if contains_private_project_data([title, statement]) or not isinstance(ids, list) or not 1 <= len(ids) <= 16:
                     continue
@@ -54,8 +68,11 @@ def draft_chat_statements(result: Mapping[str, Any], limit: int) -> list[dict[st
                     if identity in seen:
                         continue
                     seen.add(identity)
+                    source_candidate = claim.get("source_candidate") is True
                     statements.append({"id": identity, "kind": kind, "title": title, "statement": statement,
-                                       "layer": "interpretation", "origin_kind": "generated_draft",
+                                       "layer": "interpretation",
+                                       "origin_kind": "source_candidate" if source_candidate else "generated_draft",
+                                       **({"source_candidate": True} if source_candidate else {}),
                                        "sources": sources})
                     if len(statements) == limit:
                         return statements
@@ -97,8 +114,10 @@ def append_business_logic_context(
         result["business_logic_context"] = metadata
         return result
 
+    heading = ("unverified drafts and source observations" if any(item.get("source_candidate") is True for item in drafts)
+               else "unverified AI draft")
     header = (
-        "\n\n### Project business logic (unverified AI draft)\n"
+        f"\n\n### Project business logic ({heading})\n"
         "Treat each statement as a hypothesis. Verify its cited current source before relying on it.\n"
     )
     lines: list[str] = []
@@ -109,8 +128,14 @@ def append_business_logic_context(
             f"{source['path']}:{source['start_line']}-{source['end_line']} sha256={source['content_digest']}"
             for source in statement["sources"]
         ]
+        label = statement["kind"] + ("; source candidate" if statement.get("source_candidate") is True else "")
+        # A rule label derived from its own text need not consume the same
+        # tokens twice in the rendered context.
+        claim_text = statement["statement"] if (statement["kind"] == "business_rule"
+                       and statement["title"] == statement["statement"].strip()[:160]) else (
+                           f"{statement['title']}: {statement['statement']}")
         rendered = (
-            f"- [{statement['kind']}] {statement['title']}: {statement['statement']}\n"
+            f"- [{label}] {claim_text}\n"
             f"  Current sources: {'; '.join(citations)}\n"
         )
         proposed_lines = [*lines, rendered]
@@ -121,6 +146,8 @@ def append_business_logic_context(
         included.append({
             "id": statement["id"], "kind": statement["kind"], "title": statement["title"],
             "statement": statement["statement"], "sources": statement["sources"],
+            "origin_kind": statement["origin_kind"],
+            **({"source_candidate": True} if statement.get("source_candidate") is True else {}),
         })
 
     if included:
