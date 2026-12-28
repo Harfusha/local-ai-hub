@@ -492,6 +492,23 @@ class TieredOllamaRuntime:
         self._handoff(name, target, peer, should_stop=should_stop, deadline=deadline)
         return target, name
 
+    def _magnitude_predispatch_rejection(self, model: str, endpoint: str, payload: Any, *,
+                                         should_stop: Any, deadline: float | None) -> dict[str, Any] | None:
+        from .magnitude_transport import predispatch_rejection
+        rejection = predispatch_rejection(self, model, endpoint, payload)
+        if rejection is None:
+            return None
+        # A cancelled/expired call keeps the same pre-handoff result and never
+        # acquires the tier lock just to reject an unsupported dialect.
+        try:
+            if callable(should_stop) and should_stop():
+                return {"success": False, "preempted": True, "error": "request cancelled while waiting for model handoff"}
+        except Exception:
+            return {"success": False, "preempted": True, "error": "request cancellation check failed"}
+        if deadline is not None and deadline <= time.monotonic():
+            return {"success": False, "timed_out": True, "error": "model handoff deadline expired"}
+        return rejection
+
     def _acquire_request_lock(self, should_stop: Any, deadline: float | None) -> dict[str, Any] | None:
         while True:
             try:
@@ -526,6 +543,8 @@ class TieredOllamaRuntime:
             )
             return self.fast.request(endpoint, payload, timeout, **limits, **attempt_telemetry)
         effective_deadline = min(deadline, time.monotonic() + timeout) if deadline is not None and timeout is not None else deadline if deadline is not None else time.monotonic() + timeout if timeout is not None else None
+        if rejection := self._magnitude_predispatch_rejection(model, endpoint, payload, should_stop=should_stop, deadline=effective_deadline):
+            return {**rejection, "operation_not_started": True, "terminal": True, "retryable": False}
         failure = self._acquire_request_lock(should_stop, effective_deadline)
         if failure is not None:
             return {**failure, "operation_not_started": True, "terminal": True, "retryable": False}
@@ -592,6 +611,8 @@ class TieredOllamaRuntime:
                 **({"task_strategy": task_strategy} if task_strategy is not None else {}),
             )
         lock_deadline = min(deadline, time.monotonic() + timeout) if deadline is not None and timeout is not None else deadline if deadline is not None else time.monotonic() + timeout if timeout is not None else None
+        if not force_ollama and (rejection := self._magnitude_predispatch_rejection(model, endpoint, payload, should_stop=should_stop, deadline=lock_deadline)):
+            return rejection
         failure = self._acquire_request_lock(should_stop, lock_deadline)
         if failure is not None:
             return failure
@@ -651,6 +672,8 @@ class TieredOllamaRuntime:
                                 task_strategy=task_strategy)
         model = str((payload or {}).get("model", ""))
         lock_deadline = min(deadline, time.monotonic() + timeout) if deadline is not None and timeout is not None else deadline if deadline is not None else time.monotonic() + timeout if timeout is not None else None
+        if rejection := self._magnitude_predispatch_rejection(model, endpoint, payload, should_stop=should_stop, deadline=lock_deadline):
+            return rejection
         failure = self._acquire_request_lock(should_stop, lock_deadline)
         if failure is not None:
             return failure

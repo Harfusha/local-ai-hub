@@ -513,7 +513,15 @@ class ServiceCommandMixin:
             )
         clean = dict(payload)
         from .basalt_profiles import experimental_mini, mini_plain_request_error, mini_plain_predispatch_rejection
+        from .magnitude_transport import predispatch_rejection as magnitude_predispatch_rejection
         mini_checked_model = None
+        magnitude_checked_model = None
+        if not model_load and explicit_model and (not model_route_requested or "expected_model_digest" in clean):
+            # Keep the existing route/context-policy diagnostic for explicit
+            # context requests; only dialect incompatibility is decided here.
+            if magnitude_error := magnitude_predispatch_rejection(self.runtime, model, endpoint, clean, check_context=False):
+                return magnitude_error
+            magnitude_checked_model = model
         # An explicit generation route is already known here. Reject its
         # unsupported dialect before a digest probe, resource sample or load.
         if not model_load and experimental_mini(model) and explicit_model and not model_route_requested:
@@ -661,6 +669,9 @@ class ServiceCommandMixin:
             if not model_load and experimental_mini(model) and mini_checked_model != model:
                 if mini_error := mini_plain_request_error(endpoint, clean):
                     return mini_plain_predispatch_rejection(mini_error)
+            if not model_load and magnitude_checked_model != model:
+                if magnitude_error := magnitude_predispatch_rejection(self.runtime, model, endpoint, clean, check_context=False):
+                    return magnitude_error
 
             input_tokens = (model_input_tokens(clean) if endpoint in {"/api/generate", "/api/chat"}
                             else estimate_tokens(json_dumps(promptish, ensure_ascii=False, default=str)
@@ -711,6 +722,11 @@ class ServiceCommandMixin:
                         },
                         "_local_ai_execution": proxy_profile.cache_scope()}
             clean["model"] = model
+            # The profile may have introduced a provider-specific option.
+            # Recheck the final contract before cache or scheduler admission;
+            # this is a shape/schema check, not a second prompt translation.
+            if not model_load and (magnitude_error := magnitude_predispatch_rejection(self.runtime, model, endpoint, clean)):
+                return magnitude_error
             if resident_request and (proxy_profile is None or not 0 < proxy_profile.num_ctx <= resident_context):
                 return resident_rejected("resident_context_mismatch")
             if model_load:

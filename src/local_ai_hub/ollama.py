@@ -1264,6 +1264,13 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         basalt_selected = not force_ollama and basalt is not None and basalt.supports(str(model))
         magnitude = getattr(self, "magnitude", None)
         magnitude_selected = magnitude is not None and magnitude.supports(str(model))
+        if magnitude_selected and not force_ollama and isinstance(model, str):
+            from .magnitude_provider import current_magnitude_job_binding
+            from .magnitude_transport import predispatch_rejection
+            binding = current_magnitude_job_binding()
+            if binding is None or (magnitude is binding[0] and model == binding[1].route.model):
+                if rejection := predispatch_rejection(self, model, endpoint, payload):
+                    return rejection
         if not mixed or force_ollama or basalt_selected or magnitude_selected:
             native = not magnitude_selected and (force_ollama or (isinstance(config, dict)
                 and config.get("ollama", {}).get("enabled") is True and not basalt_selected))
