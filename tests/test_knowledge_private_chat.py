@@ -83,8 +83,8 @@ def test_private_chat_includes_only_cited_provisional_drafts_without_declaration
         ],
     }}]}
     class Preprocessor:
-        def search_project_business_logic(self, path, query, limit):
-            assert (path, query, limit) == (str(root), "Paid orders", 4)
+        def search_project_business_logic(self, path, query, limit, *, match_mode):
+            assert (path, query, limit, match_mode) == (str(root), "Paid orders", 4, "relevant")
             return draft
 
     result = manage_repository_knowledge(config, {
@@ -176,8 +176,8 @@ def test_repository_context_retrieves_project_drafts_with_bounded_query_terms():
     }}]}
 
     class Preprocessor:
-        def search_project_business_logic(self, root, query, limit):
-            calls.append((root, query, limit))
+        def search_project_business_logic(self, root, query, limit, *, match_mode):
+            calls.append((root, query, limit, match_mode))
             return search
 
     service = SimpleNamespace(
@@ -189,7 +189,7 @@ def test_repository_context_retrieves_project_drafts_with_bounded_query_terms():
         "C:/project", "Fix paid order shipping", 1000,
     )
 
-    assert calls == [("C:/project", "paid orders shipping", 4)]
+    assert calls == [("C:/project", "paid orders shipping", 4, "relevant")]
     assert result["business_logic_context"]["included_count"] == 1
     assert "orders.py:3-4" in result["context"]
 
@@ -269,3 +269,49 @@ def test_private_chat_real_desktop_http_round_trip(tmp_path):
         thread.join(timeout=2)
         http_server.APP = previous
         app.close()
+
+def test_private_natural_question_recovers_canonical_drafts_with_exact_operator_scope(tmp_path):
+    from test_business_relevance import fixture_store,add,QUERY
+    root=tmp_path/"project";root.mkdir()
+    (root/".local-ai-hub").mkdir()
+    (root/".local-ai-hub/project.json").write_text(json.dumps({
+        "schema_version":1,"project_id":"41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb","mode":"shared"}))
+    state=tmp_path/"private-state"
+    cfg={"server":{"state_dir":str(state)},"security":{"allowed_roots":[str(root)]}}
+    pre=fixture_store(tmp_path)
+    add(pre,root,"payment.rules",["Payment refund requires captured invoice"])
+    add(pre,root,"booking.rules",["Booking cancellation requires expired reservation"])
+    add(pre,root,"ambiguous.rules",["Payment must be recorded","Booking may exist"])
+    calls=[];search=pre.search_project_business_logic
+    def counted(*args,**kw):
+        calls.append((args,kw));return search(*args,**kw)
+    pre.search_project_business_logic=counted
+    request={"action":"save_chat_ask","root":str(root),"chat_id":"fixture-chat","expected_revision":0,
+             "operation_id":"ask-1","apply":True,"question":QUERY,"follow_up":False}
+    def run(payload,authorized=True):
+        return manage_repository_knowledge(cfg,payload,authorize_operator_write=lambda:authorized,preprocessor=pre)
+    assert run(request,False)["status_code"]==403 and calls==[] and not state.exists()
+    result=run(request)
+    assert result["success"] is True,result
+    statements=result["chat"]["turns"][0]["answer"]["statements"]
+    assert {row["sources"][0]["path"] for row in statements}=={"booking.rules","payment.rules"},statements
+    assert all(row["origin_kind"]=="generated_draft" and row["layer"]=="interpretation" for row in statements)
+    assert len(calls)==1 and calls[0][1]=={"match_mode":"relevant"}
+    replay=run(request);assert replay["replayed"] and len(calls)==1
+    assert run({**request,"operation_id":"stale"})["status_code"]==409 and len(calls)==1
+    follow=run({**request,"expected_revision":1,"operation_id":"ask-2","question":"What about cancellation?","follow_up":True})
+    assert follow["success"] is True and follow["chat"]["revision"]==2
+    assert len(calls)==2 and calls[-1][0][1].startswith("What about cancellation?")
+    assert QUERY in calls[-1][0][1]
+    assert follow["chat"]["turns"][0]["question"]==QUERY and follow["chat"]["turns"][1]["question"]=="What about cancellation?"
+    assert any(row["sources"][0]["path"]=="booking.rules" for row in follow["chat"]["turns"][1]["answer"]["statements"])
+    # The next request is not an explicit follow-up: never silently use the
+    # previous question even though it would have supplied another anchor.
+    plain=run({**request,"expected_revision":2,"operation_id":"ask-3","question":"What about cancellation?","follow_up":False})
+    assert plain["success"] is True and plain["chat"]["revision"]==3
+    assert calls[-1][0][1]=="What about cancellation?"
+    assert plain["chat"]["turns"][2]["answer"]["statements"]==[]
+    (root/"booking.rules").write_text("changed source after index\n")
+    stale=run({**request,"expected_revision":3,"operation_id":"ask-4","question":"Booking cancellation","follow_up":False})
+    assert stale["success"] is True and stale["chat"]["revision"]==4
+    assert all(row["sources"][0]["path"]!="booking.rules" for row in stale["chat"]["turns"][3]["answer"]["statements"])
