@@ -7,7 +7,7 @@ class FakeScheduler:
     def __init__(self):
         self.submissions = []
 
-    def submit(self, model, *, source, execute, priority, wait_timeout, cancel_event=None):
+    def submit(self, model, *, source, execute, priority, wait_timeout, cancel_event=None, task_strategy=None):
         self.submissions.append({"model": model, "source": source})
         return execute()
 

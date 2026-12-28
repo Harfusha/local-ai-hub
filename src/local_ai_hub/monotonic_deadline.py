@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from collections.abc import Iterator
+from typing import Any
 import math
 import threading
 import time
@@ -119,7 +120,7 @@ class ResidentRelevanceTimings:
         with self._lock:
             self._reason = reason if isinstance(reason, str) and reason in _RELEVANCE_REASONS else "other"
 
-    def snapshot(self) -> dict:
+    def snapshot(self) -> dict[str, Any]:
         # Never contend with the worker at the caller's hard timeout. Detached
         # copies cannot change after return even if the worker completes later.
         if not self._lock.acquire(blocking=False):

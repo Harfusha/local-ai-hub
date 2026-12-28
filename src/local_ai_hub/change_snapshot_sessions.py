@@ -448,7 +448,7 @@ def _connect(database: Path | str) -> sqlite3.Connection:
 
 
 @contextmanager
-def _connection(database: Path | str, reuse: sqlite3.Connection | None = None):
+def _connection(database: Path | str, reuse: sqlite3.Connection | None = None) -> Iterator[sqlite3.Connection]:
     if reuse is None:
         with closing(_connect(database)) as con:
             yield con
@@ -763,19 +763,18 @@ def read_path_page(database: Path | str, *, session_id: str, after_path: str = "
             f"FROM change_snapshot_paths WHERE session_id=? AND path>?{pending_filter} ORDER BY path LIMIT ?{offset_clause}",
             (session_id, after_path, limit, offset) if offset_clause else (session_id, after_path, limit),
         ).fetchall()
-    records = []
+    records: list[dict[str, Any]] = []
     page_bytes = 0
     for row in rows:
         if records and page_bytes + int(row[1]) > MAX_PAGE_BYTES:
             break
         record = json.loads(row[0])
-        if isinstance(record, dict):
-            record.update(capture_pending=bool(row[2]), revalidation_pending=bool(row[3]),
-                          capture_attempts=int(row[4]), revalidation_attempts=int(row[5]))
+        if not isinstance(record, dict):
+            raise RuntimeError("Git snapshot path record is corrupt")
+        record.update(capture_pending=bool(row[2]), revalidation_pending=bool(row[3]),
+                      capture_attempts=int(row[4]), revalidation_attempts=int(row[5]))
         records.append(record)
         page_bytes += int(row[1])
-    if any(not isinstance(record, dict) for record in records):
-        raise RuntimeError("Git snapshot path record is corrupt")
     return records
 
 
@@ -848,7 +847,7 @@ def query_graph_keys(database: Path | str, *, session_id: str, record_types: Ite
             or not isinstance(after_key, str) or type(limit) is not int
             or not 1 <= limit <= MAX_REVALIDATION_PAGE_PATHS):
         raise ValueError("invalid Git snapshot graph key query")
-    types = []
+    types: list[str] = []
     for kind in record_types:
         if not isinstance(kind, str) or not kind or len(types) >= MAX_REVALIDATION_PAGE_PATHS:
             raise ValueError("invalid Git snapshot graph record types")

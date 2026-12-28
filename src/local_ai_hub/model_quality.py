@@ -379,7 +379,7 @@ def promote_candidate(
             "metrics": dict(metrics) if isinstance(metrics, Mapping) else {},
         }
     receipt = receipt or payload.get("receipt")
-    if not _reproducible_receipt(receipt, payload):
+    if not isinstance(receipt, Mapping) or not _reproducible_receipt(receipt, payload):
         return {
             "status": REJECTED,
             "reason": "evaluation_receipt_required",

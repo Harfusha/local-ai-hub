@@ -45,6 +45,12 @@ def _evaluation_provider(config: dict[str, Any], args: argparse.Namespace) -> st
     if args.ollama_url and args.llama_cpp_url:
         raise ValueError("choose one local provider URL")
     requested = args.provider
+    if requested == "magnitude":
+        settings = config.get("magnitude", {})
+        if (args.ollama_url or args.llama_cpp_url or not isinstance(settings, dict)
+                or settings.get("enabled") is not True or settings.get("model") != args.model):
+            raise ValueError("Magnitude requires the exact explicitly configured route and no provider URL")
+        return "magnitude"
     if args.ollama_url:
         if requested == "llama_cpp":
             raise ValueError("--ollama-url conflicts with --provider llama_cpp")
@@ -88,7 +94,7 @@ def main() -> None:
     parser.add_argument("--config", type=Path)
     parser.add_argument("--cases", type=Path)
     parser.add_argument("--model")
-    parser.add_argument("--provider", choices=("auto", "ollama", "llama_cpp"), default="auto",
+    parser.add_argument("--provider", choices=("auto", "ollama", "llama_cpp", "magnitude"), default="auto",
                         help="Preserve the configured backend unless explicitly selected")
     parser.add_argument("--ollama-url", help="Explicit local Ollama endpoint for this evaluation only")
     parser.add_argument("--llama-cpp-url", help="Already running local native endpoint for this evaluation only")
@@ -128,7 +134,7 @@ def main() -> None:
             scheduler = AffinityScheduler(runtime, config)
             runner = HardwareBenchmarkRunner(args.state_dir / "benchmarks.json", runtime=runtime,
                                              scheduler=scheduler, vram_balancer=balancer, config=config)
-            run_options = {"provider": provider} if provider == "llama_cpp" else {}
+            run_options = {"provider": provider} if provider != "ollama" else {}
             if args.cpu_threads is not None:
                 run_options["cpu_threads"] = args.cpu_threads
             report = run_task_cases(runner, _read_json(args.cases), model=args.model,

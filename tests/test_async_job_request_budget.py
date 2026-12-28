@@ -25,7 +25,8 @@ class _Artifacts:
 
 def _manager(tmp_path, executor, *, max_attempts=2):
     return AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"max_attempts": max_attempts}},
+        {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"max_attempts": max_attempts},
+         "models": {"fast_code": "fixture-model"}},
         _Scheduler(), _Artifacts(), executor,
     )
 

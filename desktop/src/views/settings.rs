@@ -75,13 +75,14 @@ fn settings_preference_row(
     label: &'static str,
     add_control: impl FnOnce(&mut egui::Ui),
 ) {
+    let row_height = if label == "Theme" { 82.0 } else { 36.0 };
     let label = translations::text(locale, label);
     if ui.available_width() >= 420.0 {
         ui.horizontal(|ui| {
             let width = (ui.available_width() - ui.spacing().item_spacing.x).max(0.0);
             let label_width = width * 0.32;
             ui.allocate_ui_with_layout(
-                egui::vec2(label_width, 36.0),
+                egui::vec2(label_width, row_height),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.set_width(label_width);
@@ -91,7 +92,7 @@ fn settings_preference_row(
                 },
             );
             ui.allocate_ui_with_layout(
-                egui::vec2(width * 0.68, 36.0),
+                egui::vec2(width * 0.68, row_height),
                 egui::Layout::left_to_right(egui::Align::Center),
                 add_control,
             );
@@ -101,6 +102,77 @@ fn settings_preference_row(
             ui.label(label);
             ui.horizontal_wrapped(add_control);
         });
+    }
+}
+
+fn appearance_choice(
+    ui: &mut egui::Ui,
+    appearance: settings::Appearance,
+    selected: bool,
+    label: &str,
+    width: f32,
+) -> egui::Response {
+    // Keep a native focusable button. The preview and caption share the same hit area.
+    let response = ui.add_sized(
+        egui::vec2(width, 82.0),
+        egui::Button::new(egui::RichText::new(label).color(egui::Color32::TRANSPARENT))
+            .selected(selected),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
+    });
+    let screen = egui::Rect::from_center_size(
+        response.rect.center_top() + egui::vec2(0.0, 30.0),
+        egui::vec2(response.rect.width() - 18.0, 42.0),
+    );
+    let draw = |clip: egui::Rect, dark: bool| {
+        let painter = ui.painter().with_clip_rect(clip);
+        let (canvas, side, ink, accent) = if dark {
+            (0x0d1522, 0x233145, 0x9caec6, 0x50d7c7)
+        } else {
+            (0xf9fbff, 0xd5e1ed, 0x586579, 0x007e73)
+        };
+        let rgb = |n: u32| egui::Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8);
+        painter.rect_filled(screen, 4.0, rgb(canvas));
+        let block = |x: f32, y: f32, w: f32, h: f32, color| {
+            let origin = screen.min + egui::vec2(screen.width() * x, y);
+            let size = egui::vec2(screen.width() * w, h);
+            painter.rect_filled(egui::Rect::from_min_size(origin, size), 1.5, rgb(color));
+        };
+        block(0.04, 3.0, 0.21, 36.0, side);
+        block(0.07, 8.0, 0.15, 4.0, accent);
+        block(0.32, 8.0, 0.42, 4.0, ink);
+        block(0.32, 18.0, 0.59, 3.0, side);
+        block(0.32, 25.0, 0.59, 3.0, side);
+        block(0.32, 32.0, 0.31, 3.0, accent);
+    };
+    match appearance {
+        settings::Appearance::System => {
+            draw(egui::Rect::from_min_max(screen.min, screen.center_bottom()), false);
+            draw(egui::Rect::from_min_max(screen.center_top(), screen.max), true);
+        }
+        settings::Appearance::Light => draw(screen, false),
+        settings::Appearance::Dark => draw(screen, true),
+    }
+    ui.painter().text(
+        response.rect.center_bottom() - egui::vec2(0.0, 15.0),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::TextStyle::Button.resolve(ui.style()),
+        ui.visuals().text_color(),
+    );
+    response
+}
+
+// Keep the two localized timing notices next to the controls they describe.
+fn desktop_effects(locale: settings::Locale) -> (&'static str, Option<&'static str>) {
+    let notice = translations::text(
+        locale,
+        "Theme and language take effect immediately and persist when you exit the desktop. Start at login changes after the operating system confirms the change.",
+    );
+    match notice.find(". ") {
+        Some(end) => (&notice[..=end], Some(&notice[end + 2..])),
+        None => (notice, None),
     }
 }
 
@@ -129,6 +201,32 @@ fn client_display_name(client: &str) -> &str {
     }
 }
 
+fn catalog_clients(catalog: &[Value]) -> Vec<&str> {
+    let mut clients = Vec::new();
+    if let Some(choices) = catalog.iter()
+        .find(|operation| operation["name"] == "Client status")
+        .and_then(|operation| operation["fields"].as_array())
+        .and_then(|fields| fields.first())
+        .and_then(|field| field["choices"].as_array())
+    {
+        for client in choices.iter().filter_map(Value::as_str) {
+            if !client.trim().is_empty() && !clients.contains(&client) {
+                clients.push(client);
+            }
+        }
+    }
+    clients
+}
+
+fn client_choice_label(client: &str, clients: &[&str]) -> String {
+    let name = client_display_name(client);
+    if clients.iter().any(|&other| other != client && client_display_name(other) == name) {
+        format!("{name} ({client})")
+    } else {
+        name.to_owned()
+    }
+}
+
 fn client_has_vscode_configuration(client: &str) -> bool {
     matches!(client, "vscode" | "copilot")
 }
@@ -145,14 +243,24 @@ impl Desktop {
             }
             return;
         }
-        ui.checkbox(
-            &mut self.install_agent_artifacts,
-            translations::text(self.locale, "Deploy generated files to configured agents"),
-        );
+        let accent = if self.install_agent_artifacts { ui.visuals().warn_fg_color } else { theme::muted(ui) };
+        let panel = egui::Frame::new().corner_radius(8).inner_margin(10)
+            .stroke(egui::Stroke::new(1.0, accent.gamma_multiply(0.55)));
+        panel.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.checkbox(
+                &mut self.install_agent_artifacts,
+                translations::text(self.locale, "Deploy generated files to configured agents"),
+            );
+        });
         let registered = self
             .operator_catalog
             .iter()
             .any(|operation| operation["name"] == AGENT_OPERATIONS[1].1);
+        if !registered {
+            ui.colored_label(ui.visuals().warn_fg_color,
+                translations::text(self.locale, "Not in the loaded Hub catalog"));
+        }
         if ui.add_enabled_ui(registered, |ui| theme::primary_button(ui,
             translations::text(self.locale, "Generate agent files"))).inner.clicked()
         {
@@ -161,6 +269,36 @@ impl Desktop {
                 AGENT_OPERATIONS[1].1,
                 json!({"install":self.install_agent_artifacts}),
             );
+            return;
+        }
+
+        // Catalog choices are navigation targets, never proof of installed integrations.
+        let clients = catalog_clients(&self.operator_catalog);
+        if clients.is_empty() {
+            return;
+        }
+        let mut target = None;
+        ui.add_space(8.0);
+        ui.separator();
+        let route = "Client integrations";
+        theme::section_heading(ui, crate::navigation::localized_view_label(self.locale, route),
+            localized_view_description(self.locale, route));
+        ui.add_enabled_ui(self.can_navigate(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for &client in &clients {
+                    let label = client_choice_label(client, &clients);
+                    if theme::quiet_button(ui, &label).on_hover_text(client).clicked() {
+                        target = Some(client.to_owned());
+                    }
+                }
+            });
+        });
+        if let (Some(client), Some((page, view))) = (target, view_destination(route)) {
+            self.open_destination(ctx, page, view);
+            if self.current() == route {
+                self.client_name = client;
+                self.clear_client_status_selection();
+            }
         }
     }
 
@@ -176,15 +314,7 @@ impl Desktop {
             return;
         }
 
-        let clients = self
-            .operator_catalog
-            .iter()
-            .find(|operation| operation["name"] == "Client status")
-            .and_then(|operation| operation["fields"].as_array())
-            .and_then(|fields| fields.first())
-            .and_then(|field| field["choices"].as_array())
-            .map(|choices| choices.iter().filter_map(Value::as_str).collect::<Vec<_>>())
-            .unwrap_or_default();
+        let clients = catalog_clients(&self.operator_catalog);
         if clients.is_empty() {
             ui.label(translations::text(
                 self.locale,
@@ -207,39 +337,64 @@ impl Desktop {
             operation.label == "Client status" && operation.scope_id == self.scope_id
                 && self.operation_views.get(&operation.request_id) == Some(&self.view_id)
         });
-        let selector = ui.add_enabled_ui(!client_status_running, |ui| ui.horizontal(|ui| {
-            let label = ui.label(translations::text(self.locale, "Agent client"));
-            egui::ComboBox::from_id_salt("client_integration_target")
-                .selected_text(if self.client_name.is_empty() {
-                    translations::text(self.locale, "Auto-detect")
-                } else {
-                    client_display_name(&self.client_name)
-                })
-                .show_ui(ui, |ui| {
-                    let auto = ui.selectable_value(
-                        &mut self.client_name,
-                        String::new(),
-                        translations::text(self.locale, "Auto-detect"),
-                    );
-                    if auto.clicked() {
+        let inline = ui.available_width() >= 560.0 && clients.len() <= 12
+            && (self.client_name.is_empty() || clients.contains(&self.client_name.as_str()));
+        let selector = ui.add_enabled_ui(!client_status_running, |ui| {
+            let label = ui.strong(translations::text(self.locale, "Agent client"));
+            ui.horizontal_wrapped(|ui| {
+                if inline {
+                    // The inline buttons carry their own accessible names. A shared
+                    // labelled_by relation would replace each name with "Agent client".
+                    let mut selected = theme::tab(ui, translations::text(self.locale, "Auto-detect"),
+                        self.client_name.is_empty());
+                    if selected.clicked() {
+                        self.client_name.clear();
                         selection_changed = true;
-                        ui.close();
                     }
-                    for client in &clients {
-                        let option = ui.selectable_value(
+                    for &client in &clients {
+                        let title = client_choice_label(client, &clients);
+                        let response = theme::tab(ui, &title, self.client_name == client)
+                            .on_hover_text(client);
+                        if response.clicked() {
+                            self.client_name = client.to_owned();
+                            selection_changed = true;
+                            selected = response;
+                        }
+                    }
+                    return selected;
+                }
+                egui::ComboBox::from_id_salt("client_integration_target")
+                    .selected_text(if self.client_name.is_empty() {
+                        translations::text(self.locale, "Auto-detect")
+                    } else {
+                        client_display_name(&self.client_name)
+                    })
+                    .show_ui(ui, |ui| {
+                        let auto = ui.selectable_value(
                             &mut self.client_name,
-                            (*client).to_owned(),
-                            client_display_name(client),
+                            String::new(),
+                            translations::text(self.locale, "Auto-detect"),
                         );
-                        if option.clicked() {
+                        if auto.clicked() {
                             selection_changed = true;
                             ui.close();
                         }
-                    }
-                })
-                .response
-                .labelled_by(label.id)
-        }));
+                        for client in &clients {
+                            let option = ui.selectable_value(
+                                &mut self.client_name,
+                                (*client).to_owned(),
+                                client_choice_label(client, &clients),
+                            );
+                            if option.clicked() {
+                                selection_changed = true;
+                                ui.close();
+                            }
+                        }
+                    })
+                    .response
+                    .labelled_by(label.id)
+            })
+        });
         if selection_changed {
             self.clear_client_status_selection();
             selector.inner.inner.request_focus();
@@ -272,39 +427,55 @@ impl Desktop {
         ] {
             theme::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                theme::section_heading(
-                    ui,
-                    translations::text(self.locale, title),
-                    translations::text(self.locale, description),
-                );
+                let icon = match title { "Instructions" => 3, "Configuration" => 6, _ => 5 };
+                let accent = theme::series_color(ui, icon % 3);
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+                    theme::icon(ui.painter(), rect, icon, accent);
+                    ui.label(theme::title(translations::text(self.locale, title), 18.0))
+                        .on_hover_text(translations::text(self.locale, description));
+                });
+                if title == "Status and discovery" {
+                    ui.small(translations::text(self.locale, description));
+                }
                 if title == "Configuration" && !vscode_configuration_selected {
                     ui.small(translations::text(
                         self.locale,
                         "To apply VS Code configuration, select VS Code above.",
                     ));
                 }
-                ui.horizontal_wrapped(|ui| {
-                    for &(label, name) in operations {
-                        if name == "Apply VS Code config" && !vscode_configuration_selected {
-                            continue;
+                // Keep each preview next to its matching change, including in compact windows.
+                let mut pair = |ui: &mut egui::Ui, actions: &[(&'static str, &'static str)]| {
+                    ui.horizontal_wrapped(|ui| {
+                        for &(label, name) in actions {
+                            if name == "Apply VS Code config" && !vscode_configuration_selected {
+                                continue;
+                            }
+                            self.client_operation_button(
+                                ui, ctx, root_ready, translations::text(self.locale, label), name,
+                            );
                         }
-                        self.client_operation_button(
-                            ui,
-                            ctx,
-                            root_ready,
-                            translations::text(self.locale, label),
-                            name,
-                        );
+                    });
+                };
+                if title == "Instructions" && ui.available_width() >= 880.0 {
+                    ui.columns(2, |cells| {
+                        for (cell, actions) in cells.iter_mut().zip(operations.chunks(2)) {
+                            pair(cell, actions);
+                        }
+                    });
+                } else {
+                    for actions in operations.chunks(2) {
+                        pair(ui, actions);
                     }
-                });
+                }
+                if title == "Status and discovery" {
+                    self.client_status_feedback(ui, client_status_running);
+                }
             });
         }
+    }
 
-        let client_status_running = self.operations.iter().any(|operation| {
-            operation.label == "Client status"
-                && operation.scope_id == self.scope_id
-                && self.operation_views.get(&operation.request_id) == Some(&self.view_id)
-        });
+    fn client_status_feedback(&self, ui: &mut egui::Ui, client_status_running: bool) {
         let client_status_failure = self
             .response_error
             .as_ref()
@@ -314,10 +485,14 @@ impl Desktop {
             .as_ref()
             .filter(|value| self.snapshot_view == "Client status" && value["success"] == true);
         if client_status_running || client_status_failure.is_some() || client_status_result.is_some() {
-            theme::card(ui).show(ui, |ui| {
+            ui.separator();
+            ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 if client_status_running {
-                    ui.label(translations::text(self.locale, "Client status check is running."));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spinner();
+                        ui.label(translations::text(self.locale, "Client status check is running."));
+                    });
                 } else if let Some(failure) = client_status_failure {
                     ui.label(translations::text(self.locale, if failure.outcome_unknown() {
                         "Client status outcome needs checking."
@@ -326,7 +501,7 @@ impl Desktop {
                     }));
                     ui.small(failure.detail());
                 } else if let Some(result) = client_status_result {
-                    ui.label(translations::text(self.locale, "Client status check completed."));
+                    theme::badge(ui, translations::text(self.locale, "Client status check completed."), theme::accent(ui));
                     if let Some(summary) = Self::client_status_summary(self.locale, result) {
                         ui.label(summary);
                     } else {
@@ -398,7 +573,15 @@ impl Desktop {
             .iter()
             .any(|operation| operation["name"] == name);
         let unavailable = root_ready && !registered;
-        let response = ui.add_enabled(root_ready && registered, egui::Button::new(label));
+        let mut button = egui::Button::new(label);
+        if root_ready && registered {
+            if name == "Remove client instructions" {
+                button = button.stroke(egui::Stroke::new(1.0, ui.visuals().warn_fg_color));
+            } else if name.starts_with("Preview ") || name == "Client status" {
+                button = button.stroke(egui::Stroke::new(1.0, theme::accent(ui)));
+            }
+        }
+        let response = ui.add_enabled(root_ready && registered, button);
         let response = if unavailable {
             let hint = translations::text(
                 self.locale,
@@ -487,22 +670,44 @@ impl Desktop {
                 },
             );
         }
-        let selection_id = egui::Id::unique(("activity_mode_choice", self.scope_id));
+        // Only a deliberate change can override a later observation. In particular,
+        // a loading frame must not persist an empty selection as a proposal.
+        let selection_id = egui::Id::unique(("activity_mode_choice", self.scope_id, self.view_id));
         let mut selected = ctx
             .data(|data| data.get_temp::<String>(selection_id))
             .or_else(|| observed.clone())
             .unwrap_or_default();
         ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
-            for (value, label, detail) in ACTIVITY_MODES {
-                ui.selectable_value(
-                    &mut selected,
-                    (*value).to_owned(),
-                    translations::text(self.locale, label),
-                ).on_hover_text(translations::text(self.locale, detail));
+        let columns = if ui.available_width() >= 640.0 { 4 }
+            else if ui.available_width() >= 312.0 { 2 } else { 1 };
+        for modes in ACTIVITY_MODES.chunks(columns) {
+            ui.columns(columns, |cells| {
+                for (cell, &(value, label, detail)) in cells.iter_mut().zip(modes) {
+                    let button = egui::Button::new(translations::text(self.locale, label))
+                        .selected(selected == value)
+                        .min_size(egui::vec2(cell.available_width(), 42.0));
+                    let response = cell.add(button).on_hover_text(translations::text(self.locale, detail));
+                    if selected == value {
+                        let rect = response.rect;
+                        cell.painter().line_segment(
+                            [rect.left_bottom() + egui::vec2(7.0, -2.0),
+                             rect.right_bottom() - egui::vec2(7.0, 2.0)],
+                            egui::Stroke::new(3.0, theme::accent(cell)),
+                        );
+                    }
+                    if response.clicked() {
+                        selected = value.to_owned();
+                    }
+                }
+            });
+        }
+        ctx.data_mut(|data| {
+            if selected.is_empty() || observed.as_deref() == Some(selected.as_str()) {
+                data.remove::<String>(selection_id);
+            } else {
+                data.insert_temp(selection_id, selected.clone());
             }
         });
-        ctx.data_mut(|data| data.insert_temp(selection_id, selected.clone()));
         if let Some((_, _, description)) = ACTIVITY_MODES
             .iter()
             .find(|(value, _, _)| *value == selected)
@@ -627,15 +832,12 @@ impl Desktop {
                 ui.small(translations::text(self.locale, "Uses .gemini, .codex, .claude, .agents, .cursor and .copilot directories; repository selection is not used."));
             }
             let stage_enabled = self.compression_all_agents || !self.repo.trim().is_empty();
-            if ui
-                .add_enabled(
-                    stage_enabled,
-                    egui::Button::new(translations::text(
-                        self.locale,
-                        "Stage compressed instructions",
-                    )),
-                )
-                .clicked()
+            if !stage_enabled {
+                ui.small(translations::text(self.locale, "Select a repository root in the toolbar first."));
+            }
+            if ui.add_enabled_ui(stage_enabled, |ui| {
+                theme::primary_button(ui, translations::text(self.locale, "Stage compressed instructions"))
+            }).inner.clicked()
             {
                 let label = if self.compression_all_agents {
                     translations::text(
@@ -657,7 +859,7 @@ impl Desktop {
             }
             ui.add_space(8.0);
             ui.separator();
-            theme::section(ui, translations::text(self.locale, "2. Review the candidate"));
+            theme::section_heading(ui, translations::text(self.locale, "2. Review the candidate"), "");
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .button(translations::text(self.locale, "Choose staged manifest…"))
@@ -694,11 +896,11 @@ impl Desktop {
                     self.refresh(ctx);
                 }
             });
-            ui.label(if self.entity.is_empty() {
-                translations::text(self.locale, "No staged manifest selected.")
+            if self.entity.is_empty() {
+                ui.small(translations::text(self.locale, "No staged manifest selected."));
             } else {
-                &self.entity
-            });
+                ui.add(egui::Label::new(egui::RichText::new(&self.entity).monospace()).wrap().selectable(true));
+            }
             let status = self
                 .snapshot
                 .as_ref()
@@ -713,7 +915,9 @@ impl Desktop {
             let applied = status == "applied";
             ui.add_space(6.0);
             ui.separator();
-            theme::section(ui, translations::text(self.locale, "3. Apply or restore"));
+            ui.add_enabled_ui((staged || applied) && !self.revision.is_empty(), |ui| {
+                theme::section_heading(ui, translations::text(self.locale, "3. Apply or restore"), "");
+            });
             ui.horizontal_wrapped(|ui| {
                 for (title, action, allowed) in [
                     (translations::text(self.locale, "Apply reviewed instructions"), "apply", staged),
@@ -783,13 +987,12 @@ impl Desktop {
                     theme::section_heading(
                         ui,
                         translations::text(self.locale, "Appearance and language"),
-                        translations::text(
-                            self.locale,
-                            "Theme and language take effect immediately and persist when you exit the desktop. Start at login changes after the operating system confirms the change.",
-                        ),
+                        desktop_effects(self.locale).0,
                     );
                     let previous = self.appearance;
                     settings_preference_row(ui, self.locale, "Theme", |ui| {
+                        let width = ((ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0)
+                            .floor().clamp(78.0, 144.0);
                         for appearance in [
                             crate::settings::Appearance::System,
                             crate::settings::Appearance::Light,
@@ -797,20 +1000,7 @@ impl Desktop {
                         ] {
                             let selected = self.appearance == appearance;
                             let label = translations::text(self.locale, appearance.label());
-                            let response = ui.add(
-                                egui::Button::new(label)
-                                    .selected(selected)
-                                    .min_size(egui::vec2(86.0, 28.0)),
-                            );
-                            response.widget_info(|| {
-                                egui::WidgetInfo::selected(
-                                    egui::Role::Button,
-                                    ui.is_enabled(),
-                                    selected,
-                                    label,
-                                )
-                            });
-                            if response.clicked() {
+                            if appearance_choice(ui, appearance, selected, label, width).clicked() {
                                 self.appearance = appearance;
                             }
                         }
@@ -827,7 +1017,12 @@ impl Desktop {
                             ui.selectable_value(&mut self.locale, locale, label);
                         }
                     });
-                    ui.separator();
+                });
+                theme::card(ui).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if let Some(hint) = desktop_effects(self.locale).1 {
+                        ui.add(egui::Label::new(egui::RichText::new(hint).small().color(theme::muted(ui))).wrap());
+                    }
                     let mut start_at_login =
                         self.pending_start_at_login.unwrap_or(self.start_at_login);
                     settings_preference_row(ui, self.locale, "Startup", |ui| {
@@ -880,13 +1075,19 @@ impl Desktop {
                             }
                         }
                     }
+                    ui.separator();
                     settings_preference_row(ui, self.locale, "Tray", |ui| {
                         let label = if self.tray.is_some() {
                             "Available. Close hides this window; Open in the tray returns here."
                         } else {
                             "Unavailable. Close keeps this window open; use Exit desktop to quit."
                         };
-                        ui.small(translations::text(self.locale, label));
+                        let color = theme::status_color(ui, self.tray.as_ref().map(|_| true));
+                        let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                        ui.painter().circle_filled(dot.center(), 4.0, color);
+                        ui.add(egui::Label::new(egui::RichText::new(
+                            translations::text(self.locale, label),
+                        ).small()).wrap());
                     });
                     if !self.drafts.tray_unavailable_close_warning {
                         ui.separator();
@@ -925,7 +1126,11 @@ impl Desktop {
                 };
                 ui.horizontal_wrapped(|ui| {
                     ui.label(translations::text(self.locale, "Current level"));
-                    ui.strong(translations::text(self.locale, current_level));
+                    let color = match current_mode.as_deref() {
+                        Some("off" | "minimal" | "full") => theme::accent(ui),
+                        _ => theme::muted(ui),
+                    };
+                    theme::badge(ui, translations::text(self.locale, current_level), color);
                     if let Some(saved) = self.settings_draft.pending_telemetry_mode() {
                         ui.label(translations::text(self.locale, "After Hub restart"));
                         let label = match saved {
@@ -933,10 +1138,14 @@ impl Desktop {
                             "minimal" => "Minimal telemetry",
                             _ => "Telemetry off",
                         };
-                        ui.strong(translations::text(self.locale, label));
+                        theme::badge(ui, translations::text(self.locale, label), ui.visuals().warn_fg_color);
                     }
                 });
-                ui.small(translations::text(self.locale, "Detailed telemetry may retain sensitive request content."));
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add(egui::Label::new(egui::RichText::new(translations::text(
+                    self.locale, "Detailed telemetry may retain sensitive request content.",
+                )).small().color(ui.visuals().warn_fg_color)).wrap());
                 let can_edit_telemetry = !self.settings_draft.revision().is_empty();
                 if !can_edit_telemetry {
                     let reason = translations::text(
@@ -954,6 +1163,7 @@ impl Desktop {
                         ("Detailed telemetry", "full"),
                     ] {
                         let button = egui::Button::new(translations::text(self.locale, title))
+                            .min_size(egui::vec2(148.0, 38.0))
                             .selected(current_mode.as_deref() == Some(mode));
                         if ui
                             .add_enabled(can_edit_telemetry, button)
@@ -1136,7 +1346,13 @@ impl Desktop {
                     Some("check_failed") => ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "Git status could not be read.")),
                     Some("checkout") => match (checkout_reference.as_deref(), checkout_counts) {
                         (Some(upstream), Some((ahead, behind))) => {
-                            ui.label(format!("{upstream} · {ahead} {} · {behind} {}", translations::text(self.locale, "ahead"), translations::text(self.locale, "behind")))
+                            ui.horizontal_wrapped(|ui| {
+                                ui.monospace(upstream);
+                                let ahead_label = format!("{ahead} {}", translations::text(self.locale, "ahead"));
+                                let behind_label = format!("{behind} {}", translations::text(self.locale, "behind"));
+                                theme::badge(ui, &ahead_label, if ahead == 0 { theme::muted(ui) } else { theme::accent(ui) });
+                                theme::badge(ui, &behind_label, if behind == 0 { theme::muted(ui) } else { ui.visuals().warn_fg_color })
+                            }).inner
                         }
                         (None, _) => ui.label(translations::text(self.locale, "This checkout has no tracked upstream.")),
                         _ => ui.label(translations::text(self.locale, "Git has no comparison for this checkout.")),
@@ -1243,6 +1459,34 @@ mod activity_mode_tests {
                 |ui| app.settings(ui, ctx),
             );
         }
+    }
+
+    #[test]
+    fn late_mode_observation_updates_selection_without_overwriting_a_user_choice() {
+        let mut app = Desktop::ready_for_test();
+        app.auto_probe = false;
+        (app.page, app.view) = view_destination("Settings — activity mode").unwrap();
+        app.snapshot_view = "Settings — activity mode".into();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let selected = |app: &mut Desktop, mode: Option<&str>, label: &str| {
+            app.snapshot = mode.map(|mode| json!({"success":true,"mode":mode}));
+            let output = crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 500.0))),
+                ..Default::default()
+            }, |ui| app.settings(ui, &ctx));
+            output.platform_output.accesskit_update.unwrap().nodes.into_iter().any(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+                    && node.toggled() == Some(egui::accesskit::Toggled::True)
+            })
+        };
+        assert!(!selected(&mut app, None, "Active"));
+        assert!(selected(&mut app, Some("active"), "Active"));
+        assert!(selected(&mut app, Some("maintenance"), "Maintenance"));
+        click_mode_control(&mut app, &ctx, "Gaming");
+        assert!(selected(&mut app, Some("maintenance"), "Gaming"));
+        assert!(app.operations.is_empty() && app.pending.is_none());
     }
 
     #[test]
@@ -1637,6 +1881,17 @@ mod activity_mode_tests {
         let unknown_labels = render(&mut app);
         assert!(unknown_labels.iter().any(|label| label == "Client status outcome needs checking."));
         assert!(!unknown_labels.iter().any(|label| label == "Client status check failed."));
+    }
+
+    #[test]
+    fn catalog_shortcuts_keep_distinct_dispatch_ids_and_ignore_blank_entries() {
+        let catalog = [json!({"name":"Client status","fields":[
+            {"choices":["codex", "", "  ", "copilot", "vscode", "codex", null]}
+        ]})];
+        let choices = catalog_clients(&catalog);
+        assert_eq!(choices, ["codex", "copilot", "vscode"]);
+        assert_eq!(client_choice_label("codex", &choices), "Codex");
+        assert_ne!(client_choice_label("copilot", &choices), client_choice_label("vscode", &choices));
     }
 
     #[test]
@@ -2059,10 +2314,11 @@ mod telemetry_tests {
                         locale,
                         "Theme and language take effect immediately and persist when you exit the desktop. Start at login changes after the operating system confirms the change.",
                     );
-                    assert!(
-                        node_text(effect_status),
-                        "Settings should expose localized effect status {effect_status:?} in {locale:?}"
-                    );
+                    let (appearance, startup) = super::desktop_effects(locale);
+                    let startup = startup.expect("both locales explain the startup change separately");
+                    assert_eq!(format!("{appearance} {startup}"), effect_status);
+                    assert!(node_text(appearance) && node_text(startup),
+                        "Settings should expose both localized effect notices in {locale:?}");
                 }
                 assert!(node_text(present_content), "Missing selected-tab content {present_content:?}");
                 assert!(!node_text(absent_content_a), "Hidden tab content leaked: {absent_content_a:?}");

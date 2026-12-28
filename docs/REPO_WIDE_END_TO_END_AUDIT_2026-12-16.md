@@ -1,5 +1,361 @@
 # Local AI Hub: repo-wide end-to-end completeness audit
 
+## CI collection and native fixture evidence — 27 December
+
+The CPU-only CI selector validator collected 4,613 tests across 195 selectors
+and 184 files without executing them. The checkout changed only in a test and
+a document during the fingerprinted collection, from
+`e33d3beab7cde12144f7598ef8c9d158d448df7bfedfed87db34e29020a1a357`
+to `2cac0656ba2503eff2a107909104d1c647af4d67ae66afec5807721386cefd92`.
+The generation recovery regression passed 31 tests. On stable candidate
+`070a1358ac6cf880e47c59f04f37785983281d0e48a5caa310d2658a10a38726`,
+all release source checks except production status passed. Ruff and Pyflakes
+also passed repository-wide with only the audit document changing during
+that combined run.
+
+The native fixture build rendered 73 routes and passed the pointer sweep.
+Thirty-two desktop paths changed during that verification, so the results
+apply to the built binary. The contact sheet is in
+`desktop/target/route-acceptance-0998c4e185e9447c97936a3f08fe7b7f/`.
+Thumbnail inspection found no obvious clipping. Current-source native
+acceptance remains open while other builds and source edits are active.
+
+## Repository CI lint and Magnitude routing — 27 December
+
+Unchanged Git-visible candidate
+`bc7237d9770ce1d96cbb7ecd94e4731c0de17ed644e985c0c2dcfaf705bba921`
+passed repository-wide Ruff and Pyflakes and 74 focused tests covering
+Magnitude scheduling, provider transport, release snapshots and schema.
+The release snapshot verified 4,478 files. Its sole failed check was the
+production-ready status, since RELEASE.json remains release-candidate.
+
+Magnitude now checks revoked grants before returning cached identity,
+keeps its provider in the fast tier and supports explicitly selected
+background admission with a bound native grant. The disabled configuration
+example records the supplied model identity. No live inference or installed
+qualification was performed. The source checks do not prove GPU placement.
+
+## HTTP listener startup and cold-start acceptance — 27 December
+
+A readiness probe could connect to the listening socket before the Hub served
+requests. The server now binds early to reserve its address and activates
+listening only after successful initialization. Startup failure still closes
+the socket and application without starting the stop watcher or serving.
+
+Lifecycle tests and the isolated MCP cold-start test passed on unchanged
+candidate `d07ccf9e6fcc37d7217c46ee2f31aa079f6db3e128b0462aae0a0de9c2421e8f`.
+The broader focused suite passed 236 tests, but an external Magnitude test
+changed during that run. Release source checks again failed only the
+production-status gate; the checkout changed during that check as well.
+The successful isolated cold start does not establish installed acceptance.
+
+## Integrated recovery regression check — 27 December
+
+On unchanged Git-visible candidate
+`86cd35e78138ac97f5308dff461032db448d76a100ddec6180f2298c2b9a1a57`,
+233 focused tests passed across schema scanning, Agent OS replay, MCP
+cancellation, RAG freshness, setup rollback ownership and settings. The release
+source snapshot copied 4,477 files on the same candidate. All source checks
+except the production-ready release-status gate passed. No installation,
+service restart or live inference was performed. A separate combined MCP
+cold-start run failed once; an isolated run passed, and the cause remains
+unconfirmed.
+
+## Scheduler and provider integration check — 27 December
+
+The focused scheduler, resident blocker and Magnitude provider suites passed
+86 tests with source candidate
+`06bd3342413d73f1fc870b0c9d0ad5afeae7ae2b137829ba68c3ada84fc83646`.
+The checkout changed during the run in desktop requests and settings views.
+This is scoped Python test evidence, with live inference and whole-candidate
+acceptance still open.
+
+## Requirement reconciliation
+
+The existing [plan reconciliation](PLAN_TASK_RECONCILIATION_2026-12-16.md)
+now includes a crosswalk for HUB-001 through HUB-140. Historical titles and
+grouped references are distinguished from unmapped IDs. Current acceptance
+remains open wherever candidate-bound evidence is missing.
+
+The combined model, scheduler, configuration and release regression run passed
+67 tests and 2 subtests on unchanged candidate
+`5302dde6f8cce142dd0a8a606b4238bbe0e250c57c9d40f286173f525af9ab44`.
+A later model and scheduler integration run passed 45 tests on unchanged candidate
+`11d01c2f8fc845231bcbb69a837c56bec889fc6747cb8693332c346e7f75614e`.
+Subsequent documentation and plan updates change the current fingerprint.
+
+
+## Current coordination
+
+Native subagents own preprocessing, Home, Projects, Knowledge, models, GPU,
+benchmarks, Agent OS, APIs, desktop, Git, diagnostics, settings, Laya, release
+and independent acceptance respectively. The primary agent coordinates
+integration and the existing plan. Shared UI and API files require explicit
+ownership coordination. Native builds share a single verification slot.
+Live GPU benchmarks remain with their existing owner. No deployment,
+application shutdown or deletion is authorized by this coordination.
+
+
+## Stable native pointer sweep
+
+The exhaustive fixture pointer sweep passed in 289.01 s on unchanged candidate
+`6577e71be738e171748e9750a0ca3e201774924aae625b124ddd597c9cb2860d`.
+The all-route native screenshot test separately passed for 73 views on
+`0c03c2fb8494236677fca2790afed9e600c9310e6fa18141a9ae8890bcdf6573`.
+These tests use isolated fixtures. Installed upgrade/rollback, hosted CI and
+live inference remain unverified. Plan and documentation edits alter the
+current fingerprint.
+
+
+## Native desktop rendering and interaction
+
+The Windows desktop test binary compiled offline with one build job. Native
+fixture capture passed for all 73 registered routes on unchanged candidate
+`0c03c2fb8494236677fca2790afed9e600c9310e6fa18141a9ae8890bcdf6573`.
+Screenshots and contact sheet are under
+`desktop/target/current-native-verification` (ignored). Global plans and
+operations plus seven wide/compact section captures also passed on stable
+candidates. The exhaustive pointer sweep passed in 327.55 s, while the plan,
+practical verification document and Python acceptance test changed. The sweep
+is not a whole-checkout stable result. Installed-service behavior, upgrade and
+rollback, hosted CI and live model inference remain unverified here.
+
+
+## Focused candidate and release validation
+
+The Magnitude, GGUF and release-source suites passed 74 tests on unchanged
+Git-visible candidate `09d84b3da57da6f3f9c51e3a3931a75a50948185d657036ace3002a0180855df`.
+The release source check copied 4457 files on unchanged candidate
+`f5ba16f7d1900b57e3f09ed3e0a4125fb63e104155fe2eb2362666c58c2c22dd`.
+All source checks except production-ready status passed. The desktop
+`cargo fmt --check` returned 1 with formatting differences in 72 files.
+No formatting was applied to shared work. Native compilation and rendering
+remain unverified. These documentation and plan changes alter the fingerprint.
+
+
+## Magnitude model-store containment
+
+Configuration and preflight reject model paths resolving outside the configured
+model store, including direct route construction. The focused Magnitude suites
+passed 27 tests on unchanged candidate
+`4acef213a40a937d49d56943099e43e1309e2f2fe99aea07a02e6c3ffa25ebe3`.
+This check did not run inference. Plan and documentation edits change the
+current fingerprint.
+
+
+## Magnitude candidate cache validation
+
+Cached candidate identity now covers the model, executable and installation
+manifest. A changed input triggers verification before GPU admission. The
+focused Magnitude and release snapshot suites passed 38 tests on unchanged
+Git-visible candidate `17538f24173a89dbe6f435572e2b661beeda0705634a683877bfb29271d54063`.
+No GPU inference was run in this check. The benchmark owner handles live
+qualification. This documentation and plan update change the current fingerprint.
+
+
+## Release snapshot execution validation
+
+The release source check now runs the checker from the verified snapshot and
+rejects invalid reports, timeouts and inconsistent success signals. The focused
+regression suite passed 12 tests. A real source check copied 4457 files with
+unchanged candidate `367366def6fba3478b90ac39a5d088678f31bde0aa4647d83ac873675dad9da0`.
+Only the production-ready release status gate failed. Production success remains
+false. This documentation and plan update change the current fingerprint.
+
+
+## Cross-surface lifecycle candidate check
+
+`tests/acceptance/test_preprocess_cross_surface_lifecycle.py::test_project_lifecycle_agrees_across_http_mcp_and_desktop` passed (1 test, 43.29 s). The Git-visible candidate fingerprint was `fbdd3ae273ba6ff5dd6feeb1f75d59b3b17b50ff67c45566d22764888b3e286b` both before and after the test, at HEAD `5f0815c118c82ab9d8c35633adbb6687b8921372`. This covers the desktop adapter. Native rendering and installed upgrade/rollback remain unverified. This documentation change and the plan update change the current fingerprint.
+
+## Release source snapshot diagnostics
+
+The source checker reports whether every strict check except the
+release-candidate status passed. Its exit code and `success` still fail the
+production gate. A copy interrupted by a changing source now returns a
+structured failure.
+
+The first current run detected a concurrent edit to
+`tests/test_mcp_live_wire_schema.py` during copying. After adding failure
+reporting, a stable snapshot copied 4,456 files and failed only the
+`release-status` check. Its candidate SHA-256 was
+`6490a114a7b1a9cb7bc0e1a5cbf482dae419bcabf2f16725f0c8b0d0d834b1a0`.
+Subsequent documentation and plan updates change the candidate identity.
+Seven focused classification and failure tests passed. Production release,
+hosted CI and installed upgrade/rollback remain unverified.
+
+## GGUF tokenizer metadata read performance
+
+The bounded GGUF reader now hashes string arrays in blocks. It retains the
+same length limits, deadline checks, byte order and metadata digest. A local
+metadata-only comparison on the supplied NemoChonk 95B GGUF read 19,182,851
+bytes and 262,144 vocabulary entries. The scalar path took 2.425 s and the
+block path 0.514 s in this single paired observation. Both produced tokenizer
+metadata SHA-256 `c42dd34d87a1cd4a46ffdb7d70f8d4b1e307da746aeefc466325cf73310e4570`
+and identical full metadata hashes. File identity was unchanged. This is
+not a full GGUF SHA-256 verification or an inference benchmark.
+
+The focused GGUF, backend identity, Magnitude provider and qualification
+selection passed 138 tests. Source SHA-256
+`508eca78f53bf9c0ba8521af47ec28c33d88291ee775185b724cd666bf13bfd8`
+and new test SHA-256
+`1efe2a969963dce80ab3a2c22d670131baac6bdc227b74244d03e5da33c6fe1c`.
+GPU placement and live qualification remain unverified.
+
+## Magnitude preflight before GPU admission
+
+Qualification now verifies the candidate before acquiring a GPU lease and
+reuses the result while the file identity is unchanged. Hashing observes the
+deadline and cancellation. The owned runtime still checks executable and
+manifest identity before launch. This avoids holding GPU capacity during
+the initial large-file read.
+
+At master HEAD `5f0815c118c82ab9d8c35633adbb6687b8921372`, the Magnitude
+and task-qualification selections passed 140 tests in 11.93 s with unchanged
+selected source/test hashes. Current SHA-256 values are
+`magnitude_candidate.py` `b2cc19e4ce028f734e287c0d94aaf133c5334d59357bffa8883ba55694fc4940`,
+`magnitude_provider.py` `3fb898aaa03f7c9a80dcc0964ac23b7969e91c1dd4a402fc3f2cb1c557c72425`,
+and `task_qualification.py` `45a181728af1103750b4075335756d58ac8e80031d8eb9c741179eb666c29fcd`.
+Cancellation and cache reuse use fixtures. No live GPU qualification ran.
+
+## Magnitude task qualification
+
+The explicit task qualification CLI now accepts `--provider magnitude` for the
+configured exact model. It uses cold scheduler-owned jobs, captures native
+execution identity before and after each request, and rechecks artifact
+identity after the run. RSS sampling follows the retained process identity.
+Native GPU allocation is reported only when the ready instance identifies
+the matching memory domain. Missing measurements prevent promotion evidence.
+No live model qualification or automatic promotion was performed here.
+
+On master HEAD `5f0815c118c82ab9d8c35633adbb6687b8921372`, the combined
+Magnitude, scheduler, admission, Basalt, model-policy and task-qualification
+regressions passed 451 tests in 28.21 s. Selected source and test hashes
+matched before and after the run. SHA-256 values were
+`task_qualification.py` `17b3431fe5a6ec8c054429708ecc39396247910f84b0f4e6ff700f2142aae1b5`,
+`qualify_task_model.py` `cf30f2a672f0e364bb7ebc2c8135858fe6ee260fc68168b0088c372cf7607ccc`,
+`magnitude_provider.py` `de03160984c5cc4553dec0ca21f163d5111e35528fd4ac06dc7f54d09ca15e0c`
+and `test_task_qualification.py` `5464da0f79d488e1a47b7c92d672bfe64f5391990102ffcae158d96021139c1d`.
+The new qualification cases use synthetic providers and do not prove GPU
+placement, throughput, model quality or installed-service behavior.
+
+## Magnitude structured text and policy boundary
+
+The native OpenAPI schema advertises JSON object and JSON schema response
+formats. The adapter now preserves those formats and thinking budgets.
+The model policy no longer injects the unsupported `repeat_last_n` option
+for this route. Explicit unsupported options still fail before dispatch.
+Native schema compliance and quality remain unverified.
+
+On master HEAD `5f0815c118c82ab9d8c35633adbb6687b8921372`, the Magnitude,
+native shared-fit, resource-backpressure, execution-admission, CPU policy,
+Basalt provider/transport, backend identity and model-policy selections passed
+371 tests in 21.85 s. Selected source/test hashes matched before and after.
+`magnitude_transport.py` SHA-256
+`a16ee5b7f9f629c69ea0d459c6ab3fcbe894bbef80b694def832ab1b03f2dd6d`,
+`model_policy.py` `dee0d756c66ee11bcf7849c439e97102717fac8eaf8b1a3d67ec0253a0e996d8`,
+and `test_magnitude_transport.py`
+`d8f17019afbf677633ca7c0d60f383c132515a5696a721fd60845392ee088912`.
+These checks use synthetic inference and do not qualify a live model.
+
+## Magnitude scheduler integration — 27 December
+
+The opt-in text route now resolves the selected local GGUF, configures its
+fixed context, requests the native bodyless load plan and binds the CUDA
+device and full budget to a live scheduler lease before creating an instance.
+Only the owning job closes its retained service. Inventory and listing expose
+the route and observed ownership separately. Unsupported capabilities fail
+before dispatch. Qualification identity reads native template properties and
+the verified GGUF tokenizer metadata from the owned ready instance.
+The route remains disabled without explicit configuration.
+
+An isolated native metadata-only probe recorded OpenAPI SHA-256
+`707d9aa802b9b266710c2109a4c294324f6260369996eb4b5de225cd87f9c904`
+under `C:/AI/benchmarks/lah-magnitude-protocol-767c49cbd99b40f1a375a964b2dacd7e/`.
+The installed native build reports `0.1.0+src.40d214fdc00320312e69c4de`.
+The probe stopped its owned tree and did not load a model or send inference.
+
+At master HEAD `5f0815c118c82ab9d8c35633adbb6687b8921372`, the Magnitude,
+native shared-fit, resource-backpressure, execution-admission, CPU policy and
+Basalt provider/transport and backend identity selections passed 330 tests in
+20.85 s. Selected
+source and test hashes were identical before and after the run. The async
+queue test now verifies deferred capacity checks at dispatch, matching the
+existing queue contract. Relevant source SHA-256 values are
+`magnitude_candidate.py` `eba6a500dd5f9b64e10158262fff9b2bf49007429cc633842dbc432fbd730f34`,
+`magnitude_provider.py` `2b27e82915ab7a3396a4bd9bb4cee1faa876e81ee177aae4ade6c6d789f0a642`,
+`magnitude_service.py` `ba85ba268180bdedfd8e50f024cb76adbf43712d395f3087d791d1bb42219676`,
+`magnitude_transport.py` `dd232e7fd9ee60ed27854deaf25d3bca7b5e7b2380cc0a60274e837150676542`,
+`scheduler.py` `757800f620827d3250ae4eda868f762a1fead42ad84b71ad778faf98c749d796`,
+`ollama.py` `1ca73f59f4b8dd3f5329dd368569eab472ed575fe065ed5d2948198853cdef83`
+and `ollama_models.py` `b2358366212e0f393e4799ed62cec9e04d4b0011b5b3981cbfbdc55d6b29485f`.
+Load, placement and stream tests use synthetic fixtures. Real scheduler-bound
+Mistral95 inference, quality, throughput, installed service and native UI
+acceptance remain unverified. The separate benchmark owner controls GPU use.
+
+## Test discovery and Antigravity ownership — 27 December
+
+Pytest now uses importlib discovery to distinguish test modules with identical
+basenames. Test helper paths remain available for existing imports. Antigravity
+setup fixtures now represent verified bundles and check that unowned or edited
+hook entries survive cleanup, while unchanged owned entries are retired.
+
+The focused Antigravity suite passed 38/38. Critical-suite collection succeeded;
+execution was interrupted at 2% because the broad run was excessively slow.
+This does not establish a passing critical suite or installed-host acceptance.
+SHA-256 of `pyproject.toml` was
+`269a3f630d975aec5fded58a580f806320a8ac0aa526493332fb914766fbaac0`
+and of `tests/test_antigravity_setup.py` was
+`00c870f48052796b11878e61036af1fed8c5ae9ef1de105b50a492e73cb1577a`.
+
+The offline Magnitude identity inspector passed 5/5 synthetic tests, including
+input changes during inspection. Its source SHA-256 was
+`7b7d7c2d43d45f8b3ba21d742745833ad7d6a88f23aba3b5f26a127f107d19f0`
+and test SHA-256 was
+`73a89901cddad38a6e293b74f8d8e2179aef29a2299b9fd9d198615a9ace5aeb`.
+The combined inspector, Antigravity and Windows watcher selection passed
+62/62. No model was loaded. Magnitude routing and runtime acceptance remain open.
+
+The Magnitude text stream adapter and existing Basalt transport/provider
+regressions passed 52/52 on synthetic streams. The adapter rejects unsupported
+capabilities and uncertain or mismatched streams. Source SHA-256
+`249a30bf59d8e38fb201f79e493caa07e80ea64d4c3fecb8da9d9a56808d7be0`,
+test SHA-256 `dc7fd3c098ba3f7535d2753c3ad97d6c50ece54f6396b3cb9adc2a08b8978895`,
+shared parser SHA-256 `d6a6a5df8d69e6e03973a370203b5a42b9f7f09b2c39ec390e98e65d78ae053b`.
+The caller must supply an admitted owner-bound stream opener. No active runtime
+route or live model qualification is established by this check.
+
+The adapter now includes a literal-loopback HTTP opener with a mandatory
+peer/owner/admission guard and no redirects. Synthetic loopback tests verify
+guard refusal before sending, successful SSE, refusal to follow redirects,
+and cancellation of a blocked read. The expanded Magnitude/Basalt selection
+passed 60/60. Shared llama.cpp transport
+regressions passed 53/53. SHA-256 for `magnitude_transport.py` was
+`3b741da59f101b253aa2a4d5979f0bd9c2d29493e7af24d42d99aed7339dcd5e`,
+for its test `f446fcb38c81b4d752c9444087f791ed81ee5fd24d4e8b5dd34811dddff32847`,
+and for `llama_cpp.py` `9642d17d7ea99da8b6e71571838914349b6984a99a43f4b692ef38a0d3fc9aeb`.
+The guard is supplied by the future runtime owner. No real Magnitude process
+identity, load plan, scheduler lease or model response was verified.
+
+The owned-service component now retains the launched child, checks executable
+and manifest digests, fences the listener by PID, creation time, executable,
+invocation and current admission, and invalidates the guard before shutdown.
+It can inspect health/OpenAPI and request an advertised load plan after
+validating options against a local-reference-only schema. A plan grants no
+load permission. The expanded selection passed 70/70. A real isolated helper
+process tree exposed an asynchronous Windows job termination/reaping gap.
+The service now uses managed process trees and waits for the retained child.
+SHA-256 for
+`magnitude_service.py` was
+`c19228667e6109227728b0330fb1366d5a752ce2036db3c7d28a62b2b794e8ff`
+and for `magnitude_owner.py` was
+`d1c168c04a0dd072ce919a8e354bc2e7f5fdc516d770e0b7fbb17c6e3d61caa7`.
+Their test hashes were
+`381e6b79c3e4595b45281c177fed80ab050ddfc036aeb9ca89de3eb1ad64cadb`
+and `51612ac23a7ea3e8185cc959e7e842f3c244622f7feba1ea20561bc7ea74a13a`.
+The listener guard was also tested against a real isolated helper listener.
+The real service protocol, model load, scheduler wiring and qualification
+remain unverified.
+
 ## Retired model provider boundary — 27 December
 
 The Ollama request boundary rejects the host-retired model before dispatch for
@@ -11563,3 +11919,254 @@ This is isolated SQLite/source evidence, not installed runtime qualification.
 ### Ollama alias and chat loopback — 27 December
 
 The isolated Hub HTTP business flow now uses a synthetic native Ollama origin with a differently named resident alias. Fresh tags, show, version and ps evidence accepts the matching digest and 4096 context, rejects a 2048 context and rejects a tag rebind during show. The chat returns a completed assistant response with usage and is dispatched once. The test passed 1/1 in 9.43 s and Ruff passed. This is a synthetic provider, not live model inference. Test SHA-256 50E13F2EBA4B6904B58C5DEB22D9E2C4BF5BE3D93BDCFDF161E522B8D9CDA6A7.
+
+### Supervisor runtime health hysteresis — 27 December
+
+Current supervisor source retains a live child during a transient `/health` failure, resets the runtime failure interval after recovery, and recycles after persistent failure exceeds grace. The focused supervisor file covers transient runtime recovery, slow successful startup, ready-but-transient startup failure, persistent startup failure, and persistent runtime failure with exactly one recycle. On current HEAD `e14bb7191b781557f68282f6906b8cdb597b62d6`, `python -B -m pytest -n 0 -q --tb=short tests/test_supervisor_interruptible_waits.py` passed 8/8 in 5.23 s. Source SHA-256 `25E0DAAB46C039ED6400FB52C7FB124A971E9A22D4FF30456EAE4680732D691B`, test SHA-256 `6E7EDB86EB22838468A81DAD5D0B772D0AF7586B692BD841AFA968C651137B3D`. This verifies the synthetic supervisor lifecycle, not installed-service recovery.
+
+### Encrypted diagnostic-export sensitivity warning — 27 December
+
+The completed diagnostics receipt renders a prominent warning that the encrypted archive can contain sensitive traces, paths, tasks, and memories. The focused egui regression checks the warning in normal and raw views, password reveal/copy, and removal from retained UI state when hidden. `cargo test --manifest-path desktop/Cargo.toml --offline --locked diagnostics_password_is_revealed_once_per_saved_receipt_including_raw_mode` passed 1/1 in 0.33 s after a 3.69 s build. Eight unrelated existing Rust warnings remain. Source SHA-256 `8ED3B94623EBFB76D7850E3BEECE8A1AEABA4F9CB02B0AEB4D2F5F15C556426C`, test SHA-256 `43E1780FE1C2F700175DD14F6A2515C4EAED784577103B4C651227DA127F5E11`. This is a headless egui render test; installed interactive presentation remains unverified.
+
+### Native Ollama warm-state observation — 27 December
+
+At 13:25 +01:00, Hub 8.2.1 reported Ollama online, no active model, no degraded state, and unknown VRAM telemetry. Native `ollama ps` returned no resident model; `ollama list` showed `minicpm5:15b-a2.5b-q4-k-m` available. This read-only observation confirms model availability but not a warm run, alias identity in live inference, or installed Hub end-to-end execution. No model was loaded or changed.
+
+At 13:30 +01:00, native Ollama tags/show readback identified that tag as digest `e39397b489201415d6161ce853674d83f30cb78fa39d3a461f387a9d3c04b026`, 9,115,884,085 bytes, MiniCPM5 MoE 15.0B Q4_K_M, with architecture context length 524,288 and configured `num_ctx` 131,072. A second `ollama ps` remained empty. This strengthens resident-candidate metadata identity only; it does not prove a live Hub route, alias rebind, or inference execution.
+
+At 13:34 +01:00, a separate `llama-server.exe` process was listening on loopback `127.0.0.1:12438` with the configured model-preset file, `--models-max 1`, and `--device CUDA0`. Its command line does not identify a loaded preset. No endpoint state was queried, so the active model/load state of this separate server remains unknown; empty `ollama ps` does not prove no native server or resident model exists.
+
+A later single read-only `GET /v1/models` to that server returned five registered presets, all `state=unloaded`, including `hub-minicpm5-15b` at 131,072 context and `hub-qwen38-27b` at 65,536. No inference request was sent. The server process is alive but its exposed presets are unloaded in this observation; this still does not qualify a live Hub route or inference.
+
+### Basalt model-hash lifecycle regression — 27 December
+
+On HEAD `e14bb7191b781557f68282f6906b8cdb597b62d6`, `python -B -m pytest -n 0 -q --tb=short tests/unit/test_basalt_identity.py tests/unit/test_basalt_switch_identity.py tests/unit/test_basalt_change_identity.py` passed 14/14 in 1.77 s with no warnings. The isolated temporary-file cases verify hot-path receipt reuse without hashing model contents, role-switch reuse, one rehash after a changed artifact, and invalidation after same-size rewrite with restored mtime. `basalt_identity.py` SHA-256 `D883D5EEC0010CBD17014D06578E294850DFC23E80D4C945E364A2E1063C7B91`; `basalt_provider.py` `6146F47AF98E965B29733ACC536BEA381312B57CE587845BB4AE421B087063AB`; tests `test_basalt_identity.py` `7B490FE0F244877E95E71E22412D7961D8CFFAF7F1BEEE5928549B62E1CEFB81`, `test_basalt_switch_identity.py` `BF9EC287CB09CE09C68AED9CDA9DCC09696D89592E8E90EF8172B0011E4CBCB0`, and `test_basalt_change_identity.py` `3DE13D48E03F3E1A94B3B7B67F7D149EBEE88B8986FD9191E06B3C0A0A8D6D69`. This proves fixture-level hash cadence only; the 28.5 GB candidate was not rehashed or loaded.
+
+### Retired benchmark alias fail-closed check — 27 December
+
+On current HEAD `e14bb7191b781557f68282f6906b8cdb597b62d6`, `python -B -m pytest -n 0 -q --tb=short tests/test_http_retired_benchmark.py` passed 1/1 in 7.12 s. The isolated loopback HTTP request names `qwen2.5-coder:3b`, receives terminal 409, and asserts both runtime and scheduler mocks remain untouched. Source SHA-256: `model_retirement.py` `B6A2147751C2DDF2837F20D78694D3F79BD164E8B77B151D8AE512EFC5316DAD`, `benchmark.py` `CFDE279978F7C18FBEA5A8D6EE73E8F2ADE7F22E6E22DAC29FE666CD763E7852`; test SHA-256 `017C082A7C98844D122FD44E3B85148046BD0ED58FCB2A04A7CEC355AE164646`. This proves isolated rejection before dispatch, not the installed route or other explicit benchmark aliases.
+
+The focused `tests/test_config_hardware.py::test_16gb_nvidia_profiles_bound_parallelism_and_keep_auto_retrieval` passed both high/max parameter cases in 0.32 s on the same HEAD. It asserts the 16 GB Nvidia profile overrides do not select retired Qwen2.5-Coder 3B/7B or Mimo 9B and keep bounded single-model parallelism. `hardware.py` SHA-256 `5BFB68AE8549DFB3D765CE5973309AF41393AAA9F6738A7BA22FB7CDBA87B831`; test SHA-256 `BC736FB32E08DE0D78BEC93548A30A53B26CA69592DD9EBDB7927B8256D39149`. This is profile fixture evidence, not effective installed configuration or provider execution.
+
+Two additional isolated HTTP boundary cases passed 2/2 in 11.27 s: `test_http_proxy_rejects_retired_model_before_provider` rejects `/api/chat` and leaves the provider mock untouched; `test_retired_pull_over_http_never_contacts_provider` rejects `/api/models/manage` pull and leaves outbound `urlopen` untouched. Both return terminal, nonretryable retired-model errors before dispatch. `http_server.py` SHA-256 `D6E0DE63B0C7FC8583608A01B4B8ED9BE57E69CEA24534BC50F83FAA1F0AFDD5`; tests `test_http_retired_proxy.py` `DE3CB4B8CC1CB6ED0AC158BF06348C2DFDB1AC8345650DC5B996F0B3CFD11964` and `test_http_retired_pull.py` `68065C1EF551B7144015D6E711333CAF1570E66FF82F700EFFA88433E7D9CF9C`. All three benchmark/chat/pull checks are isolated routes; installed behavior remains unverified.
+
+### Basalt STQ3 artifact identity readback — 27 December
+
+At 13:33 +01:00, `config.runtime.toml` (SHA-256 `72EEB62F881794196D832875A528E9BF7F40F5C806C8721DBA2768841DCB417C`) still referenced the STQ3 pack and Basalt executable. Both files exist at their configured paths. Current path, byte-size and modification-time fields match `state/models/basalt/identities/qwen4-stq3-v011.json` for the 28,511,192,485-byte pack and 265,534,976-byte executable. The manifest records pack SHA-256 `14b16ffb561d76d23ea2adb5700294f5392e88f6ac3ac967667fb97207a6457b`, engine SHA-256 `f9607dbf2e8f905bdaba8405bfe109c1b00009e17519738dc77a17f850c22fb6`, and STQ average 3.0 bpw. No full model hash or load was run. This current metadata match supersedes earlier reports that the configured pack path was absent; runtime selection, warm execution, context qualification and actual device placement remain unverified.
+
+### Static configured model routes — 27 December
+
+Current root `config.toml` SHA-256 is `B35A5D3418F4A6BCDEB0B04889AFDCDBCBCA0125C7FA6D482E77F1C0F5C96975`; runtime overlay `config.runtime.toml` SHA-256 is `72EEB62F881794196D832875A528E9BF7F40F5C806C8721DBA2768841DCB417C`. The overlay declares MiniCPM5 Q4 for fast, background, draft and context relevance; Basalt STQ3 for heavy, general, reasoning and OpenCode; Qwen3.5 9B NVFP4 for vision; and Qwen3.5 4B Q4 for preprocessing. `docs/CONFIGURATION.md` documents that runtime overlay merges last. This is static local configuration evidence only; installed service config identity and successful role dispatch remain unverified. The llama-server presets were all unloaded in the read-only `/v1/models` observation, so configured role names do not prove execution.
+
+### Projects pagination candidate — 27 December
+
+Added headless egui coverage for next/previous navigation across 121 registered projects and opening the exact row on page two. `desktop/src/views/projects.rs` SHA-256 remains `42B07ABFC07A442499DC796B1CD95B8ABDC5C6893F10B5B245BBFF4DAA5196BD`. The focused command `cargo test --manifest-path desktop/Cargo.toml --offline --locked project_pagination_navigation_selects_exact_project_on_second_page` first failed on `e14bb7191b781557f68282f6906b8cdb597b62d6`; after checkout advanced, it was rerun on current HEAD `cde5eb976d61976c5a71af68c518ab08a07264a8` and failed 0/1 again. Both failures hit `projects.rs:3055`, `assert!(app.operations.is_empty())`, after selecting page-two project. Latest build took 23.46 s and emitted eight existing Rust warnings. This headless candidate remains failing; desktop path is owned by another task, so no fix applied. Native installed UI interaction remains unverified.
+
+### MiniCPM runtime admission — 27 December
+
+A current read-only local_ai_status response for installed Hub 8.2.1 reported online, degraded=false, no active model, GPU admission available, and nominal VRAM telemetry. A single bounded hardware_benchmark request for the already-known minicpm5:15b-a2.5b-q4-k-m tag (context_tokens=4096, max_tokens=64) terminated before dispatch with "model preparation admission rejected: vram_budget_after_unload"; inference_attempts=0, inference_attempts_status=observed_zero, and operation_not_started=true (request req_4c0f035670cf, job 6). No pull or direct Ollama bypass was attempted.
+
+The separate read-only gpu_reservation_status response reports reservation_present=false, state=capacity_leased, and one blocking lease: owner auxiliary-share:embedding:ba7bcc1514f5401bb62fc8b4c07a75f0, generation 90719f5cabe5405fbacee7dcf4ecf43b, requested_bytes 937257296 (request req_5ad19d046972). No lease change was made. These observations show that green readiness did not guarantee model-preparation admission. The response did not identify this lease as the rejection cause, so causality remains unproven. Installed model execution and alias rebind remain unverified.
+
+### Supervisor runtime-health hysteresis — 27 December
+
+On the supervisor source/test candidate, `python -B -m pytest -n 0 -q --tb=short` with the five targeted cases in `tests/test_supervisor_interruptible_waits.py` passed 5/5 in 3.38 s. Cases cover transient post-ready health recovery without recycle, slow cold start without consuming runtime grace, startup failure recovery, persistent startup failure across startup grace, and one recycle after persistent runtime health failure. Source SHA-256: `src/local_ai_hub/supervisor.py` `25E0DAAB46C039ED6400FB52C7FB124A971E9A22D4FF30456EAE4680732D691B`; test SHA-256 `6E7EDB86EB22838468A81DAD5D0B772D0AF7586B692BD841AFA968C651137B3D`. The subsequent current HEAD `c6b4c32ccdceb6df2259af4c792c7f36ea07cb3d` changes only desktop task-count files; these supervisor/test blobs remain identical. Synthetic fake-child/fake-clock evidence only; installed supervisor recovery and production health hysteresis remain unverified.
+
+### Agent OS projection watcher amortization — 27 December
+
+On current HEAD `c6b4c32ccdceb6df2259af4c792c7f36ea07cb3d`, the scoped task
+page path calls `ensure_agent_state_projection_current`, whose Windows watcher
+reuses a generation until a relevant file event, watcher failure, checkout
+change, or periodic reconciliation expires the cache. Focused validation ran:
+
+```text
+python -B -m pytest -n 0 -q --tb=short tests/test_cold_task_reads.py tests/test_iocp_file_watcher.py -k "projection or lost_completion or malformed_notification"
+20 passed, 11 deselected in 13.08s
+```
+
+The selected temporary-project coverage includes 256 canonical task records,
+concurrent and repeated paged reads without additional identity walks during a
+valid generation, edit-driven rescan, and fail-closed scans after watcher error
+or rescan-required notification. IOCP tests cover zero-byte overflow,
+failed completion, malformed batches, re-arm and later event delivery. Source
+SHA-256: `repo_agent_state.py`
+`7548F7E502A5556AAAD3A062E649728A73AD71BB34EDFF3E23AE7D341FCB1A23`,
+`agent_task_core.py`
+`BEFDEA772FCA5623E2B4D23F34E4F817B8BDDBABEBB3FB4B2030B3CD485CB50F`,
+`iocp_file_watcher.py`
+`7D36D00F3986895A38173F07F5BC1D9E4E64E7909DC58AA1148E7414AB9568A8`;
+test SHA-256: `test_cold_task_reads.py`
+`87ABB2FEE5BFE0719CF65866E97981717A5FADBEBE729E766F2591ADBC7F067`,
+`test_iocp_file_watcher.py`
+`00BF6DAB83D61D63B1FA09690A5915567551C868126F9997B4E9CAC2A00856E7`.
+This verifies synthetic cache invalidation and warm paging on the current
+source candidate. It does not measure large live-project tail latency or
+installed-service behavior. Non-Windows fallback scans and periodic full
+reconciliation remain intentional correctness fences.
+### Native fallback boundary — 27 December
+
+On current HEAD `c6b4c32ccdceb6df2259af4c792c7f36ea07cb3d`, the caller
+contract still requires explicit terminal, nonretryable Hub rejection before a
+native fallback, except bounded authorized reads after read-only transport
+failure. The focused offline-client and generated-instruction tests passed 2/2
+in 2.58 s:
+
+```text
+python -B -m pytest -n 0 -q --tb=short tests/test_client_offline_native_read.py tests/test_fallback_policy_instructions.py
+```
+
+`test_client_offline_native_read.py` verifies an offline, no-autostart client
+returns `request_not_sent=true`, `outcome_unknown=false`, `terminal=true`, and
+`retryable=false`; its separate file read is performed directly by the test,
+not dispatched by HubClient. The instruction test checks generated host policy
+text. Source SHA-256 `client.py`
+`2086D73C3792A8C7B9B27B8EF4FA42BC3DF298A5A1F9ADA0043C0461287ABDCE`; test
+SHA-256 `test_client_offline_native_read.py`
+`284D52F43BA623E9F491DEAAE58C1A0A97AB39C3DAF31EF94FF07DEC6518CE70`,
+`test_fallback_policy_instructions.py`
+`8D65E4C60258FCC8B5ED0A8651C6755FF4E0447975C9D916FF7D3F6255E78774`.
+This verifies source signaling and generated policy only. The repository does
+not execute the host's native fallback, so caller-visible selection, bounded
+execution, and installed/native UI behavior remain unverified and open.
+### Native Ollama metadata readback — 27 December 14:34 CET
+
+Installed Hub 8.2.1 status returned HTTP 200: Ollama online, degraded=false,
+active_model=null, GPU admission available, nominal VRAM telemetry (request
+`req_23afb53d264c`). Direct read-only `ollama ps` returned no resident models.
+`ollama show minicpm5:15b-a2.5b-q4-k-m` returned architecture
+`minicpm5_moe`, 15.0B parameters, 524288 model context, 2048 embedding length,
+Q4_K_M quantization, tools/thinking/completion capabilities and configured
+`num_ctx=131072`. No model was loaded or inference sent. This is native CLI
+metadata and residency evidence only; it does not verify Hub `/api/show` or
+`/api/ps` response wiring, digest alias matching, placement reporting, or a
+completed chat. The earlier preparation rejection remains unresolved and was
+not retried.
+### Installed Hub Ollama metadata endpoints — 27 December 14:38 CET
+
+Read-only loopback calls to installed Hub 8.2.1 on `127.0.0.1:11435` returned
+17 `/api/tags` entries, including the MiniCPM5 Q4 tag; that tag row omitted digest
+and size. `/api/ps` returned zero resident models. `POST /api/show` for the
+same tag returned full digest
+`e39397b489201415d6161ce853674d83f30cb78fa39d3a461f387a9d3c04b026`,
+`identity_available=true`, `capabilities_complete=false`, and text input/output
+modalities. Native `ollama list` independently showed digest prefix
+`e39397b48920` and size 9.1 GB. This confirms installed `/api/show` digest
+readback agrees with native Ollama metadata while `/api/tags` omits those fields.
+No model was loaded or chat sent. Different-alias resident matching, `/api/ps`
+placement fields, and completed inference remain unverified. The dirty current
+source candidate is not proven to be the installed service's source.
+### Ollama resident alias identity regression — 27 December
+
+On HEAD `c6b4c32ccdceb6df2259af4c792c7f36ea07cb3d`, the current working-tree
+`ollama.py` candidate passed 12 focused identity cases: two positive matching
+alias/digest/context cases and ten stale-digest, show-rebind, optional-show
+identity and context-mismatch cases. The tests verify fresh requested-model
+digest reads before accepting another resident alias. Positive cases passed
+2/2 in 0.85 s; negative/fence cases passed 10/10 in 0.78 s. Source and test
+hashes were checked both before and after the runs and stayed identical:
+`ollama.py` `D22181EA67226759830A7953E50CEDE6B14CCF2AB0760802BB34C68DE52A73DD`,
+`test_ollama_execution_identity.py`
+`CF4EEE29366586964F614FA79EFFADB7B7D42AA19318E453D244968B2EABF3AB`.
+The source is dirty shared WIP; it was not edited here. This is current
+working-tree fixture evidence, not proof the installed service loads this
+source or that a live warm alias can be accepted. Installed `/api/ps` returned
+no resident model, so live identity matching remains unverified.
+### Ollama HTTP business flow on current source candidate — 27 December
+
+On HEAD `c6b4c32ccdceb6df2259af4c792c7f36ea07cb3d`,
+`tests/acceptance/test_ollama_business_loopback.py` passed 2/2 in 11.74 s on
+unchanged source/test hashes. Its synthetic native Ollama server is exercised
+through loopback Hub HTTP: tags, ps, show, and chat; assertions cover resident
+alias digest, exact 4096 context, 2048 mismatch rejection, completed assistant
+message and usage counts, single chat dispatch, and a tag rebind that prevents
+another chat. The second test covers reason-route fallback across the same
+HTTP boundary. `ollama.py` SHA-256
+`D22181EA67226759830A7953E50CEDE6B14CCF2AB0760802BB34C68DE52A73DD`;
+test SHA-256 `B396A318DADA0198E772727108FAD58C8C3C2F1FFE8EEEFC84C7F02DDE327809`.
+The source is shared dirty WIP and was not edited here. These are isolated
+loopback business-contract tests with synthetic provider responses, not live
+model inference. Installed Hub readbacks separately show zero resident models,
+so actual warm-alias acceptance and completed chat remain open.
+### Resident-model status disagreement — 27 December
+
+A read-only installed `/api/status` response reported
+`loaded_models=["gemma4:12b-it-q4_K_M"]`, inventory available and not partial,
+with backend `ollama`, context 8192, but `placement_observed=false` and
+`placement_source=unknown`; scheduler `active_model` remained null. The response
+also reports Hub PID 71232 and Ollama PID 52736. A subsequent direct native
+`ollama ps` and Hub `/api/ps` read both returned zero models. The projected
+status output omitted `snapshot_cached`; healthy MCP responses hide cached/age flags
+unless detailed diagnostics are enabled. Live model-list freshness remains unknown. Current source
+reuses status snapshots while age is under 2.0 seconds; dependency reads are cached (`app_status.py` SHA-256
+`77324583536532A529D39F5CE04E85E4EC9399101639E33306327EC11ACDC063`;
+`resident_model_projection.py` SHA-256
+`ED8BFC16884BA2E93EA38B61A2A7F140DD1C025FE19D645697CE77D1FDC00F12`). Do not
+treat the status-only Gemma row as current residency or placement proof. The
+status-versus-ps disagreement remains open.
+
+Source path on HEAD `c6b4c32ccdceb6df2259af4c792c7f36ea07cb3d`: `app_status.py` (SHA-256 `77324583536532A529D39F5CE04E85E4EC9399101639E33306327EC11ACDC063`) reuses a full status snapshot while age is under 2.0 seconds. `resident_model_projection.py` (SHA-256 `ED8BFC16884BA2E93EA38B61A2A7F140DD1C025FE19D645697CE77D1FDC00F12`) calls `runtime.loaded_model_inventory`; `/api/ps` routes through `ps_response`, which calls the same inventory with `force_refresh=True` (`http_ollama_compat.py` SHA-256 `CFABC6EDB6279998D84CC21AE5CB525E0A242CDA6318C8F44497814F9CE74A72`). Time-separated reads can therefore straddle a resident-model change, but this source trace does not identify which read was cached or prove the live cause. No fresh live status was requested. Focused status metadata checks passed 3/3 (MCP candidate test SHA-256 197A9826D7218EA47C0391A5E1C411FA91949086FADD2B68764813DB0270443F). No model, service, or lease was
+changed.
+
+### Cross-surface preprocessing lifecycle — 27 December 14:24 UTC
+
+On current master candidate `c6b4c32ccdceb6df2259af4c792c7f36ea07cb3d`, `python -B -m pytest -n 0 -q --tb=short tests/acceptance/test_preprocess_cross_surface_lifecycle.py::test_project_lifecycle_agrees_across_http_mcp_and_desktop` passed 1/1 in 31.30 s. The test exercised a temporary project through loopback HTTP, MCP stdio, and the desktop bridge subprocess across register, pause/resume, indexing, move-out/recreate, refresh, cancel, and unregister; it checked matching projections and SQLite cleanup. It did not exercise native GUI rendering, OS watcher delivery, installed-service lifecycle, or production latency, so those acceptance gates remain open.
+
+Candidate SHA-256: test `F8A4A44931A87D4E004FD4C1B3F006435DFB0968192E8D8DAFC6816A1AE40B92`; `preprocess.py` `DEB8EBBC98FE367A95DE61153382459AC486429DEAFE10293A15371A21DE0007`; `preprocess_registry.py` `6C5D8A1F05AB49F1C6CD3C2C605440D0AEC12FDDC087C2CA7177C57971AA44C4`; `preprocess_status.py` `92849BBCB4EDC5AA363DF9D9671DA5F33D65F1580210BEC42154281D76253FA1`; `mcp_tools_repo.py` `0B945298B121D7A46E0A3308FFF5B53E6C062ACFE97AC37B41960CFBDFC402B7`; `repo_tools.py` `CB04AB53C061899BCF459C573419E9FC89DBB40369EA06016FF156B4717D72D6`.
+
+### Shared project inventory parity — 27 December 14:26 UTC
+
+On master candidate `e8897fa81de74e14834477740263091817ccec91`, `python -B -m pytest -n 0 -q --tb=short tests/test_desktop_mcp_projects_parity.py::test_desktop_http_and_mcp_share_authorized_inventory` passed 1/1 in 3.33 s. The synthetic temporary service exercised real loopback HTTP pagination, public MCP `preprocess_status` pages and the Python desktop bridge. It asserted matching inventory revisions and ordered roots across page-one/page-two reads, excluded a private root, then verified invalid registration counts after changing the temporary security scope. This is backend/MCP/bridge evidence only; native rendering, installed-service behavior and live inventory freshness remain unverified.
+
+Candidate SHA-256: `test_desktop_mcp_projects_parity.py` `DD3D13541C6792E6D833F3AA2779B7F3BF8B438ECD4B991F01D2EA2214010E04`; `tools/desktop.py` `C12DD9A1518EABADD3B0285BB3FD95645517A5F6578CD751D50636E12FB9AF25`; `tools/desktop_project_pages.py` `1EFFC0EA14469C4A881B20C990CA2686F8EAD99C40231C19E0C7504974A1F059`; `preprocess_project_page.py` `2338439666BFAEFF5D7517747475C713777B834CFE441CBFA8A21E99B6815769`; `mcp_tools_repo.py` `0B945298B121D7A46E0A3308FFF5B53E6C062ACFE97AC37B41960CFBDFC402B7`.
+
+### IOCP lost-completion fail-closed regression — 27 December 14:33 UTC
+
+On master candidate `e8897fa81de74e14834477740263091817ccec91`, the targeted watcher regressions passed 4/4 in 0.45 s: `test_iocp_watcher_lost_completion_invalidates_root_rearms_and_delivers_later_event` (three synthetic completion cases: zero-byte success, failed completion, and malformed bytes) plus `test_iocp_watcher_unexpected_worker_exit_publishes_fail_closed_event`. Current source publishes `rescan_required` for a successful zero-byte completion, `watcher_error` for failed completion, and rearms before reporting recovery; the tests assert invalidation, rearm, and delivery of a later event. This uses a mocked Win32 completion port; it does not force a real kernel overflow or prove production watcher recovery.
+
+Candidate SHA-256: `iocp_file_watcher.py` `7D36D00F3986895A38173F07F5BC1D9E4E64E7909DC58AA1148E7414AB9568A8`; `test_iocp_file_watcher.py` `00BF6DAB83D61D63B1FA09690A5915567551C868126F9997B4E9CAC2A00856E7`.
+
+### Native Projects fallback with a refused listener — 27 December 14:34 UTC
+
+On master candidate `e8897fa81de74e14834477740263091817ccec91`, `python -B -m pytest -n 0 -q --tb=short tests/test_native_fallback_loopback.py::test_desktop_projects_real_refused_listener_uses_scoped_registry` passed 1/1 in 3.17 s. It used a reserved non-listening loopback port and temporary SQLite registry; the desktop read marked the snapshot stale, reported `local_registry_hub_unavailable`, returned the authorized paused project as unavailable, and excluded the unauthorized root. The first run failed because the fixture omitted `registered_at`; current schema requires `registered_at REAL NOT NULL`. Only the test fixture was corrected to match the current schema; production fallback code was not changed. This proves an isolated Python bridge fallback with synthetic local state, not the installed native UI or a real service outage.
+
+Candidate SHA-256: `test_native_fallback_loopback.py` `C0E0C6947CD3DA26D5AAC03E0931CD5ADC5B9C1ABD683FF0D3DEB88E6630E272`; `tools/desktop.py` `C12DD9A1518EABADD3B0285BB3FD95645517A5F6578CD751D50636E12FB9AF25`; `tools/desktop_offline_projects.py` `7F8E33C92BAA8CAB21BEC651D8D48CEB3FC5E2804E46E13593351C44D54AB3F5`; `tools/desktop_dispatch_coordination.py` `571829CB8EB31888AC20A2EBE74DABF5BAC5C2AC58209BF5D883D2FC6B2E7A1B`; `preprocess_storage.py` `14F5D70071D9D8EC266BF7801984CFCBF72D6AAA8A3C55991640F71A3ABB0F43`; `registered_project_snapshot.py` `E7351E6EB9BEFF7C564677B45850A2D8DBED4044A05ED39DF84ED403D3D40AF6`.
+
+### Installed Hub readiness read — 27 December 14:38 UTC
+
+One read-only `local_ai_status(detail="brief")` returned request `req_12f4cdac6fcb`, HTTP 200, Hub version 8.2.1, Hub and Ollama online, `active_model=null`, `degraded=false`, GPU admission available, and nominal non-stale VRAM telemetry. No model operation or service mutation was performed. This does not identify a resident model or validate the alias route; live `/api/ps` reconciliation and completed alias chat remain unverified.
+
+### Warm scoped Agent OS list projection — 27 December 14:38 UTC
+
+On master HEAD `e8897fa81de74e14834477740263091817ccec91`, `python -B -m pytest -n 0 -q --tb=short tests/test_cold_task_reads.py::test_scoped_task_pages_reuse_warm_projection_generation` passed 1/1 in 12.25 s. The fixture created 256 canonical task records. After the first generation scan, second-page, concurrent-page and 32 further scoped list reads added no `_projection_file_identity` calls. A direct manifest edit with a synthetic watcher notification caused a new scan; a synthetic `watcher_error` also forced an uncached scan. Source uses a 10 s maximum cache age for periodic reconciliation if notifications are silently lost. This verifies warm-generation reuse and fail-closed invalidation in a unit fixture, not production latency or actual OS notification delivery.
+
+### Live Windows IOCP manifest invalidation (current candidate)
+
+At master HEAD `591eece2f42b5fa73576ca5f4a1d5e6b2098172e`, the focused Windows test `python -B -m pytest -n 0 -q --tb=short tests/test_cold_task_reads.py::test_scoped_task_pages_invalidate_from_live_iocp_watcher` passed (1 passed in 1.59s). The isolated test uses a real IOCP watcher and temporary Agent OS project manifest: it edits the manifest, waits for the watcher callback, and verifies that the scoped task page revalidates the projection identity. `src/local_ai_hub/repo_agent_state.py` SHA-256 `7548F7E502A5556AAAD3A062E649728A73AD71BB34EDFF3E23AE7D341FCB1A23`; `tests/test_cold_task_reads.py` SHA-256 `87ABB2FEE5BFE0719CF65866E97981717A5FADBEBBE729E766F2591ADBC7F067`. This demonstrates actual OS notification delivery in an isolated Windows fixture, not installed-service behavior, production latency, or exhaustive overflow recovery under kernel load.
+
+Candidate SHA-256: `repo_agent_state.py` `7548F7E502A5556AAAD3A062E649728A73AD71BB34EDFF3E23AE7D341FCB1A23`; `agent_task_core.py` `BEFDEA772FCA5623E2B4D23F34E4F817B8BDDBABEBB3FB4B2030B3CD485CB50F`; `test_cold_task_reads.py` `87ABB2FEE5BFE0719CF65866E97981717A5FADBEBBE729E766F2591ADBC7F067`.
+
+### Remove implicit retired preprocessing quantizer defaults — 27 December
+
+`tools/model_training/quantize_nvfp4.py` no longer selects `qwen2.5-coder-prep:3b-nvfp4` or its legacy output path implicitly. Both `--model` and `--output` are now required; `--source` was already required. At master HEAD `591eece2f42b5fa73576ca5f4a1d5e6b2098172e`, invoking `python -B tools/model_training/quantize_nvfp4.py --source C:\\does-not-exist` exited 2 with argparse requiring `--model` and `--output`; `--help` exited 0 and showed both as required; scoped `git diff --check` exited 0. Candidate file SHA-256 `AB8B11AAB1864461F7023391646266158E3FE4EF96648A38F9414AA79BB4B710`. This blocks accidental CLI defaults only: explicit invocations remain possible, and this parser check does not produce or qualify any model weights. The existing host-retirement contract was also rechecked at the same HEAD: `python -B -m pytest -n 0 -q --tb=short tests/unit/test_retired_model_preparation.py tests/unit/test_retired_model_pull.py` passed 17/17 in 1.80 s. It covers retired benchmark identity, preparation and inference rejection, proxy/internal/llama.cpp dispatch rejection, and proves the retired Ollama pull never reaches the provider. Source SHA-256 `model_retirement.py` `B6A2147751C2DDF2837F20D78694D3F79BD164E8B77B151D8AE512EFC5316DAD`; test SHA-256 `test_retired_model_preparation.py` `F0E0F16B38600503E104896518E8FA796687CC31B5605D367CAF208F5FBA4019`; `test_retired_model_pull.py` `4956D4B81B38E0622246F7AAFEA729CC2B6365FD4A1BB769092FD36EAA4F13DB`. These are host-policy unit tests, not proof of installed configuration or live inference.
+
+### Retired model selector sweep — 27 December
+
+At master HEAD `591eece2f42b5fa73576ca5f4a1d5e6b2098172e`, a bounded exact-literal sweep for `qwen2.5-coder:3b` and `qwen2.5-coder-prep:3b-nvfp4` excluded `docs/**`, `tests/**`, build outputs and dependencies. Among current source/config hits, `defaults.toml` and `src/local_ai_hub/defaults.toml` contain VRAM-estimate metadata; `src/local_ai_hub/prompt_contracts.py` contains advisory capability metadata. The quantizer's retired custom prep default is gone. Other hits were a plan invariant, historical `VALIDATION.md` observations and a desktop model-library test fixture; they are not active route selectors. Candidate SHA-256: both defaults files `8058D2A4BF80D168A80F6CAB74EA9EEC826B9C493AA6682D23BAF4967F8769B7`; `prompt_contracts.py` `5926868C9F08D15782E2223CC00AA42DAA1EFB2BC597D0EB51F58D45D57E0865`; `quantize_nvfp4.py` `AB8B11AAB1864461F7023391646266158E3FE4EF96648A38F9414AA79BB4B710`. This source search does not cover ignored per-user runtime config or prove installed-service identity/current model residency.
+
+### All projects current-candidate parity — 27 December
+
+On master HEAD `b02df366454cc2f6e72479cb78db8189c62d5bc9`, `python -B -m pytest -n 0 -q --tb=short tests/test_desktop_mcp_projects_parity.py::test_desktop_http_and_mcp_share_authorized_inventory` passed 1/1 in 6.13 s. This temporary-server fixture verifies matching authorized project roots and revision across HTTP, public MCP and the Python desktop bridge, excludes the private root, and rejects an invalid count after a security-scope change. Test SHA-256 `DD3D13541C6792E6D833F3AA2779B7F3BF8B438ECD4B991F01D2EA2214010E04`. During the run HEAD advanced from `591eece2`; the only intervening commit changed `tests/test_status_snapshot_quality.py`, confirmed by bounded Hub `git_diff`, so the parity test and its source slice were unchanged. This is API/bridge acceptance evidence, not native desktop rendering, page-two UI interaction, or installed-service proof.
+
+### Preprocessing lifecycle current-candidate parity — 27 December
+
+On master HEAD `b02df366454cc2f6e72479cb78db8189c62d5bc9`, `python -B -m pytest -n 0 -q --tb=short tests/acceptance/test_preprocess_cross_surface_lifecycle.py::test_project_lifecycle_agrees_across_http_mcp_and_desktop` passed 1/1 in 40.74 s. The isolated temporary project flow exercises register, pause, resume, index, move out and recreate, refresh, cancel, and unregister through HTTP, MCP stdio, and the desktop bridge. Test SHA-256 `F8A4A44931A87D4E004FD4C1B3F006435DFB0968192E8D8DAFC6816A1AE40B92`; test path clean at run time. This proves cross-surface synthetic lifecycle behavior, not native UI interaction, OS watcher behavior, installed-service operation, or production timing.
+
+### Installed Hub package and active route readback — 27 December
+
+Read-only `local_ai_status` request `req_eba1d93d02e0` returned HTTP 200, Hub 8.2.1, Hub/Ollama online, `active_model=null`, `degraded=false`, and GPU admission available; VRAM telemetry was unavailable/stale with `sample_pending`. Process inspection found the service entry running from `C:/Users/Adam/.local-ai-hub/tools/service_entry.py` under the checkout `.venv` with `--config-from-root`. `tools/service_entry.py` SHA-256 `11799487D3B6FF2AC34B4D5B0CBDEC69E04472361091BC34287893F0DB7C7EA1` resolves non-editable installs to that venv's site-packages. Its `direct_url.json` names `artifacts/build/index-recovery-runtime/local_ai_hub-8.2.1-py3-none-any.whl`, SHA-256 `BD53C8A647A2B50E0BEC1CD452AF606780E2FFE05BF5C6A867A2114EF60FC522`; the corresponding installed `supervisor.py` exists. Installed package files differ from checkout source: `model_retirement.py` SHA `4A238A225BD9A362C79B771C0FA4B145B1D3B2F2B3D4A91452A9DEA38C43897F`, `http_admin.py` `14BC381B04A4BE5EB1930BA378368A90FED7294E189AF6EB41232866B0B84B6E`, and `http_routes_post.py` `2D9F0891BC3180C99046CF804E450247DAF642F027865B0AF9D97F01E69DAFDE`.
+
+The process uses root `config.toml` via `--config-from-root`. A bounded TOML read found no `qwen2.5-coder:3b` role; the preprocessing route is `qwen3.5:4b-q4_K_M`, with configured foreground roles on MiniCPM/Qwen3.8. The exact installed `site-packages/local_ai_hub/model_retirement.py` was loaded in a separate lightweight Python process with `COMPUTERNAME=AdamPC`; it marked the retired model retired, rejected `/api/chat` before request dispatch, and rejected benchmark dispatch. No service request, model load, pull, install, or restart was made. This confirms service-entry/package/config resolution and the on-disk installed guard, not the in-memory module bytes or live inference; native UI remains unverified.
+
+### Current resident-model readback — 27 December 15:14 UTC
+
+Read-only Hub status request `req_129ab636b82a` returned HTTP 200, version 8.2.1, online, `active_model=null`, `degraded=false`, and fresh nominal VRAM telemetry. Native `ollama ps` immediately returned its header with zero resident rows. No model was loaded or pulled. This confirms no warm Ollama resident at this observation; it does not validate alias inference or resident digest/context, and does not resolve native UI behavior.

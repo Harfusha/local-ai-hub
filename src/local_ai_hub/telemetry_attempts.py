@@ -53,7 +53,7 @@ def run_auxiliary_inference_attempt(
     started_at = time.time()
 
     def finish(success: bool, error_type: str = "") -> None:
-        if not recordable:
+        if not recordable or not callable(record):
             return
         action_value = str(action)
         if not re.fullmatch(r"auxiliary\.(embedding|reranking|transcription)", action_value):

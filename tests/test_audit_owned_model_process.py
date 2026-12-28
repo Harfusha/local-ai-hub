@@ -56,6 +56,30 @@ def test_owned_model_stderr_reader_stops_after_stream_close():
     assert process._stderr_tail == b""
 
 
+def test_owned_model_immediate_eof_waits_for_started_stderr_reader(monkeypatch):
+    from io import BytesIO
+    from types import SimpleNamespace
+
+    from local_ai_hub import owned_model
+
+    original_thread = threading.Thread
+
+    class ImmediateResponseThread(original_thread):
+        def start(self):
+            if self.name == "model-response":
+                # Exercise the earliest possible EOF during construction.
+                self.run()
+            else:
+                super().start()
+
+    child = SimpleNamespace(stdout=BytesIO(), stderr=BytesIO())
+    monkeypatch.setattr(owned_model, "popen_managed", lambda *_a, **_kw: child)
+    monkeypatch.setattr(owned_model.threading, "Thread", ImmediateResponseThread)
+    process = owned_model._ModelProcess(["fixture"])
+    process._stderr_reader.join(timeout=1)
+    assert process._responses.get_nowait() is None
+
+
 def test_owned_model_stderr_reader_bounds_retained_tail():
     from types import SimpleNamespace
 
@@ -325,7 +349,7 @@ def test_owned_model_rejects_invalid_timeout_before_transport_use(timeout):
     ("response", "message"),
     [
         ("{'success': True, 'request_id': 999}", "identity mismatch"),
-        ("{'success': False, 'request_id': 1, 'error': 'worker refused'}", "worker refused"),
+        ("{'success': False, 'request_id': 1, 'error': 'worker refused'}", "model worker reported an error"),
     ],
 )
 def test_owned_model_rejects_bad_worker_response_and_reaps_child(response, message):
@@ -341,7 +365,7 @@ def test_owned_model_rejects_bad_worker_response_and_reaps_child(response, messa
         process.close()
 
 
-def test_owned_model_reports_worker_exit_code_and_bounded_stderr():
+def test_owned_model_reports_worker_exit_code_without_raw_stderr():
     from local_ai_hub.owned_model import _ModelProcess
 
     script = "import sys;sys.stdin.readline();sys.stderr.write('fatal model worker error\\n');sys.stderr.flush();sys.exit(17)"
@@ -349,12 +373,13 @@ def test_owned_model_reports_worker_exit_code_and_bounded_stderr():
     try:
         with pytest.raises(RuntimeError, match="worker exit code: 17") as raised:
             process.request({"operation": "load"}, timeout=5)
-        assert "fatal model worker error" in str(raised.value)
+        assert "model worker reported an error" in str(raised.value)
+        assert "fatal model worker error" not in str(raised.value)
     finally:
         process.close()
 
 
-def test_owned_model_timeout_reports_bounded_worker_stderr():
+def test_owned_model_timeout_does_not_expose_worker_stderr():
     from local_ai_hub.owned_model import _ModelProcess
 
     script = (
@@ -367,7 +392,46 @@ def test_owned_model_timeout_reports_bounded_worker_stderr():
         assert process._stderr_ready.wait(timeout=5), "worker did not publish its stderr diagnostic"
         with pytest.raises(TimeoutError, match="model operation timed out") as raised:
             process.request({"operation": "predict"}, timeout=1)
-        assert "worker stderr: worker ready" in str(raised.value)
+        assert "model worker reported an error" in str(raised.value)
+        assert "worker ready" not in str(raised.value)
+    finally:
+        process.close()
+
+
+@pytest.mark.parametrize("detail,category", [
+    ("CUDA out of memory at C:/private/secret", "model worker out of memory"),
+    ("OSError: [WinError 1455] OS error 1455 C:/private", "model worker out of memory"),
+    ("ModuleNotFoundError: private_package", "model worker dependency unavailable"),
+    ("invalid input: private document content", "model worker reported an error"),
+])
+def test_owned_model_error_categories_do_not_expose_worker_content(detail, category):
+    from local_ai_hub.owned_model import _safe_worker_error
+
+    assert _safe_worker_error(detail) == category
+
+
+def test_owned_model_memory_category_preserves_reranker_backoff():
+    from local_ai_hub.owned_model import _safe_worker_error
+    from local_ai_hub.reranker import _reranker_load_retry_seconds
+
+    error = RuntimeError(_safe_worker_error("OSError: OS error 1455 private path"))
+    assert _reranker_load_retry_seconds(error) == 300
+
+
+def test_owned_model_response_error_does_not_expose_worker_content():
+    from local_ai_hub.owned_model import _ModelProcess
+
+    script = (
+        "import sys,json\n"
+        "r=json.loads(sys.stdin.readline())\n"
+        "print(json.dumps({'request_id':r['request_id'],'success':False,"
+        "'error':'private document content'}),flush=True)\n"
+    )
+    process = _ModelProcess([sys.executable, "-u", "-c", script])
+    try:
+        with pytest.raises(RuntimeError, match="model worker reported an error") as raised:
+            process.request({"operation": "predict"}, timeout=5)
+        assert "private document content" not in str(raised.value)
     finally:
         process.close()
 

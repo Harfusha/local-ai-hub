@@ -108,7 +108,7 @@ def resolve_catalog_plan_filename(workspace: Any, plan_id: str, *, deadline: flo
         return None
     if partial or not revision or len(names) > CATALOG_PLAN_READ_BUDGET:
         raise CatalogUnavailable("Plan identity lookup exceeds the catalog budget")
-    matches = []
+    matches: list[str] = []
     for name in names:
         if time.monotonic() >= deadline:
             raise CatalogUnavailable("Plan identity lookup deadline exceeded")

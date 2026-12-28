@@ -300,9 +300,9 @@ def test_rag_skip_phase_prunes_rows_and_advances_workspace_identity(
     result = store.index(root=str(root))
 
     assert result["skipped"] is True
-    assert result["removed_paths"] == 2  # policy identity invalidation plus the removed owner path
+    assert result["removed_paths"] == 1  # One physical path was removed.
     with closing(store._connect()) as con:
-        assert store._workspace_index_generation(con, workspace) == generation_before_skip_prune + 2
+        assert store._workspace_index_generation(con, workspace) == generation_before_skip_prune + 1
         assert con.execute(
             "SELECT COUNT(*) FROM chunks WHERE workspace=?",
             (workspace,),

@@ -83,6 +83,23 @@ def _missing_basalt_before_dispatch(response: Any) -> bool:
     )
 
 
+def _model_capacity_rejection_before_dispatch(response: Any) -> bool:
+    """Only a confirmed model-specific capacity refusal can try a configured alternative."""
+    if (not isinstance(response, dict) or response.get("success") is True
+            or response.get("operation_not_started") is not True
+            or response.get("terminal") is False
+            or any(response.get(key) for key in (
+                "outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response",
+                "partial", "incomplete", "request_sent", "generation_dispatched",
+                "cancelled", "preempted", "timed_out",
+            ))):
+        return False
+    admission = response.get("admission")
+    return (isinstance(admission, dict) and admission.get("state") == "rejected"
+            and admission.get("reason") in {"vram_budget", "vram_budget_after_unload"}
+            and response.get("error_code") == admission.get("reason"))
+
+
 def _completed_generation_cache_result(value: Any) -> bool:
     """Only reuse actual completed generation products."""
     return (isinstance(value, dict) and value.get("success") is True
@@ -453,18 +470,15 @@ class ServiceGenerationMixin:
             if not experimental_mini(candidate):
                 return None
             if candidate == model and explicit_model:
-                return None  # Explicit plain-text identity keeps the existing contract.
-            if (task_strategy != "fast" or effective_route.get("complexity") not in ("fast", "simple", "low")
-                    or admission_action != "delegate"
-                    or effective_route.get("task_type") in ("reasoning", "review")
-                    or role in ("reasoning", "critic", "second-opinion")):
-                return "Experimental MiniCPM automatic selection requires a positively bounded Fast text advisory"
+                return None
             if not mini_route_observed:
                 from .basalt_routes import configured_basalt_routes
                 mini_route = configured_basalt_routes(self.config).get(candidate)
                 mini_route_observed = True
-            if not mini_route or mini_route.get("context_tokens") not in (32768, 65536):
-                return "Experimental MiniCPM automatic selection requires a configured 32K or 64K text route"
+            # The configured native profile validates supported contexts and
+            # physical limits. Task type and strategy are not model qualifications.
+            if not mini_route:
+                return "Experimental MiniCPM requires a configured native text route"
             return None
 
         def mini_fast_think_off(candidate: str) -> bool:
@@ -1590,7 +1604,8 @@ class ServiceGenerationMixin:
                 # These rejections apply to the shared scheduler, so switching
                 # models cannot admit the request and only repeats the denial.
                 if (timeout_error or shared_admission_rejection(result)
-                        or (result.get("retryable") is False and result.get("_lah_model_load_failed") is not True)):
+                        or (result.get("retryable") is False and result.get("_lah_model_load_failed") is not True
+                            and not _model_capacity_rejection_before_dispatch(result))):
                     break
 
             if work_budget_exhausted:
@@ -1788,8 +1803,10 @@ class ServiceGenerationMixin:
             # Shared work owns only the primary attempt. Each subscriber must
             # admit any fallback against its own budget and cancellation scope.
             if (isinstance(raw, dict) and raw.get("success") is False
-                    and (raw.get("retryable") is True or raw.get("_lah_model_load_failed") is True)
-                    and (not raw.get("operation_not_started") or raw.get("_lah_model_load_failed") is True)
+                    and (raw.get("retryable") is True or raw.get("_lah_model_load_failed") is True
+                         or _model_capacity_rejection_before_dispatch(raw))
+                    and (not raw.get("operation_not_started") or raw.get("_lah_model_load_failed") is True
+                         or _model_capacity_rejection_before_dispatch(raw))
                     and allow_model_fallback and not explicit_model
                     and self._fallback_models(requested_model)
                     and not any(raw.get(key) for key in (

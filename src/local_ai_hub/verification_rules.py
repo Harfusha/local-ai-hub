@@ -29,6 +29,9 @@ class CompletionReceiptStore(Protocol):
         project_config_digest: str = "",
         configured_environment_sha256: Mapping[str, str] | None = None,
         project_root: str | Path = "",
+        obligation_offset: int = 0,
+        obligation_limit: int = 12,
+        _waiver_capability: Any = None,
     ) -> CompletionResult: ...
 
 
@@ -89,7 +92,7 @@ def evaluate_project_completion(
         rev = str(current_revision or repository_revision or "").strip()
         task_store = getattr(verification_store, "task_store", None)
         task_getter = getattr(task_store, "get", None)
-        if not task_key or not callable(task_getter):
+        if not task_key or task_store is None or not callable(task_getter):
             return CompletionResult(task_key, False, (), ("trusted_task_context",), (), ())
         task = task_getter(task_key)
         if (
@@ -338,7 +341,7 @@ def _completion_mutation_generation(task: object) -> int:
     generation = state_data.get("mutation_generation", 0)
     if isinstance(generation, bool) or not isinstance(generation, int) or generation < 0:
         raise CompletionGateError("trusted task mutation_generation is invalid")
-    return generation
+    return int(generation)
 
 
 def validate_expected_criteria(task: TaskState, expected_criteria: object) -> None:
@@ -596,7 +599,7 @@ def complete_task_with_project_rules(
         raise CompletionGateError(
             "task store cannot verify the trusted current revision during completion"
         )
-    return complete_fn(
+    result = complete_fn(
         task_key,
         reason=reason,
         actor=actor,
@@ -609,4 +612,7 @@ def complete_task_with_project_rules(
         _trusted_current_revision=revision,
         **({"expected_binding_revision": expected_binding_revision} if expected_binding_revision is not None else {}),
     )
+    if not isinstance(result, TaskState):
+        raise CompletionGateError("trusted task completion returned an invalid state")
+    return result
 

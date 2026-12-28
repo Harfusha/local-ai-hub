@@ -6611,3 +6611,1077 @@ controls, telemetry history scope notes, and Escape handling for an open menu.
 They remain unresolved. The suite's headless render test for all routes passed,
 while the native screenshot window test remains ignored. Compilation emitted
 eight warnings.
+
+## Desktop regression run after UI fixes — 27 December
+
+Checkout `master` at `b62060c5c208` was dirty during this run. Command:
+`cargo test --offline --locked --manifest-path desktop/Cargo.toml -j 1 --quiet`.
+Result: **1,498 passed, 0 failed, 19 ignored**, 129.92 seconds. The route-wide
+headless render test passed for wide and compact sizes in English and Czech.
+Compilation still emits eight warnings.
+
+The preceding full run had 9 failures. Fixes and test corrections covered the
+Architecture connections related-view destination, compact Work section finder,
+task-list heading actions, registered-project no-match accessibility state,
+Knowledge project recovery fixture, telemetry-history scope guidance, Escape
+closing the Details menu, and a project-pagination test expectation that
+incorrectly rejected recorded operations after selection. Rootless Async jobs
+remains a global inventory route; its test now checks dispatch without a project
+root. All affected cases passed individually before the final full run.
+
+This verifies desktop source tests on a dirty checkout. It does not verify
+native screenshot rendering, installed desktop behavior, release or deployment,
+live Hub operations, model inference, model quality, or GPU placement. The live
+status snapshot observed during this audit was stale and degraded, with no
+active model; model readiness remains unverified.
+
+## Mistral 95B current status — 27 December
+
+No exact `Mistral95B` identifier appears in the current defaults, source or
+tests. [Development status](DEVELOPMENT_STATUS.md) records a prior
+`Mistral5 Nano preview 95B-A7B IQ2_XXS` run with a verified 29.72 GB pack and
+128k context; it remains partial at 14/16 completed cases, with a recorded
+memory-guard interruption. That is historical evidence, not current model
+availability or a complete benchmark. The live Hub snapshot was stale and
+degraded, with no active model. Read-only inventory found
+`C:/AI/models/drd-os-text/NemoChonk-Nano-95B-A7B-Preview-IQ2_XXS.gguf`
+(29,718,532,096 bytes). `ollama list` did not show this candidate, so its
+available route is not established by Ollama inventory. A fresh Hub readiness
+response reported no active model and nominal VRAM pressure. The existing
+managed `llama-server` process uses `hub.models.ini`, whose bounded read has no
+Mistral/95B candidate entry. No model was loaded or benchmarked. `defaults.toml` has a VRAM estimate for
+`mistral-nemo:12b`, which does not configure or verify the 95B candidate. A
+read-only search also found no `llama-server` executable on `PATH` or under
+`C:/AI/apps`, `C:/AI/runtime`, and `C:/AI/runtimes`; the running managed
+binary is under the checkout's ignored runtime state. No configured route for
+the GGUF candidate is available to the current process. The existing server
+was left running and unchanged.
+
+## Managed runtime boundary checks — 27 December
+
+Initial focused run of `python -m pytest -q tests/unit/test_llama_adaptive_io.py
+tests/test_moe_request_replan.py tests/test_moe_cache_headroom_platform.py
+tests/test_llama_cpp_runtime.py -k "moe or cache_plan or ram_cache"` found one
+failure: an unsupported non-CUDA child inherited a positive
+`LLAMA_MOE_RAM_CACHE_MIB` from the host environment. `llama_cpp_runtime.py`
+now explicitly sets that child value to zero whenever the selected device or
+runner capability is unsupported or unknown. Rerun result: **49 passed, 36
+subtests passed** in 2.65 seconds. A separate ownership/adaptive-I/O run passed
+**16/16**. The fixtures cover retaining the POSIX process-group leader until
+owned-tree cleanup, observing an early child exit without reaping it first,
+and preventing cache activation without runner capability. Supported runners
+still receive the configured cache plan, bounded by host pressure. These are
+synthetic checks; they do not prove live descendant cleanup, installed-runner
+support, actual expert-cache residency, or safe 95B inference. `git diff
+--check` completed without whitespace errors; Git printed existing
+LF-to-CRLF working-copy warnings.
+
+## Current master recheck — 27 December
+
+The live plan board now reports `master` at `6522aaa686c7f084a777423b65ebff5127f44732`.
+The worktree remains dirty (102 modified, 3 untracked, 0 staged paths). The
+current source still forces `LLAMA_MOE_RAM_CACHE_MIB=0` for an unsupported or
+unknown child capability. Focused command:
+`python -m pytest -q tests/test_llama_cpp_runtime.py::LlamaCppRuntimeTests::test_explicit_moe_ram_cache_is_scoped_to_selected_capable_cuda_child tests/unit/test_llama_adaptive_io.py::test_requested_ram_cache_reports_runner_capability_boundary`.
+Result: **2 passed** in 3.34 seconds on the dirty checkout. This refreshes the
+synthetic environment-boundary proof against the reported current master; it
+does not verify a clean checkout, deployed runtime, real runner cache
+residency, or 95B inference.
+
+## Live llama.cpp router inventory — 27 December
+
+Read-only `GET http://127.0.0.1:12438/models` returned five preset entries,
+all `unloaded`: `high-qwen35-nvfp4-vision`, `hub-minicpm5-15b`,
+`hub-qwen38-27b`, and two `lah-oom-*` entries. Filtering their IDs and aliases
+for Mistral, 95B, and `NemoChonk` returned zero matches. The server process
+was left running. `GET /openapi.json` returned 404, so this check does not
+establish whether another live dynamic-load API exists; it does establish
+that the candidate is absent from the current router catalog. No load or
+inference request was sent.
+
+The live process command line also sets `--models-max 1` and
+`--models-memory-margin 1`; the exact binary's help defines the latter in MiB
+per device. That GPU margin is not a host-process RSS guard and does not
+resolve the prior 16 GiB host-memory guard overrun. It is not safe evidence to
+load this 95B model.
+
+## Native fallback transport loopback — 27 December
+
+Command: `python -m pytest -q tests/test_native_fallback_loopback.py`.
+Result: **3 passed** in 6.21 seconds. The loopback fixtures verify that a
+refused Hub connection is reported as not sent, a lost response is not
+replayed, and the desktop Projects fallback reads only roots allowed by its
+local registry policy while marking the snapshot stale. No live project data
+or running Hub was used. This is source-level fallback evidence; installed
+desktop behavior and native-client behavior on a real host outage remain
+unverified.
+
+## Ollama and HTTP route loopback — 27 December
+
+Command: `python -m pytest -q tests/acceptance/test_ollama_business_loopback.py`.
+Result: **3 passed** in 17.51 seconds. The loopback fixtures exercise Hub HTTP
+to a synthetic Ollama server for tags, resident process inventory, model
+metadata, digest/context-bound execution identity and a completed chat with
+usage fields. They also verify cold metadata reads do not invoke generation,
+chat or pull; and that reasoning fallback honors explicit-model, contradictory
+dispatch and missing-pack boundaries. This proves the isolated HTTP contract
+against fixtures, not a live Ollama model, actual inference quality, physical
+residency, or installed-client behavior.
+
+## Qwen preprocessing preset contract — 27 December
+
+The current source hash for `src/local_ai_hub/background_gpu.py` is
+`f43a0758eff32bf6f4ea1fddbf35c3dab7b3dd7d42b2fe197ff1207c3a4eb5f9`, matching
+the audit plan's expected source identity. The exact companion test is
+`tests/test_native_preprocessing_context.py`, hash
+`2da4308c547ae12e5ac3c03af00a7cff2ea920f9b94d5eca16b2e4cab6707d44`. Command:
+`python -m pytest -q tests/test_native_preprocessing_context.py`. Result:
+**9 passed** in 1.40 seconds. These fixtures check the qualified Qwen4 CUDA
+preset, GPU-only route, 65,536 context, Q4 K/V cache, generic context clamp,
+and the iGPU preset boundary. This verifies source configuration only; it
+does not verify a live preprocessing worker, actual GPU placement, inference
+quality, latency, or residency.
+
+## Managed GGUF identity reuse — 27 December
+
+Cold native CPU plan verification previously hashed the entire GGUF again,
+even when the managed runtime had already verified the pinned file. For large
+models this can exhaust the request deadline before loading starts. The native
+identity path now reads GGUF metadata and reuses the runtime's verified digest
+only when the physical path, native change identity, preset and runtime proof
+still match. Loaded identity additionally requires the launched-model proof.
+Missing or mismatched proof retains full file hashing. Changes during the
+metadata read reject the result.
+
+`python -m pytest -n 0 -q tests/test_backend_execution_identity.py
+tests/test_qualified_cpu_preparation.py tests/test_task_qualification.py` passed
+**135 tests** in 11.79 seconds. New fixtures cover reuse without a full hash,
+proof invalidation during reading, and full hashing when the receipt is stale.
+The identity suite subsequently passed 42 tests with two additional integration
+cases for the preset and launched proof paths.
+Adjacent generation policy and Ollama execution identity tests passed
+**185 tests** in 39.89 seconds with `-n 0`.
+No 95B weights were read or loaded for these tests. The installed Hub and its
+runtime were left unchanged. Actual 95B plan latency and benchmark completion
+remain unverified on this source candidate.
+
+## Projects navigation and missing folders — 27 December
+
+The installed 8.2.1 desktop showed 64 registered projects. The missing-folder
+filter showed six groups, with Open project and Project knowledge disabled and
+recovery guidance visible. Switching the status filter to All states and
+scrolling to the collapsed missing-folder section worked in the installed UI.
+Indexing was active and coverage counts changed during observation. The
+installed list used scrolling, so this observation does not establish that the
+current source's second-page navigation is deployed.
+
+`cargo test --offline --locked --manifest-path desktop/Cargo.toml -j 1
+project_context_tests --quiet` passed **53 tests**. Fixtures include selecting
+an exact project on page two, group pagination, restoring a previous page,
+missing-folder filtering and recovery controls, and empty-library behavior.
+These are source-level UI tests. No missing folders were restored or removed.
+
+## Resource guard and benchmark contracts — 27 December
+
+The focused serial resource-guard, failure-diagnostics, RAM-plan and queue
+resource-mode suites passed **31 tests**. A separate native-candidate contract,
+route identity, timeout, incomplete-output and uncertain-matrix run passed
+**56 tests**. These include synthetic and temporary-directory fixtures.
+
+One real read-only `sample_resources` call on the observing Python process
+measured 24 MiB owned RSS, 11,093 MiB physical available, 19,627 MiB commit
+available and 12,614 MiB GPU free. The guard accepted that baseline. This is a
+single changing system snapshot, not an inference measurement or proof of
+95B residency. The guard still uses conservative summed RSS and retains its
+existing limits. No model was loaded or application stopped.
+
+The Hub MCP transport failed before dispatch for the plan-board read and the
+source-artifact read. Bounded local evidence reads were used for those
+read-only operations. A separate indexed search reached its deadline without
+results; that result was not treated as complete coverage.
+
+## Host startup and installed Codex shadow — 27 December
+
+The focused startup, client transport, host shadow, MCP adapter and startup
+cleanup suites initially found one stale exact-response assertion. The
+connection-refused result now includes the `connection_refused` evidence flag.
+The assertion was updated to check it. Rerun passed **142 tests**, with one
+opt-in smoke skipped. Running that smoke separately passed **1/1** using an
+isolated Codex app-server and temporary `CODEX_HOME`. It created an ephemeral
+thread, checked metadata-only shadow storage, and sent no `turn/start`.
+Only the test-owned server was closed. This does not verify a production
+Codex turn, permissions or model inference.
+
+## OpenCode local contracts — 27 December
+
+The serial AppContainer policy, gateway, launcher, pipe broker/dispatch,
+priority and workspace snapshot suites passed **197 tests**, with two skips.
+One delegates Windows-native behavior to the separate integration suite.
+The other could not create a directory symlink on this host. Installed CLI
+version reads returned OpenCode 2.2.5 and Codex 0.180.0-alpha.5.1. No OpenCode
+model turn was sent. The skipped Windows integration and symlink behavior are
+not established by this run.
+
+## Laya promotion boundaries — 27 December
+
+The evaluation-policy, runtime-baseline, source-provenance, advisory-gate and
+context-consent suites passed **54 tests**. The policy requires declared
+languages/categories, independent paired results and verified runtime before
+promotion. These fixtures do not supply independent human labels or a live
+qualified model. Promotion remains unverified and no rollout was performed.
+
+## Disposable wheel with migration and diagnostics — 27 December
+
+`python -B tools/knowledge_wheel_check.py --migration --diagnostics` initially
+failed collection because the staged tree omitted `tests/source_desktop_command.py`.
+The wheel harness now stages that helper and explicitly binds its desktop
+subprocesses to the installed package in the disposable site directory. The
+normal source test still passed **1/1**. The second offline wheel run passed
+**289 tests** and checked six console scripts and 520 imported Hub modules.
+The overall command returned failure because seven checkout paths changed
+during the run. The tested wheel SHA-256 was
+`04de47321ac87346f064f9a11be9fc44763d24b77a166468ed60d54ecce0331e`.
+This establishes behavior of the staged snapshot only. A stable current
+checkout and release/deployment acceptance remain unverified. No live install
+was changed. Ruff was unavailable in the active Python environment.
+
+A staging regression now checks that the desktop command helper is included.
+The focused staging suite passed **4 tests**.
+
+## SQLite maintenance retry and selector — 27 December
+
+The size-budget and demand suites first exposed an idle-maintenance retry
+failure. Partial missing-project cleanup reset the full-maintenance timestamp,
+so repeated idle checks could indefinitely defer the budget retry. Partial
+cleanup now has its own 300-second attempt cooldown and leaves the full
+maintenance timestamp and retry interval intact. Three regression cases cover
+success, incomplete cleanup and exceptions without postponing the full pass.
+
+The final serial combined run passed **54 tests** in 32.52 seconds. An earlier
+run had one intermittent eviction-requeue assertion failure. Reproduction identified a background CPU worker racing the fixture. The fixture now disables its worker loops and closes its own preprocessor.
+All SQLite writes used temporary fixture databases. No live index was pruned.
+
+## Magnitude owned-listener checks — 27 December
+
+The Magnitude candidate, transport, provider dispatch and new owner-guard
+fixtures passed **33 tests**. A separate Windows loopback check started a
+test-owned Python listener with the required invocation identity. The guard
+verified the actual listener PID and rejected a revoked synthetic admission.
+The child exited normally when its stdin closed. No model or GPU was used.
+This does not prove a native Magnitude launch, real scheduler admission,
+model placement or quality. Those remain open.
+
+## Affected-test source filtering
+
+The live Hub previously suggested production Python helpers with test-like names as runnable tests. Source selection now checks static test cases and treats incomplete scans as uncertain. Regression coverage exercises direct, linked and indexed candidates. The combined affected-test, language-filter, SQLite budget and demand checks passed: 80 tests. Those 80 checks used the checkout. A separate live MCP test on an isolated fixture returned only `tests/test_selection.py` for both `test_matrix` (`req_8aca546c51a6`) and `affected_tests` (`req_2c51b6c345c4`). The matrix reported incomplete coverage, and the affected selection reported uncertainty. The suggested test passed 1/1. This verifies the live behavior for that fixture without establishing the installed build identity.
+
+The existing Mistral95 IQ2 frozen benchmark was run with `--plan` only. It verified 27 case identities and pinned source dependencies at 131072 context. No inference ran. Native high/max effort behavior, GPU admission and comparative quality remain unverified.
+
+## Physical Magnitude candidate identity
+
+The checkout's `magnitude_candidate` CLI read and hashed the actual 29,718,532,096-byte `C:/AI/models/drd-os-text/NemoChonk-Nano-95B-A7B-Preview-IQ2_XXS.gguf`. Its SHA-256 matched `94871ab5ac1f5dee757dd244dbf304eb9788f3568918d660b581b0c8ea8a5988`. The explicitly selected runtime executable matched `e6d53d69708873ec7991a3df4ec1168dbef682db386c209b6c3394bc3c233586`; installation manifest SHA-256 was `7891a0881c92364a7193942c30ae9f4e5cde37a5ae57856b557ff44aba5a10e9`. Native build: `0.1.0+src.40d214fdc00320312e69c4de`. The upstream revision is operator-declared. The original benchmark script points to obsolete model/runtime paths; the CLI used the current canonical locations. No runtime was launched and `runtime_verified` remained false.
+
+## Magnitude scheduler integration checks
+
+The current checkout now includes an opt-in provider, an owned service and a scoped native capacity grant in the scheduler. The focused Magnitude selection passed 51 tests. A separate GPU-capacity, scheduler, mixed-runtime and Magnitude scheduler selection passed 147 tests. These are isolated source tests with synthetic resources and owned test processes. They do not prove native GPU inference.
+
+A live read-only GPU sample reported RTX 5070 Ti, 12,630 MiB free and 3,366 MiB used. User applications were present. The frozen benchmark's 13 GiB GPU delta plus 2 GiB free guard cannot be satisfied by this sample. No process was stopped, no reservation was released and no inference was dispatched. The Hub reservation-status request was not sent due to transport failure (`req_3a59e69e7453`), so scheduler reservation state was not established.
+
+The 30GB identity check took about 78 seconds. Candidate hashing now checks the job deadline and cancellation between 8 MiB reads, and the provider forwards both controls. A focused regression checks interruption during hashing and an expired deadline. The updated Magnitude selection passed 53 tests after updating the digest test double.
+
+## Project pagination and MCP summaries
+
+A focused run exposed stale desktop fixture page sizes and loss of project-page summaries when oversized per-project details were present. The MCP projection now tries compact rows with correctly scoped summaries before dropping aggregates. The desktop fixture now uses the configured page size. Refresh-contract tests now preserve and restore the actual tool registry and supply an explicit configured text route.
+
+The project pagination, desktop/MCP parity, wire accounting, structural budget and wire-contract selection passed 59 tests using the repository `.venv` with MCP 1.30.0 and checkout source on `PYTHONPATH`. The global Python had MCP 1.28.1, below the declared minimum 1.29.0, and could not run the HTTP MCP test. The supported environment passed the loopback test. Native accessibility identified the installed Hub window, but the screenshot capture showed another foreground window. Native rendered page-two parity remains unverified; no app was stopped.
+
+The adjacent stdio schema tests still expected model qualification to gate configured text routes. Their assertions now verify discoverability with current, missing and stale receipts. The stdio schema, response-budget and project-summary selection passed 69 tests with the supported environment.
+
+## Isolated RAG lifecycle
+
+The RAG lexical, deadline, workspace-router, structural, hybrid and MCP contract selection passed 158 tests. An additional `test_rag_lexical_lifecycle.py` passed against a real temporary SQLite store with no embedding or reranker service. It ingests two workspaces, checks cross-workspace isolation and root-binding rejection, replaces a document, and verifies old text no longer matches. This establishes local lexical behavior. Live semantic retrieval, model quality and installed-service behavior remain unverified. No production RAG database was modified.
+
+An unconfigured embedding service previously surfaced as an `AttributeError` during hybrid search. The retrieval path now reports `embedding_backend_unavailable` without attempting dispatch. The lifecycle regression checks lexical fallback and fail-closed semantic-only search. The updated quality/deadline/lifecycle selection passed 78 tests, with one opt-in benchmark initially skipped.
+
+The opt-in synthetic retrieval benchmark then passed separately. For 1,024 / 8,192 / 16,384 chunks of 384 float32 dimensions, median latency was 15.936 / 51.693 / 80.357 ms and p95 was 16.932 / 52.457 / 85.103 ms. Peak traced Python memory was 2.432 / 2.490 / 2.444 MiB. Each corpus used three samples and scoring batches of at most 512 rows. This is a small synthetic measurement, not production latency or process RSS. Receipt: `C:/AI/benchmarks/local-ai-hub-rag-6266e7f7591542b2b44260ecd7151f70/receipt.json`.
+
+## Live bounded-work attempt
+
+`local_ai_work.submit` accepted a single-file bounded order (`wo_fea38134c5fc442daf45`). Its wait and final get returned `failed` with `ValueError: work work planner returned an unsuccessful response` (requests `req_5191afdebf62` and `req_4513798391ad`). The target file was absent afterward. An unknown work ID returned the expected terminal 404 (`req_a339eba11962`). The live submit-to-successful-edit lifecycle remains unverified. The response did not establish the underlying provider cause; no retry or replacement order was submitted.
+
+## 95B physical header and admission boundary — 27 December
+
+Read only the bounded GGUF metadata of the existing
+`NemoChonk-Nano-95B-A7B-Preview-IQ2_XXS.gguf`. It is GGUF v3, 29,718,532,096
+bytes, with architecture `nemochonk`, 41 blocks, 512 experts, 10 selected
+experts and a declared context of 1,048,576 tokens. The read consumed 19,182,851
+metadata bytes and the file identity remained unchanged. This establishes
+header identity only. No full-file digest was recomputed.
+
+The installed `llama.dll` contains the `nemochonk` marker. A string in a binary
+does not prove a successful load. The current generic CPU memory estimator
+returned unknown at both 65,536 and 131,072 tokens. This file stores per-layer
+KV head counts as an array and also declares SSM and indexer metadata. The
+scalar-only estimator cannot safely qualify that layout. No load or benchmark
+was dispatched, and no guard limit was relaxed.
+
+The generic CPU estimate now also explicitly rejects hybrid recurrent state,
+attention indexers and hyper-connections even when ordinary scalar KV fields
+are present. Its bound does not account for these allocations. Four synthetic
+regressions cover that fail-closed boundary. The combined identity, CPU
+preparation and task qualification run passed **141 tests**.
+
+## MCP RAG integration
+
+The isolated lifecycle tests exercised a real FastMCP session over both
+in-memory and HTTP MCP transports, loopback Hub HTTP and a temporary SQLite
+store. Two workspaces were ingested, searched without cross-workspace leakage,
+and one document replaced and searched again. All three lifecycle tests passed.
+The project-touch service was stubbed and no embedding or reranker backend was
+loaded. This proves the lexical fallback transport path; live semantic quality
+and GPU execution remain unverified.
+
+## Live configured compression attempt
+
+A single short `compress` request through the connected Hub returned HTTP 409
+with `model_preparation_failed` and `native_plan_verdict_refused`
+(`req_6a1f7296be14`). The configured route was
+`basalt:qwen4-35b-a3b-stq3`. Preliminary admission reported accepted with
+9,744,848,060 bytes available against a 17,094,934,528-byte budget after
+unload planning. Native feasibility subsequently refused the plan.
+The result explicitly reported `operation_not_started=true`, no retry.
+No generated text or successful inference was observed. No guard was relaxed
+and the request was not repeated. The first request was rejected before
+dispatch because its output limit was below the documented minimum.
+The focused checkout tests for Basalt plans and refusal handling passed
+19 tests with 25 deselected. These are isolated tests and do not establish
+successful native model execution.
+
+## Live short hardware benchmark
+
+One explicit `qwen3.5:2b-q4_K_M` benchmark (4096 context, 16 output tokens)
+returned `SchedulerTimeoutError`, request `req_d4c55266cdcb`. It recorded
+zero observed inference attempts, `request_not_sent=true`,
+`operation_not_started=true`, and `wait_reason=vram-telemetry-stale`.
+No retry was issued. A separate one-shot checkout `VRAMBalancer.status` probe
+returned fresh RTX 5070 Ti telemetry in 77 ms (3973 MiB free). An independent
+`nvidia-smi` sample earlier reported 12660 MiB free. These observations were
+taken at different times and do not establish the installed scheduler's cause.
+Four isolated telemetry-recovery and dispatcher tests passed. Successful
+benchmark inference and model placement remain unverified.
+
+The checkout now marks missing, failed, unavailable and over-budget VRAM
+context preflight checks as unstarted, terminal and non-retryable. Previously
+the benchmark could record an unknown inference count for these pre-dispatch
+returns. Four regression cases verify zero observed attempts. The full
+`test_hardware_benchmark_prompt_metrics.py` selection passed 25 tests.
+
+The current checkout's nonblocking VRAM, telemetry-validity and mixed scheduler
+integration selections passed 73 tests. The sampler preserves the original
+GPU sample timestamp and rejects missing or expired observations. The live
+Hub process was started at 19:48 local time; the isolated checkout tests do not
+prove that the running process contains subsequent source changes. The
+specific cause of the live stale-telemetry timeout remains unproven.
+
+## Laya lifecycle and provenance
+
+The lifecycle, source-provenance integration, request-scope entrypoint and
+observation-provider telemetry selections passed 110 tests in the checkout.
+These tests use controlled fixtures. Independent promotion labels and a
+qualified live Laya checkpoint remain unverified.
+
+## Live desktop project inventory adapter
+
+The connected Hub returned 67 registered projects. MCP pages at offsets 0 and
+4 shared inventory revision
+`50af4cb1d7d65e1c8dd94857ce108b07595afd23688aaeb63525f03fd1c3d7ea`
+(requests `req_6a4a6fe6d14a`, `req_a8ad70ce1e23`).
+Running the checkout's `tools.desktop_project_pages.desktop_project_pages`
+with `HubClient(auto_start=False)` against live HTTP returned all 67 rows,
+67 status counts and no next offset. This verifies the desktop adapter's
+live pagination. The rendered native window and empty/missing views remain
+unverified. No desktop process was launched or stopped.
+
+The desktop bridge, offline HTTP transport, inventory and readiness acceptance
+selection passed 28 tests after correcting an obsolete fixture that returned
+100 rows for a 25-row request. The original run rejected that invalid page
+before the intended listener-loss scenario. The corrected test exercised
+actual listener loss and local snapshot fallback. Native rendered empty and
+missing views remain unverified.
+
+## Projects egui rendering
+
+Five compiled Rust tests passed for empty library, missing-folder filter
+clicks, second-page navigation, selected missing project recovery and reload
+accessibility. The tests render egui frames and inspect accesskit controls.
+They ran from the existing isolated test binary
+`desktop/target/current-native-verification/debug/build/local-ai-hub-desktop/20039f2385e2025f/out/local_ai_hub_desktop-20039f2385e2025f.exe`
+(SHA-256 `fa612c85a30c9684bc231be74c794a7d50a382866fb85618a90f3b246db8b3d3`).
+This proves the compiled fixture rendering and interactions. The installed
+desktop window, OS display scaling and live visual parity remain unverified.
+
+## Rust suite and live egui review
+
+The same compiled test binary passed 1,501 default tests, with 19 ignored
+(298.70 seconds, one test thread). The synthetic 100-row Run history benchmark
+passed with 131,878 us first frame and 5,583 us warm frame at 1200x760.
+Two opt-in live tests passed against the running Hub. Tasks prepared in
+2.73 s and displayed in 334 ms with 25 rows and no new navigation request.
+Run history reported 953 ms to prefetch, 845 ms first display, 9 ms cached
+display, one background request and zero navigation requests. These are
+test-process measurements, not end-to-end OS window timings.
+
+The Czech compact live egui route review passed across 73 routes with
+66 snapshots and no read failures. Live workspace controls passed across
+12 routes, and selection workflows passed across 8 routes. These tests render
+frames against the live read adapter and exercise local navigation and controls.
+The OS window, physical display scaling and interactive native file dialogs
+remain outside this proof.
+
+The subsequent compiled candidate (SHA-256
+`e7d401c3b572a57aa13c580b0dc59cf194bd5f3862281fce6ad8817efa41b674`)
+passed all 67 isolated conditional-control cases and the live quick-file
+search/diff test. Its live route-click test still failed with 71 of 72 expected
+technical panels and searches, and no panel-close failures. The source test
+is leased by the owner investigating this assertion. The original matrix and
+failure evidence were saved before Hub transport recovered in
+[the standalone receipt](C:/AI/benchmarks/local-ai-hub-desktop-verification-5a8b30b23f9c4b82ad80a671e1f94cc8/receipt.json).
+
+## Knowledge lifecycle and live diff
+
+The isolated real MCP/HTTP knowledge query, management, sync, portability,
+business generation and quality selections passed 64 tests in 589.77 seconds.
+The live desktop quick-file search and diff test also passed against the
+compiled candidate and running Hub. This does not resolve the separate
+live route-click coverage failure.
+
+The opt-in Rust business-observation review also passed through the real
+Python desktop bridge using its temporary project and normal authorization.
+The tested executable was observed after the run with SHA-256
+`eb118bdc57c913be3247b2ac2566363180aaed084689324ef7436f8f5fc49dce`.
+
+The live locale/width matrix passed for English and Czech at 860 and 1280
+pixels, visiting 73 routes per combination. The separate live route-click
+test failed on the compiled candidate: 73 routes, 71 details panels and
+71 searches were observed against an expectation of 72 panels/searches.
+This is a failed coverage assertion, not proof of a specific UI defect.
+
+A separate owner holds the source lease for diagnosis of the same test.
+The tested binary has the SHA-256 recorded above; its source predates the
+latest diagnostic edit.
+
+## Model management contracts
+
+Seven test files covering HTTP model inventory and management, availability,
+residency, capability matrices, llama inventory and download opt-in passed
+261 tests in 10.39 seconds. HTTP and backend interactions use test doubles.
+This does not prove a live model download, load or inference.
+
+## Model evaluation harness verification
+
+The tool harness fixture lacked the scheduler's task_strategy argument.
+The model-free T12 harness also submitted an empty model for unconfigured
+profiles. It now distinguishes configured routes from synthetic scheduler
+identifiers and exposes submission failures. The seven-file selection passed
+120 tests with one symlink case skipped on Windows (18.10 seconds).
+No model backend or GPU inference was used by these tests.
+
+## Live transcription verification
+
+The Windows installed English voice generated a 3.134-second synthetic WAV.
+The Hub's local Whisper `base` transcription returned the exact sentence
+“The blue square is left of the orange circle.” (`req_7bd9458801f5`).
+The local configuration disables model downloads. The fixture remains in
+`artifacts/build/verification/speech-0e63caa5250a4148a536906d32b3fea9.wav`.
+This verifies one English CPU transcription, not multilingual accuracy or GPU use.
+
+## Live vision verification
+
+The installed `qwen3-vl:4b-instruct-q4_K_M` processed a synthetic blue
+square and orange circle. The default output contract returned an empty summary
+and was correctly rejected (`req_85b5071ea538`, `req_470771c37ae3`).
+An explicit bounded JSON schema and a summary-focused prompt succeeded
+(`req_3d16d02f092e`) with “There is a blue square and an orange circle
+visible in the image.” This matches the fixture. The test image remains in
+`artifacts/build/verification/vision-149a165c80d44cc6b920bd375686a6ea.png`.
+This establishes one live image request, with cloud fallback disabled.
+
+## Bounded work live recheck
+
+A new isolated one-file work order `wo_f9faabf294dd4eca95ca` was accepted
+(`req_9229c9d74248`) and failed in wait (`req_e990ca9a5929`) with
+`ValueError: work planner returned an unsuccessful response`. The fixture
+still contained `before`. The current checkout raises
+`bounded work planner returned an invalid or unsuccessful response` for the
+corresponding branch. This mismatch suggests the running service may differ
+from the checkout. Its loaded module identity was not established.
+No restart or repeat submission was performed. Successful live editing
+remains unverified.
+
+## Automation contracts
+
+The five-file automation selection passed 83 tests. Seven opt-in runtime
+cases were skipped because explicit Playwright MCP and WinApp CLI paths were
+not configured. Chrome is installed, but the documented Playwright MCP path
+and global npm location were absent. No packages were installed and no
+personal browser or interactive desktop was controlled.
+
+## Live Qwen 9B hardware benchmark
+
+The Hub's bounded hardware benchmark succeeded for
+`qwen3.5:9b-q4_K_M` on Ollama, request `req_419d42eb1632`. It observed
+one physical call at 4,096 context tokens, four generated tokens, 14,104.89 ms
+TTFT, 18,030.15 ms queue wait and 90.79 tokens/s. Loaded-model VRAM was
+reported as 5,545,656,318 bytes. Device-wide sampled peak was 9,591,324,672
+bytes and includes other GPU users. The backend reported the installed digest
+`56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90`.
+The response exposed output length, so answer correctness was not independently
+verified. One short generation gives no quality or sustained-throughput claim.
+The same prompt and limits were submitted for Gemma 12B and Qwen2.5
+Coder 7B. Gemma was rejected after unload admission with
+`vram_budget_after_unload` (`req_17acfc6d720a`, zero physical calls).
+Qwen Coder was rejected with `vram_budget` (`req_75cb7d028805`,
+zero budget-recorded physical calls; inference-attempt status unknown).
+No retry was issued. A comparative throughput result is unavailable.
+The separate Mistral95 capacity guard remains unsatisfied.
+
+## Magnitude integration contracts
+
+Nine Magnitude test files passed 72 tests in 5.96 seconds, including the new
+configured-runtime test. It verifies that an unadmitted request is rejected
+before HTTP dispatch and no owned service starts. These tests use
+isolated fixtures and owned test subprocesses. They do not prove Mistral95B
+inference, native GPU placement, or throughput.
+
+## RAG policy and ingestion verification
+
+The fifteen-file policy and ingestion selection passed 158 tests with three
+skips after correcting a stale expectation: one removed path advances the
+workspace generation once. Two skips require live Ollama and one is an opt-in
+synthetic benchmark. The latter was then run successfully on 128 files.
+Seed throughput was 210.93 files/s. Synthetic ingestion measured 84.89 files/s
+with 128 files per step and 48.15 files/s with six per step. Peak traced
+memory was 9.156 and 2.014 MiB respectively. These measurements do not
+establish actual embedding model throughput.
+
+## RAG CPU benchmark
+
+The opt-in synthetic retrieval benchmark passed. With 384-dimensional
+float32 vectors and batches of at most 512 rows, the observed median times
+were 21.852, 69.134 and 110.600 ms for 1,024, 8,192 and 16,384 chunks.
+Peak traced memory was 2.432, 2.490 and 2.444 MiB respectively. Three samples
+per corpus are insufficient for production latency guarantees. This does
+not measure model inference or GPU memory.
+[Benchmark receipt](C:/AI/benchmarks/local-ai-hub-rag-f1dc6c0a07e140349e9f62c1e5e76084.json)
+
+## RAG retrieval verification
+
+The twenty-file selection first returned 345 passed, 3 failed and 4 skipped.
+Two isolated MCP/HTTP fixtures lacked telemetry and the reranker fixture lacked
+a cache identity. Those fixtures were corrected. A subsequent run encountered
+concurrent retrieval-observability changes, and the deadline tests then passed
+41/41 against the current source. The next complete run returned 348 passed,
+one failure and four skipped. The failure was an unraisable subprocess resource
+warning without an allocation traceback. The isolated hybrid file then passed
+77/77. The warning's origin remains unconfirmed. Three skips require Windows
+symlink privileges and one requires explicit RAG_BENCHMARK opt-in.
+
+## Client transport verification
+
+The sixteen-file client selection initially returned 197 passed, 31 failed
+and one teardown error. Unknown mutation outcomes deliberately keep
+`terminal=false` to prevent fallback; the receipt tests still expected true.
+The cancellation fixture also lacked the new cancel_event parameter.
+After updating these fixtures the complete selection passed 228 tests
+in 224.12 seconds. No production transport behavior was changed here.
+
+## Generated assets and host hooks
+
+Six related hook and generated-asset test files passed 93 tests with two
+symlink cases skipped because Windows could not create symlinks (6.50 seconds).
+
+## Installer and discovery verification
+
+The six-file Windows installer/discovery selection initially returned 88
+passed, 20 failed and 18 skipped. Fixtures and assertions still assumed older
+action names, profile gating and a generated Antigravity plugin even when its
+source was absent. The portable-copy fixture now supplies its known source
+baseline. Hook guidance now explicitly mentions indexed repository evidence,
+and the model capability document lists the current baseline routes.
+
+The final selection passed 108 tests with 18 POSIX bootstrap cases skipped on
+Windows (43.99 seconds). This includes isolated runtime rollback. No actual
+user installation or POSIX bootstrap was executed.
+
+## Model routing contract verification
+
+Eight focused test files covering model routing, role selection, identity,
+admission summaries, preparation without inference, project profiles and
+completion routing passed 112 tests in 17.27 seconds. These tests exercise
+contracts and fixtures. They do not establish live model quality, GPU placement
+or Mistral95B inference.
+
+## Preprocessing lifecycle verification
+
+The cross-surface lifecycle, isolated lifecycle, fair scheduler, watchdog,
+dispatch mode and global status coalescing selection initially returned
+88 passed and 3 failed. The failures were test fixture assumptions: cleanup
+is throttled and the scheduler fixture lacked the stats_json column.
+The lifecycle fixture now advances a controlled clock past the cleanup
+interval and the scheduler fixture includes the column. The three formerly
+failing cases passed, followed by all 73 tests in the two changed files
+(26.21 seconds). The six-file selection then passed all 91 tests in 128.78
+seconds after the fixture changes.
+
+## Live RAG transport and code completion
+
+RAG workspace listing succeeded (`req_9e8ad2eced1f`), reporting 72,702 chunks
+for this root and preprocessing still running. A bounded semantic search was
+not sent because transport failed before write (`req_a53cf25a0888`). No search
+ranking or reranker quality was established. A distinct one-call code completion
+request for Qwen 9B then encountered an HTTP transport send error at the MCP
+endpoint. Its execution outcome is unknown; it was not repeated. The earlier
+hardware benchmark remains separate evidence and does not establish code quality.
+
+## Live prompt rendering and one-case evaluation
+
+`prompt_eval` rendered both single- and double-braced variables correctly
+(`req_61f1b166d695`), with a 10-token estimate. A one-case `eval_suite`
+using installed Qwen 9B returned exactly `4` for 2 + 2 and passed its quality
+rubric (`req_6f1a2cd26352`, 20.15 seconds). This establishes one arithmetic
+case only, not coding quality or broad model qualification.
+
+A separate one-case Python clamp evaluation on the same model was rejected
+for insufficient VRAM (`req_48aa26e5ede7`). The suite marked the benchmark
+invalid and returned no text. No retry was issued. Code quality remains
+unverified.
+
+## Local embedding smoke on CPU
+
+The checkout's `EmbeddingModel` encoded two documents and one query using
+configured `Harfusha/local-ai-hub-bge-small-en-v1-5-code` with offline mode,
+two CPU threads, isolated state and caching disabled. The 384-dimensional
+vectors ranked the relevant GPU admission document first (cosine 0.8032
+versus 0.2395 for an unrelated document). Total elapsed time was 14.685 s,
+including model load. Runtime reported sentence-transformers on CPU with no
+fallback. No model was downloaded. This is a two-document smoke test, with
+no GPU, reranker or held-out quality qualification. Isolated state is in
+`C:/AI/benchmarks/local-ai-hub-embedding-smoke-91ceaf1dedd441fd8a59250d56b20da0`.
+
+## Local reranker smoke on CPU
+
+The checkout's `Reranker` scored two documents with the configured
+`BAAI/bge-reranker-v2-m3` using torch on CPU, offline, with two threads and
+isolated state. The relevant document scored 0.98919 and the unrelated one
+0.0000163. The run took 18.027 s including load. No model was downloaded.
+State is in `C:/AI/benchmarks/local-ai-hub-reranker-smoke-4845c767977f43ed872b143216fbc214`.
+This verifies one CPU ranking example. GPU placement and held-out ranking
+quality remain unverified.
+
+A separate integrated semantic RAG smoke was skipped before model loading:
+only 3.61 GiB of physical RAM was available, below the 6 GiB safety threshold
+for the two-model test. The individual CPU smokes passed; the integrated
+combined semantic and reranking pipeline remains unverified.
+
+A smaller isolated semantic RAG run subsequently ingested two documents
+into the real SQLite-backed `RAGStore` and retrieved the relevant document
+first with the configured CPU embedding model. Both ingests and the
+`semantic_only` search succeeded. An adapter forwarded embedding calls to
+the real `EmbeddingModel`; reranking was disabled. Elapsed time was 14.251 s.
+State: `C:/AI/benchmarks/local-ai-hub-rag-embedding-87cd5367c57d4742a90a1ecf978827fa`.
+A read-only SQLite check confirmed both `chunks` rows contained embeddings.
+This does not establish the running Hub's semantic search or GPU placement.
+
+The single-owner work-order and fencing regression selections passed 8/8
+in 1.43 s. They cover retired tenancy rejection, canonical paths, TTL and
+safe-target validation. The live bounded-work failure remains unresolved.
+
+A separate live Python scaffold request for Qwen 2B was rejected with
+`target_vram_estimate_unavailable` (`req_1c98086e4a3d`). It reported
+`operation_not_started=true`, zero model and physical calls, and no retry.
+The configured budget was 17,094,934,528 bytes versus 4,145,020,928 available.
+No scaffold was produced.
+
+## Integrated semantic RAG and CPU reranking
+
+A separate isolated `RAGStore` run ingested two documents and searched
+with the configured embedding and reranking models. Both ingests and search
+succeeded, `reranked=true`, `fallback_used=false`. The relevant document
+ranked first with score 0.98183 versus 0.0000161. Elapsed time was 28.194 s.
+Both models ran offline on CPU. A test adapter released the embedder before
+loading the reranker to limit peak RAM. State is in
+`C:/AI/benchmarks/local-ai-hub-rag-sequential-42dc478b65b4493bbd08ffb3a98c3f0d`.
+This verifies the checkout pipeline on one synthetic query with sequential
+model residency. GPU reranking remains unverified.
+
+## Live RAG ingestion and fallback accounting
+
+The running Hub ingested one synthetic document into isolated workspace
+`verification-rag-6b3f8c22a4714d09` (`req_d453d976fa91`) with one embedded
+chunk. Search found it (`req_15920ad9abd5`), but GPU reservation prevented
+model reranking. It returned `reranked=false`, `fallbacks` containing
+`heuristic_rerank` and `reranker`, and `fallback_used=false`. The fixture
+remains in that workspace for inspection.
+
+The checkout now reports fallback use for semantic search when heuristic
+reranking or other fallback stages were used. Index completeness remains
+independent of a reranker-only fallback. A regression first failed on the
+incorrect flag, then passed after the change. The installed Hub was not
+updated. The five-file RAG selection passed 163 tests with one opt-in
+benchmark skipped in 97.96 s using the project `.venv`. The initial run
+with system Python lacked the required MCP version; one stale router test
+fixture was also corrected. Both cases passed in the project environment. Desktop RAG search passed
+11/11 additional tests.
+
+## Diagram ingestion boundary
+
+The live SVG ingestion request hit an MCP transport error, leaving its
+outcome unknown. It was not repeated. One subsequent distinct search
+(`req_674e6233799e`) returned the earlier document only and reported
+`fallback_used=true`; this does not establish whether the diagram was
+persisted. The synthetic SVG remains under `artifacts/build/verification`.
+Four isolated diagram provenance, safe-open, work acceptance and routing
+files passed 36 tests with two skips. Windows lacked symlink privilege and
+FIFO creation requires POSIX. Live diagram ingestion remains unverified.
+
+The isolated real MCP diagram test now verifies SVG text indexing and
+workspace isolation. Its in-memory variant passed. The network variant
+was interrupted by an `IndentationError` importing `scheduler.py` at
+line 5005 during concurrent edits. The `codex-gpu` owner holds the file
+lease; no changes were made to that file. Two indentation errors are
+visible in `_verify_resident_basalt_dispatch`, including the post-refresh
+context check. The network test needs rechecking after the owner repairs
+that source. The earlier complete five-file run predates this syntax error.
+
+The scheduler syntax subsequently compiled successfully. The complete
+lexical lifecycle file then passed 4/4 in 17.85 s, including SVG ingestion,
+search and isolation through both in-memory and network MCP, HTTP and SQLite.
+These tests use lexical fallback without loading embedding models. The five
+changed Python files also passed Ruff, and the documentation check passed
+141 files with zero errors.
+
+## Live browser capture and binary artifact metadata
+
+A one-request loopback HTML fixture was captured through the running Hub
+(`req_db03c17cc298`). The DOM and title matched, and a 4,133-byte PNG was
+reported as `art_1a02aca49162d6d316ecfc14`. The capture warned that eight
+page requests were denied or unavailable. The fixture server exited normally.
+
+Retrieving that PNG's binary metadata returned HTTP 413 twice, including
+with a narrower character limit. The MCP wire layer applied text-page
+validation to binary metadata. The checkout now excludes binary metadata
+from text-page validation while retaining the general response budget.
+A real HTTP/MCP binary roundtrip regression failed before the fix and passed
+after it. Four artifact-related files passed 64 tests. The running Hub was
+not updated, so its binary metadata retrieval remains unverified after fix.
+
+The browser DOM artifact was retrieved successfully as a complete 102-character
+slice (`req_3753b978ee9c`). Lease regression selections passed 23 tests with
+9 skips, mostly missing Windows symlink privileges and POSIX-only cases.
+One live lease claim returned `project coordination id is required`; a later
+claim succeeded after the checkout's project context reported a valid ID.
+The cause of the transient live rejection was not established.
+
+## Screenshot-to-vision integration
+
+The live browser PNG was submitted once to local Qwen vision with cloud
+fallback disabled and a 90-second, one-model-call budget. The request timed
+out in the scheduler queue (`req_4058a199e616`, HTTP 504). It reported
+`scheduler_state=pending`, `operation_not_started=true`, `request_not_sent=true`,
+`outcome_unknown=false`, and zero physical calls. No retry was issued. A GPU
+capacity snapshot showed an active auxiliary reranker lease of 7,350,086,468
+bytes; the timeout response did not establish the specific queue wait cause.
+Screenshot interpretation through the running Hub remains unverified.
+
+At this checkout snapshot, in-memory compilation of all 688 Python files in
+`src/local_ai_hub` succeeded. This checks syntax without importing modules or
+proving runtime behavior.
+
+## Vision discovery and bounded-work feature gates
+
+An empty default vision model hid the MCP vision action even when the caller
+provided an explicit model. The checkout now permits that route when Ollama
+is enabled. Malformed default values still disable discovery. The vision
+scheduler timeout projection now preserves its available wait reason and
+execution-state flags. The running Hub has not been redeployed.
+
+The vision orchestration selection passed 187 tests before a final fixture
+adjustment, which passed separately. The feature and MCP gate selection passed
+257 tests after correcting the empty-versus-invalid distinction. Work-order
+submission still requires a configured text route and operator enablement.
+Two gate tests now supply a text route explicitly. Existing work remains
+inspectable and cancellable when execution is disabled. Ruff passed for the
+changed Python files. The Hub transport failed during a proposed edit, so the
+source was checked locally and the final safe correction was made in the
+checkout. Live screenshot interpretation remains unverified.
+A final four-file vision regression run passed 129 tests. A later GPU
+snapshot reported 13,542 MiB free of 16,303 MiB. The Mistral95 admission
+requirement still exceeds available memory. No inference was started.
+## Evaluation and source coverage inventory
+
+The source inventory check passed with 683 rows and no registry drift. Its
+initial classifications were 314 verified, 333 not verified and 36 conditional.
+These labels describe linked assertions and static conditions, not live
+acceptance of every operation.
+
+A new isolated real MCP-to-HTTP roundtrip rendered a prompt and recorded two
+synthetic evaluation cohorts in a temporary telemetry database. The report
+returned one matched task and the measured fixture duration. The first run
+correctly rejected recording without detailed telemetry permission. With the
+explicit test-only permission, nine evaluation tests passed. The inventory then
+linked behavioral assertions for all three actions and classified 317 rows as
+verified, 330 as not verified and 36 as conditional, with no source drift.
+No production telemetry or model was used.
+The same isolated MCP/HTTP test also exercised route context selection,
+missing-job result handling and the brief status response. The inventory
+scanner now links detail-only selectors to their projected action rows.
+A separate scanner regression passed. The refreshed inventory reports 320
+verified, 327 not verified and 36 conditional rows, with no source drift.
+These are assertion links, not a count of fully accepted runtime features.
+## Repository analysis through isolated MCP and HTTP
+
+A temporary Git project with a two-module import cycle was indexed in an
+isolated Hub state directory. MCP source slices, circular dependencies,
+complexity, repository state and patch validation returned the expected
+fixture results. Patch validation left the source unchanged. The first run
+correctly exposed the missing index prerequisite. After indexing, eight tests
+in the focused selection passed. The expanded roundtrip also passed separately.
+This covers a small Python repository and an uncommitted Git state.
+The existing real MCP/HTTP knowledge query test initially failed during
+fixture bootstrap when a Git metadata subprocess exceeded its five-second
+limit. A subsequent bounded diagnostic read completed in 1.0 seconds using the
+managed runner. The isolated test then passed in 26.31 seconds. Concurrent
+build activity was present, but the timeout's cause was not established.
+The repository roundtrip was extended to inspect an actual temporary SQLite
+schema, obtain an indexed SELECT query plan and inspect the local import
+graph. The expanded test passed. The refreshed inventory now links eight
+repository actions to this test and reports 328 verified, 319 not verified,
+and 36 conditional rows, with no source drift. These labels remain bounded
+to the assertions in the linked tests.
+## Cold dependency audit and cache invalidation
+
+The expanded roundtrip exposed a false empty dependency audit on a cold index.
+Both HTTP routes now use the service boundary to refresh manifests before
+reading the audit. The manifest digest participates in the cache key, so an
+edited requirements file invalidates the previous result. Failed manifest
+refreshes return an explicit failure. The test verified one dependency, then
+two after an edit, through MCP POST and HTTP GET. OSV was disabled in the
+fixture, so no current vulnerability assessment was claimed.
+
+The focused manifest and repository selection passed 29 tests. The HTTP GET
+forwarding regression also passed. Ruff and targeted diff checks passed.
+The running Hub has not been updated with these checkout changes.
+## Reference freshness and test selection
+
+Twenty HTTP reference-freshness, recovery and repository-scope tests passed.
+Fifty memory, incident and daemon route tests passed. These include scoped
+handler tests and do not all use a running HTTP server.
+
+The repository MCP fixture also exercised callers, callees and AST outline.
+An affected-test selection fixture initially failed because its supposed test
+files contained imports only. Adding actual test functions aligned the fixture
+with the current static test discovery contract. The 11-test selection then
+passed, including the isolated Hub integration test. No production source
+index was rebuilt.
+A refreshed inventory linked 13 repository actions to the real MCP fixture,
+reporting 330 verified, 317 not verified and 36 conditional rows, with no
+source drift. The HTTP repository baseline and dispatch selection had 78 passes
+and 16 failures caused by a POSIX-only absolute-root test fixture on Windows.
+The fixture now uses the platform's absolute current directory for mocked
+dispatch. All 16 contract cases passed afterward.
+## Prefix coverage precision
+
+A concrete HTTP request was incorrectly credited to an entire prefix dispatch
+boundary. The inventory scanner now excludes prefix rows from such evidence.
+The regression tests cover both a child URL and the bare prefix. The final
+source scan reports 329 verified, 318 not verified and 36 conditional rows,
+with no source drift. These counts supersede earlier scanner snapshots.
+The focused scanner tests passed after updating their prefix expectations.
+The repository HTTP baseline, dispatch and closed-action checks passed after
+correcting the Windows absolute-root fixture. Ruff passed on changed files.
+## Dataset and profile MCP roundtrip
+
+The isolated real MCP fixture now exercises environment compatibility,
+dataset generation and profile digest. It found that FastMCP decodes JSON
+strings before argument validation, while the repository query accepted only
+text. The public entrypoint now accepts decoded objects and arrays and restores
+the internal text contract. Dataset schemas are parsed before HTTP dispatch;
+invalid JSON returns a contract error. The fixture verifies three generated
+rows and rejection of invalid input. Two integration tests passed. Detailed
+diagnostics were enabled only in the isolated fixture. The installed Hub was
+not changed.
+## Repository history and analysis roundtrip
+
+The isolated Git fixture now creates its own initial commit. MCP assertions
+cover dead code, hotspots, type stubs, impact, deterministic retrieval,
+diagnosis and briefing. An uninitialized knowledge project returns 404 as
+expected. These checks cover fixture behavior only, including the negative
+knowledge path. The repository integration selection passed 2 tests, and the
+question, session repair and plan contract selection passed 73 tests.
+Ruff passed on the changed MCP entrypoint and integration fixture.
+The same fixture also checked package audit (offline verdict remains unknown),
+missing migration schema, detection of a missing SQLite column after adding a
+SQL migration, deterministic rule synthesis and a one-file change split.
+The updated integration selection passed 2 tests. No online vulnerability
+verdict was obtained.
+The initialized knowledge-project MCP/HTTP roundtrip also passed, including
+cross-project isolation and incomplete catalog handling. The migration and
+knowledge selections passed 22 tests. CLI dispatch and unlinked-operation
+selections passed 37 tests using mocked service operations. These results do
+not establish live CLI service control or desktop launch.
+The repository fixture additionally passed Git history search and cross-project
+graph, symbol and impact dispatch with a single authorized root. Multi-root
+behavior was not established by this check.
+The isolated repository test also verified patch and revert against its own
+tracked file, and current versus stale SHA-256 evidence. No workspace files
+were reverted. The fixture disables commit signing and hooks for its own
+temporary Git commit.
+The HTTP GET variants for outline, topology, dead code and Git history passed
+in the isolated fixture. Cross-repository contract analysis matched one
+frontend call and flagged one missing endpoint. The latest source inventory
+has 683 rows, 355 verified by linked assertions, 292 not verified and 36
+conditional, with no source drift. These are inventory classifications, not
+355 independently executed end-to-end acceptance tests.
+## Read-only SQL and HTTP analysis
+
+The isolated HTTP fixture verified symbol references, call graph, refactor
+impact and import resolution. It also read a 101-row SQLite fixture through
+the 100-row response limit. A rejected write previously returned HTTP 500.
+Invalid read-only query requests now return HTTP 400 with a terminal,
+non-retryable response. The database remained unchanged. Eight focused tests
+passed, including the restricted-mode and POST handler contracts.
+The isolated HTTP fixture also saved a project setting, read the new revision
+and rejected a stale revision with 409. Registered operation inventory wire
+tests, static capabilities, repository scope and project configuration checks
+passed 61 tests. Some checks use handler-level fixtures.
+## Desktop bridge and listener-loss regression
+
+The desktop bridge acceptance run found a stale test response containing
+25 projects despite the current eight-project page limit. The fixture now
+returns a valid first page before closing its temporary listener. The test
+confirms the desktop discards partial results and uses the authorized local
+snapshot. Eleven desktop bridge, offline transport, metrics and surface tests
+passed. This does not verify a physical native GUI session.
+## Event stream HTTP roundtrip
+
+The SSE lifecycle and MCP HTTP transport selection passed 55 tests.
+A new real-socket test verified task-scoped replay, delivery of a newly
+published event and reconnection with Last-Event-ID. The test accounts for
+the task creation event already stored by task creation. It passed.
+Three real HTTP memory tests passed for project/task isolation, expiry and
+TTL, and verified-worktree deletion scope. All records were temporary fixtures.
+The business-state HTTP acceptance test passed its publish, rebuild, incident
+and read workflow in temporary Git projects.
+## Incident projection and daemon scope over HTTP
+
+A real HTTP incident capture followed by task lookup exposed an unmarked
+projection collision. The local incident used the filesystem root as its
+repository key while canonical project state used the shared project ID.
+Publication now sets the canonical key. Projection comparison also treats
+an absent optional verified fix and an empty canonical fix equivalently.
+The roundtrip verifies project-isolated incident search, rejection of a
+placeholder fix, resolved incident publication, task lookup, empty daemon
+listing, foreign-task denial and the diagnostics gate. The regression and
+incident/projection suite passed 75 tests. No user daemon was started or stopped.
+## Blackboard conflicts and bounded work admission
+
+The isolated HTTP coordination roundtrip passed with blackboard updates,
+reads, stale-version conflict and cross-project denial. The conflict had
+returned HTTP 500; the handler now returns 409 with a terminal,
+non-retryable response. The roundtrip passed after the fix.
+
+The blackboard and swarm selection passed 101 tests initially, with four
+work-order test failures caused by missing configured text routes in test
+fixtures. The fixtures now explicitly configure a synthetic route and
+enable bounded work where needed. All seven work-order HTTP/MCP command
+tests passed on rerun. These use fake model services and temporary Git
+repositories, so they do not prove live model-driven work execution.
+
+## Work orchestrator regression selection
+
+The 152-case work-orchestrator suite was checked in segments. The first
+126 passed before an HTTP fixture failed admission. The fixture now
+configures its synthetic model and provider before app construction.
+Subsequent checks exposed a missing configured model in a capability test
+and a missing config attribute in a service constructed with __new__.
+These test fixtures were corrected. The remaining cases passed in
+bounded reruns. No real model was called by this suite. The initial
+unbounded run was interrupted after repeated fixture failures.
+
+## Plan and question MCP roundtrip
+
+A real MCP-to-HTTP test created, edited, deleted a planned task, validated
+and archived a plan in a temporary Git project. It also exposed a missing
+session_id in the HTTP ask handler for taskless questions. The handler now
+forwards the supplied session ID. The MCP ask/answer roundtrip and eight
+question-channel tests passed. The separate scoped HTTP test also passed
+for task questions, foreign-root denial, repeated answers and conflicting
+answers. No production plan or question was modified.
+
+## Mutation candidates and reporting endpoints
+
+The isolated repository MCP/HTTP test also generated AST mutation candidates
+for a Python fixture and confirmed the source was unchanged. This generates
+candidates only; it does not execute a mutation testing suite. The same run
+checked HTTP test-matrix, benchmark summary and telemetry timeline responses.
+Both tests in the module passed.
+
+## Preprocessing lifecycle recheck
+
+The cross-surface lifecycle test passed. The first combined run then failed
+the HTTP pause projection assertion. The same HTTP test passed alone and
+when rerun with the cross-surface test. Nine registered/isolated lifecycle
+tests also passed. The initial failure is intermittent and its cause remains
+unconfirmed. No production preprocessing was changed.
+
+Three repeated isolated HTTP pause/resume tests passed after the intermittent
+failure. The cause remains unconfirmed.
+
+## Operational log HTTP paging
+
+A real HTTP fixture wrote a temporary supervisor log, listed sources, read
+two cursor pages and rejected a path-like source ID. The default diagnostic
+gate returned 409 as intended. The isolated test explicitly enabled detailed
+diagnostics and passed. No user log was read.
+
+## Current hardware limit
+
+On 2026-12-28, nvidia-smi reported RTX 5070 Ti, 16,303 MiB total,
+2,737 MiB used and 13,259 MiB free, with 18% utilization. The previously
+recorded Mistral95 admission requires 13 GiB plus 2 GiB headroom. Available
+memory remains below that guard. No new Mistral95 inference was started and
+no application was stopped. GPU availability may change.
+
+## MCP semantic fallback, refresh and evaluation
+
+The isolated MCP/HTTP repository test verified semantic and intelligence
+queries against an indexed Python fixture with Serena explicitly disabled.
+Both returned code-index results and reported the fallback. This does not
+verify an installed Serena server.
+
+An isolated preprocessing test verified refresh and business-logic requeue
+using a seeded completed project. Background execution was disabled and the
+queue wakeup was suppressed. The separate business refresh test passed.
+
+The MCP/HTTP evaluation test used synthetic evaluation and generation results.
+It verified baseline, regression and stable history, plus valid and invalid
+Python speculative drafts. No model quality or throughput was measured.
+The same MCP/HTTP test also exercised repository delegation with a real
+temporary source file and a synthetic advisory response. The delegated
+context contained the source symbol. No live model was invoked.
+## Git and code-index HTTP reads
+
+The isolated Git fixture verified HTTP Git status after a source change,
+worktree listing, symbol lookup, symbol overview, diagnostics and
+implementation lookup. The index returned the expected calculate symbol.
+Both repository-analysis tests passed. These routes used the local index;
+live language-server behavior was not verified.
+The repository MCP/HTTP fixture additionally verified file discovery,
+file metadata, structural search, synthetic secret detection without
+returning the secret, dependency slicing, invariant coverage, package audit,
+API extraction and reachability analysis. Two tests passed. Package audit
+used bundled offline rules and cannot establish current vulnerability status.
+The MCP/HTTP test also generated a regression-test skeleton from a supplied
+diff using synthetic model output. It verified that the result remains marked
+unvalidated and requires review. Migration drift and read-only database
+preservation passed alongside 21 focused migration tests.

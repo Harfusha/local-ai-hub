@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import json
 import os
@@ -70,9 +71,9 @@ def openvino_device_candidates(config: dict[str, Any], requested: str = "auto") 
             return exact
         if "." in requested_norm:
             return []
-        family = [device for device in available if _normalise_device(device).split(".", 1)[0] == requested_norm]
-        if family:
-            return family
+        family_matches = [device for device in available if _normalise_device(device).split(".", 1)[0] == requested_norm]
+        if family_matches:
+            return family_matches
         return []
 
     raw_priority = cfg.get("device_priority", ["NPU", "GPU", "CPU"])
@@ -122,7 +123,7 @@ def _torch_gpu_route_for_hardware(gpus: list[Any]) -> tuple[str, str] | None:
 
 def _onnx_providers() -> set[str]:
     try:
-        import onnxruntime as ort
+        ort = importlib.import_module("onnxruntime")
 
         return {str(item) for item in ort.get_available_providers()}
     except Exception:
@@ -179,20 +180,20 @@ def _dxgi_adapters() -> list[dict[str, Any]]:
 
     def method(pointer: Any, index: int, result: Any, *args: Any) -> Any:
         table = ctypes.cast(pointer, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
-        return ctypes.WINFUNCTYPE(result, ctypes.c_void_p, *args)(table[index])
+        return getattr(ctypes, "WINFUNCTYPE")(result, ctypes.c_void_p, *args)(table[index])
 
     factory = ctypes.c_void_p()
     try:
         # IDXGIFactory::EnumAdapters, IDXGIAdapter::GetDesc. Preserve indices,
         # including gaps for unsupported/software adapters. Never map WMI order.
         iid = (ctypes.c_ubyte * 16).from_buffer_copy(UUID("7b7166ec-21c7-44ae-b21a-c9ae321ae369").bytes_le)
-        create = ctypes.WinDLL("dxgi").CreateDXGIFactory
+        create = getattr(ctypes, "WinDLL")("dxgi").CreateDXGIFactory
         create.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
         create.restype = ctypes.c_long
         if create(ctypes.byref(iid), ctypes.byref(factory)) < 0 or not factory.value:
             return []
         enum_adapter = method(factory, 7, ctypes.c_long, ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p))
-        adapters = []
+        adapters: list[dict[str, Any]] = []
         vendors = {0x8086: "intel", 0x1002: "amd", 0x10DE: "nvidia", 0x5143: "qualcomm"}
         for index in range(32):
             adapter = ctypes.c_void_p()
@@ -234,7 +235,7 @@ def onnx_model_kwargs(device: str) -> dict[str, Any]:
     match = re.fullmatch(r"DmlExecutionProvider:(\d+)", str(device), re.IGNORECASE)
     if not match:
         return {"provider": str(device)}
-    import onnxruntime as ort
+    ort = importlib.import_module("onnxruntime")
 
     session_options = ort.SessionOptions()
     session_options.enable_mem_pattern = False

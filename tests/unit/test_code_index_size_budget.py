@@ -227,6 +227,41 @@ def test_size_limit_preserves_protected_roots_and_reports_remaining_overage(tmp_
     index.close()
 
 
+@pytest.mark.parametrize("outcome", ["success", "incomplete", "exception"])
+def test_partial_cleanup_never_postpones_full_maintenance(tmp_path, outcome):
+    db_path = tmp_path / "preprocess.sqlite3"
+    with closing(sqlite3.connect(db_path)) as con:
+        con.execute("CREATE TABLE projects(root TEXT,status TEXT,paused INTEGER,last_error TEXT,next_check_at REAL,retry_after REAL)")
+        con.execute("INSERT INTO projects VALUES (?, 'running', 0, NULL, NULL, NULL)", (str(tmp_path / "missing"),))
+        con.commit()
+    worker = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    worker._db_maintenance_lock = threading.Lock()
+    worker._db_lock = threading.RLock()
+    worker._last_db_maintenance = 1000
+    worker._db_maintenance_retry_interval = 1800
+    def connect():
+        con = sqlite3.connect(db_path)
+        con.row_factory = sqlite3.Row
+        return con
+    worker._connect = connect
+    worker._project_root_state = lambda _root: "missing"
+    calls = []
+    def cleanup(**_kwargs):
+        calls.append(True)
+        if outcome == "exception":
+            raise sqlite3.OperationalError("fixture failure")
+        return {"success": outcome == "success"}
+    worker._cleanup_deleted_projects_locked = cleanup
+    assert worker._cleanup_missing_projects_before_interval(1100) is (outcome != "exception")
+    assert worker._last_db_maintenance == 1000
+    assert worker._db_maintenance_retry_interval == 1800
+    assert worker._cleanup_missing_projects_before_interval(1399) is False
+    assert len(calls) == 1
+    worker._cleanup_missing_projects_before_interval(1400)
+    assert len(calls) == 2
+    assert worker._last_db_maintenance == 1000
+
+
 def test_idle_maintenance_protects_running_roots_and_rechecks_over_budget(tmp_path, monkeypatch):
     db_path = tmp_path / "preprocess.sqlite3"
     registered_root = str(tmp_path / "active-worktree")
@@ -633,9 +668,12 @@ def test_symbol_lookup_reports_unknown_coverage_when_eviction_check_fails(tmp_pa
     index.close()
 
 
-def test_eviction_marker_requeues_only_when_root_is_requested(tmp_path):
+def test_eviction_marker_requeues_only_when_root_is_requested(tmp_path, monkeypatch, request):
     from local_ai_hub.preprocess import ProjectPreprocessor
 
+    # This test checks the durable queue transition before a worker consumes it.
+    for loop in ("_cpu_loop", "_gpu_loop", "_fs_watcher_loop"):
+        monkeypatch.setattr(ProjectPreprocessor, loop, lambda *_args, **_kwargs: None)
     root = tmp_path / "repo"
     root.mkdir()
     cfg = {
@@ -646,6 +684,7 @@ def test_eviction_marker_requeues_only_when_root_is_requested(tmp_path):
         cfg, services=None, rag=None, scheduler=None, runtime=None,
         repo_tools=RepositoryTools(cfg), code_index=None,
     )
+    request.addfinalizer(prep.close)
     prep._init_db()
     prep._rebalance_processing_slots = lambda _con, preferred_root=None: None
     with closing(prep._connect()) as con:

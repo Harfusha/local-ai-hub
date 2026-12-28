@@ -185,6 +185,14 @@ fn render_endpoint_benchmark_group(
     } else {
         width
     };
+    let measurement = |item: &Value| {
+        if latency_table {
+            item["p95_ms"].as_f64().filter(|ms| ms.is_finite() && *ms >= 0.0)
+        } else {
+            item["calls"].as_u64().map(|n| n as f64)
+        }
+    };
+    let peak = rows.iter().filter_map(|row| measurement(row)).reduce(f64::max).filter(|n| *n > 0.0);
     for (index, item) in rows.iter().enumerate() {
         let kind = match item["type"].as_str() {
             Some("endpoint") => "HTTP",
@@ -223,6 +231,10 @@ fn render_endpoint_benchmark_group(
                 ui.set_width(name_span);
                 ui.add(egui::Label::new(egui::RichText::new(&name).strong()).truncate())
                     .on_hover_text(&name);
+                if let Some((observed, max)) = measurement(item).zip(peak) {
+                    let color = theme::series_color(ui, if latency_table { 1 } else { 2 });
+                    theme::progress_track(ui, (observed / max) as f32, name_span, color);
+                }
             };
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(
@@ -264,6 +276,49 @@ fn request_action_counts(snapshot: &Value) -> (usize, BTreeMap<String, usize>) {
     (total, counts)
 }
 
+fn request_page_outcomes(snapshot: &Value) -> [u64; 3] {
+    let mut counts = [0; 3];
+    if let Some(table) = records::records("Requests", snapshot) {
+        for row in table.values {
+            counts[match records::request_outcome_label(row) {
+                "Succeeded" => 0,
+                "Failed" => 1,
+                _ => 2,
+            }] += 1;
+        }
+    }
+    counts
+}
+
+fn request_page_summary(ui: &mut egui::Ui, locale: crate::settings::Locale, snapshot: &Value) {
+    let [succeeded, failed, unknown] = request_page_outcomes(snapshot);
+    let parts = [
+        (translations::text(locale, "Completed"), succeeded, theme::status_color(ui, Some(true))),
+        (translations::text(locale, "Failed"), failed, ui.visuals().error_fg_color),
+        (translations::text(locale, "Unknown"), unknown, theme::muted(ui)),
+    ];
+    let width = ui.available_size_before_wrap().x;
+    if width < 310.0 { return; }
+    // Reserve the chart height in this horizontal row so its top aligns with the search field.
+    ui.allocate_ui_with_layout(egui::vec2(width.min(395.0), 32.0),
+        egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.spacing_mut().interact_size.y = 18.0;
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.small(match locale {
+                    crate::settings::Locale::English => "Loaded page",
+                    crate::settings::Locale::Czech => "Načtená stránka",
+                });
+                for &(label, count, color) in &parts {
+                    if count > 0 {
+                        ui.label(egui::RichText::new(format!("{label} {count}")).small().strong().color(color));
+                    }
+                }
+            });
+            theme::distribution_track(ui, &parts);
+        });
+}
+
 fn request_action_label(locale: crate::settings::Locale, action: &str) -> String {
     translations::request_action_label(locale, action)
 }
@@ -271,6 +326,25 @@ fn request_action_label(locale: crate::settings::Locale, action: &str) -> String
 const TRACE_SEARCH_SCOPE_NOTICE: &str = "Filters, including the selected request ID, apply before paging.";
 const TRACE_ACTION_FILTER_HELP: &str = "Action matches exactly; HTTP traces use the request path.";
 const TRACE_ACCESS_POLICY: &str = "Full inputs and outputs are captured only when detailed telemetry is enabled. Stored details appear as recorded; local access only; separate local retention policy.";
+
+fn trace_duration_range(ui: &mut egui::Ui, locale: crate::settings::Locale, items: &[Value]) {
+    let measured = items.iter()
+        .filter_map(|row| row["duration_ms"].as_f64())
+        .filter(|ms| ms.is_finite() && *ms >= 0.0);
+    let Some((low, high)) = measured.map(|ms| (ms, ms))
+        .reduce(|(lo, hi), (ms, _)| (lo.min(ms), hi.max(ms))) else { return };
+    if low == high { return; }
+    let label = match locale {
+        crate::settings::Locale::English => "Loaded times",
+        crate::settings::Locale::Czech => "Časy na stránce",
+    };
+    let range = if low >= 1000.0 {
+        format!("{:.1}–{:.1} s", low / 1000.0, high / 1000.0)
+    } else {
+        format!("{low:.0}–{high:.0} ms")
+    };
+    theme::badge(ui, &format!("{label} · {range}"), theme::series_color(ui, 2));
+}
 
 fn trace_content_label(field: &str, locale: crate::settings::Locale) -> &'static str {
     match field {
@@ -426,12 +500,17 @@ fn render_endpoint_summary(
         },
     );
     let monitoring_note = translations::text(locale, "Counts include manual reads.");
+    let missing_counts = ["total_items", "active_count", "failing_count", "slow_count", "unused_count"]
+        .iter().all(|key| endpoint_count(snapshot, key).is_none());
     let scope_period = ui.horizontal_wrapped(|ui| {
         ui.strong(scope_label);
         ui.weak("·");
         ui.label(period_label);
         ui.weak("·");
         ui.label(monitoring_note);
+        if missing_counts {
+            ui.weak(translations::text(locale, "Endpoint totals are unavailable."));
+        }
     });
     scope_period.response.widget_info(|| {
         egui::WidgetInfo::labeled(
@@ -454,18 +533,37 @@ fn render_endpoint_summary(
             (EndpointSummaryAction::Slow, "slow", "slow_count"),
             (EndpointSummaryAction::Unused, "unused", "unused_count"),
         ] {
-            let count = endpoint_count(snapshot, key).map_or_else(
-                || translations::text(locale, "Unavailable").to_owned(),
-                |count| count.to_string(),
+            let label = endpoint_scope_label(locale, scope);
+            let title = match endpoint_count(snapshot, key) {
+                Some(count) => format!("{label} · {count}"),
+                None if missing_counts => label.to_owned(),
+                None => format!("{label} · {}", translations::text(locale, "Unavailable")),
+            };
+            let response = ui.add_enabled(
+                enabled,
+                egui::Button::new(title).selected(selected_scope == scope),
             );
-            if ui
-                .add_enabled(
-                    enabled,
-                    egui::Button::new(format!("{} · {count}", endpoint_scope_label(locale, scope)))
-                        .selected(selected_scope == scope),
-                )
-                .clicked()
-            {
+            // Slow and failing can overlap. Compare each filter to the full inventory.
+            if let (Some(n), Some(total)) = (endpoint_count(snapshot, key), endpoint_count(snapshot, "total_items")) {
+                if total > 0 && n <= total && scope != "all" {
+                    let color = match scope {
+                        "failing" => ui.visuals().error_fg_color,
+                        "slow" => ui.visuals().warn_fg_color,
+                        "unused" => theme::muted(ui),
+                        _ => theme::accent(ui),
+                    };
+                    let rect = response.rect.shrink2(egui::vec2(6.0, 2.0));
+                    let start = rect.left_bottom();
+                    let ratio = n as f64 / total as f64;
+                    response.clone().on_hover_text(format!("{label} · {n} / {total}  ({:.1}%)", ratio * 100.0));
+                    let width = rect.width() * ratio as f32;
+                    if width > 0.0 {
+                        ui.painter().line_segment([start, start + egui::vec2(width, 0.0)],
+                            egui::Stroke::new(2.0, color));
+                    }
+                }
+            }
+            if response.clicked() {
                 selected = Some(action);
             }
         }
@@ -1056,7 +1154,7 @@ impl Desktop {
                 .filter(|_| self.snapshot_view == "Requests")
                 .map(request_action_counts)
                 .unwrap_or_default();
-                let reset_with_loaded_count = !self.raw_view && ui.available_width() < 640.0;
+            let reset_with_loaded_count = !self.raw_view && ui.available_width() < 640.0;
             let can_reset_request_filters = active_filter_count > 0
                 || self.telemetry_before != 0
                 || !self.telemetry_page_back.is_empty();
@@ -1342,7 +1440,7 @@ impl Desktop {
                         translations::text(self.locale, "Sorting, page size and ID"),
                     ),
                 ] {
-                    let response = ui.selectable_label(active == Some(panel), label);
+                    let response = ui.add(egui::Button::new(label).selected(active == Some(panel)));
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), full_label)
                     });
@@ -1354,12 +1452,20 @@ impl Desktop {
                         });
                     }
                 }
+                if request_count > 1 && !self.raw_view && ui.available_size_before_wrap().x >= 310.0 {
+                    if let Some(snapshot) = self.snapshot.as_ref() {
+                        request_page_summary(ui, self.locale, snapshot);
+                    }
+                }
             });
             if !self.raw_view {
-                ui.small(translations::text(
-                    self.locale,
-                    "Search covers retained history; other filters apply to the loaded page.",
-                ));
+                ui.add(
+                    egui::Label::new(egui::RichText::new(translations::text(
+                        self.locale,
+                        "Search covers retained history; other filters apply to the loaded page.",
+                    )).small().color(theme::muted(ui)))
+                    .wrap(),
+                );
             }
             if active == Some(RequestPanel::Filters) {
                 let fields = &mut self.request_fields;
@@ -1471,12 +1577,8 @@ impl Desktop {
             }
             if reported_next.is_some() || self.telemetry_before != 0 || !self.telemetry_page_back.is_empty() {
                 ui.horizontal_wrapped(|ui| {
-                    let newest = ui
-                        .add_enabled(
-                            self.telemetry_before != 0,
-                            egui::Button::new(translations::text(self.locale, "Newest requests")),
-                        )
-                        .clicked();
+                    let newest = self.telemetry_before != 0
+                        && ui.button(translations::text(self.locale, "Newest requests")).clicked();
                     let newer = ui
                         .add_enabled(
                             !self.telemetry_page_back.is_empty(),
@@ -1509,7 +1611,7 @@ impl Desktop {
         if self.current() == "Telemetry history" {
             ui.small(translations::text(
                 self.locale,
-                "Search and filters apply only to the loaded page.",
+                "Search covers retained history; other filters apply to the loaded page.",
             ));
             ui.horizontal_wrapped(|ui| {
                 let previous = self.telemetry_limit;
@@ -2510,6 +2612,37 @@ impl Desktop {
                         self.refresh(ctx);
                     }
                 }
+                let active = [
+                    !self.trace_kind.is_empty(), !self.trace_action.trim().is_empty(),
+                    !self.trace_query.trim().is_empty(), !self.trace_request_id.trim().is_empty(),
+                    self.trace_min_ms > 0, !matches!(self.trace_state.as_str(), "" | "running" | "failed"),
+                ].into_iter().filter(|v| *v).count();
+                let name = translations::text(self.locale, "Filters");
+                let caption = if active > 0 { format!("{name} ({active})") } else { name.to_owned() };
+                if ui.add(egui::Button::new(caption).selected(filters_expanded)).clicked()
+                {
+                    filters_expanded = !filters_expanded;
+                    ui.ctx()
+                        .data_mut(|data| data.insert_temp(filters_id, filters_expanded));
+                }
+                let trace_tools_full = translations::text(self.locale, "Trace tools");
+                let trace_tools_label = translations::text(
+                    self.locale,
+                    if compact_toolbar { "Options" } else { "Trace tools" },
+                );
+                let trace_tools = ui
+                    .add(egui::Button::new(trace_tools_label).selected(self.shell.expanded_actions))
+                    .on_hover_text(trace_tools_full);
+                trace_tools.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        ui.is_enabled(),
+                        trace_tools_full,
+                    )
+                });
+                if trace_tools.clicked() {
+                    self.shell.expanded_actions = !self.shell.expanded_actions;
+                }
                 let telemetry_full = translations::text(self.locale, "Telemetry settings");
                 let telemetry_label = translations::text(
                     self.locale,
@@ -2525,34 +2658,10 @@ impl Desktop {
                     )
                 });
                 telemetry_settings = telemetry_button.clicked();
-                if ui
-                    .selectable_label(
-                        filters_expanded,
-                        translations::text(self.locale, "Filters"),
-                    )
-                    .clicked()
-                {
-                    filters_expanded = !filters_expanded;
-                    ui.ctx()
-                        .data_mut(|data| data.insert_temp(filters_id, filters_expanded));
-                }
-                let trace_tools_full = translations::text(self.locale, "Trace tools");
-                let trace_tools_label = translations::text(
-                    self.locale,
-                    if compact_toolbar { "Options" } else { "Trace tools" },
-                );
-                let trace_tools = ui
-                    .selectable_label(self.shell.expanded_actions, trace_tools_label)
-                    .on_hover_text(trace_tools_full);
-                trace_tools.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::Role::Button,
-                        ui.is_enabled(),
-                        trace_tools_full,
-                    )
-                });
-                if trace_tools.clicked() {
-                    self.shell.expanded_actions = !self.shell.expanded_actions;
+                if ui.available_size_before_wrap().x >= 245.0 && self.snapshot_view == "Trace index" {
+                    if let Some(items) = self.snapshot.as_ref().and_then(|v| v["items"].as_array()) {
+                        trace_duration_range(ui, self.locale, items);
+                    }
                 }
             });
             if telemetry_settings {
@@ -2711,7 +2820,7 @@ impl Desktop {
                 .as_ref()
                 .filter(|_| self.snapshot_view == "Trace index")
                 .and_then(|v| v["total"].as_i64());
-            if self.trace_offset > 0 || total.map_or(true, |count| count > 100) {
+            if self.trace_offset > 0 || total.is_some_and(|count| count > 100) {
                 ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(
@@ -2733,13 +2842,20 @@ impl Desktop {
                     self.trace_offset += 100;
                     self.refresh(ctx);
                 }
-                ui.label(format!(
-                    "Offset {} / {}",
-                    self.trace_offset,
-                    total
-                        .map(|n| n.to_string())
-                        .unwrap_or_else(|| "unknown".into())
-                ));
+                let page = self.trace_offset / 100 + 1;
+                let caption = match self.locale {
+                    crate::settings::Locale::Czech => "Strana",
+                    crate::settings::Locale::English => "Page",
+                };
+                if let Some(total) = total.filter(|n| *n > self.trace_offset) {
+                    let pages = 1 + (total - 1) / 100;
+                    ui.strong(format!("{caption} {page} / {pages}"));
+                    if ui.available_size_before_wrap().x >= 110.0 {
+                        theme::meter(ui, page as f32 / pages as f32, None, 100.0, theme::accent(ui));
+                    }
+                } else {
+                    ui.weak(format!("{caption} {page}"));
+                }
                 });
             }
             if self.shell.expanded_actions {
@@ -3031,6 +3147,16 @@ mod endpoint_filter_label_tests {
             Some(false),
             "overview drill-down opens the list presentation"
         );
+    }
+
+    #[test]
+    fn page_outcomes_keep_unknown_results_and_http_failures_separate() {
+        let snapshot = json!({"timeline": [
+            {"success":true,"status_code":200}, {"success":false,"status_code":200},
+            {"status_code":503}, {"error_type":"outcome_unknown","status_code":504},
+            {"status_code":200}
+        ]});
+        assert_eq!(super::request_page_outcomes(&snapshot), [1, 2, 2]);
     }
 
     #[test]

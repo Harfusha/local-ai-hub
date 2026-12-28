@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import stat
 from typing import Any
 
 
@@ -38,17 +39,25 @@ class PreprocessInventoryMixin:
         deleted: set[str] = set()
         topology_changed = False
         for rel in paths:
-            target = (base / rel).resolve(strict=False)
+            relative = services_module.Path(rel)
+            if relative.is_absolute() or ".." in relative.parts:
+                return False
+            target = base / relative
             try:
-                target.relative_to(base)
-            except ValueError:
+                if self.repo_tools._inventory_path_has_link(base, target):
+                    # A link can replace a previously indexed file. A full
+                    # inventory removes its stale reference without following it.
+                    return False
+                info = target.lstat()
+            except FileNotFoundError:
+                if rel in old:
+                    deleted.add(rel)
+                    topology_changed = True
                 continue
-            if target.is_file():
-                try:
-                    stat = target.stat()
-                except OSError:
-                    continue
-                size, mtime_ns = int(stat.st_size), int(stat.st_mtime_ns)
+            except (OSError, ValueError):
+                return False
+            if stat.S_ISREG(info.st_mode):
+                size, mtime_ns = int(info.st_size), int(info.st_mtime_ns)
                 if size > int(getattr(self.repo_tools, "max_file_bytes", size)) or not self._project_path_allowed(
                     root, rel, settings, phase="preprocess", size_bytes=size,
                     path_policy=path_policy,
@@ -102,10 +111,14 @@ class PreprocessInventoryMixin:
         manifest_changed = any(services_module.Path(path).name in manifest_names for path in content_changed)
         changed_count = len(content_changed)
         major = topology_changed or manifest_changed or changed_count >= int(self.cfg.get("major_change_files", 60))
-        if changed_count and not topology_changed:
-            changed_ratio = changed_count / max(1, len(old))
-            ratio_min_files = max(2, int(self.cfg.get("major_change_ratio_min_files", 12)))
-            major = major or (changed_count >= ratio_min_files and changed_ratio >= float(self.cfg.get("major_change_ratio", 0.15)))
+        ratio_min_files = max(2, int(self.cfg.get("major_change_ratio_min_files", 12)))
+        if changed_count >= ratio_min_files and not topology_changed and not major:
+            # The old rows above cover only the dirty batch. Use the whole
+            # project as the denominator, matching the full inventory path.
+            with self._db_lock, services_module.closing(self._connect()) as con:
+                total_files = con.execute("SELECT COUNT(*) FROM file_refs WHERE root=?", (root,)).fetchone()[0]
+            changed_ratio = changed_count / max(1, total_files)
+            major = changed_ratio >= float(self.cfg.get("major_change_ratio", 0.15))
         generation = int(row.get("generation", 0)) + (1 if major else 0)
 
         def _apply(con: services_module.sqlite3.Connection) -> None:
@@ -149,6 +162,9 @@ class PreprocessInventoryMixin:
                 "models": {k: self.config.get("models", {}).get(k) for k in ("fast_code", "heavy_code", "reasoning")},
                 "analyzer": services_module.PREPROCESS_ANALYZER_VERSION,
                 "project_config": getattr(self._project_config_context(root)[1], "config_digest", ""),
+                "project_type": getattr(settings, "project_type", None),
+                "solution_path": getattr(settings, "solution_path", None),
+                "language_overrides": getattr(settings, "language_overrides", {}),
             })
         inventory_hash = services_module.stable_hash({"previous": row.get("inventory_hash"), "dirty": sorted(content_changed)})
         if not content_changed:

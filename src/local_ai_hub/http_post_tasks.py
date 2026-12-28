@@ -556,6 +556,7 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
                     }); return
                 result = services_module.APP.agent_tasks.ask_question(
                     root=request_root,
+                    session_id=payload.get("session_id", ""),
                     question=payload.get("question", ""),
                     task_id=task_id,
                     actor=actor,

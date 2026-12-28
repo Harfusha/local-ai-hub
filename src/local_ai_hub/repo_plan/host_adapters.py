@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Iterator, Any
 
 from local_ai_hub.agent_instruction_contracts import HUB_FIRST_ROUTING
 
@@ -69,7 +69,7 @@ class HostConnectionStatus(str, Enum):
     UNKNOWN = "unknown"
 
 
-def _contract_token(value: str, name: str, *, limit: int = 200) -> str:
+def _contract_token(value: object, name: str, *, limit: int = 200) -> str:
     if not isinstance(value, str) or not value or len(value) > limit:
         raise ValueError(f"invalid {name}")
     if any(char.isspace() or ord(char) < 32 for char in value):
@@ -975,7 +975,8 @@ def record_shadow_observation(
         payload["source_stream_ref"] = request.source_stream_ref
     if request.source_result is not None:
         payload["source_result"] = request.source_result
-    if not math.isfinite(payload["observed_at"]):
+    observed_at = payload["observed_at"]
+    if not isinstance(observed_at, (int, float)) or not math.isfinite(observed_at):
         return result(HostOperationStatus.UNCERTAIN, "invalid_observation_time")
 
     from local_ai_hub.agent_events import AgentEvent
@@ -1541,7 +1542,7 @@ class SteeringManager:
             return {"success": True, "steering_id": steering_id, "record": record}
 
     @contextmanager
-    def _locked(self):
+    def _locked(self) -> Iterator[None]:
         from .host_hooks import confined_path
         lock = confined_path(self.repo_root, self.steering_dir / ".inbox.lock")
         try:

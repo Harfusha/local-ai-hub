@@ -25,6 +25,30 @@ def test_stale_evidence_cannot_claim_verified():
     assert result["stale"] is True
 
 
+def test_git_line_ending_checkout_match_bounds_every_git_phase(tmp_path, monkeypatch):
+    blob = b"value = 1\n"
+    object_id = "a" * 40
+    timeouts = []
+
+    def fake_run(args, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        if args[3:5] == ["ls-files", "--stage"]:
+            output = f"100644 {object_id} 0\tsample.py\0".encode("ascii")
+        elif args[3:5] == ["cat-file", "-s"]:
+            output = str(len(blob)).encode("ascii")
+        else:
+            output = blob
+        return type("Completed", (), {"returncode": 0, "stdout": output})()
+
+    monkeypatch.setattr(evidence_module.subprocess, "run", fake_run)
+    digest = hashlib.sha256(blob).hexdigest()
+
+    assert EvidenceStore._git_line_ending_checkout_match(
+        str(tmp_path), "sample.py", digest, digest,
+    )
+    assert timeouts == [2.0, 2.0, 2.0]
+
+
 def test_current_evidence_identity_requires_current_source_and_stored_row(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()

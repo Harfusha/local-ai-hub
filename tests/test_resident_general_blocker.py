@@ -4,7 +4,15 @@ import pytest
 
 from local_ai_hub.basalt_provider import BasaltProviderRouter
 from local_ai_hub.resident_model_projection import resident_general_route
-from tests.test_http_models_get_t18 import _resident_general_fixture
+from tests.test_http_models_get_t18 import _resident_general_fixture as _base_resident_general_fixture
+
+
+def _resident_general_fixture():
+    app, router = _base_resident_general_fixture()
+    app.config["basalt"]["models"]["basalt:fixture"].update(
+        alias="fixture", executable="fixture.exe", python="fixture-python.exe",
+    )
+    return app, router
 
 
 def test_installed_digest_cannot_certify_stale_resident():

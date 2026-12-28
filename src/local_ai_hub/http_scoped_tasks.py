@@ -9,12 +9,15 @@ from threading import Lock
 # Each entry is (running, next). Requests arriving after a read starts
 # must not consume its result: a write may already have committed.
 _page_lock = Lock()
-_pages: dict[tuple, tuple[Future, Future | None]] = {}
+_Page = dict[str, Any]
+_PageKey = tuple[object, ...]
+_pages: dict[_PageKey, tuple[Future[_Page], Future[_Page] | None]] = {}
 
 
-def grouped_task_page(key: tuple, read: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+def grouped_task_page(key: _PageKey, read: Callable[[], _Page]) -> _Page:
     with _page_lock:
         running, queued = _pages.get(key, (None, None))
+        current: Future[_Page]
         if running is None:
             current = Future()
             _pages[key] = (current, None)
@@ -40,7 +43,7 @@ def grouped_task_page(key: tuple, read: Callable[[], dict[str, Any]]) -> dict[st
     return page
 
 
-def _finish_group(key: tuple) -> None:
+def _finish_group(key: _PageKey) -> None:
     with _page_lock:
         _, queued = _pages.pop(key)
         if queued is not None:

@@ -603,6 +603,8 @@ def test_search_marks_heuristic_rerank_as_degraded_not_model_reranked(tmp_path):
     assert result["reranked"] is False
     assert result["degraded"] is True
     assert result["fallback"] == "heuristic_rerank"
+    assert result["fallback_used"] is True
+    assert result["fully_indexed"] is True
 
 
 @pytest.mark.parametrize("backend,configured_fallback,expected_fallback", [

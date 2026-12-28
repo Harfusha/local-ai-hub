@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING
+
+from .agent_task_contract import TaskStoreContract
+
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import replace
 from hashlib import sha256
@@ -8,7 +12,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import time
-from typing import Any
+from typing import Any, TypeVar
 from uuid import uuid4
 
 from .agent_events import AgentEvent
@@ -32,10 +36,14 @@ from .task_memory_wire import task_memory_wire_tokens
 from .work_fencing import FencingLeaseStore
 
 
+_WriteResult = TypeVar("_WriteResult")
 _PLAN_RECONCILIATION_AUTHORITY = object()
 
 
-TaskStore = None
+if TYPE_CHECKING:
+    from .agent_tasks import TaskStore
+else:
+    TaskStore = None
 
 
 def _task_transition_allowed(source: TaskStatus, target: TaskStatus, contract: GoalContract) -> bool:
@@ -46,13 +54,13 @@ def _task_transition_allowed(source: TaskStatus, target: TaskStatus, contract: G
     return target in VALID_TRANSITIONS.get(source, set())
 
 
-class TaskLifecycleMixin:
+class TaskLifecycleMixin(TaskStoreContract):
     def _run_ordered_task_write(
         self,
-        write: Any,
+        write: Callable[[sqlite3.Connection], tuple[_WriteResult, list[AgentEvent]]],
         *,
         timeout_seconds: float | None = None,
-    ) -> Any:
+    ) -> _WriteResult:
         connection_options: dict[str, Any] = {"isolation_level": None}
         if timeout_seconds is not None:
             connection_options["timeout_seconds"] = timeout_seconds
@@ -210,6 +218,8 @@ class TaskLifecycleMixin:
         try:
             from .verification_rules import _task_execution_root
 
+            if not isinstance(self, TaskStore):
+                raise TypeError("Task lifecycle requires a TaskStore")
             repository_root = _task_execution_root(self, task)
         except Exception as exc:
             raise CompletionGateError("Cannot transition to COMPLETED: trusted task project root is unavailable") from exc
@@ -1346,9 +1356,12 @@ class TaskLifecycleMixin:
             raise ValueError("session_id must be a string")
         if execution_patch is not None and type(execution_patch) is not dict:
             raise ValueError("execution_patch must be an object")
-        acceptance_criteria = (
-            candidate_contract.acceptance_criteria if candidate_contract is not None else tuple(contract_input)
-        )
+        if candidate_contract is not None:
+            acceptance_criteria = candidate_contract.acceptance_criteria
+        else:
+            if not isinstance(contract_input, (list, tuple)):
+                raise ValueError("contract must be an acceptance criteria array")
+            acceptance_criteria = tuple(contract_input)
         current = self._task_for_mutation(task_id)
         if current is None:
             raise KeyError(f"Task {task_id} not found")

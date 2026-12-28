@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from functools import lru_cache
 import hashlib
 import json
@@ -8,6 +9,7 @@ from pathlib import Path
 import stat
 import subprocess
 import uuid
+from typing import Any
 
 _GIT_PROJECT_ID_KEY = "local-ai-hub.project-id"
 MAX_SOURCE_PATH_INVENTORY_BYTES = 8_000_000
@@ -57,6 +59,8 @@ def read_git_project_id(repo_root: str | Path) -> str | None:
     try:
         values = result.stdout.splitlines()
         if len(values) != 1:
+            raise ValueError
+        if not isinstance(values[0], str):
             raise ValueError
         project_id = values[0].strip()
         if str(uuid.UUID(project_id)) != project_id.lower():
@@ -145,6 +149,43 @@ def persist_git_project_id(repo_root: str | Path, project_id: str) -> None:
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError("Git project identity could not be saved") from exc
 
+def _read_project_manifest(root: Path) -> bytes | None:
+    """Read a bounded regular manifest without following redirected workspace paths."""
+    directory = root / ".local-ai-hub"
+    path = directory / "project.json"
+
+    def redirected(info: os.stat_result) -> bool:
+        return (stat.S_ISLNK(info.st_mode) or bool(
+            getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        ))
+
+    try:
+        try:
+            directory_info = directory.lstat()
+        except FileNotFoundError:
+            return None
+        if redirected(directory_info) or not stat.S_ISDIR(directory_info.st_mode):
+            raise ValueError("project manifest directory must be a regular directory")
+        try:
+            file_info = path.lstat()
+        except FileNotFoundError:
+            return None
+        if redirected(file_info) or not stat.S_ISREG(file_info.st_mode):
+            raise ValueError("project manifest must be a regular file")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(file_info, opened):
+                raise ValueError("project manifest changed during lookup")
+            contents = stream.read(65537)
+        if (len(contents) > 65536 or not os.path.samestat(directory_info, directory.lstat())
+                or not os.path.samestat(file_info, path.lstat())):
+            raise ValueError("project manifest is oversized or changed during lookup")
+        return contents
+    except OSError as exc:
+        raise ValueError("project manifest is unavailable") from exc
+
+
 def project_scope_id(repo_root: str | Path, *, reuse_git_config: bool = False) -> str:
     """Return the stable manifest identity; non-project workspaces stay path-local."""
     root = Path(repo_root).expanduser().resolve(strict=True)
@@ -158,12 +199,10 @@ def project_scope_id(repo_root: str | Path, *, reuse_git_config: bool = False) -
             raise ValueError("Git project configuration changed during lookup")
         return result
 
-    manifest_path = root / ".local-ai-hub" / "project.json"
-    if manifest_path.is_symlink():
-        raise ValueError("project manifest must not be a symlink")
-    if manifest_path.exists():
+    manifest_bytes = _read_project_manifest(root)
+    if manifest_bytes is not None:
         try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest = json.loads(manifest_bytes.decode("utf-8"))
             project_id = manifest["project_id"]
             if (
                 not isinstance(manifest, dict)
@@ -174,6 +213,7 @@ def project_scope_id(repo_root: str | Path, *, reuse_git_config: bool = False) -
                 raise ValueError
         except (OSError, UnicodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
             raise ValueError("project manifest has no valid stable project_id") from exc
+        project_id = str(uuid.UUID(project_id))
         git_project_id = git_project_id_for_root()
         if git_project_id is not None and git_project_id != project_id:
             raise ValueError("Git project identity conflicts with project manifest")
@@ -210,7 +250,7 @@ def unavailable_task_scope(repo_root: str | Path) -> dict[str, str | int]:
     }
 
 
-def _read_small_sources(batch):
+def _read_small_sources(batch: list[tuple[bytes, Path]]) -> list[tuple[bytes, Path, os.stat_result | None, bytes | None]]:
     """Overlap Windows file I/O. Large files and special entries stay streaming."""
     from .repo_plan.schema_validation import RepoPlanValidationError
 
@@ -234,13 +274,13 @@ def _read_small_sources(batch):
     return results
 
 
-def _same_source_file(before, after):
+def _same_source_file(before: os.stat_result, after: os.stat_result) -> bool:
     return (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_mode) == (
         after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_mode
     )
 
 
-def _snapshot_entries(paths):
+def _snapshot_entries(paths: list[tuple[bytes, Path]]) -> Iterator[tuple[bytes, Path, tuple[os.stat_result, bytes] | None]]:
     if os.name != "nt" or len(paths) < 256:
         for raw, path in paths:
             yield raw, path, None
@@ -254,13 +294,13 @@ def _snapshot_entries(paths):
             wave = paths[start:start + 64]
             for batch in pool.map(_read_small_sources, [wave[i:i + 8] for i in range(0, len(wave), 8)]):
                 for raw, path, before, data in batch:
-                    yield raw, path, (before, data) if data is not None else None
+                    yield raw, path, (before, data) if before is not None and data is not None else None
 
 
 def repository_snapshot_id(repo_root: str | Path) -> str:
     """Return a local fence identity for HEAD and dirty source content."""
     root = Path(repo_root).expanduser().resolve(strict=True)
-    from .repo_knowledge import _git_checkout_generation
+    from .repo_plan.storage import _git_checkout_generation
     from .repo_git_identity import cached_git_checkout_generation
     from .process_utils import clean_git_env, hidden_run_kwargs, run_hidden
     from .repo_plan.schema_validation import RepoPlanValidationError
@@ -274,7 +314,7 @@ def repository_snapshot_id(repo_root: str | Path) -> str:
     canonical_state_exclusions = CANONICAL_PROGRESS_GIT_EXCLUSIONS
     untracked_exclusions = [*canonical_state_exclusions, ":(exclude).serena/**"]
 
-    def run_path_inventory(args: list[str]):
+    def run_path_inventory(args: list[str]) -> subprocess.CompletedProcess[Any]:
         return run_hidden(
             args, capture_output=True, timeout=10.0,
             max_output_bytes=MAX_SOURCE_PATH_INVENTORY_BYTES,

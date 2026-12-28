@@ -840,6 +840,32 @@ def test_realtime_status_reports_worker_capacity_exhaustion():
     assert result["dependency_status"]["accelerators"]["reason"] == "worker_capacity_exhausted"
 
 
+def test_native_inventory_and_independent_stats_start_before_runtime_wait(monkeypatch):
+    from local_ai_hub import resident_model_projection
+
+    app = make_app()
+    app.config["basalt"] = {"enabled": True}
+    app.runtime.fast = SimpleNamespace(basalt=object())
+    inventory_started = threading.Event()
+    stats_started = threading.Event()
+
+    def inventory():
+        inventory_started.set()
+        return {"complete": stats_started.wait(0.5), "models": [{"name": "local"}]}
+
+    app.runtime.is_online = lambda: inventory_started.wait(0.5)
+    app.runtime.model_listing_inventory = inventory
+    app.debug_traces.stats = lambda: stats_started.set() or {"available": True}
+    monkeypatch.setattr(resident_model_projection, "native_backend_summary", lambda *_: {})
+
+    result = app.status()
+
+    assert result["ollama_online"] is True
+    assert result["installed_models_available"] is True
+    assert result["installed_models"] == ["local"]
+    assert result["debug_traces"] == {"available": True}
+
+
 def test_status_uses_one_deadline_across_slow_dependencies(monkeypatch):
     def slow(*_args, **_kwargs):
         time.sleep(0.06)

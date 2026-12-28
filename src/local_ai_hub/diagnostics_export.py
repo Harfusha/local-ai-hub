@@ -487,16 +487,21 @@ def _sanitize_laya_snapshot(
                                     matching.add(str(row["trace_id"]))
                 if matching:
                     trace_ids = sorted(matching)
-                    placeholders = ",".join("?" for _ in trace_ids)
-                    for child_table in ("trace_events", "trace_content_meta", "trace_content_chunks"):
-                        if child_table not in tables:
-                            continue
-                        child_columns = [row["name"] for row in connection.execute(f'PRAGMA table_info("{child_table}")')]
-                        if "trace_id" in child_columns:
-                            connection.execute(
-                                f'DELETE FROM "{child_table}" WHERE trace_id IN ({placeholders})', trace_ids
-                            )
-                    connection.execute(f'DELETE FROM "traces" WHERE trace_id IN ({placeholders})', trace_ids)
+                    batch_size = min(400, connection.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER))
+                    if batch_size < 1:
+                        raise ValueError("SQLite variable limit cannot support trace redaction")
+                    for offset in range(0, len(trace_ids), batch_size):
+                        batch = trace_ids[offset:offset + batch_size]
+                        placeholders = ",".join("?" for _ in batch)
+                        for child_table in ("trace_events", "trace_content_meta", "trace_content_chunks"):
+                            if child_table not in tables:
+                                continue
+                            child_columns = [row["name"] for row in connection.execute(f'PRAGMA table_info("{child_table}")')]
+                            if "trace_id" in child_columns:
+                                connection.execute(
+                                    f'DELETE FROM "{child_table}" WHERE trace_id IN ({placeholders})', batch
+                                )
+                        connection.execute(f'DELETE FROM "traces" WHERE trace_id IN ({placeholders})', batch)
                     removed["trace_records"] = len(matching)
         connection.commit()
         if any(removed.values()):
@@ -843,6 +848,7 @@ def create_diagnostics_archive(
                     archive, archive_path, archive_name, resolved, None,
                     max_archive_bytes=max_archive_bytes, cancelled=cancelled,
                     source_bytes_written=source_total, max_source_bytes=max_source_bytes,
+                    approved_root=root,
                 )
                 source_total += member_bytes
                 entries.append({"name": archive_name, "category": "state_log_or_manifest", "status": "included", "bytes": member_bytes})

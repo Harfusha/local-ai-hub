@@ -242,7 +242,7 @@ def refresh_local_provider_bundle(
                 actual, _ = verified_plugin_generation(target)
                 if actual is None or actual != json.loads(marker_content):
                     raise ValueError("provider bundle publication marker failed readback")
-            except (OSError, ValueError, RuntimeError) as error:
+            except (OSError, ValueError, RuntimeError) as rollback_error:
                 conflicts = []
                 for name in reversed(changed):
                     try:
@@ -272,7 +272,7 @@ def refresh_local_provider_bundle(
                 if conflicts or any(staging.iterdir()):
                     return False, "local plugin rollback requires review; conflicted files preserved"
                 staging.rmdir()
-                return False, f"local plugin refresh rolled back: {type(error).__name__}"
+                return False, f"local plugin refresh rolled back: {type(rollback_error).__name__}"
             # Only the exact private retired bytes may be discarded, never
             # their former containing directory or a concurrent replacement.
             for name, held in moved.items():
@@ -281,5 +281,5 @@ def refresh_local_provider_bundle(
                 held.unlink()
             staging.rmdir()
             return True, "selected local plugin payload verified on disk; running activation not observed"
-    except (OSError, ValueError, RuntimeError, TimeoutError) as error:
-        return False, f"local plugin refresh could not be verified: {type(error).__name__}"
+    except (OSError, ValueError, RuntimeError, TimeoutError) as outer_error:
+        return False, f"local plugin refresh could not be verified: {type(outer_error).__name__}"

@@ -282,6 +282,7 @@ fn is_duplicate_default_section_view(
 fn related_view(current: &str) -> Option<&'static str> {
     Some(match current {
         "Overview" | "Diagnostics" | "Updates" => "Runtime health",
+        "Architecture connections" => "Project config",
         "Activity" | "Active requests" | "Trace index" | "Telemetry history" => "Requests",
         "Agent event stream" | "Run history" | "Task blackboard" | "Managed processes" => "Work Center",
         "Projects" | "Project config" | "Project and diagnostics archives" => "Search workspaces",
@@ -1202,7 +1203,7 @@ impl Desktop {
                 let (heading, accessible_heading) =
                     navigation_group_heading(self.locale, first, group_matches.len());
                 let header_response = theme::disclosure(
-                    ui, ("section_views_group", self.page, group), &heading, &accessible_heading,
+                    ui, ("section_views_group", self.page, group, filter_active), &heading, &accessible_heading,
                     group == active_group || filter_active,
                     filter_active || (reveal_active_group && group == active_group),
                     |ui| {
@@ -1311,6 +1312,7 @@ impl Desktop {
         let requested_scroll_offset = self.shell.navigation_scroll_offset.take();
         let clear_label = localized(self.locale, "Clear section filter");
         let clear_visible = !self.shell.navigation_query.is_empty();
+        let mut submit_search = false;
         ui.horizontal(|ui| {
             let search_label = ui.small(localized(self.locale, "Find"));
             let clear_width = if clear_visible { 28.0 } else { 0.0 };
@@ -1332,6 +1334,13 @@ impl Desktop {
                     localized(self.locale, "Find in this section"),
                 )
             });
+            if response.lost_focus() {
+                submit_search = ui.input(|input| input.key_pressed(egui::Key::Enter));
+                if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                    self.shell.navigation_query.clear();
+                    self.shell.navigation_reveal_pending = true;
+                }
+            }
             let _ = response.on_hover_text(localized(self.locale, "Find in this section"));
             if clear_visible {
                 let clear = ui.small_button("×").on_hover_text(clear_label);
@@ -1340,17 +1349,31 @@ impl Desktop {
                 });
                 if clear.clicked() {
                     self.shell.navigation_query.clear();
+                    self.shell.navigation_reveal_pending = true;
                 }
             }
         });
 
         let matches: Vec<_> = section_views(self.page, &self.shell.navigation_query, self.locale)
             .into_iter()
-            .filter(|&view| !is_duplicate_default_section_view(self.page, view, self.locale))
+            .filter(|&view| !self.shell.navigation_query.trim().is_empty()
+                || !is_duplicate_default_section_view(self.page, view, self.locale))
             .collect();
+        if submit_search && !self.shell.navigation_query.trim().is_empty() {
+            if let [index] = matches.as_slice() {
+                self.shell.navigation_query.clear();
+                self.shell.navigation_reveal_pending = true;
+                self.open_destination(ctx, self.page, *index);
+                ctx.request_repaint();
+                return;
+            }
+        }
+        ui.add_space(5.0);
         let mut selected_rect = None;
+        let mut group_top = None;
+        let mut row_tops = Vec::new();
         let mut scroll_area = egui::ScrollArea::vertical()
-            .id_salt(("navigation_section_results", self.scope_id, self.page))
+            .id_salt(("navigation_section_results", self.scope_id, self.page, !self.shell.navigation_query.trim().is_empty()))
             .max_height(ui.available_height().max(0.0))
             .auto_shrink([false, false]);
         if let Some(offset) = requested_scroll_offset {
@@ -1358,9 +1381,8 @@ impl Desktop {
         }
         let scroll_output = scroll_area.show(ui, |ui| {
                 ui.set_max_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.spacing_mut().item_spacing.y = 5.0;
                 ui.push_id(("active_section", self.page), |ui| {
-                    ui.spacing_mut().indent = 8.0;
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                     if matches.is_empty() {
                         ui.label(localized(
@@ -1383,42 +1405,41 @@ impl Desktop {
                         let group_matches = &matches[start..end];
                         let (heading, accessible_heading) =
                             navigation_group_heading(self.locale, first, group_matches.len());
-                        let header_response = egui::CollapsingHeader::new(heading)
-                        .id_salt(("section_views_group", self.page, group))
-                        .default_open(group == active_group || filter_active)
-                        .open(
-                            (filter_active || (reveal_active_group && group == active_group))
-                                .then_some(true),
-                        )
-                        .show(ui, |ui| {
-                            for &index in group_matches {
-                                let view = views[index];
-                                let name = localized_view_label(self.locale, view);
-                                let response = ui.add(egui::Button::selectable(self.view == index, name)
-                                    .min_size(egui::vec2(ui.available_width(), 31.0))
-                                    .right_text("").wrap())
-                                    .on_hover_text(localized_view_description(self.locale, view));
-                                response.widget_info(|| egui::WidgetInfo::selected(
-                                    egui::Role::Button, ui.is_enabled(), self.view == index, name,
-                                ));
-                                if reveal_active_group && self.view == index {
-                                    selected_rect = Some(response.rect);
+                        let header = theme::disclosure(
+                            ui, ("section_views_group", self.page, group, filter_active),
+                            &heading, &accessible_heading,
+                            group == active_group || filter_active,
+                            filter_active || (reveal_active_group && group == active_group),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                for &index in group_matches {
+                                    let view = views[index];
+                                    let name = localized_view_label(self.locale, view);
+                                    let response = ui.add(egui::Button::selectable(self.view == index, name)
+                                        .min_size(egui::vec2(ui.available_width(), 31.0))
+                                        .right_text("").wrap())
+                                        .on_hover_text(localized_view_description(self.locale, view));
+                                    response.widget_info(|| egui::WidgetInfo::selected(
+                                        egui::Role::Button, ui.is_enabled(), self.view == index, name,
+                                    ));
+                                    if reveal_active_group {
+                                        row_tops.push(response.rect.top());
+                                    }
+                                    if reveal_active_group && self.view == index {
+                                        selected_rect = Some(response.rect);
+                                    }
+                                    if response.clicked() {
+                                        self.open_destination(ctx, self.page, index);
+                                    }
                                 }
-                                if response.clicked() {
-                                    self.open_destination(ctx, self.page, index);
-                                }
+                            },
+                        ).on_hover_text(accessible_heading);
+                        if reveal_active_group {
+                            row_tops.push(header.rect.top());
+                            if group == active_group {
+                                group_top = Some(header.rect.top());
                             }
-                        });
-                        header_response.header_response.widget_info(|| {
-                            egui::WidgetInfo::labeled(
-                                egui::accesskit::Role::DisclosureTriangle,
-                                ui.is_enabled(),
-                                accessible_heading.clone(),
-                            )
-                        });
-                        header_response
-                            .header_response
-                            .on_hover_text(accessible_heading);
+                        }
                         start = end;
                     }
                 });
@@ -1437,7 +1458,26 @@ impl Desktop {
                 };
                 if delta.abs() > 0.5 {
                     let max_offset = (scroll_output.content_size.y - viewport.height()).max(0.0);
-                    let next = (offset + delta).clamp(0.0, max_offset);
+                    // Keep the group heading visible if it fits with the selected row.
+                    let desired = viewport.top() + delta;
+                    let top = group_top.filter(|&y| target.bottom() - y + 12.0 <= viewport.height())
+                        .or_else(|| row_tops.iter().copied()
+                            .filter(|&y| y >= desired && y <= target.top())
+                            .min_by(f32::total_cmp))
+                        .unwrap_or(desired);
+                    let requested = offset + top - viewport.top() - 2.0;
+                    // At the end of the list a hard clamp can cut through the
+                    // preceding label. Keep a complete row above the group.
+                    let next = if requested > max_offset {
+                        row_tops.iter()
+                            .map(|&y| offset + y - viewport.top() - 2.0)
+                            .filter(|&y| y >= 0.0 && y <= max_offset
+                                && target.bottom() + offset - y <= viewport.bottom() - 8.0)
+                            .max_by(f32::total_cmp)
+                            .unwrap_or(max_offset)
+                    } else {
+                        requested.max(0.0)
+                    };
                     if (next - offset).abs() > 0.5 {
                         self.shell.navigation_scroll_offset = Some(next);
                         ctx.request_repaint();
@@ -1462,10 +1502,13 @@ impl Desktop {
         let inline_tools = compact
             || short
             || narrow_heading
+            // The desktop task list uses the full heading and reserved action width.
             || ((self.current() == "Overview" || self.is_task_result()) && !self.raw_view);
         let compact_short = compact && short;
         let selected_trace = self.has_selected_trace();
-        let show_shell_refresh = !selected_trace || self.raw_view || self.shell.expanded_actions;
+        // The graph view owns its inventory refresh and offline connectivity probe.
+        let graph_heading = self.current() == "Architecture connections" && !self.raw_view;
+        let show_shell_refresh = !graph_heading && (!selected_trace || self.raw_view || self.shell.expanded_actions);
         let show_navigation = compact || narrow_heading || inline_tools
             || (self.current() == "Trace index" && !selected_trace);
         let navigation_row = |ui: &mut egui::Ui| {
@@ -1490,6 +1533,7 @@ impl Desktop {
                     full_current_label
                 };
                 let current_heading = |ui: &mut egui::Ui, size: f32| {
+                    if graph_heading { return; }
                     let label = egui::Label::new(
                         egui::RichText::new(current_heading_label)
                             .size(size)
@@ -1583,7 +1627,7 @@ impl Desktop {
                     });
                 } else {
                     ui.horizontal_wrapped(|ui| {
-                        if compact || narrow_heading {
+                        if compact || narrow_heading || short {
                             current_heading(ui, if window.x >= 700.0 && !short { 24.0 } else { 18.0 });
                             if PAGES[self.page].1.len() > 1 {
                                 let label = localized(self.locale, "Find a view in {}").replace(
@@ -1636,7 +1680,7 @@ impl Desktop {
             ui.add_space(if short || narrow_heading { 4.0 } else { 14.0 });
         }
         if inline_tools {
-            if short && !compact && !narrow_heading {
+            if short && !compact && !narrow_heading && !graph_heading {
                 ui.add(
                     egui::Label::new(theme::title(
                         localized_view_label(self.locale, self.current()),
@@ -1692,6 +1736,7 @@ impl Desktop {
                         }
                         ui.add(egui::Label::new(caption).truncate()).on_hover_text(description);
                     }
+                    if graph_heading { return; }
                     if window.x >= 1150.0 && window.y >= 700.0 {
                         theme::page_title(ui, localized_view_label(self.locale, self.current()), self.page);
                     } else {
@@ -1932,7 +1977,7 @@ impl Desktop {
                     let input = ui
                         .add(
                             egui::TextEdit::singleline(&mut self.shell.command_query)
-                                .hint_text(localized(self.locale, "Search by view name or action…"))
+                                .hint_text(localized(self.locale, "View, action or symptom, e.g. slow responses"))
                                 .desired_width(f32::INFINITY),
                         )
                         .labelled_by(label.id);
@@ -1994,8 +2039,15 @@ impl Desktop {
                                     format!("{section_label}  /  {view_label}")
                                 };
                                 let is_current = index == self.shell.command_index;
+                                let width = ui.available_width();
+                                let text = ui.painter().layout(
+                                    label.clone(),
+                                    egui::TextStyle::Button.resolve(ui.style()),
+                                    ui.visuals().text_color(),
+                                    (width - 44.0).max(1.0),
+                                );
                                 let (rect, row) = ui.allocate_exact_size(
-                                    egui::vec2(ui.available_width(), 32.0),
+                                    egui::vec2(width, (text.size().y + 10.0).max(32.0)),
                                     egui::Sense::click(),
                                 );
                                 if is_current || row.hovered() || row.has_focus() {
@@ -2014,11 +2066,9 @@ impl Desktop {
                                     egui::vec2(16.0, 16.0),
                                 );
                                 theme::icon(ui.painter(), icon, page, theme::section_color(ui, page));
-                                ui.painter().text(
-                                    egui::pos2(rect.left() + 34.0, rect.center().y),
-                                    egui::Align2::LEFT_CENTER,
-                                    &label,
-                                    egui::TextStyle::Button.resolve(ui.style()),
+                                ui.painter().galley(
+                                    egui::pos2(rect.left() + 34.0, rect.center().y - text.size().y / 2.0),
+                                    text,
                                     ui.visuals().text_color(),
                                 );
                                 row.widget_info(|| {
@@ -2044,6 +2094,21 @@ impl Desktop {
                                     self.locale,
                                     "No matching views. Try a shorter search.",
                                 ));
+                                ui.horizontal_wrapped(|ui| {
+                                    let cz = self.locale == settings::Locale::Czech;
+                                    for (name, en, cs) in [
+                                        ("Runtime health", "Hub offline", "Hub neodpovídá"),
+                                        ("Endpoint analytics", "Slow responses", "Pomalé odpovědi"),
+                                        ("Recent errors", "Errors", "Chyby"),
+                                    ] {
+                                        if ui.button(if cz { cs } else { en })
+                                            .on_hover_text(localized_view_label(self.locale, name))
+                                            .clicked()
+                                        {
+                                            selected = view_destination(name);
+                                        }
+                                    }
+                                });
                             }
                         });
                     if let Some(&(page, view)) = matches.get(self.shell.command_index) {
@@ -2239,7 +2304,7 @@ impl Desktop {
                             },
                         ));
                     } else if matching_projects.is_empty() {
-                        ui.small(localized(self.locale, "No registered projects match the filter."));
+                        ui.label(localized(self.locale, "No registered projects match the filter."));
                     } else if self.shell.project_folder_mode {
                         ui.horizontal_wrapped(|ui| {
                             let selected_name = registered_projects.iter()
@@ -5109,14 +5174,30 @@ mod tests {
 
         app.select_registered_project();
         app.shell.project_query = "no such project".into();
+        let _ = frame(&mut app, vec![]);
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("registered_project_inventory"),
+                vec![
+                    json!({"root":"/repo/a/Shared", "project":"Shared"}),
+                    json!({"root":"/repo/b/Shared", "project":"Shared"}),
+                ],
+            );
+        });
         let tree = frame(&mut app, vec![])
             .platform_output
             .accesskit_update
             .unwrap();
+        let labels = tree
+            .nodes
+            .iter()
+            .flat_map(|(_, node)| [node.label(), node.value()])
+            .flatten()
+            .collect::<Vec<_>>();
         assert!(tree.nodes.iter().any(|(_, node)| {
             node.label().or_else(|| node.value())
                 == Some("No registered projects match the filter.")
-        }));
+        }), "Picker should expose no-match state; labels: {labels:?}");
         assert!(!tree.nodes.iter().any(|(_, node)| {
             node.label().is_some_and(|label| {
                 label.contains("/repo/a/Shared") || label.contains("/repo/b/Shared")

@@ -18,8 +18,8 @@ from typing import Any, Collection, Literal, Mapping
 
 from .agent_blackboard import scoped_board_id
 from .agent_events import AgentStateStore
-from .agent_identity import AgentScope, MemoryKind
-from .agent_memory import MemoryRecord, MemoryStatus, MemoryStore
+from .agent_identity import AgentScope, MemoryKind, MemoryStatus
+from .agent_memory import MemoryRecord, MemoryStore
 from .context_identity import (
     ContextPathHint,
     combine_settings_digests,
@@ -163,7 +163,7 @@ def _orjson_canonical_value(value: Any, ancestors: set[int] | None = None) -> bo
     if value is None or value_type in (str, bool):
         return True
     if value_type is int:
-        return -(1 << 63) <= value < (1 << 64)
+        return bool(-(1 << 63) <= value < (1 << 64))
     if value_type is float:
         return math.isfinite(value) and "e" not in repr(value).lower()
     if value_type not in (dict, list, tuple):
@@ -485,7 +485,7 @@ def _canonical_project_memory_records(
                                                    1 if record.kind is MemoryKind.CONVENTION else 0)
         candidates.append((priority, record, candidate["revision"]))
     candidates.sort(key=lambda entry: (-entry[0], -entry[1].updated_at, entry[1].record_id))
-    records = []
+    records: list[MemoryRecord] = []
     selection_limit = max(1, min(100, limit))
     for _, record, revision in candidates:
         if len(records) >= selection_limit:
@@ -1098,10 +1098,9 @@ class ContextCompiler:
                 error="invalid_or_unsuccessful_result",
             ))
             return None
-        is_hex_id = lambda value: (
-            isinstance(value, str) and len(value) == 64
-            and all(character in "0123456789abcdef" for character in value)
-        )
+        def is_hex_id(value: object) -> bool:
+            return (isinstance(value, str) and len(value) == 64
+                    and all(character in "0123456789abcdef" for character in value))
         observation_id = result.get("observed_change_set_id")
         snapshot_fingerprint = result.get("snapshot_fingerprint")
         if not is_hex_id(observation_id):
@@ -1855,7 +1854,7 @@ class ContextCompiler:
                 ))
 
         # 6. Blackboard state (priority: 65)
-        if getattr(self, "blackboard", None) is not None and request.root and request.task_id:
+        if self.blackboard is not None and request.root and request.task_id:
             boards_to_check: list[Literal["task", "swarm"]] = ["task"]
             if not request.scoped_task_only:
                 boards_to_check.append("swarm")

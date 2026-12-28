@@ -13,7 +13,8 @@ def verify_setup_release(artifact: Path, revision: str) -> tuple[Path, Path, Pat
     signing = artifact / "windows-setup-signing.json"
     acceptance = artifact / "windows-setup-acceptance.json"
     receipt = json.loads(signing.read_text(encoding="utf-8-sig"))
-    smoke = json.loads(acceptance.read_text(encoding="utf-8-sig"))
+    acceptance_bytes = acceptance.read_bytes()
+    smoke = json.loads(acceptance_bytes.decode("utf-8-sig"))
     if (not revision or not isinstance(smoke, dict) or type(smoke.get("format")) is not int
             or smoke.get("format") != 1 or smoke.get("revision") != revision
             or any(smoke.get(key) != "passed" for key in ("first_install", "repair", "agent_mcp"))):
@@ -24,7 +25,8 @@ def verify_setup_release(artifact: Path, revision: str) -> tuple[Path, Path, Pat
             or receipt.get("format") != 1 or receipt.get("status") != "Valid"
             or receipt.get("signed_render_smoke") != "passed"
             or not isinstance(receipt.get("signer"), str) or not receipt["signer"].strip()
-            or receipt.get("revision") != revision or receipt.get("sha256") != digest):
+            or receipt.get("revision") != revision or receipt.get("sha256") != digest
+            or receipt.get("acceptance_sha256") != hashlib.sha256(acceptance_bytes).hexdigest()):
         raise ValueError("Signed Windows setup does not match the release revision or checksum")
     return binary, signing, acceptance
 

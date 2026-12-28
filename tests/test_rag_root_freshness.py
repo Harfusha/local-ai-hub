@@ -38,6 +38,37 @@ def _indexed_text(store: RAGStore, workspace: str, path: str) -> str:
     return " ".join(str(row[0]) for row in rows)
 
 
+def test_prune_preserves_paths_retained_after_inventory_snapshot(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    root.mkdir()
+    source = root / "retained.py"
+    source.write_text("retained_marker = 1\n", encoding="utf-8")
+    store = _store(tmp_path)
+    workspace = store.workspace_id(str(root))
+    assert store.index(str(root), workspace=workspace)["success"] is True
+    observed = []
+
+    def still_excluded(path: str, absent: bool) -> bool:
+        observed.append((path, absent))
+        return False
+
+    assert store.prune_missing(str(root), workspace, [], inventory_path_excluded=still_excluded) == 0
+    assert observed == [("retained.py", False)]
+    assert "retained_marker" in _indexed_text(store, workspace, "retained.py")
+    source.unlink()
+    checks = []
+
+    def republished_reference(path: str, absent: bool) -> bool:
+        checks.append((path, absent))
+        return len(checks) == 1
+
+    assert store.prune_missing(str(root), workspace, [], inventory_path_excluded=republished_reference) == 0
+    assert checks == [("retained.py", True), ("retained.py", True)]
+    assert "retained_marker" in _indexed_text(store, workspace, "retained.py")
+    assert store.prune_missing(str(root), workspace, [], inventory_path_excluded=lambda _path, absent: absent) == 1
+    assert not _indexed_text(store, workspace, "retained.py")
+
+
 def test_same_named_files_remain_root_scoped_after_same_stat_edit_and_restart(tmp_path: Path) -> None:
     first_root = tmp_path / "project-alpha"
     second_root = tmp_path / "project-bravo"

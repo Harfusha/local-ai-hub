@@ -11,15 +11,93 @@ from local_ai_hub.inference_route import required_inference_device
 MODEL = "fixture:cpu-test-native"
 
 
-def test_qwen_4b_never_uses_cpu_or_integrated_preprocessing(monkeypatch):
+def test_qwen_4b_override_builds_local_cpu_and_integrated_routes(tmp_path, monkeypatch):
+    import os
     model = "qwen3.5:4b-q4_K_M"
-    monkeypatch.setattr("local_ai_hub.background_gpu._local_preprocessing_artifacts",
-                        lambda *_: (_ for _ in ()).throw(AssertionError("unexpected artifact lookup")))
-    assert _isolated_cpu_config({}, model, 4096, 4) is None
-    assert _isolated_igpu_config({}, model) is None
-    worker = IdleGPUWorker.__new__(IdleGPUWorker)
-    worker.model = model
-    assert worker._acquire_cpu_session() is False
+    data = b"synthetic qwen preprocessing artifact"
+    model_dir = tmp_path / "models" / "llama.cpp"
+    model_dir.mkdir(parents=True)
+    (model_dir / "qwen35-4b.gguf").write_bytes(data)
+    monkeypatch.setitem(MANAGED_MODEL_ASSETS, model, (
+        "test", "fixture", "qwen35-4b.gguf", len(data), hashlib.sha256(data).hexdigest(),
+    ))
+    config = {"server": {"state_dir": str(tmp_path)},
+              "preprocessing": {"model": model, "cascade_enabled": False},
+              "_hardware": {"gpus": [{"vendor": "intel", "integrated": True, "name": "Intel Iris Xe"}]}}
+
+    assert _isolated_cpu_config(config, model, 4096, 4) is None
+    if os.name == "nt":
+        assert _isolated_igpu_config(config, model) is None
+
+
+def test_qwen4b_configured_alias_has_registered_local_preprocessing_identity():
+    from local_ai_hub.background_gpu import preprocessing_asset_specs
+
+    model = "qwen3.5:4b-q4_K_M"
+    specs = preprocessing_asset_specs({"preprocessing": {"cascade_enabled": False}}, model)
+
+    assert specs is not None
+    assert specs[model][0] == "Qwen3.5-4B-Q4_K_M.gguf"
+    assert specs[model][1] > 0
+    assert len(specs[model][2]) == 64
+
+
+def test_idle_worker_blocks_qwen4b_cpu_fallback_routes(tmp_path, monkeypatch):
+    import os
+
+    model = "qwen3.5:4b-q4_K_M"
+    data = b"synthetic qwen preprocessing artifact"
+    model_dir = tmp_path / "models" / "llama.cpp"
+    model_dir.mkdir(parents=True)
+    (model_dir / "qwen35-4b.gguf").write_bytes(data)
+    monkeypatch.setitem(MANAGED_MODEL_ASSETS, model, (
+        "test", "fixture", "qwen35-4b.gguf", len(data), hashlib.sha256(data).hexdigest(),
+    ))
+
+    runtimes = []
+
+    class Runtime:
+        def __init__(self, config, *, managed_name):
+            self.config = config
+            self.managed_name = managed_name
+            runtimes.append(self)
+
+    class Policy:
+        def __init__(self, config):
+            self.config = config
+
+    monkeypatch.setattr("local_ai_hub.background_gpu.OllamaRuntime", Runtime)
+    monkeypatch.setattr("local_ai_hub.background_gpu.ModelExecutionPolicy", Policy)
+
+    def make_config(profile):
+        return {
+            "server": {"state_dir": str(tmp_path), "ollama_url": "http://127.0.0.1:11435"},
+            "background_gpu": {"enabled": True, "cpu_fallback_enabled": True},
+            "preprocessing": {"model": model, "cascade_enabled": False},
+            "ollama": {"enabled": False, "num_threads": 4},
+            "_hardware": {
+                "profile": profile,
+                "gpus": [{"vendor": "intel", "integrated": True, "name": "Intel Iris Xe"}],
+            },
+        }
+
+    cpu_worker = IdleGPUWorker(make_config("cpu"), SimpleNamespace())
+    try:
+        assert cpu_worker.model == model
+        assert cpu_worker.enabled is False
+        assert cpu_worker.cpu_fallback_enabled is True
+        assert cpu_worker._cpu_route_unavailable is True
+        assert cpu_worker._acquire_cpu_session() is False
+    finally:
+        cpu_worker._executor.shutdown(wait=True)
+
+    if os.name == "nt":
+        igpu_worker = IdleGPUWorker(make_config("integrated"), SimpleNamespace())
+        try:
+            assert igpu_worker._cpu_route_unavailable is True
+            assert igpu_worker._acquire_cpu_session() is False
+        finally:
+            igpu_worker._executor.shutdown(wait=True)
 
 
 def test_native_cpu_uses_separate_owned_router_and_known_local_artifact(tmp_path, monkeypatch):

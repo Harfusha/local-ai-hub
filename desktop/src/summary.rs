@@ -25,13 +25,20 @@ fn metric_grid(
     values: &[(&'static str, String, &'static str)],
     locale: crate::settings::Locale,
 ) {
-    let columns = if ui.available_width() >= 780.0 {
+    let columns = if values.len() == 6 && ui.available_width() >= 600.0 {
+        3
+    } else if ui.available_width() >= 780.0 {
         4
     } else if ui.available_width() >= 450.0 {
         2
     } else {
         1
     };
+    let common = values.first().map(|value| value.2)
+        .filter(|detail| values.len() > 1 && !detail.is_empty() && values.iter().all(|v| v.2 == *detail));
+    if let Some(detail) = common {
+        ui.small(translations::text(locale, detail));
+    }
     for row in values.chunks(columns) {
         ui.columns(columns.min(row.len()), |columns| {
                 for (ui, (label, value, detail)) in columns.iter_mut().zip(row) {
@@ -51,17 +58,17 @@ fn metric_grid(
                     let value = metric_display_value(value, locale);
                     ui.add(
                         egui::Label::new(
-                            crate::theme::title(&value, if unavailable { 20.0 } else { 28.0 })
+                            crate::theme::title(&value, if unavailable || value.chars().count() > 9 { 18.0 } else { 25.0 })
                                 .color(if unavailable {
                                     crate::theme::muted(ui)
                                 } else {
                                     ui.visuals().text_color()
                                 }),
                         )
-                        .truncate(),
+                        .wrap(),
                     )
                     .on_hover_text(&value);
-                    if !detail.is_empty() {
+                    if common.is_none() && !detail.is_empty() {
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(translations::text(locale, detail))
@@ -74,7 +81,7 @@ fn metric_grid(
                 });
             }
         });
-        ui.add_space(14.0);
+        ui.add_space(7.0);
     }
 }
 
@@ -128,6 +135,7 @@ fn comparison_bars(ui: &mut egui::Ui, rows: &[(String, f64)], unit: &str) {
         .filter_map(|(_, value)| value.is_finite().then_some(value.abs()))
         .fold(0.0_f64, f64::max)
         .max(1.0);
+    let comparable = rows.iter().filter(|(_, value)| value.is_finite()).nth(1).is_some();
     let signed = rows.iter().any(|(_, value)| *value < 0.0);
     for (label, value) in rows.iter().filter(|(_, value)| value.is_finite()) {
         ui.horizontal_top(|ui| {
@@ -150,6 +158,9 @@ fn comparison_bars(ui: &mut egui::Ui, rows: &[(String, f64)], unit: &str) {
             )
             .on_hover_text(format!("{value} {unit}"));
         });
+        if !comparable {
+            continue;
+        }
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2(ui.available_width().max(1.0), 9.0),
             egui::Sense::hover(),
@@ -766,7 +777,7 @@ fn gpu_utilization(gpu: &Value, locale: crate::settings::Locale) -> String {
     }
 }
 
-fn gpu_inventory_line(gpu: &Value, locale: crate::settings::Locale) -> String {
+fn gpu_inventory_fields(gpu: &Value, locale: crate::settings::Locale) -> (String, String, String) {
     let name = gpu
         .get("name")
         .or_else(|| gpu.get("gpu_name"))
@@ -787,16 +798,64 @@ fn gpu_inventory_line(gpu: &Value, locale: crate::settings::Locale) -> String {
     } else {
         translations::text(locale, "dedicated VRAM")
     };
+    let capacity = memory
+        .map(|value| detected_capacity(value, locale))
+        .unwrap_or_else(|| translations::text(locale, "Unknown").into());
+    (crate::records::display(name), capacity, memory_label.to_owned())
+}
+
+fn gpu_inventory_line(gpu: &Value, locale: crate::settings::Locale) -> String {
+    let (name, capacity, memory_label) = gpu_inventory_fields(gpu, locale);
     format!(
-        "{}: {} · {} MB {memory_label} · {} {}",
+        "{}: {name} · {capacity} MB {memory_label} · {} {}",
         translations::text(locale, "GPU"),
-        crate::records::display(name),
-        memory
-            .map(|value| detected_capacity(value, locale))
-            .unwrap_or_else(|| translations::text(locale, "Unknown").into()),
         translations::text(locale, "utilization"),
         gpu_utilization(gpu, locale),
     )
+}
+
+fn gpu_inventory_row(ui: &mut egui::Ui, gpu: &Value, locale: crate::settings::Locale) {
+    let (name, capacity, memory_label) = gpu_inventory_fields(gpu, locale);
+    let load = gpu_utilization(gpu, locale);
+    let name_cell = |ui: &mut egui::Ui| {
+        ui.small(translations::text(locale, "GPU"));
+        ui.add(egui::Label::new(egui::RichText::new(name).strong()).wrap());
+    };
+    let memory_cell = |ui: &mut egui::Ui| {
+        ui.small(memory_label);
+        if capacity == translations::text(locale, "Unknown") {
+            ui.weak(capacity);
+        } else {
+            ui.strong(format!("{capacity} MB"));
+        }
+    };
+    let load_cell = |ui: &mut egui::Ui| {
+        ui.small(translations::text(locale, "utilization"));
+        if gpu["telemetry_stale"] == true {
+            ui.colored_label(ui.visuals().warn_fg_color, load);
+        } else if let Some(percent) = gpu["gpu_utilization_pct"].as_f64()
+            .filter(|p| gpu["live_metrics"] != false && (0.0..=100.0).contains(p))
+        {
+            ui.strong(load);
+            crate::theme::meter(ui, percent as f32 / 100.0, None, ui.available_width(), crate::theme::accent(ui));
+        } else {
+            ui.weak(load);
+        }
+    };
+    if ui.available_width() >= 525.0 {
+        ui.columns(3, |cells| {
+            name_cell(&mut cells[0]);
+            memory_cell(&mut cells[1]);
+            load_cell(&mut cells[2]);
+        });
+    } else {
+        name_cell(ui);
+        ui.columns(2, |cells| {
+            memory_cell(&mut cells[0]);
+            load_cell(&mut cells[1]);
+        });
+    }
+    ui.add_space(6.0);
 }
 
 /// Windows WMI AdapterRAM reports a capacity, not dedicated usage.  The
@@ -1146,14 +1205,16 @@ fn render_hardware(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings:
                         .flatten(),
                 ),
             ];
-            let columns_count = if ui.available_width() < 570.0 { 1 } else { 3 };
+            let columns_count = if ui.available_width() < 610.0 { 1 } else { 3 };
+            let original_gap = ui.spacing().item_spacing.x;
+            ui.spacing_mut().item_spacing.x = 24.0;
             ui.columns(columns_count, |columns| {
                 for (index, (label, capacity, detail, measurement, value, percent)) in
                     readings.iter().enumerate()
                 {
                     let ui = &mut columns[index % columns_count];
-                    ui.scope(|ui| {
-                        ui.spacing_mut().item_spacing.y = 5.0;
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(original_gap, 5.0);
                         crate::theme::section(ui, translations::text(locale, label));
                         let unknown = capacity.starts_with(translations::text(locale, "Unknown"))
                             || capacity == translations::text(locale, "None detected");
@@ -1193,6 +1254,7 @@ fn render_hardware(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings:
                     });
                 }
             });
+            ui.spacing_mut().item_spacing.x = original_gap;
             if gpus.is_some_and(|devices| !devices.is_empty())
                 || npus.is_some_and(|devices| !devices.is_empty())
             {
@@ -1200,7 +1262,7 @@ fn render_hardware(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings:
                 crate::theme::section(ui, translations::text(locale, "Detected accelerators"));
                 if let Some(devices) = gpus {
                     for gpu in devices.iter().take(8) {
-                        ui.add(egui::Label::new(gpu_inventory_line(gpu, locale)).wrap());
+                        gpu_inventory_row(ui, gpu, locale);
                     }
                     if devices.len() > 8 {
                         ui.small(format!(
@@ -2615,9 +2677,37 @@ fn laya_runtime_value(locale: crate::settings::Locale, field: &str, value: &Valu
         _ => None,
     };
     label.map_or_else(
-        || crate::records::display(value),
+        || metric_display_value(&crate::records::display(value), locale),
         |label| translations::text(locale, label).to_owned(),
     )
+}
+
+fn telemetry_gap(snapshot: &Value) -> Option<&'static str> {
+    let obs = &snapshot["observability"];
+    if obs["enabled"] == false {
+        Some("Telemetry disabled")
+    } else if aggregate_stale(snapshot) || metric_stale(snapshot, "telemetry.summary") {
+        Some("Telemetry stale")
+    } else if snapshot["dependency_status"]["telemetry.summary"]["degraded"] == true
+        || obs["data_available"] != true
+    {
+        Some("Telemetry unavailable")
+    } else {
+        None
+    }
+}
+
+#[test]
+fn telemetry_gap_distinguishes_disabled_stale_and_missing_samples() {
+    let mut snapshot = serde_json::json!({"observability":{"data_available": true}});
+    assert_eq!(telemetry_gap(&snapshot), None);
+    snapshot["dependency_status"] = serde_json::json!({"telemetry.summary":{"degraded":true}});
+    assert_eq!(telemetry_gap(&snapshot), Some("Telemetry unavailable"));
+    snapshot["dependency_status"]["telemetry.summary"]["stale"] = true.into();
+    assert_eq!(telemetry_gap(&snapshot), Some("Telemetry stale"));
+    snapshot["observability"]["enabled"] = false.into();
+    assert_eq!(telemetry_gap(&snapshot), Some("Telemetry disabled"));
+    assert_eq!(telemetry_gap(&Value::Null), Some("Telemetry unavailable"));
 }
 
 fn render_metric_comparison(
@@ -2653,17 +2743,20 @@ fn render_metric_comparison(
         ),
         _ => return,
     };
+    let gap = telemetry_gap(snapshot);
+    let records = snapshot.pointer(path).and_then(Value::as_array);
     section_card(
         ui,
         locale,
         heading,
         match view {
+            _ if gap.is_some() || records.is_none_or(|rows| rows.is_empty()) => "",
             "Model statistics" => "Recorded events may include cached or shared results. Counts do not establish model launches.",
             "Execution routes" => "Top route calls · full records below",
             _ => "Largest reported counts · exact records remain below",
         },
         |ui| {
-            if aggregate_stale(snapshot) {
+            if gap == Some("Telemetry stale") {
                 crate::theme::empty_state(
                     ui,
                     translations::text(locale, "Aggregate is stale"),
@@ -2674,15 +2767,18 @@ fn render_metric_comparison(
                 );
                 return;
             }
-            if snapshot["observability"]["data_available"] != true {
+            if gap.is_some() && (gap == Some("Telemetry disabled") || records.is_some_and(|rows| !rows.is_empty())) {
                 crate::theme::empty_state(
                     ui,
                     translations::text(locale, "No aggregate available"),
-                    translations::text(locale, "Refresh after this activity has been recorded."),
+                    translations::text(
+                        locale,
+                        "Aggregate freshness or availability is not established. Retained rows are not current runtime evidence.",
+                    ),
                 );
                 return;
             }
-            let Some(rows) = snapshot.pointer(path).and_then(Value::as_array) else {
+            let Some(rows) = records.filter(|_| gap.is_none()) else {
                 crate::theme::empty_state(
                     ui,
                     translations::text(locale, "No aggregate available"),
@@ -2926,23 +3022,30 @@ fn render_laya(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Loc
                 } else {
                     "Unknown"
                 };
-            let color = if runtime["available"] == true {
-                crate::theme::status_color(ui, Some(true))
-            } else {
-                crate::theme::muted(ui)
+            let color = match state {
+                "Resident" if snapshot["snapshot_stale"] != true => crate::theme::status_color(ui, Some(true)),
+                "Loading" => crate::theme::series_color(ui, 2),
+                _ => crate::theme::muted(ui),
             };
-            crate::theme::badge(ui, translations::text(locale, state), color);
-            ui.small(format!(
-                "{}: {}",
-                translations::text(locale, "Verification"),
-                laya_runtime_value(locale, "runtime_verification", &runtime["runtime_verification"])
-            ));
-            ui.label(format!(
-                "{}: {}",
+            let verification = laya_runtime_value(locale, "runtime_verification", &runtime["runtime_verification"]);
+            let configuration = laya_runtime_value(locale, "model_configuration", &runtime["model_configuration"]);
+            ui.horizontal_wrapped(|ui| {
+                crate::theme::badge(ui, translations::text(locale, state), color);
+                let label = format!("{}: {verification}", translations::text(locale, "Verification"));
+                let verified = runtime["runtime_verification"] == "verified";
+                let check_color = if verified && snapshot["snapshot_stale"] != true {
+                    crate::theme::accent(ui)
+                } else {
+                    crate::theme::muted(ui)
+                };
+                crate::theme::badge(ui, &label, check_color);
+            });
+            ui.add(egui::Label::new(format!(
+                "{}: {configuration}",
                 translations::text(locale, "Model configuration"),
-                laya_runtime_value(locale, "model_configuration", &runtime["model_configuration"])
-            ));
-            if aggregate_stale(snapshot) {
+            )).wrap());
+            ui.add_space(6.0);
+            if telemetry_gap(snapshot) == Some("Telemetry stale") {
                 crate::theme::empty_state(
                     ui,
                     translations::text(locale, "Decision aggregates are stale"),
@@ -2954,6 +3057,21 @@ fn render_laya(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Loc
                 return;
             }
             ui.add_space(10.0);
+            if telemetry_gap(snapshot).is_some() || decisions.as_object().is_none_or(|rows| rows.is_empty()) {
+                ui.horizontal_wrapped(|ui| {
+                    for (label, key) in [("Inflight", "inflight"), ("Idle unload", "idle_unload_seconds")] {
+                        let value = metric_display_value(&crate::records::display(&runtime[key]), locale);
+                        let unit = if key == "idle_unload_seconds" && runtime[key].is_number() { " s" } else { "" };
+                        ui.label(format!("{} · {value}{unit}", translations::text(locale, label)));
+                    }
+                });
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(translations::text(locale, "Recorded decisions"));
+                    crate::theme::badge(ui, translations::text(locale, "Unavailable"), crate::theme::muted(ui));
+                });
+                return;
+            }
             metric_grid(
                 ui,
                 &[
@@ -2980,13 +3098,18 @@ fn render_laya(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Loc
                 ],
                 locale,
             );
-            ui.small(format!(
-                "{} (s): {} · {}: {}",
-                translations::text(locale, "Idle unload"),
-                crate::records::display(&runtime["idle_unload_seconds"]),
-                translations::text(locale, "Uncalibrated estimates"),
-                crate::records::display(&advisory["uncalibrated_estimates"])
-            ));
+            ui.horizontal_wrapped(|ui| {
+                ui.small(format!(
+                    "{} (s) · {}",
+                    translations::text(locale, "Idle unload"),
+                    metric_display_value(&crate::records::display(&runtime["idle_unload_seconds"]), locale)
+                ));
+                ui.small(format!(
+                    "{} · {}",
+                    translations::text(locale, "Uncalibrated estimates"),
+                    metric_display_value(&crate::records::display(&advisory["uncalibrated_estimates"]), locale)
+                ));
+            });
             let coverage = &advisory["coverage"];
             if coverage["available"] == true {
                 if let Some(rate) = numeric(&coverage["rate"]).filter(|n| (0.0..=1.0).contains(n)) {
@@ -3004,11 +3127,13 @@ fn render_laya(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Loc
                     ui.weak(translations::text(locale, "Coverage rate unavailable"));
                 }
             } else {
-                ui.weak(format!(
-                    "{}: {}",
-                    translations::text(locale, "Coverage unavailable"),
-                    crate::records::display(&coverage["reason"])
-                ));
+                let label = translations::text(locale, "Coverage unavailable");
+                let reason = crate::records::display(&coverage["reason"]);
+                if reason == "Unavailable" || reason.trim().is_empty() {
+                    ui.weak(label);
+                } else {
+                    ui.weak(format!("{label} · {}", metric_display_value(&reason, locale)));
+                }
             }
             let latency = &advisory["latency_ms"];
             if latency["available"] == true {
@@ -3023,7 +3148,7 @@ fn render_laya(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Loc
                     } else {
                         ui.label(format!(
                             "{label}: {}",
-                            crate::records::display(&latency[key])
+                            metric_display_value(&crate::records::display(&latency[key]), locale)
                         ));
                     }
                 }
@@ -3031,26 +3156,22 @@ fn render_laya(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Loc
                 ui.small(format!(
                     "{}: {}",
                     translations::text(locale, "Samples"),
-                    crate::records::display(&latency["samples"])
+                    metric_display_value(&crate::records::display(&latency["samples"]), locale)
                 ));
             } else {
                 ui.weak(translations::text(locale, "Latency unavailable"));
             }
         },
     );
+    if telemetry_gap(snapshot).is_some() || decisions.as_object().is_none_or(|rows| rows.is_empty()) {
+        return;
+    }
     section_card(
         ui,
         locale,
         "Typed decision categories",
         "Counts · baseline outcomes",
         |ui| {
-            if aggregate_stale(snapshot) {
-                ui.weak(translations::text(
-                    locale,
-                    "Category counts are stale; refresh to load current observations.",
-                ));
-                return;
-            }
             let Some(categories) = decisions["counts_by_category"].as_object() else {
                 ui.weak(translations::text(locale, "Unavailable"));
                 return;
@@ -3137,6 +3258,36 @@ fn briefing_labels_localize_known_states_without_rewriting_unrecognized_fields()
     assert_eq!(briefing_label(cs, "future_state"), "future_state");
 }
 
+fn board_counts(summary: &serde_json::Map<String, Value>) -> Option<Vec<(&str, u64)>> {
+    let total = summary.get("total")?.as_u64()?;
+    let mut counts = Vec::new();
+    let mut sum = 0u64;
+    for (state, value) in summary {
+        if state == "total" {
+            continue;
+        }
+        let count = value.as_u64()?;
+        if count > 0 {
+            sum = sum.checked_add(count)?;
+            counts.push((state.as_str(), count));
+        }
+    }
+    (sum == total && total > 0 && counts.len() <= 40).then_some(counts)
+}
+
+#[test]
+fn board_chart_requires_a_complete_breakdown() {
+    let data = serde_json::json!({"total": 3, "done": 3, "blocked": 0});
+    assert_eq!(board_counts(data.as_object().unwrap()), Some(vec![("done", 3)]));
+    for data in [
+        serde_json::json!({"total": 3, "done": 2}),
+        serde_json::json!({"total": 3, "done": 3, "blocked": null}),
+        serde_json::json!({"total": 3, "done": 3, "blocked": 1}),
+    ] {
+        assert!(board_counts(data.as_object().unwrap()).is_none());
+    }
+}
+
 fn render_briefing(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Locale) {
     section_card(
         ui,
@@ -3145,9 +3296,11 @@ fn render_briefing(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings:
         "Active tasks are a bounded server preview, not the complete task inventory.",
         |ui| {
             if snapshot["partial"] == true {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
+                let warning = ui.visuals().warn_fg_color;
+                crate::theme::badge(
+                    ui,
                     translations::text(locale, "Server returned a partial briefing"),
+                    warning,
                 );
             }
             if let Some(warnings) = snapshot["warnings"].as_array() {
@@ -3157,27 +3310,37 @@ fn render_briefing(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings:
             }
             crate::theme::section(ui, translations::text(locale, "Board summary"));
             if let Some(summary) = snapshot["board_summary"].as_object().filter(|s| !s.is_empty()) {
-                ui.horizontal_wrapped(|ui| {
-                    if let Some(total) = summary.get("total") {
-                        ui.strong(format!("{} · {}", briefing_label(locale, "total"), crate::records::display(total)));
-                    }
-                    for (key, value) in summary.iter().filter(|(k, v)| k.as_str() != "total" && v.as_u64() != Some(0)).take(40) {
-                        let label = format!("{}\u{a0}·\u{a0}{}", briefing_label(locale, key), crate::records::display(value));
-                        if key == "blocked" && value.as_u64().is_some_and(|n| n > 0) {
-                            crate::theme::badge(ui, &label, ui.visuals().warn_fg_color);
-                        } else {
-                            ui.small(label);
+                if let Some(total) = summary.get("total") {
+                    ui.strong(format!("{} · {}", briefing_label(locale, "total"), crate::records::display(total)));
+                }
+                if let Some(counts) = board_counts(summary) {
+                    let parts: Vec<_> = counts.iter().enumerate().map(|(index, &(key, n))| {
+                        let color = match key {
+                            "done" | "completed" => crate::theme::accent(ui),
+                            "blocked" => ui.visuals().warn_fg_color,
+                            "in_progress" => crate::theme::series_color(ui, 2),
+                            _ => crate::theme::series_color(ui, index + 3),
+                        };
+                        (briefing_label(locale, key), n, color)
+                    }).collect();
+                    let _ = crate::theme::distribution(ui, &parts, false);
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        for (key, value) in summary.iter()
+                            .filter(|(k, v)| k.as_str() != "total" && v.as_u64() != Some(0)).take(40)
+                        {
+                            ui.label(format!("{} · {}", briefing_label(locale, key), crate::records::display(value)));
                         }
-                    }
-                    let empty: Vec<_> = summary.iter()
-                        .filter(|(key, value)| key.as_str() != "total" && value.as_u64() == Some(0))
-                        .map(|(key, _)| briefing_label(locale, key)).collect();
-                    if !empty.is_empty() {
-                        ui.collapsing(translations::text(locale, "States with no tasks"), |ui| {
-                            ui.label(empty.join(" · "));
-                        });
-                    }
-                });
+                    });
+                }
+                let empty: Vec<_> = summary.iter()
+                    .filter(|(key, value)| key.as_str() != "total" && value.as_u64() == Some(0))
+                    .map(|(key, _)| briefing_label(locale, key)).collect();
+                if !empty.is_empty() {
+                    ui.collapsing(translations::text(locale, "States with no tasks"), |ui| {
+                        ui.label(empty.join(" · "));
+                    });
+                }
             } else {
                 ui.weak(translations::text(locale, "Unavailable"));
             }
@@ -3185,16 +3348,28 @@ fn render_briefing(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings:
             crate::theme::section(ui, translations::text(locale, "Plan preview"));
             if let Some(plans) = snapshot["plans"].as_array() {
                 for plan in plans.iter().take(100) {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong(crate::records::display(&plan["title"]));
-                        let color = crate::theme::accent(ui);
-                        crate::theme::badge(
-                            ui,
-                            briefing_label(locale, &crate::records::display(&plan["lifecycle"])),
-                            color,
-                        );
-                    });
-                    ui.small(crate::records::display(&plan["id"]));
+                    let state = crate::records::display(&plan["lifecycle"]);
+                    let color = match state.as_str() {
+                        "active" => crate::theme::accent(ui),
+                        "paused" | "blocked" => ui.visuals().warn_fg_color,
+                        _ => crate::theme::muted(ui),
+                    };
+                    let details = |ui: &mut egui::Ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(crate::records::display(&plan["title"])).strong()).wrap());
+                        ui.small(crate::records::display(&plan["id"]));
+                    };
+                    if ui.available_width() >= 420.0 {
+                        ui.horizontal_top(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(120.0);
+                                crate::theme::badge(ui, briefing_label(locale, &state), color);
+                            });
+                            ui.vertical(details);
+                        });
+                    } else {
+                        crate::theme::badge(ui, briefing_label(locale, &state), color);
+                        details(ui);
+                    }
                     ui.add_space(6.0);
                 }
                 if plans.len() > 100 {
@@ -3290,8 +3465,18 @@ pub fn render(
         view,
         "Overview" | "Runtime health" | "Models & search" | "Telemetry report"
     ) {
-        render_token_efficiency(ui, snapshot, selected_pricing_profile, locale);
-        render_circuit_breakers(ui, snapshot, locale);
+        let compact = ui.available_width() >= 840.0
+            && (aggregate_stale(snapshot) || snapshot["observability"]["data_available"] != true)
+            && snapshot["circuit_breakers"].as_object().is_none_or(|rows| rows.is_empty());
+        if compact {
+            ui.columns(2, |cells| {
+                render_token_efficiency(&mut cells[0], snapshot, selected_pricing_profile, locale);
+                render_circuit_breakers(&mut cells[1], snapshot, locale);
+            });
+        } else {
+            render_token_efficiency(ui, snapshot, selected_pricing_profile, locale);
+            render_circuit_breakers(ui, snapshot, locale);
+        }
     }
     if view == "Scheduler queue" {
         let (pending_total, pending_detail) = workload_count_with_alias(
@@ -3364,6 +3549,12 @@ pub fn render(
                     })
                     .collect();
                     metric_grid(ui, &values, locale);
+                    if let (Some(hits), Some(misses)) = (command["hits"].as_u64(), command["misses"].as_u64()) {
+                        crate::theme::distribution_track(ui, &[
+                            (translations::text(locale, "Cache hits"), hits, crate::theme::accent(ui)),
+                            (translations::text(locale, "Cache misses"), misses, crate::theme::series_color(ui, 1)),
+                        ]);
+                    }
                     if let Some(reasons) = command["blocked_by_reason"].as_object() {
                         if !reasons.is_empty() {
                             crate::theme::section(
@@ -3431,25 +3622,22 @@ pub fn render(
             | "Laya capture"
     ) {
         let obs = &snapshot["observability"];
-        if aggregate_stale(snapshot) || obs["data_available"] != true {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(translations::text(
+        ui.horizontal_wrapped(|ui| {
+            if let Some(reason) = telemetry_gap(snapshot) {
+                crate::theme::badge(ui, translations::text(locale, reason), ui.visuals().warn_fg_color)
+                    .on_hover_text(translations::text(
                         locale,
                         "Aggregate freshness or availability is not established. Retained rows are not current runtime evidence.",
-                    ))
-                    .color(ui.visuals().warn_fg_color),
-                )
-                .wrap(),
-            );
-        }
-        if view != "Model statistics" {
-            ui.small(format!(
-                "{}: {}",
-                translations::text(locale, "Server metric scope"),
-                crate::records::display(&obs["scope"])
-            ));
-        }
+                    ));
+            }
+            if view != "Model statistics" {
+                ui.small(format!(
+                    "{}: {}",
+                    translations::text(locale, "Server metric scope"),
+                    metric_display_value(&crate::records::display(&obs["scope"]), locale)
+                ));
+            }
+        });
         ui.add_space(8.0);
         render_metric_comparison(ui, view, snapshot, locale);
     }

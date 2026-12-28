@@ -5,11 +5,11 @@ import ntpath
 import os
 import shutil
 import stat
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, TracebackType
 
 from .process_utils import clean_git_env, hidden_run_kwargs, run_hidden
 
@@ -179,7 +179,10 @@ def validate_transaction_output(
         after = current_index.get(key)
         if not _entry_changed(before, after):
             continue
-        relative = (after or before)[0]
+        candidate = after if after is not None else before
+        if candidate is None:
+            raise ValueError("transaction manifest entry missing")
+        relative = candidate[0]
         entry = after[1] if after else None
         declared = write_set.get(key)
         if (
@@ -231,6 +234,8 @@ def _git_output(root: Path, *args: str) -> str:
     if (result.returncode != 0 or getattr(result, "stdout_truncated", False)
             or getattr(result, "stderr_truncated", False)):
         raise OSError(f"git {' '.join(args)} failed: {result.stderr[-512:]}")
+    if not isinstance(result.stdout, str):
+        raise OSError("git output was not text")
     return result.stdout.strip()
 
 
@@ -706,6 +711,8 @@ class TransactionStashHook:
         )
         if (proc.returncode == 0 and not getattr(proc, "stdout_truncated", False)
                 and not getattr(proc, "stderr_truncated", False)):
+            if not isinstance(proc.stdout, str):
+                return None
             for line in proc.stdout.splitlines():
                 parts = line.strip().split()
                 if len(parts) >= 2 and parts[1] == self._stash_sha:
@@ -795,7 +802,8 @@ class TransactionStashHook:
         self.save()
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+    def __exit__(self, exc_type: type[BaseException] | None, exc_val: BaseException | None,
+                 exc_tb: TracebackType | None) -> None:
         if exc_type is not None and self._stashed:
             self.restore()
 
@@ -806,7 +814,7 @@ def stash_transaction_guard(
     message: str | None = None,
     *,
     auto_restore_on_error: bool = True,
-):
+) -> Iterator[TransactionStashHook]:
     """Context manager executing block with stashed changes, restoring stash on abort or error."""
     hook = TransactionStashHook(root, message=message)
     hook.save()

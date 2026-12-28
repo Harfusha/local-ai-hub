@@ -162,9 +162,9 @@ def _snapshot_patch_targets(
                     f"(bytes={read_size}, opened_size={opened.st_size}, final_size={final.st_size})"
                 )
             xattrs: dict[str, bytes] = {}
-            if os.name != "nt" and hasattr(os, "listxattr"):
+            if os.name != "nt" and hasattr(os, "listxattr") and hasattr(os, "getxattr"):
                 for attr_name in os.listxattr(fd):
-                    attr_value = os.getxattr(fd, attr_name)
+                    attr_value = getattr(os, "getxattr")(fd, attr_name)
                     total_metadata_bytes += len(attr_name.encode("utf-8", errors="surrogateescape")) + len(attr_value)
                     if total_metadata_bytes > _MAX_ROLLBACK_METADATA_BYTES:
                         raise ValueError("patch rollback metadata exceeds 1 MiB")
@@ -351,12 +351,14 @@ def _restore_patch_targets(
                 destination.flush()
                 os.fsync(destination.fileno())
             if os.name != "nt" and file_snapshot.owner_uid is not None and file_snapshot.owner_gid is not None:
-                os.chown(temp_name, file_snapshot.owner_uid, file_snapshot.owner_gid)
+                getattr(os, "chown")(temp_name, file_snapshot.owner_uid, file_snapshot.owner_gid)
             if file_snapshot.mode is not None:
                 os.chmod(temp_name, file_snapshot.mode)
             if file_snapshot.xattrs:
+                if os.name == "nt":
+                    raise OSError("extended attributes cannot be restored on Windows")
                 for attr_name, attr_value in file_snapshot.xattrs.items():
-                    os.setxattr(temp_name, attr_name, attr_value)
+                    getattr(os, "setxattr")(temp_name, attr_name, attr_value)
             if file_snapshot.windows_dacl is not None:
                 _set_windows_dacl_path(temp_name, file_snapshot.windows_dacl, fd)
             if file_snapshot.atime_ns is not None and file_snapshot.mtime_ns is not None:
@@ -531,9 +533,9 @@ def _snapshot_rollback_scope(
                         )
                     xattrs: dict[str, bytes] = {}
                     metadata_size = 0
-                    if os.name != "nt" and hasattr(os, "listxattr"):
+                    if os.name != "nt" and hasattr(os, "listxattr") and hasattr(os, "getxattr"):
                         for attr_name in os.listxattr(fd):
-                            attr_value = os.getxattr(fd, attr_name)
+                            attr_value = getattr(os, "getxattr")(fd, attr_name)
                             metadata_size += len(attr_name.encode("utf-8", errors="surrogateescape")) + len(attr_value)
                             if metadata_size > _MAX_ROLLBACK_METADATA_BYTES:
                                 raise ValueError("rollback extended metadata exceeds 1 MiB")
@@ -620,10 +622,10 @@ def _rollback_postimage_at(parent_handle: int, leaf: str) -> RollbackPostimage:
             return RollbackPostimage(False, None, "postimage changed while reading")
         metadata_digest = hashlib.sha256()
         metadata_size = 0
-        if os.name != "nt" and hasattr(os, "listxattr"):
+        if os.name != "nt" and hasattr(os, "listxattr") and hasattr(os, "getxattr"):
             for attr_name in sorted(os.listxattr(fd)):
                 name_bytes = attr_name.encode("utf-8", errors="surrogateescape")
-                attr_value = os.getxattr(fd, attr_name)
+                attr_value = getattr(os, "getxattr")(fd, attr_name)
                 metadata_size += len(name_bytes) + len(attr_value)
                 if metadata_size > _MAX_ROLLBACK_METADATA_BYTES:
                     return RollbackPostimage(False, None, "postimage metadata exceeds limit")
@@ -905,9 +907,9 @@ def _restore_rollback_scope(
                         temp_file.flush()
                         os.fsync(temp_file.fileno())
                     if mode is not None:
-                        os.fchmod(fd, mode)
+                        getattr(os, "fchmod")(fd, mode)
                     for attr_name, attr_value in file_snapshot.xattrs.items():
-                        os.setxattr(fd, attr_name, attr_value)
+                        getattr(os, "setxattr")(fd, attr_name, attr_value)
                     if file_snapshot.atime_ns is not None and file_snapshot.mtime_ns is not None:
                         os.utime(fd, ns=(file_snapshot.atime_ns, file_snapshot.mtime_ns))
                     os.fsync(fd)
@@ -956,7 +958,7 @@ def _restore_rollback_scope(
             target_fd: int | None = None
             if target_handle is not None:
                 try:
-                    target_fd = msvcrt.open_osfhandle(target_handle, os.O_RDONLY | os.O_BINARY)
+                    target_fd = getattr(msvcrt, "open_osfhandle")(target_handle, os.O_RDONLY | getattr(os, "O_BINARY"))
                 except BaseException:
                     _close_rollback_root(target_handle)
                     raise
@@ -994,7 +996,7 @@ def _restore_rollback_scope(
                         os.close(target_fd)
                         continue
                     try:
-                        _delete_windows_handle(msvcrt.get_osfhandle(target_fd))
+                        _delete_windows_handle(getattr(msvcrt, "get_osfhandle")(target_fd))
                     finally:
                         os.close(target_fd)
                 continue
@@ -1012,7 +1014,7 @@ def _restore_rollback_scope(
             if temp_handle is None:
                 raise OSError("cannot create rollback temporary file")
             try:
-                temp_fd = msvcrt.open_osfhandle(temp_handle, os.O_RDWR | os.O_BINARY)
+                temp_fd = getattr(msvcrt, "open_osfhandle")(temp_handle, os.O_RDWR | getattr(os, "O_BINARY"))
             except BaseException:
                 _close_rollback_root(temp_handle)
                 raise
@@ -1031,7 +1033,7 @@ def _restore_rollback_scope(
                     incomplete.append(relative)
                     continue
                 _rename_windows_handle(
-                    msvcrt.get_osfhandle(temp_fd),
+                    getattr(msvcrt, "get_osfhandle")(temp_fd),
                     parent_handle,
                     leaf,
                     replace_if_exists=expected_postimage.fingerprint is not None,
@@ -1044,7 +1046,7 @@ def _restore_rollback_scope(
                 pending_error = sys.exc_info()[1]
                 try:
                     if not renamed:
-                        temp_os_handle = msvcrt.get_osfhandle(temp_fd)
+                        temp_os_handle = getattr(msvcrt, "get_osfhandle")(temp_fd)
                         try:
                             _delete_windows_handle(temp_os_handle)
                         except OSError as first_delete_error:
@@ -1130,9 +1132,8 @@ def _patch_write_paths(root: Path, patch: bytes, timeout: float) -> list[str]:
         candidate = root
         for part in parts:
             candidate = candidate / part
-            if candidate.is_symlink() or (
-                callable(getattr(candidate, "is_junction", None)) and candidate.is_junction()
-            ):
+            is_junction = getattr(candidate, "is_junction", None)
+            if candidate.is_symlink() or (callable(is_junction) and is_junction()):
                 raise ValueError("patch write path cannot traverse a symlink or junction")
             resolved = candidate.resolve(strict=False)
             try:
@@ -1306,6 +1307,8 @@ def _stable_rollback_status(method: Any) -> Any:
         rollback_default = method.__name__ == "patch_and_verify"
         if kwargs.get(rollback_key, rollback_default) and isinstance(result, dict):
             result.setdefault("rolled_back", False)
+        if not isinstance(result, dict):
+            raise TypeError("rollback operation must return a dictionary")
         return result
     return wrapped
 

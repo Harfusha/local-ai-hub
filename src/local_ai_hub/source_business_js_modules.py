@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterator
 from typing import Any
 
 _FUNCTIONS = {"function_declaration", "generator_function_declaration"}
@@ -10,7 +11,7 @@ _CLASSES = {"class_declaration", "abstract_class_declaration", "class", "class_e
 _SCOPES = _FUNCTIONS | _EXPRESSIONS | _CLASSES | {"method_definition"}
 
 
-def extract_module_calls(root: Any, source: bytes) -> dict[str, list[dict]]:
+def extract_module_calls(root: Any, source: bytes) -> dict[str, list[dict[str, Any]]]:
     """Observe named imports, exported functions and direct calls in top-level functions."""
     if root.descendant_count > 100000:
         raise ValueError("module traversal limit")
@@ -18,9 +19,9 @@ def extract_module_calls(root: Any, source: bytes) -> dict[str, list[dict]]:
         return source[node.start_byte:node.end_byte].decode("utf-8")
 
     def line(node: Any) -> int:
-        return node.start_point.row + 1
+        return int(node.start_point.row) + 1
 
-    def walk(node: Any, *, skip_scopes: bool = False):
+    def walk(node: Any, *, skip_scopes: bool = False) -> Iterator[Any]:
         pending = [node]
         count = 0
         while pending:
@@ -38,8 +39,8 @@ def extract_module_calls(root: Any, source: bytes) -> dict[str, list[dict]]:
         return {text(child) for child in walk(node)
                 if child.type in {"identifier", "type_identifier", "shorthand_property_identifier_pattern"}}
 
-    imports: list[dict] = []
-    reexports: list[dict] = []
+    imports: list[dict[str, Any]] = []
+    reexports: list[dict[str, Any]] = []
     declarations = []
     occupied: list[str] = []
     aliases: dict[str, list[tuple[str, int]]] = {}
@@ -193,17 +194,17 @@ def extract_module_calls(root: Any, source: bytes) -> dict[str, list[dict]]:
             if node.type != "call_expression":
                 continue
             callee = node.child_by_field_name("function")
-            local = member = None
+            call_local = call_member = None
             if callee is not None and callee.type == "identifier":
-                local = text(callee)
+                call_local = text(callee)
             elif callee is not None and callee.type == "member_expression":
                 obj, prop = callee.child_by_field_name("object"), callee.child_by_field_name("property")
                 if obj is not None and obj.type == "identifier" and prop is not None and prop.type == "property_identifier":
-                    local, member = text(obj), text(prop)
-            if local in by_local and local not in shadowed:
-                imported = by_local[local]
-                if (not imported["name"] and member) or imported["name"]:
-                    calls.append({"local": local, "member": member, "line": line(callee),
+                    call_local, call_member = text(obj), text(prop)
+            if call_local in by_local and call_local not in shadowed:
+                imported = by_local[call_local]
+                if (not imported["name"] and call_member) or imported["name"]:
+                    calls.append({"local": call_local, "member": call_member, "line": line(callee),
                                   "end_line": callee.end_point.row + 1})
         callers.append({"name": name, "line": declaration_line, "calls": calls})
     return {"imports": imports, "exports": exports, "callers": callers, "reexports": reexports}

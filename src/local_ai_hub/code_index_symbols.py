@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .code_index_protocol import CodeIndexProtocol
+
 import ast
 from contextlib import closing
 import copy
@@ -27,7 +29,7 @@ def _literal_like(value: str) -> str:
 
 
 class CodeIndexSymbolMixin:
-    def _indexed_file_snapshot(self, root: str, path: str) -> tuple[Path, Any] | dict[str, Any]:
+    def _indexed_file_snapshot(self: CodeIndexProtocol, root: str, path: str) -> tuple[Path, Any] | dict[str, Any]:
         base = Path(root).resolve()
         target = (base / path).resolve()
         if not target.is_relative_to(base):
@@ -52,7 +54,7 @@ class CodeIndexSymbolMixin:
                     "error_code": "indexed_source_unavailable_or_stale", "reindex_scheduled": False}
         return target, current
 
-    def indexed_skeleton(self, root: str, path: str) -> dict[str, Any]:
+    def indexed_skeleton(self: CodeIndexProtocol, root: str, path: str) -> dict[str, Any]:
         """Render an authorized, stat-current symbol outline without reading source."""
         if not Path(root).is_absolute() or not path:
             return {"success": False, "terminal": True, "retryable": False,
@@ -81,7 +83,7 @@ class CodeIndexSymbolMixin:
                 "SELECT mtime_ns,size_bytes,language FROM files WHERE root=? AND path=?", (str(base), relative),
             ).fetchone()
             if metadata is None or metadata[0] != before.st_mtime_ns or metadata[1] != before.st_size:
-                result = {"success": False, "stale": metadata is not None, "terminal": True, "retryable": False,
+                result: dict[str, Any] = {"success": False, "stale": metadata is not None, "terminal": True, "retryable": False,
                           "error_code": "indexed_skeleton_unavailable", "error": "index this file or supply source text explicitly"}
                 if eviction_coverage is not None:
                     result["coverage"] = eviction_coverage
@@ -115,7 +117,7 @@ class CodeIndexSymbolMixin:
         return result
 
     def symbol_bounds_at(
-        self, root: str, path: str, line: int, *, content_hash: str
+        self: CodeIndexProtocol, root: str, path: str, line: int, *, content_hash: str
     ) -> tuple[int, int] | None:
         """Return enclosing body bounds only for the caller's current source bytes."""
         with self._lock, closing(self._connect()) as con:
@@ -131,7 +133,7 @@ class CodeIndexSymbolMixin:
         return (int(row[0]), int(row[1])) if row is not None else None
 
     def find_symbol(
-        self,
+        self: CodeIndexProtocol,
         root: str,
         name_path_pattern: str,
         depth: int = 0,
@@ -305,7 +307,7 @@ class CodeIndexSymbolMixin:
 
             results.append(item)
 
-        result = {
+        result: dict[str, Any] = {
             "success": True,
             "root": resolved_root,
             "pattern": pat,
@@ -320,7 +322,7 @@ class CodeIndexSymbolMixin:
             self._symbol_l1.set(cache_key, copy.deepcopy(result))
         return result
 
-    def find_declaration(self, root: str, symbol_name: str, path: str | None = None) -> dict[str, Any]:
+    def find_declaration(self: CodeIndexProtocol, root: str, symbol_name: str, path: str | None = None) -> dict[str, Any]:
         if not isinstance(symbol_name, str) or not symbol_name.strip():
             return {
                 "success": False,
@@ -350,13 +352,13 @@ class CodeIndexSymbolMixin:
                 "coverage": res.get("coverage", {"complete": False, "scope": "indexed_symbols"}),
                 "freshness": {"status": "not_checked"},
             }
-        result = {"success": True, "declaration": symbols[0]}
+        result: dict[str, Any] = {"success": True, "declaration": symbols[0]}
         if "coverage" in res:
             result["coverage"] = res["coverage"]
         return result
 
     def find_implementations(
-        self, root: str, symbol_name: str, path: str | None = None, limit: int = 50, offset: int = 0,
+        self: CodeIndexProtocol, root: str, symbol_name: str, path: str | None = None, limit: int = 50, offset: int = 0,
     ) -> dict[str, Any]:
         bounds_error = pagination_bounds_error(limit, offset)
         if bounds_error:
@@ -403,7 +405,7 @@ class CodeIndexSymbolMixin:
                 "line": ln,
             })
 
-        result = {
+        result: dict[str, Any] = {
             "success": True,
             "symbol": symbol_name,
             "implementations_count": len(implementations),
@@ -425,7 +427,7 @@ class CodeIndexSymbolMixin:
             result["coverage"].update(eviction_coverage)
         return result
 
-    def find_referencing_symbols(self, root: str, symbol_name: str, path: str | None = None) -> dict[str, Any]:
+    def find_referencing_symbols(self: CodeIndexProtocol, root: str, symbol_name: str, path: str | None = None) -> dict[str, Any]:
         resolved_root = canonical_root(root)
         eviction_coverage = self._eviction_coverage(resolved_root)
         scoped_path = path.replace("\\", "/").strip("/") if path else None
@@ -454,7 +456,7 @@ class CodeIndexSymbolMixin:
             for r in rows
         ]
 
-        result = {
+        result: dict[str, Any] = {
             "success": True,
             "symbol": symbol_name,
             "references_count": len(references),
@@ -464,7 +466,7 @@ class CodeIndexSymbolMixin:
             result["coverage"] = eviction_coverage
         return result
 
-    def get_symbols_overview(self, root: str, path: str, depth: int = 1) -> dict[str, Any]:
+    def get_symbols_overview(self: CodeIndexProtocol, root: str, path: str, depth: int = 1) -> dict[str, Any]:
         resolved_root = canonical_root(root)
         eviction_coverage = self._eviction_coverage(resolved_root)
         norm_path = path.replace("\\", "/").strip("/")
@@ -496,7 +498,7 @@ class CodeIndexSymbolMixin:
                 "access": str(r["access"] or "public"),
             })
 
-        result = {
+        result: dict[str, Any] = {
             "success": True,
             "path": norm_path,
             "symbols_count": len(overview),
@@ -506,7 +508,7 @@ class CodeIndexSymbolMixin:
             result["coverage"] = eviction_coverage
         return result
 
-    def get_diagnostics_for_file(self, root: str, path: str) -> dict[str, Any]:
+    def get_diagnostics_for_file(self: CodeIndexProtocol, root: str, path: str) -> dict[str, Any]:
         resolved_root = Path(canonical_root(root)).resolve()
         target = (resolved_root / path).resolve()
         try:
@@ -591,7 +593,7 @@ class CodeIndexSymbolMixin:
             or any(marker in stem for marker in ("_test", ".test", "_spec", ".spec"))
         )
 
-    def file_summary(self, root: str, path: str, limit: int = 80, *, expected_hash: str | None = None) -> dict[str, Any]:
+    def file_summary(self: CodeIndexProtocol, root: str, path: str, limit: int = 80, *, expected_hash: str | None = None) -> dict[str, Any]:
         """Return compact pre-indexed facts for one file without reopening source text."""
         resolved_root = canonical_root(root)
         eviction_coverage = self._eviction_coverage(resolved_root)
@@ -645,7 +647,7 @@ class CodeIndexSymbolMixin:
         return summary
 
     def related_paths(
-        self,
+        self: CodeIndexProtocol,
         root: str,
         query: str,
         limit: int = 30,
@@ -709,7 +711,7 @@ class CodeIndexSymbolMixin:
         return [path for path, _ in sorted(scores.items(), key=lambda item: (-item[1], item[0]))[:limit]]
 
     def prune(
-        self, root: str, current_paths: Iterable[str], *, stale_paths: Iterable[str] | None = None,
+        self: CodeIndexProtocol, root: str, current_paths: Iterable[str], *, stale_paths: Iterable[str] | None = None,
     ) -> dict[str, Any]:
         """Remove stale per-workspace index rows in bounded transactions."""
         resolved_root = canonical_root(root)

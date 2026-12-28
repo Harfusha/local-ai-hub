@@ -17,7 +17,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
@@ -183,8 +183,8 @@ def _safe_preparation_error(stage: str, exc: Exception) -> Exception:
     # Preserve exception classes and expose only the existing safe fixed categories.
     def classified(kind: type[Exception], reason: str) -> Exception:
         error = kind(f"Basalt preparation stage={stage} reason={reason}")
-        error.preparation_stage = stage
-        error.preparation_reason = reason
+        setattr(error, "preparation_stage", stage)
+        setattr(error, "preparation_reason", reason)
         return error
 
     if isinstance(exc, InterruptedError):
@@ -305,11 +305,11 @@ class BasaltRuntime:
     """Explicit start/close; never discovers or adopts foreign listeners/processes."""
     def __init__(self, config: BasaltConfig):
         self.config = config
-        self._process = None
+        self._process: subprocess.Popen[Any] | None = None
         self._process_created_at: float | None = None
-        self._temp = None
-        self._key = None
-        self._port = None
+        self._temp: tempfile.TemporaryDirectory[str] | None = None
+        self._key: str | None = None
+        self._port: int | None = None
         self._ready: BasaltReadiness | None = None
         self._lock = threading.RLock()
         self._guard_state_lock = threading.Lock()
@@ -319,6 +319,7 @@ class BasaltRuntime:
         self._resource_guard: ResourceGuard | None = None
         self._guard_failure_owner: tuple[Any, float | None, int | None] | None = None
         self._guard_failure_data: dict[str, Any] | None = None
+        self._elastic_last_control_sample: tuple[int, int] | None = None
 
     @property
     def ready(self) -> BasaltReadiness | None:
@@ -368,7 +369,7 @@ class BasaltRuntime:
         return {"reason": reason, **data}
 
     def resident_capacity_available(self, context_tokens: int) -> bool:
-        return self.resident_capacity_diagnostic(context_tokens)["reason"] == "native_capacity_available"
+        return bool(self.resident_capacity_diagnostic(context_tokens)["reason"] == "native_capacity_available")
 
     def _prepare_resource_guard(self) -> ResourceGuard:
         cfg = self.config
@@ -489,6 +490,8 @@ class BasaltRuntime:
             # installed Basalt Python package or a stale cached bytecode file.
             root = self.config.executable.resolve().parent.parent
             cuda = self.config.cuda_dll_dir
+            if cuda is None:
+                raise ValueError("Basalt CUDA DLL directory required")
             env['PATH'] = str(cuda / 'x64') + os.pathsep + env['PATH']
             env['CUDA_PATH'] = str(cuda.parent)
             env['PYTHONPATH'] = str(root)
@@ -523,7 +526,7 @@ class BasaltRuntime:
                 # Native tokenizer settles the answer cap against actual template + context slack.
                 'fit-max-tokens': True, 'stall-seconds': 120}
 
-    def _spawn(self, args: list[str], output: Any):
+    def _spawn(self, args: list[str], output: Any) -> subprocess.Popen[Any]:
         return popen_managed(args, cwd=str(self.config.executable.parent.parent), env=self._environment(),
                              stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
 
@@ -537,8 +540,7 @@ class BasaltRuntime:
     def _plan(self, directory: Path, deadline: float, cancelled: Callable[[], bool] | None, *,
               reserve_mib: int | None = None, shared_model_budget: int | None = None,
               elastic: bool = False) -> dict[str, Any]:
-        e = self._entry(**({"reserve_mib": reserve_mib} if reserve_mib is not None else {}),
-                        **({"elastic": True} if elastic else {}))
+        e = self._entry(reserve_mib=reserve_mib, elastic=elastic)
         args = [str(self.config.executable), '--model', e['model'], '--serve', '--gpu', '0']
         flags = ('kv', 'max-context', 'max-running', 'resident-budget-gib', 'ram-reserve-mib',
                  'vram-reserve-mib', 'prompt-cache', 'spec', 'suffix-draft', 'prefill')
@@ -671,16 +673,16 @@ class BasaltRuntime:
         try:
             listeners = [c for c in psutil.net_connections(kind='tcp') if c.status == psutil.CONN_LISTEN
                          and c.laddr and c.laddr.port == self._port]
-            if not listeners or any(c.laddr.ip != '127.0.0.1' or type(c.pid) is not int for c in listeners):
+            if not listeners or any(not c.laddr or c.laddr[0] != '127.0.0.1' or type(c.pid) is not int for c in listeners):
                 return False
-            pids = {c.pid for c in listeners}
+            pids = {c.pid for c in listeners if c.pid is not None}
             return len(pids) == 1 and self._owned_listener_pid(next(iter(pids)))
         except (psutil.Error, OSError, ValueError, IndexError, TypeError):
             return False
 
     @contextmanager
     def _open(self, path: str, body: dict[str, Any] | None, deadline: float, should_stop: Any, on_dispatch: Any = None,
-              owner_guard: Callable[[], bool] | None = None):
+              owner_guard: Callable[[], bool] | None = None) -> Iterator[Any]:
         control = path == '/v1/answer_now' and owner_guard is not None and isinstance(body, dict) and set(body) == {'request_id'}
         elastic_control = (owner_guard is not None and getattr(self, '_elastic_capacity_requested', False) is True
             and ((path == '/v1/status' and body is None) or (path == '/v1/vram' and isinstance(body, dict)
@@ -740,7 +742,9 @@ class BasaltRuntime:
     def _stream_owner(self) -> tuple[Any, float | None, int | None]:
         return self._process, self._process_created_at, self._port
 
-    def _same_stream_owner(self, owner: tuple[Any, float | None, int | None]) -> bool:
+    def _same_stream_owner(self, owner: tuple[Any, float | None, int | None] | None) -> bool:
+        if owner is None:
+            return False
         return (self.ready is not None and self._process is owner[0] and owner[1] is not None
                 and self._process_created_at == owner[1] and self._port == owner[2])
 
@@ -824,7 +828,7 @@ class BasaltRuntime:
                     # 202 may queue a future effect; asleep/not-loaded do not prove reclamation.
                     self._elastic_control_uncertain = True
                     return None
-                figures = {key: result.get(key) for key in ('vram_free_mib', 'expert_cache_mib', 'expert_cache_full_mib', 'expert_slots')}
+                figures: dict[str, Any] = {key: result.get(key) for key in ('vram_free_mib', 'expert_cache_mib', 'expert_cache_full_mib', 'expert_slots')}
                 if (any(type(value) not in (int, float) or not math.isfinite(value) or value < 0 for value in figures.values())
                         or type(figures['expert_slots']) is not int
                         or figures['expert_cache_mib'] > figures['expert_cache_full_mib']):
@@ -870,7 +874,7 @@ class BasaltRuntime:
             except Exception as exc:
                 # No native process or generation has been started at this point.
                 error = _safe_preparation_error("configuration", exc)
-                error.operation_not_started = True
+                setattr(error, "operation_not_started", True)
                 raise error from None
             started = time.monotonic(); deadline = started + timeout
             self._check(deadline, cancelled)
@@ -1016,7 +1020,7 @@ class BasaltRuntime:
                     # The native plan runs with --gpu-plan only. No inference
                     # server has been launched, and close confirmed cleanup.
                     if stage == "native_plan":
-                        error.operation_not_started = True
+                        setattr(error, "operation_not_started", True)
                     raise error from None
                 raise
 

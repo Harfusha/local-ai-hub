@@ -90,7 +90,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Memory kind", "Typ paměti"),
     ("Manage", "Spravovat"),
     ("Exact scope ID", "Přesné ID rozsahu"),
-    ("Repository scope uses Knowledge for writes.", "Zápisy do rozsahu repozitáře se provádějí přes Knowledge."),
+    ("Save project notes in Knowledge.", "Poznámky k projektu ukládejte ve Znalostech."),
     ("A memory entry draft is saved in Add.", "Koncept záznamu paměti je uložen v části Přidat."),
     ("Open Add draft", "Otevřít koncept Přidat"),
     ("A quarantine reason draft is saved in Manage.", "Koncept důvodu karantény je uložen v části Spravovat."),

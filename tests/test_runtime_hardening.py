@@ -369,7 +369,9 @@ def test_processing_slot_limit_waits_without_pausing_projects(tmp_path):
     con = processor._connect()
     try:
         for index in range(5):
-            root = str(tmp_path / f"project-{index}")
+            root_path = tmp_path / f"project-{index}"
+            root_path.mkdir()
+            root = str(root_path)
             con.execute(
                 """INSERT INTO projects(root,workspace,status,phase,generation,force_refresh,registered_at,updated_at,next_check_at,paused,last_requested_at,registration_source)
                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",

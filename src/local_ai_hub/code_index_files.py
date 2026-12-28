@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from .code_index_protocol import CodeIndexProtocol
+from typing import TYPE_CHECKING
+
 import ast
 from collections import Counter
 from contextlib import closing
@@ -54,12 +57,15 @@ from .sqlite_support import (
 )
 
 
-CodeIndex = None
+if TYPE_CHECKING:
+    from .code_index import CodeIndex
+else:
+    CodeIndex = None
 
 
 class CodeIndexFileMixin:
     MIN_FILE_GROWTH_BYTES = 65536
-    def _write_budget_roots(self, root: str, protected_roots: Iterable[str] = ()) -> tuple[str, ...] | None:
+    def _write_budget_roots(self: CodeIndexProtocol, root: str, protected_roots: Iterable[str] = ()) -> tuple[str, ...] | None:
         roots = {canonical_root(root)}
         if isinstance(protected_roots, (str, bytes)):
             return None
@@ -93,7 +99,7 @@ class CodeIndexFileMixin:
                 return None
         return tuple(sorted(roots))
 
-    def _physical_storage_bytes(self) -> int:
+    def _physical_storage_bytes(self: CodeIndexProtocol) -> int:
         total = 0
         for path in (self.db_path, Path(str(self.db_path) + "-wal"), Path(str(self.db_path) + "-shm")):
             try:
@@ -103,7 +109,7 @@ class CodeIndexFileMixin:
         return total
 
     def _reserve_write_budget(
-        self, root: str, expected_growth_bytes: int, *, protected_roots: Iterable[str] = (),
+        self: CodeIndexProtocol, root: str, expected_growth_bytes: int, *, protected_roots: Iterable[str] = (),
     ) -> dict[str, Any]:
         """Make room before a write; refuse indexing when the bounded eviction pass cannot."""
         if type(expected_growth_bytes) is not int or expected_growth_bytes < 0:
@@ -143,7 +149,7 @@ class CodeIndexFileMixin:
             "eviction": eviction,
         }
 
-    def _reconcile_post_write_budget(self, paths: Iterable[tuple[str, str]]) -> dict[str, Any]:
+    def _reconcile_post_write_budget(self: CodeIndexProtocol, paths: Iterable[tuple[str, str]]) -> dict[str, Any]:
         """Enforce the physical cap after SQLite/WAL write amplification is known."""
         requested = list(dict.fromkeys((str(root), str(path)) for root, path in paths))
         before = self.measure_storage()
@@ -234,7 +240,7 @@ class CodeIndexFileMixin:
             "eviction": eviction, "recovery_vacuum": recovery_vacuum,
         }
 
-    def _notify_code_index_evictions(self, budget_result: dict[str, Any]) -> None:
+    def _notify_code_index_evictions(self: CodeIndexProtocol, budget_result: dict[str, Any]) -> None:
         """Notify preprocessing after releasing the code-index writer lock."""
         paths = budget_result.get("evicted_paths") if isinstance(budget_result, dict) else None
         callback = getattr(self, "_eviction_callback", None)
@@ -248,7 +254,7 @@ class CodeIndexFileMixin:
                 "Code-index eviction coverage notification failed (%s)", type(exc).__name__,
             )
 
-    def reserve_minimum_write_budget(self, root: str) -> dict[str, Any]:
+    def reserve_minimum_write_budget(self: CodeIndexProtocol, root: str) -> dict[str, Any]:
         """Check the minimum per-file write budget before starting a parser."""
         with self._write_lock, self._lock:
             return self._reserve_write_budget(root, self.MIN_FILE_GROWTH_BYTES)
@@ -278,7 +284,7 @@ class CodeIndexFileMixin:
             (payload_bytes + row_bytes) * 4 + 32768 * file_count,
         )
 
-    def _cache_generation(self) -> int:
+    def _cache_generation(self: CodeIndexProtocol) -> int:
         with self._cache_guard:
             version = self._cache_observer.version()
             if version is None or version != self._observed_data_version:
@@ -297,18 +303,18 @@ class CodeIndexFileMixin:
             self._observed_data_version = version
             return _query_cache_generation(self._query_cache_generation_key)
 
-    def close(self) -> None:
+    def close(self: CodeIndexProtocol) -> None:
         observer = getattr(self, "_cache_observer", None)
         if observer is not None:
             observer.close()
 
-    def _advance_query_cache_generation(self) -> None:
+    def _advance_query_cache_generation(self: CodeIndexProtocol) -> None:
         # A generation key makes in-flight pre-update queries unreachable after
         # any index mutation without clearing the bounded cache under readers.
         # The registry is shared by CodeIndex instances that use this database.
         _advance_query_cache_generation(self._query_cache_generation_key)
 
-    def _connect(self, *, register_archive_function: bool = True, wal: bool = True) -> sqlite3.Connection:
+    def _connect(self: CodeIndexProtocol, *, register_archive_function: bool = True, wal: bool = True) -> sqlite3.Connection:
         if self._read_only:
             uri = self.db_path.resolve(strict=True).as_uri() + "?mode=ro"
             con = connect_sqlite(uri, uri=True, timeout_seconds=5.0, row_factory=sqlite3.Row, read_only=True)
@@ -332,7 +338,7 @@ class CodeIndexFileMixin:
             pass
         return con
 
-    def optimize(self) -> None:
+    def optimize(self: CodeIndexProtocol) -> None:
         try:
             with closing(self._connect()) as con:
                 con.execute("PRAGMA optimize")
@@ -340,7 +346,7 @@ class CodeIndexFileMixin:
         except (sqlite3.DatabaseError, OSError):
             pass
 
-    def _schema(self, con: sqlite3.Connection) -> None:
+    def _schema(self: CodeIndexProtocol, con: sqlite3.Connection) -> None:
         if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('refs','edges') LIMIT 1").fetchone():
             raise RuntimeError("code-index requires offline compact-graph migration")
         existing_symbols = con.execute(
@@ -477,11 +483,11 @@ class CodeIndexFileMixin:
         con.execute("CREATE VIEW IF NOT EXISTS edges AS SELECT * FROM compact_graph_edges")
         initialize_row_counts(con, ("files", "symbols"))
 
-    def _init_db(self) -> None:
+    def _init_db(self: CodeIndexProtocol) -> None:
         with _code_index_initialization_lock(self.db_path):
             self._initialize_db()
 
-    def _initialize_db(self) -> None:
+    def _initialize_db(self: CodeIndexProtocol) -> None:
         try:
             with self._lock, closing(self._connect(wal=False)) as con:
                 initialize_index_database(con)
@@ -548,7 +554,7 @@ class CodeIndexFileMixin:
             ".yml": "yaml",
         }.get(suffix, "generic")
 
-    def _project_config_context(self, root: str) -> tuple[Any | None, Any | None]:
+    def _project_config_context(self: CodeIndexProtocol, root: str) -> tuple[Any | None, Any | None]:
         try:
             from importlib import import_module
 
@@ -573,7 +579,7 @@ class CodeIndexFileMixin:
             return "tsx"
         return language_for_path(path, CodeIndex._lang(path), settings)
 
-    def _remove_indexed_paths(self, root: str, paths: list[str]) -> None:
+    def _remove_indexed_paths(self: CodeIndexProtocol, root: str, paths: list[str]) -> None:
         if not paths:
             return
         c_root = canonical_root(root)
@@ -588,7 +594,7 @@ class CodeIndexFileMixin:
         self._status_cache.pop(c_root, None)
         self._advance_query_cache_generation()
 
-    def _parse_python(self, text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    def _parse_python(self: CodeIndexProtocol, text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
         max_file_bytes = getattr(getattr(self, "repo_tools", None), "max_file_bytes", 2_000_000) or 2_000_000
         if len(text) > max_file_bytes or len(text.encode("utf-8")) > max_file_bytes:
             return [], [], []
@@ -610,7 +616,7 @@ class CodeIndexFileMixin:
             return name == "tool" or name.endswith("_tool")
 
         class V(ast.NodeVisitor):
-            def visit_ClassDef(s, n):
+            def visit_ClassDef(s, n: ast.ClassDef) -> None:
                 container = "/".join(stack)
                 name_path = (container + "/" if container else "") + n.name
                 doc = ast.get_docstring(n) or ""
@@ -637,7 +643,7 @@ class CodeIndexFileMixin:
                 scope_kinds.pop()
                 stack.pop()
 
-            def visit_FunctionDef(s, n):
+            def visit_FunctionDef(s, n: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
                 container = "/".join(stack)
                 base_name_path = (container + "/" if container else "") + n.name
                 idx = overloads.get(base_name_path, 0)
@@ -651,7 +657,7 @@ class CodeIndexFileMixin:
                 except Exception:
                     args_str = ", ".join(a.arg for a in n.args.args)
                 try:
-                    ret = ast.unparse(n.returns) if getattr(n, "returns", None) else ""
+                    ret = ast.unparse(n.returns) if n.returns is not None else ""
                 except Exception:
                     ret = ""
                 fn_kw = "async def" if isinstance(n, ast.AsyncFunctionDef) else "def"
@@ -681,10 +687,10 @@ class CodeIndexFileMixin:
                 scope_kinds.pop()
                 stack.pop()
 
-            def visit_AsyncFunctionDef(s, n):
+            def visit_AsyncFunctionDef(s, n: ast.AsyncFunctionDef) -> None:
                 s.visit_FunctionDef(n)
 
-            def visit_Call(s, n):
+            def visit_Call(s, n: ast.Call) -> None:
                 name = ""
                 if isinstance(n.func, ast.Name):
                     name = n.func.id
@@ -695,11 +701,11 @@ class CodeIndexFileMixin:
                     edges.append({"src": "/".join(stack) or "<module>", "dst": name, "kind": "calls", "line": getattr(n, "lineno", 0)})
                 s.generic_visit(n)
 
-            def visit_Import(s, n):
+            def visit_Import(s, n: ast.Import) -> None:
                 for a in n.names:
                     edges.append({"src": "<module>", "dst": a.name, "kind": "imports", "line": n.lineno})
 
-            def visit_ImportFrom(s, n):
+            def visit_ImportFrom(s, n: ast.ImportFrom) -> None:
                 module = "." * n.level + (n.module or "")
                 targets = {module} if module else set()
                 for alias in n.names:
@@ -744,7 +750,7 @@ class CodeIndexFileMixin:
         closing = pairs.get(opening)
         return (closing + 1) if closing is not None else start_index + 1
 
-    def _parse_csharp(self, text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    def _parse_csharp(self: CodeIndexProtocol, text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
         syms: list[dict[str, Any]] = []
         refs: list[dict[str, Any]] = []
         edges: list[dict[str, Any]] = []
@@ -907,7 +913,7 @@ class CodeIndexFileMixin:
             symbol.pop("_body_close_position", None)
         return syms, refs, edges
 
-    def _parse_generic(self, text: str, lang: str = "generic") -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    def _parse_generic(self: CodeIndexProtocol, text: str, lang: str = "generic") -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
         syms: list[dict[str, Any]] = []
         refs: list[dict[str, Any]] = []
         edges: list[dict[str, Any]] = []
@@ -1005,7 +1011,7 @@ class CodeIndexFileMixin:
             symbol.pop("_body_close_position", None)
         return syms, refs, edges
 
-    def _tree_source_key(self, root: str, path: str) -> str:
+    def _tree_source_key(self: CodeIndexProtocol, root: str, path: str) -> str:
         return stable_hash({"database": str(self.db_path.resolve()), "root": root,
                             "path": path, "analyzer": _PARSER_ANALYZER_VERSION})
 
@@ -1092,7 +1098,7 @@ class CodeIndexFileMixin:
                     )
 
     def _parse_file_content_report(
-        self, text: str, lang: str, *, source_key: str | None = None
+        self: CodeIndexProtocol, text: str, lang: str, *, source_key: str | None = None
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
         parser_report: dict[str, Any] = {
             "status": "unavailable", "parser": "tree_sitter",
@@ -1160,7 +1166,7 @@ class CodeIndexFileMixin:
             diagnostic["worker_cleanup_confirmed"] = bool(parser_report["worker_cleanup_confirmed"])
         return (*parsed, diagnostic)
 
-    def _parse_file_content(self, text: str, lang: str, *, source_key: str | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    def _parse_file_content(self: CodeIndexProtocol, text: str, lang: str, *, source_key: str | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
         if source_key is not None:
             try:
                 symbols, refs, edges, diagnostic = self._parse_file_content_report(text, lang, source_key=source_key)
@@ -1172,7 +1178,7 @@ class CodeIndexFileMixin:
         return symbols, refs, edges
 
     def _parse_blob_get_with_report(
-        self, content_hash: str, language: str
+        self: CodeIndexProtocol, content_hash: str, language: str
     ) -> tuple[tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]], dict[str, Any]] | None:
         key = f"{content_hash}:{_PARSER_ANALYZER_VERSION}:{language}"
         cached = self._parse_blob_l1.get(key)
@@ -1197,7 +1203,7 @@ class CodeIndexFileMixin:
         return None
 
     def _parse_blob_put(
-        self, content_hash: str, language: str,
+        self: CodeIndexProtocol, content_hash: str, language: str,
         syms: list[dict[str, Any]], refs: list[dict[str, Any]], edges: list[dict[str, Any]],
         parse_outcome: dict[str, Any] | None = None,
     ) -> None:
@@ -1216,7 +1222,7 @@ class CodeIndexFileMixin:
             pass
 
     def files_needing_reindex(
-        self, root: str, items: list[tuple[str, str]], *, only_existing: bool = False,
+        self: CodeIndexProtocol, root: str, items: list[tuple[str, str]], *, only_existing: bool = False,
     ) -> list[tuple[str, str]]:
         """Select paths with changed content or stale parser analyzer versions."""
         if type(only_existing) is not bool:
@@ -1259,7 +1265,7 @@ class CodeIndexFileMixin:
             if api is not None and settings is not None:
                 if target_stat is None:
                     continue
-                if not path_policy.allows(
+                if path_policy is None or not path_policy.allows(
                     target, phase="call_graph", size_bytes=size_bytes,
                 ):
                     continue
@@ -1289,7 +1295,7 @@ class CodeIndexFileMixin:
             pending.append((path, str(content_hash)))
         return pending
 
-    def _mark_file_unindexable(self, root: str, path: str, language: str) -> dict[str, Any]:
+    def _mark_file_unindexable(self: CodeIndexProtocol, root: str, path: str, language: str) -> dict[str, Any]:
         """Retain authorized path metadata while removing stale parsed data."""
         updated_at = time.time()
         with self._write_lock, self._lock:
@@ -1330,12 +1336,12 @@ class CodeIndexFileMixin:
             current_stat = path.stat()
         except OSError:
             return False
-        return (
+        return bool(
             current_stat.st_mtime_ns == expected_stat.st_mtime_ns
             and current_stat.st_size == expected_stat.st_size
         )
 
-    def update_file(self, root: str, path: str, content_hash: str | None = None) -> dict[str, Any]:
+    def update_file(self: CodeIndexProtocol, root: str, path: str, content_hash: str | None = None) -> dict[str, Any]:
         base = Path(canonical_root(root))
         target = (base / path).resolve(strict=False)
         try:
@@ -1421,6 +1427,7 @@ class CodeIndexFileMixin:
             parse_blob_rows.append((content_hash, _PARSER_ANALYZER_VERSION, lang, payload, time.time()))
         else:
             syms, refs, edges = parsed
+            assert parsed_with_report is not None
             parse_outcome = parsed_with_report[1]
 
         budget_symbols = [
@@ -1485,7 +1492,7 @@ class CodeIndexFileMixin:
             "metadata_update": metadata_update,
         }
 
-    def update_files_batch(self, root: str, items: list[str] | list[tuple[str, str]]) -> dict[str, Any]:
+    def update_files_batch(self: CodeIndexProtocol, root: str, items: list[str] | list[tuple[str, str]]) -> dict[str, Any]:
         """Batch-process files with one read phase and one SQLite write transaction."""
         c_root = canonical_root(root)
         base = Path(c_root)
@@ -1556,6 +1563,9 @@ class CodeIndexFileMixin:
                 file_stat = file_path.stat()
             except OSError:
                 continue
+            if api is not None and settings is not None and path_policy is None:
+                denied_paths.append(path)
+                continue
             if path_policy is not None:
                 if not path_policy.allows(
                     file_path, phase="call_graph", size_bytes=file_stat.st_size,
@@ -1617,15 +1627,15 @@ class CodeIndexFileMixin:
             if row_blob is not None:
                 parse_blob_rows.append(row_blob)
             paths_to_clean.append((c_root, path))
-            file_stat = file_stats.get(path)
+            current_file_stat = file_stats.get(path)
             stat_is_current = bool(
-                file_stat is not None
-                and self._file_stat_is_current((base / path).resolve(strict=False), file_stat)
+                current_file_stat is not None
+                and self._file_stat_is_current((base / path).resolve(strict=False), current_file_stat)
             )
             files_to_insert.append((
                 c_root, path, content_hash, _PARSER_ANALYZER_VERSION, lang, now,
-                file_stat.st_mtime_ns if stat_is_current else None,
-                file_stat.st_size if stat_is_current else None,
+                current_file_stat.st_mtime_ns if current_file_stat is not None and stat_is_current else None,
+                current_file_stat.st_size if current_file_stat is not None and stat_is_current else None,
             ))
             syms_to_insert.extend((c_root, path, x["name"], x["kind"], x["line"], x["end_line"], x.get("container", ""), x.get("name_path", x["name"]), x.get("signature", ""), x.get("access", "public"), x.get("docstring", "")) for x in syms)
             refs_to_insert.extend((c_root, path, x["name"], x["line"], x.get("kind", "call")) for x in refs)

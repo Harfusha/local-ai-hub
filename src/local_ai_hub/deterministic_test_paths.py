@@ -298,6 +298,13 @@ def collect_test_matrix_rows(
             incomplete = True
             warnings.append("test_file_read_failed")
             continue
+        if (row.get("case_detection") == "python_test_function_name_heuristic"
+                and row.get("cases_count") == 0 and row.get("cases_scan_complete", True)):
+            # Modules such as test_selection.py can be production helpers.
+            # A filename alone cannot establish an executable pytest target.
+            incomplete = True
+            warnings.append("python_test_file_has_no_static_cases")
+            continue
         if row.get("cases_truncated"):
             incomplete = True
             warnings.append("test_case_result_limit_reached")

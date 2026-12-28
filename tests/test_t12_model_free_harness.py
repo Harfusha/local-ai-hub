@@ -16,6 +16,12 @@ def test_model_free_harness_measures_profile_routing_admission_and_scheduler_sta
     assert report["same_priority_wait_ms"] == {"job_2": 1000.0, "job_4": 3000.0}
 
     for profile_name, result in report["profiles"].items():
+        if profile_name == "integrated":
+            assert result["configured_route_models"] == {"fast_code": "", "heavy_code": ""}
+            assert all(model.startswith("synthetic-unconfigured-")
+                       for model in result["route_models"].values())
+        else:
+            assert result["configured_route_models"] == result["route_models"]
         assert result["route_models"]["fast_code"]
         assert result["route_models"]["heavy_code"]
         assert result["admission_states"] == ["accepted"] * 3

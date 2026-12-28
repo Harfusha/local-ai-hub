@@ -444,9 +444,9 @@ def language_import_dependents(
             declared_package = package_match.group(1) if package_match else ""
             for target, target_source in contents.items():
                 target_package_match = re.search(r"(?m)^\s*package\s+([\w.]+)", target_source)
-                target_package = target_package_match.group(1) if target_package_match else ""
+                target_package_name = target_package_match.group(1) if target_package_match else ""
                 if (target != rel and PurePosixPath(target).suffix.lower() in {".java", ".kt", ".kts"}
-                        and target_package == declared_package):
+                        and target_package_name == declared_package):
                     add(target, rel)
             for imported in imports:
                 if imported.endswith(".*"):

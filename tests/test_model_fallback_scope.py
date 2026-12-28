@@ -11,6 +11,36 @@ from local_ai_hub.prompt_contracts import MODEL_SUBSTITUTION_CONTRACT_VERSION
 from tests.test_local_model_availability import _offline_services
 
 
+@pytest.mark.parametrize(("changes", "explicit", "recovers"), [
+    ({}, False, True),
+    ({}, True, False),
+    ({"outcome_unknown": True}, False, False),
+    ({"cleanup_unconfirmed": True}, False, False),
+    ({"terminal": False}, False, False),
+    ({"error_code": "gpu_outcome_unknown"}, False, False),
+])
+def test_model_capacity_fallback_requires_confirmed_unstarted_request(changes, explicit, recovers):
+    requested, fallback = "primary:local", "fallback:local"
+    service, calls = _service(requested, fallback)
+    submitted = []
+
+    def submit(model, *, execute, **kwargs):
+        submitted.append(model)
+        if model == requested:
+            return {"success": False, "error": "insufficient VRAM",
+                    "error_code": "vram_budget_after_unload",
+                    "admission": {"state": "rejected", "reason": "vram_budget_after_unload"},
+                    "operation_not_started": True, "terminal": True, "retryable": False, **changes}
+        return execute()
+
+    service.scheduler = SimpleNamespace(submit=submit)
+    result = service._generate(requested, "Review the supplied source.", "", 64, 0.0,
+                               source="review", route={"model_override": explicit}, priority=5, use_cache=False)
+    assert result["success"] is recovers
+    assert submitted == ([requested, fallback] if recovers else [requested])
+    assert calls == ([fallback] if recovers else [])
+
+
 def _service(requested: str, fallback: str, *, fail_requested: bool = True):
     service = _offline_services()
     service.config["models"] = {
@@ -56,7 +86,8 @@ def test_missing_basalt_pack_fallback_requires_confirmed_unstarted_request(expli
     assert calls == ([requested, fallback] if recovers else [requested])
 
 
-def test_missing_basalt_pack_recovers_through_real_scheduler():
+@pytest.mark.parametrize("reason", ["basalt_model_pack_missing", "vram_budget_after_unload"])
+def test_confirmed_model_refusal_recovers_through_real_scheduler(reason):
     from local_ai_hub.ollama_models import ModelPreparationAdmissionRejected
     from local_ai_hub.scheduler import AffinityScheduler
     from tests.scheduler_fixture_support import fresh_gpu_resource
@@ -68,7 +99,7 @@ def test_missing_basalt_pack_recovers_through_real_scheduler():
     def prepare(model, **_kwargs):
         prepared.append(model)
         if model == requested:
-            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "basalt_model_pack_missing",
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": reason,
                                                      "operation_not_started": True})
         return []
 

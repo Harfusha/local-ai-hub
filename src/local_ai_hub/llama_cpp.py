@@ -10,6 +10,7 @@ from __future__ import annotations
 from .managed_routes import loopback_url, managed_model_names, managed_model_scope, managed_cuda_admission
 
 import base64
+import binascii
 import ipaddress
 import json
 import math
@@ -62,7 +63,7 @@ def current_managed_vision_proof() -> dict[str, Any] | None:
 
 
 @contextmanager
-def scoped_managed_vision_proof(proof: dict[str, Any] | None):
+def scoped_managed_vision_proof(proof: dict[str, Any] | None) -> Iterator[None]:
     token = _MANAGED_VISION_PROOF.set(proof)
     try:
         yield
@@ -109,6 +110,7 @@ class _InterruptibleSocketReader:
             remaining = self._deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("request deadline expired")
+            exceptional: list[Any]
             try:
                 pending = getattr(self._sock, "pending", None)
                 if pending is not None and pending() > 0:
@@ -268,7 +270,11 @@ def _resolve_interruptibly(host: str, port: int, remaining: Any) -> list[tuple[A
         except queue.Empty:
             continue
         if resolved:
+            if not isinstance(value, list):
+                raise OSError("invalid DNS resolution result")
             return value
+        if not isinstance(value, BaseException):
+            raise OSError("invalid DNS resolution failure")
         raise value
 
 def _tls_handshake_interruptibly(sock: ssl.SSLSocket, remaining: Any) -> None:
@@ -327,6 +333,8 @@ def _read_response_body(response: Any, deadline: float, should_stop: Any | None 
             raise TimeoutError("request deadline expired")
         _set_response_timeout(response, remaining)
         raw = response.read(max_bytes + 1)
+        if not isinstance(raw, bytes):
+            raise ValueError("metadata response is not bytes")
         if len(raw) > max_bytes:
             raise ValueError("metadata response exceeds byte limit")
         if time.monotonic() >= deadline:
@@ -352,7 +360,7 @@ def _read_response_body(response: Any, deadline: float, should_stop: Any | None 
 
 
 @contextmanager
-def _cancel_response_on_stop(response: Any, should_stop: Any | None, deadline: float | None = None):
+def _cancel_response_on_stop(response: Any, should_stop: Any | None, deadline: float | None = None) -> Iterator[None]:
     """Close a blocked response socket when cancelled or its deadline expires."""
     sock = _response_socket(response)
     if (should_stop is None and deadline is None) or sock is None or not (callable(getattr(sock, "shutdown", None)) or callable(getattr(sock, "close", None))):
@@ -392,7 +400,8 @@ def _cancel_response_on_stop(response: Any, should_stop: Any | None, deadline: f
 def _open_interruptible_response(
     request: Request, deadline: float, should_stop: Any | None,
     before_send: Any | None = None, on_dispatch: Any | None = None,
-):
+    allow_redirects: bool = True,
+) -> Iterator[Any]:
     """Open HTTP request with absolute-deadline and cancellation enforcement."""
     import urllib.request
     active_urlopen = urlopen if urlopen is not _ORIGINAL_URLOPEN else urllib.request.urlopen
@@ -469,7 +478,7 @@ def _open_interruptible_response(
             _connect_interruptibly(connection, connect_remaining)
             if proxy_info is not None and parsed.scheme == "https":
                 connection.sock.settimeout(connect_remaining())
-                connection._tunnel()
+                getattr(connection, "_tunnel")()
             if parsed.username is not None and not any(name.lower() == "authorization" for name in headers):
                 credentials = f"{unquote(parsed.username)}:{unquote(parsed.password or '')}".encode("utf-8")
                 headers["Authorization"] = "Basic " + base64.b64encode(credentials).decode("ascii")
@@ -513,10 +522,12 @@ def _open_interruptible_response(
             connection.sock.settimeout(remaining())
             response = HTTPResponse(connection.sock, method=method)
             response.fp.close()
-            response.fp = _InterruptibleSocketReader(connection.sock, deadline, should_stop)
+            setattr(response, "fp", _InterruptibleSocketReader(connection.sock, deadline, should_stop))
             response.begin()
             remaining()
             if response.status in {301, 302, 303, 307, 308} and response.getheader("Location"):
+                if not allow_redirects:
+                    raise HTTPError(current_url, response.status, "redirect refused", response.headers, BytesIO())
                 redirect_url = urljoin(current_url, response.getheader("Location"))
             elif response.status >= 400:
                 error_body = response.read(65_537)[:65_536]
@@ -586,7 +597,7 @@ class _ManagedInferenceRouteViolation(RuntimeError):
 def _open_managed_route_response(
     runtime: Any, request: Request, deadline: float, should_stop: Any | None,
     on_dispatch: Any | None = None,
-):
+) -> Iterator[Any]:
     """Keep the managed lifecycle locked and pin the connected socket to its owner."""
     required_device = required_inference_device()
     vision = current_managed_vision_proof()
@@ -748,7 +759,7 @@ def _runner_memory_fields(detail: Any) -> dict[str, Any]:
     status = memory.get("status")
     if not isinstance(status, str) or status not in {"unmeasured", "measuring", "measured", "failed"}:
         status = "unknown"
-    result = {
+    result: dict[str, Any] = {
         "runner_memory_status": status,
         "runner_memory_effective_state": "unknown",
         "runner_memory_effective": None,
@@ -847,9 +858,12 @@ def measured_cuda_resident_bytes(row: dict[str, Any], context: int) -> int | Non
     if len(devices) != 1 or devices[0].get("name") != "CUDA0":
         return None
     device = devices[0]
-    components = [device.get(key) for key in ("model_bytes", "context_bytes", "compute_bytes")]
+    raw_components = [device.get(key) for key in ("model_bytes", "context_bytes", "compute_bytes")]
+    if any(type(value) is not int or value < 0 for value in raw_components):
+        return None
+    components = [value for value in raw_components if isinstance(value, int)]
     total, free = device.get("total_bytes"), device.get("free_bytes")
-    if (any(type(value) is not int or value < 0 for value in components) or components[0] <= 0
+    if (len(components) != 3 or components[0] <= 0
             or type(total) is not int or type(free) is not int or not 0 <= free <= total
             or sum(components) > total - free):
         return None
@@ -1101,7 +1115,8 @@ class LlamaCppRouter:
         if selected is None or not self._owned_exclusive_inventory_route(selected[1]):
             return None
         plan = getattr(self.managed_runtime, "_moe_ram_cache_plan", None)
-        if (not isinstance(plan, dict) or type(plan.get("effective_mib")) is not int
+        if (not isinstance(plan, dict) or plan.get("capability_status") != "supported"
+                or type(plan.get("effective_mib")) is not int
                 or type(plan.get("requested_mib")) is not int or plan["requested_mib"] <= 0):
             return None
         return dict(plan) if plan["effective_mib"] >= 0 else None
@@ -1329,9 +1344,11 @@ class LlamaCppRouter:
         state = str(status.get("value", "")).lower()
         if state == "loaded":
             proof = getattr(self, "_preprocessing_resident_bound", None) if resident_only else None
-            if proof is not None and (proof != (model, url, alias, entry.get("context_length"),
-                    self.managed_runtime.process_identity(), measured_cuda_resident_bytes(
-                        _runner_memory_fields(row), entry.get("context_length")))
+            context = entry.get("context_length")
+            managed = self.managed_runtime
+            if proof is not None and (managed is None or type(context) is not int or proof != (model, url, alias, context,
+                    managed.process_identity(), measured_cuda_resident_bytes(
+                        _runner_memory_fields(row), context))
                     or self.settings.get("parallel") != 1):
                 _MODEL_PREPARATION_DEFER.set("resident_preprocessing_unavailable")
                 return False
@@ -1424,6 +1441,8 @@ class LlamaCppRouter:
     def _owned_exclusive_inventory_route(self, url: str) -> tuple[tuple[int, int], tuple[tuple[str, str], ...]] | None:
         """Only attest the exact owned managed listener and its configured preset pairs."""
         managed = self.managed_runtime
+        if managed is None:
+            return None
         try:
             port, pairs = managed._configured_routes()
             if type(port) is not int or url != f"http://127.0.0.1:{port}":
@@ -1735,7 +1754,7 @@ class LlamaCppRouter:
                 # that would give the backend an additional file/network task.
                 try:
                     decoded = base64.b64decode(value, validate=True)
-                except (ValueError, base64.binascii.Error) as error:
+                except (ValueError, binascii.Error) as error:
                     raise ValueError("native image input is not valid inline base64") from error
                 if not decoded:
                     raise ValueError("native image input is empty")
@@ -1958,9 +1977,10 @@ class LlamaCppRouter:
                 current_payload = payload
                 if active is not None:
                     original_context = int(active.get("recovery_original_context", original_context))
-                    current_payload, recovery = fit_recovered_context(payload, original_context, int(active["context_length"]))
-                    if current_payload is None:
+                    recovered_payload, recovery = fit_recovered_context(payload, original_context, int(active["context_length"]))
+                    if recovered_payload is None:
                         return {"success": False, "error": "input does not fit recovered llama.cpp context", "context_recovery": recovery, "retryable": False}
+                    current_payload = recovered_payload
                 dispatches: list[float] = []
                 result = self._request_stream_once(
                     endpoint, current_payload, on_chunk, timeout, should_stop,
@@ -2334,7 +2354,7 @@ class LlamaCppRouter:
         if not stream_complete:
             return stream_failure("llama.cpp stream ended before a completion marker", incomplete_stream=True)
         text = "".join(text_parts)
-        result: dict[str, Any] = {
+        result = {
             "done": True,
             "model": str(payload.get("model", "")).strip(),
             "response": text,

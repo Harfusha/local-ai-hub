@@ -300,7 +300,8 @@ class RepoStateTracker:
             observed, truncated = record.get("created_at"), record.get("truncated")
         if (type(dirty) is not bool or type(changed) is not int or not 0 <= changed <= (1 << 64) - 1
                 or (not dirty and changed != 0) or type(truncated) is not bool
-                or type(observed) not in (int, float) or not 0 < observed <= 1e12 or not math.isfinite(observed)):
+                or not isinstance(observed, (int, float)) or type(observed) not in (int, float)
+                or not 0 < observed <= 1e12 or not math.isfinite(observed)):
             return unknown
         if not isinstance(head, str) or (head and (len(head) not in (40, 64)
                 or any(ch not in "0123456789abcdef" for ch in head))):

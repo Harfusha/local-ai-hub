@@ -42,7 +42,10 @@ struct State {
 }
 
 fn compact_health_viewport(ui: &egui::Ui) -> bool {
-    ui.ctx().input(|input| input.content_rect().height() < 1_000.0)
+    ui.ctx().input(|input| {
+        let size = input.content_rect().size();
+        size.y < 800.0 || size.x < 960.0
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -984,18 +987,6 @@ fn diagnostic_highlights(
         translations::text(locale, "Pricing profile"),
         translations::text(locale, "USD estimates are not billing data")
     ));
-    let scenario_tokens = scenario
-        .and_then(|value| value.get("estimated_tokens"))
-        .filter(|value| !value.is_null())
-        .map(crate::records::display)
-        .map(|value| {
-            if obs_stale {
-                format!("{} {value}", translations::text(locale, "Last reported:"))
-            } else {
-                value
-            }
-        })
-        .unwrap_or_else(|| translations::text(locale, "Unknown").into());
     let scenario_cost = scenario
         .and_then(|value| value["estimated_cost_delta_usd"]["total"].as_f64())
         .filter(|value| value.is_finite())
@@ -1009,14 +1000,7 @@ fn diagnostic_highlights(
         })
         .unwrap_or_else(|| translations::text(locale, "Unknown").into());
     let metrics = [
-        (
-            "Modeled scenario token components",
-            scenario_tokens,
-        ),
-        (
-            "Modeled scenario USD impact",
-            scenario_cost,
-        ),
+        ("Modeled scenario USD impact", scenario_cost),
         (
             "Estimated net cloud-token delta",
             highlight_value(
@@ -1028,26 +1012,71 @@ fn diagnostic_highlights(
             ),
         ),
     ];
-    let columns = if ui.available_width() >= 345.0 { 3 } else { 1 };
+    let columns = if ui.available_width() >= 280.0 { 2 } else { 1 };
     for row in metrics.chunks(columns) {
         ui.columns(row.len(), |columns| {
             for (ui, (title, value)) in columns.iter_mut().zip(row) {
-                ui.group(|ui| {
-                    ui.add(egui::Label::new(translations::text(locale, title)).wrap());
-                    ui.label(egui::RichText::new(value).strong());
+                let series = if *title == "Modeled scenario USD impact" { 2 } else { 0 };
+                theme::series_card(ui, series).inner_margin(8).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.add(egui::Label::new(egui::RichText::new(translations::text(locale, title))
+                        .small().color(theme::muted(ui))).wrap());
+                    ui.add(egui::Label::new(theme::title(value, 18.0).color(
+                        if obs_stale || value == translations::text(locale, "Unknown") {
+                            theme::muted(ui)
+                        } else {
+                            theme::series_color(ui, series)
+                        },
+                    )).wrap());
                 });
             }
         });
     }
-    if let Some(assumptions) = scenario
-        .and_then(|value| value.get("assumptions"))
-        .filter(|value| !value.is_null())
-    {
-        ui.small(format!(
-            "{}: {}",
-            translations::text(locale, "Scenario assumptions"),
-            crate::records::display(assumptions)
-        ));
+    let tokens = scenario.map(|value| &value["estimated_tokens"]).filter(|value| !value.is_null());
+    let components = match locale {
+        crate::settings::Locale::English => ["Agent output", "Cache reads", "Repository input", "Modeled net change"],
+        crate::settings::Locale::Czech => ["Výstup agenta", "Čtení z cache", "Vstup z repozitáře", "Modelovaná čistá změna"],
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(translations::text(locale, "Modeled scenario token components"));
+        if obs_stale {
+            ui.small(translations::text(locale, "Last reported"));
+        }
+    });
+    if let Some(tokens) = tokens.and_then(Value::as_object) {
+        // Net delta has a separate accounting boundary. Never count it as a component.
+        let keys = ["agent_output", "cache_read", "repository_slice"];
+        let counts = keys.map(|key| tokens.get(key).and_then(Value::as_u64));
+        if let [Some(a), Some(b), Some(c)] = counts {
+            let parts = [a, b, c].into_iter().enumerate()
+                .map(|(i, count)| (components[i], count, theme::series_color(ui, i)))
+                .collect::<Vec<_>>();
+            theme::distribution_track(ui, &parts);
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (i, key) in keys.into_iter().chain(["net_cloud_delta"]).enumerate() {
+                let number = tokens.get(key).filter(|n| n.is_number()).map(crate::records::display)
+                    .unwrap_or_else(|| translations::text(locale, "Unknown").into());
+                let color = if i == 3 || obs_stale { theme::muted(ui) } else { theme::series_color(ui, i) };
+                ui.colored_label(color, format!("{} · {number}", components[i])).on_hover_text(key);
+            }
+        });
+    } else {
+        ui.label(translations::text(locale, "Unknown"));
+    }
+    if let Some(scenario) = scenario {
+        ui.collapsing(translations::text(locale, "Scenario assumptions"), |ui| {
+            if let Some(items) = scenario["assumptions"].as_object() {
+                for (key, value) in items {
+                    ui.add(egui::Label::new(format!("{key} · {}", crate::records::display(value))).wrap());
+                }
+            } else if !scenario["assumptions"].is_null() {
+                ui.label(crate::records::display(&scenario["assumptions"]));
+            }
+            if let Some(tokens) = tokens {
+                ui.monospace(crate::records::display(tokens));
+            }
+        });
     }
     if scenario.is_some_and(|value| value["delta_convention"] == "positive_is_modeled_savings") {
         ui.small(translations::text(
@@ -1544,12 +1573,18 @@ fn quick_action(
     enabled: bool,
     locale: crate::settings::Locale,
 ) -> bool {
-    ui.add_enabled(
-        enabled && view_destination(view).is_some(),
-        egui::Button::new(translations::text(locale, title)).small(),
-    )
-    .on_hover_text(translations::text(locale, detail))
-    .clicked()
+    let active = enabled && view_destination(view).is_some();
+    let name = translations::text(locale, title);
+    let hint = translations::text(locale, detail);
+    if compact_health_viewport(ui) {
+        return ui.add_enabled(active, egui::Button::new(name).small())
+            .on_hover_text(hint)
+            .clicked();
+    }
+    interactive_card(ui, ("health_shortcut", view), name, active, |ui| {
+        ui.add(egui::Label::new(theme::title(name, 15.0).color(theme::accent(ui))).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(hint).small().color(theme::muted(ui))).wrap());
+    }).clicked()
 }
 
 fn health_ribbon(
@@ -1736,6 +1771,33 @@ fn attention(
     selected
 }
 
+const WORK_METRICS: [(&str, &str, &str, &str); 3] = [
+    (
+        "Active requests",
+        "/observability/active_request_count",
+        "telemetry.summary",
+        "Active requests",
+    ),
+    (
+        "Queued jobs",
+        "/scheduler/pending_jobs_total",
+        "scheduler",
+        "Scheduler queue",
+    ),
+    (
+        "Running jobs",
+        "/scheduler/inflight",
+        "scheduler",
+        "Scheduler running",
+    ),
+];
+
+fn stale_workload(snapshot: Option<&Value>, service: Option<bool>) -> bool {
+    WORK_METRICS.iter().any(|(_, path, dependency, _)| {
+        matches!(count(snapshot, service, path, dependency), Count::Stale(_))
+    })
+}
+
 fn workload(
     ui: &mut egui::Ui,
     snapshot: Option<&Value>,
@@ -1743,26 +1805,7 @@ fn workload(
     enabled: bool,
     locale: crate::settings::Locale,
 ) -> Option<&'static str> {
-    let metrics = [
-        (
-            "Active requests",
-            "/observability/active_request_count",
-            "telemetry.summary",
-            "Active requests",
-        ),
-        (
-            "Queued jobs",
-            "/scheduler/pending_jobs_total",
-            "scheduler",
-            "Scheduler queue",
-        ),
-        (
-            "Running jobs",
-            "/scheduler/inflight",
-            "scheduler",
-            "Scheduler running",
-        ),
-    ];
+    let metrics = WORK_METRICS;
     let counts = metrics
         .iter()
         .map(|(_, path, dependency, _)| count(snapshot, service, path, dependency))
@@ -1789,7 +1832,11 @@ fn workload(
             enabled && view_destination(view).is_some(),
             |ui| {
                 let color = if matches!(count, Count::Value(_)) {
-                    ui.visuals().text_color()
+                    theme::series_color(ui, match view {
+                        "Scheduler running" => 0,
+                        "Scheduler queue" => 1,
+                        _ => 2,
+                    })
                 } else {
                     theme::muted(ui)
                 };
@@ -1829,16 +1876,12 @@ fn workload(
                         )
                         .wrap(),
                     )
-                    .on_hover_text(count.label(locale));
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(&detail)
-                                .size(10.5)
-                                .color(theme::muted(ui)),
-                        )
-                        .wrap(),
-                    )
-                    .on_hover_text(detail);
+                    .on_hover_text(&detail);
+                    if !matches!(count, Count::Value(_)) {
+                        ui.add(egui::Label::new(
+                            egui::RichText::new(&detail).size(11.5).color(theme::muted(ui)),
+                        ).wrap());
+                    }
                 }
             },
         );
@@ -2032,19 +2075,21 @@ impl Desktop {
             }
             if state.tab == 0 {
                 health_ribbon(ui, &health, snapshot, self.locale);
-                if matches!(
-                    health,
-                    Health::Unavailable | Health::Unverified | Health::Stale
-                ) {
-                    refresh = ui
-                        .add_enabled_ui(can_refresh, |ui| {
-                            theme::primary_button(
-                                ui,
-                                translations::text(self.locale, "Check Hub status"),
-                            )
-                        })
-                        .inner
-                        .clicked();
+                let refresh_label = translations::text(self.locale, "Check Hub status");
+                if matches!(health, Health::Unavailable | Health::Unverified | Health::Stale) {
+                    refresh = ui.add_enabled_ui(can_refresh, |ui| {
+                        theme::primary_button(ui, refresh_label)
+                    }).inner.clicked();
+                } else if matches!(health, Health::Responding) && stale_workload(snapshot, self.service) {
+                    ui.horizontal_wrapped(|ui| {
+                        let warning = if self.locale == crate::settings::Locale::Czech {
+                            "Hub odpovídá, ale některé počty nejsou aktuální."
+                        } else {
+                            "The Hub is online, but some workload counts are out of date."
+                        };
+                        ui.colored_label(ui.visuals().warn_fg_color, warning);
+                        refresh = ui.add_enabled(can_refresh, egui::Button::new(refresh_label)).clicked();
+                    });
                 }
                 selected = attention(
                     ui,
@@ -2073,11 +2118,19 @@ impl Desktop {
                         selected = Some(view);
                     }
                 };
-                ui.horizontal_wrapped(|ui| {
-                    for shortcut in shortcuts {
-                        action(ui, shortcut);
-                    }
-                });
+                if short {
+                    ui.horizontal_wrapped(|ui| {
+                        for shortcut in shortcuts {
+                            action(ui, shortcut);
+                        }
+                    });
+                } else {
+                    ui.columns(3, |cells| {
+                        for (cell, shortcut) in cells.iter_mut().zip(shortcuts) {
+                            action(cell, shortcut);
+                        }
+                    });
+                }
                 return;
             }
             let (telemetry, traces) = recording_labels(snapshot, self.locale);
@@ -2344,6 +2397,16 @@ mod tests {
     }
 
     #[test]
+    fn stale_workload_detects_partial_staleness_without_inventing_missing_counts() {
+        let mut observed = json!({"hub_online":true, "scheduler":{"inflight":0}});
+        assert!(!stale_workload(Some(&observed), Some(true)));
+        observed["dependency_status"] = json!({"telemetry.summary":{"stale":true}});
+        assert!(stale_workload(Some(&observed), Some(true)));
+        assert_eq!(count(Some(&observed), Some(true), "/scheduler/inflight", "scheduler"), Count::Value(0));
+        assert!(!stale_workload(None, Some(true)));
+    }
+
+    #[test]
     fn workload_renders_scheduler_totals_from_the_producer_keys() {
         let snapshot = json!({
             "hub_online":true,
@@ -2518,7 +2581,7 @@ mod tests {
                     "Estimated net cloud-token delta",
                     "987",
                     "Modeled scenario token components",
-                    "agent_output",
+                    "Agent output · 200",
                     "Modeled scenario USD impact",
                     "+0.1200 USD",
                     "Scenario accounting boundary is incomplete; totals may omit records.",
@@ -2539,7 +2602,7 @@ mod tests {
                     "Odhadovaný čistý rozdíl cloudových tokenů",
                     "987",
                     "Tokenové složky modelovaného scénáře",
-                    "agent_output",
+                    "Výstup agenta · 200",
                     "Dopad modelovaného scénáře v USD",
                     "+0.1200 USD",
                     "Hranice účtování scénáře není úplná; v součtech mohou chybět záznamy.",
@@ -2672,7 +2735,23 @@ mod tests {
             let stale_text = rendered_text(&stale_snapshot, locale);
             for value in [
                 format!("{last_reported} 987"),
-                format!("{last_reported} {{\"agent_output\":200,\"cache_read\":400,\"net_cloud_delta\":1234,\"repository_slice\":600}}"),
+                translations::text(locale, "Last reported").to_owned(),
+                match locale {
+                    crate::settings::Locale::English => "Agent output · 200",
+                    crate::settings::Locale::Czech => "Výstup agenta · 200",
+                }.to_owned(),
+                match locale {
+                    crate::settings::Locale::English => "Cache reads · 400",
+                    crate::settings::Locale::Czech => "Čtení z cache · 400",
+                }.to_owned(),
+                match locale {
+                    crate::settings::Locale::English => "Repository input · 600",
+                    crate::settings::Locale::Czech => "Vstup z repozitáře · 600",
+                }.to_owned(),
+                match locale {
+                    crate::settings::Locale::English => "Modeled net change · 1234",
+                    crate::settings::Locale::Czech => "Modelovaná čistá změna · 1234",
+                }.to_owned(),
                 format!("{last_reported} +0.1200 USD"),
             ] {
                 assert!(

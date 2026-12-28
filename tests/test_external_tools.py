@@ -134,6 +134,10 @@ import json, os, sys, time
 TOOLS = [
  {"name":"echo","inputSchema":{"type":"object","properties":{"value":{"type":"string"}},"required":["value"]}},
  {"name":"hang","inputSchema":{"type":"object","properties":{}}},
+ {"name":"invalid","inputSchema":{"type":"object","properties":{}}},
+ {"name":"empty","inputSchema":{"type":"object","properties":{}}},
+ {"name":"badblock","inputSchema":{"type":"object","properties":{}}},
+ {"name":"badflag","inputSchema":{"type":"object","properties":{}}},
 ]
 for raw in sys.stdin:
     try: msg=json.loads(raw)
@@ -145,7 +149,11 @@ for raw in sys.stdin:
     elif method == "tools/call":
         params=msg.get("params") or {}; name=params.get("name"); args=params.get("arguments") or {}
         if name == "hang": time.sleep(2)
-        result={"content":[{"type":"text","text":json.dumps({"name":name,"args":args,"usage_reporting":os.environ.get("SERENA_USAGE_REPORTING")})}],"isError":False}
+        if name == "invalid": result=None
+        elif name == "empty": result={}
+        elif name == "badblock": result={"content":["text"],"isError":False}
+        elif name == "badflag": result={"content":[],"isError":"false"}
+        else: result={"content":[{"type":"text","text":json.dumps({"name":name,"args":args,"usage_reporting":os.environ.get("SERENA_USAGE_REPORTING")})}],"isError":False}
     else: result={}
     sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":mid,"result":result})+"\n"); sys.stdout.flush()
 '''
@@ -254,13 +262,14 @@ def test_mcp_stdio_soft_timeout_does_not_kill_process(tmp_path: Path):
         assert client._proc.poll() is None
         assert client._proc == proc_before
 
-        # When soft_timeout is greater than hard timeout, clamp and still raise MCPSoftTimeoutError without killing process
-        with pytest.raises(MCPSoftTimeoutError):
+        # A soft deadline after the hard deadline cannot keep the child alive.
+        with pytest.raises(TimeoutError) as raised:
             client.call_tool("hang", {}, timeout=0.1, soft_timeout=0.5)
 
-        assert client._proc is not None
-        assert client._proc.poll() is None
-        assert client._proc == proc_before
+        assert type(raised.value) is TimeoutError
+        assert client._proc is None
+        proc_before.wait(timeout=2.0)
+        assert proc_before.poll() is not None
     finally:
         client.close()
 
@@ -281,6 +290,34 @@ def test_mcp_stdio_cold_start_does_not_consume_tool_soft_timeout(tmp_path: Path,
         response = client.call_tool("echo", {"value": "ready"}, timeout=1.0, soft_timeout=0.1)
         assert response["result"]["args"] == {"value": "ready"}
     finally:
+        client.close()
+
+
+@pytest.mark.parametrize(
+    ("timeout", "soft_timeout", "expected_error"),
+    [
+        (0.1, 0.5, TimeoutError),
+        (0.5, 0.05, external_tools.MCPSoftTimeoutError),
+        (None, None, TimeoutError),
+    ],
+)
+def test_mcp_stdio_lock_wait_uses_finite_earliest_deadline(timeout, soft_timeout, expected_error):
+    import threading
+    import time
+
+    client = MCPStdioClient([sys.executable, "unused-fixture"], call_timeout=0.1)
+    lock = threading.Lock()
+    lock.acquire()
+    client._lock = lock
+    started = time.monotonic()
+    try:
+        with pytest.raises(expected_error) as raised:
+            client.call_tool("echo", {}, timeout=timeout, soft_timeout=soft_timeout)
+        assert type(raised.value) is expected_error
+        assert time.monotonic() - started < 1.5
+        assert client._proc is None
+    finally:
+        lock.release()
         client.close()
 
 
@@ -764,4 +801,64 @@ def test_serena_session_retained_for_one_hour(tmp_path: Path):
             assert f"/path/to/project_{i}" in ext._serena_sessions
     finally:
         ext.close()
+
+
+@pytest.mark.parametrize("value", [None, "plain text", [], 0, False])
+def test_mcp_tool_result_rejects_non_object_protocol_values(value):
+    result = MCPStdioClient._normalize_tool_result(value)
+
+    assert result == {"success": False, "error": "MCP tool returned a non-object result"}
+
+
+@pytest.mark.parametrize("value", [{}, {"content": "not a block list"}, {"content": None}])
+def test_mcp_tool_result_requires_content_list(value):
+    result = MCPStdioClient._normalize_tool_result(value)
+
+    assert result == {"success": False, "error": "MCP tool returned invalid content"}
+
+
+@pytest.mark.parametrize("value", [
+    {"content": ["text"]},
+    {"content": [{"type": "text"}]},
+    {"content": [], "isError": "false"},
+    {"content": [], "isError": 0},
+])
+def test_mcp_tool_result_rejects_malformed_blocks_and_error_flags(value):
+    result = MCPStdioClient._normalize_tool_result(value)
+
+    assert result["success"] is False
+
+
+def test_stdio_mcp_invalid_tool_result_is_not_reported_as_success(tmp_path: Path):
+    client = MCPStdioClient([sys.executable, str(_server(tmp_path))], startup_timeout=2, call_timeout=2)
+    try:
+        result = client.call_tool("invalid", {})
+    finally:
+        client.close()
+
+    assert result == {"success": False, "error": "MCP tool returned a non-object result"}
+
+
+def test_stdio_mcp_missing_tool_content_is_not_reported_as_success(tmp_path: Path):
+    client = MCPStdioClient([sys.executable, str(_server(tmp_path))], startup_timeout=2, call_timeout=2)
+    try:
+        result = client.call_tool("empty", {})
+    finally:
+        client.close()
+
+    assert result == {"success": False, "error": "MCP tool returned invalid content"}
+
+
+@pytest.mark.parametrize("name, expected_error", [
+    ("badblock", "MCP tool returned invalid content"),
+    ("badflag", "MCP tool returned invalid error flag"),
+])
+def test_stdio_mcp_malformed_result_fields_are_not_reported_as_success(tmp_path: Path, name, expected_error):
+    client = MCPStdioClient([sys.executable, str(_server(tmp_path))], startup_timeout=2, call_timeout=2)
+    try:
+        result = client.call_tool(name, {})
+    finally:
+        client.close()
+
+    assert result == {"success": False, "error": expected_error}
 

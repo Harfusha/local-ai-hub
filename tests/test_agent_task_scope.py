@@ -15,6 +15,7 @@ from tests.agent_fixture_support import task_contract
 
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import AgentScope, ScopeContext
+from local_ai_hub.agent_task_models import TaskPage
 from local_ai_hub.agent_tasks import (
     CheckpointResponseBudgetError,
     ConcurrentTaskUpdateError,
@@ -492,7 +493,7 @@ def test_dataset_exports_only_scoped_tasks_and_optional_task_id(store: TaskStore
         replace(task, status=TaskStatus.COMPLETED, verification_receipts={"receipt": "rcpt-1"})
         for task in (matching, same_scope, wrong_root, same_root_peer)
     ]
-    monkeypatch.setattr(store, "list_tasks", lambda **kwargs: completed)
+    monkeypatch.setattr(store, "list_tasks", lambda **kwargs: TaskPage(tasks=tuple(completed)))
     output = root / ".local-ai-hub" / "local" / "exports" / "dataset.jsonl"
 
     result = store.curate_training_dataset(
@@ -542,7 +543,7 @@ def test_dataset_enforces_serialized_byte_budget(store: TaskStore, tmp_path: Pat
         contract=replace(task.contract, goal="large" * 100),
         verification_receipts={"receipt": "rcpt-1"},
     )
-    monkeypatch.setattr(store, "list_tasks", lambda **kwargs: [completed])
+    monkeypatch.setattr(store, "list_tasks", lambda **kwargs: TaskPage(tasks=(completed,)))
     monkeypatch.setattr(agent_tasks_module, "MAX_TRAINING_DATASET_BYTES", 64)
     output = root / "dataset.jsonl"
 
@@ -629,7 +630,7 @@ def test_laya_candidate_export_rejects_task_from_another_repository(
     root.mkdir()
     other_root.mkdir()
     other_task = _create_task(store, other_root, "foreign-task")
-    monkeypatch.setattr(store, "list_tasks", lambda **kwargs: [other_task])
+    monkeypatch.setattr(store, "list_tasks", lambda **kwargs: TaskPage(tasks=(other_task,)))
     (root / "candidates.jsonl").write_text(json.dumps({
         "candidate_id": "case-1", "task_id": other_task.task_id,
         "category": "context_source", "input_text": "input",
@@ -672,7 +673,7 @@ def test_laya_candidate_export_rejects_unknown_categories_and_labels(
     root = tmp_path / "repo"
     root.mkdir()
     task = _create_task(store, root, "candidate-task")
-    monkeypatch.setattr(store, "list_tasks", lambda **kwargs: [task])
+    monkeypatch.setattr(store, "list_tasks", lambda **kwargs: TaskPage(tasks=(task,)))
     row = {
         "candidate_id": "case-1", "task_id": task.task_id,
         "category": category, "input_text": "input",

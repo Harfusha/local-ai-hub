@@ -709,7 +709,8 @@ class VisionService:
                     ("cancelled" if cancelled else "timed_out"): True, "terminal": done, "retryable": False,
                     "in_progress": not done, "outcome_unknown": not done, "cleanup_unconfirmed": not done,
                     **({"operation_not_started": True, "request_not_sent": True} if pending else {}),
-                    "scheduler_job_id": exc.job_id, "scheduler_state": exc.state, "error": str(exc)}
+                    "scheduler_job_id": exc.job_id, "scheduler_state": exc.state, "error": str(exc),
+                    **({"wait_reason": exc.wait_reason} if isinstance(getattr(exc, "wait_reason", None), str) else {})}
         except Exception as exc:
             if isinstance(exc, TimeoutError) and getattr(exc, "job_id", None) is not None:
                 return {"success": False, "timed_out": True, "terminal": False, "retryable": False,

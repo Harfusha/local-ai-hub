@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +37,7 @@ def _git(root: Path, *args: str) -> bytes | None:
         if (result.returncode or getattr(result, "stdout_truncated", False)
                 or getattr(result, "stderr_truncated", False) or len(result.stdout) > _MAX_OUTPUT):
             return None
-        return result.stdout
+        return result.stdout if isinstance(result.stdout, bytes) else None
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -93,7 +94,7 @@ def _conflict_summary(root: Path, path: str) -> dict[str, Any]:
         return {"classification": "manual_review_required"}
     # Keep semantically coupled fields (claim, evidence and provenance) as
     # atomic groups. Only a title change is independent of declaration content.
-    groups = {
+    groups: dict[str, Callable[[dict[str, Any]], Any]] = {
         "title": lambda row: row["payload"]["title"],
         "declaration": lambda row: (
             {k: v for k, v in row["payload"].items() if k != "title"},

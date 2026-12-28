@@ -86,8 +86,14 @@ def _measure_profile(profile_name: str) -> dict[str, Any]:
     router = ModelRouter({"models": models})
     fast_route = router.classify("write one function", task_type="code", complexity="fast")
     heavy_route = router.classify("refactor several modules", task_type="code", complexity="heavy")
-    fast_model = str(fast_route["model"])
-    heavy_model = str(heavy_route["model"])
+    configured_routes = {
+        "fast_code": str(fast_route["model"] or ""),
+        "heavy_code": str(heavy_route["model"] or ""),
+    }
+    # Unconfigured profiles still exercise the synthetic scheduler. These
+    # identifiers are never sent to a model backend.
+    fast_model = configured_routes["fast_code"] or "synthetic-unconfigured-fast"
+    heavy_model = configured_routes["heavy_code"] or "synthetic-unconfigured-heavy"
 
     runtime = _SyntheticRuntime()
     scheduler = AffinityScheduler(
@@ -148,6 +154,8 @@ def _measure_profile(profile_name: str) -> dict[str, Any]:
     try:
         first_thread.start()
         if not first_started.wait(2):
+            if "first" in errors:
+                raise RuntimeError("first synthetic submission failed") from errors["first"]
             raise TimeoutError("first synthetic inference did not start")
 
         queued_thread.start()
@@ -196,6 +204,7 @@ def _measure_profile(profile_name: str) -> dict[str, Any]:
             if isinstance(result.get("_lah_scheduler_model_switch"), dict)
         ]
         return {
+            "configured_route_models": configured_routes,
             "route_models": {"fast_code": fast_model, "heavy_code": heavy_model},
             "admission_states": [str(result.get("admission_state", "")) for result in all_results],
             "queue_rejection": queue_rejection,

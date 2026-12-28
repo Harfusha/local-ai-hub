@@ -1,7 +1,6 @@
 """Antigravity session guidance and stream parsing."""
 from __future__ import annotations
 
-from typing import Any
 from ..base import BaseClientAdapter, ClientCapabilities, HookSupport, InstructionTarget
 from ..registry import register_adapter
 
@@ -21,26 +20,8 @@ class AntigravityAdapter(BaseClientAdapter):
         mcp_surface="stdio",
     )
 
-    def parse_hook_event(self, raw: Any) -> Any:
-        from local_ai_hub.repo_plan.host_adapters import (
-            parse_antigravity_post_tool_use_event,
-            parse_antigravity_stream_event,
-        )
-
-        if isinstance(raw, dict):
-            event_type = raw.get("type", "")
-            if event_type in {"post_tool_use", "postToolUse", "PostToolUse"}:
-                try:
-                    return parse_antigravity_post_tool_use_event(raw)
-                except (ValueError, TypeError, KeyError):
-                    pass
-            if event_type in {"init", "step", "result"}:
-                try:
-                    seq = int(raw.get("sequence", 0))
-                    return parse_antigravity_stream_event(raw, sequence=seq)
-                except (ValueError, TypeError, KeyError):
-                    pass
-        return None
+    # Raw events lack the Hub-owned identity required by the dedicated parsers.
+    # Inherit the fail-closed default until that identity is available.
 
     def mutate_tool_description(self, tool_name: str, description: str) -> str:
         if tool_name == "local_ai_task":

@@ -57,6 +57,7 @@ def manager_factory(tmp_path: Any, monkeypatch):
             {
                 "server": {"state_dir": str(tmp_path)},
                 "async_jobs": {"max_attempts": 3, "result_ttl_seconds": 600},
+                "models": {"fast_code": "fixture-model"},
             },
             scheduler=SimpleNamespace(resource_status=lambda: {
                 "available": True, "pressure_level": "nominal", "context_budget_factor": 1.0,

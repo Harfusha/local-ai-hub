@@ -1224,7 +1224,8 @@ def _toml_value_end(text: str, start: int) -> tuple[int, list[str]]:
             if depth == 0:
                 return index, comments
             line_start = text.rfind("\n", start, index) + 1
-            indent = re.search(r"[ \t]*$", text[line_start:index]).group()
+            prefix = text[line_start:index]
+            indent = prefix[len(prefix.rstrip(" \t")):]
             line_end = text.find("\n", index)
             if line_end < 0:
                 line_end = len(text)
@@ -1305,9 +1306,9 @@ def _patch_toml_source(raw: bytes, patch: dict[str, Any]) -> bytes:
     first_table = re.search(r"(?m)^[ \t]*\[", text)
     top_level_end = first_table.start() if first_table else len(text)
     text = _patch_toml_assignments(text[:top_level_end], root_patch) + text[top_level_end:]
-    for table, values in missing_tables.items():
+    for table_name, values in missing_tables.items():
         separator = "" if not text else ("" if text.endswith("\n\n") else "\n" if text.endswith("\n") else "\n\n")
-        text += separator + f"[{table}]\n" + _patch_toml_assignments("", values)
+        text += separator + f"[{table_name}]\n" + _patch_toml_assignments("", values)
     return text.encode("utf-8")
 
 
@@ -1372,7 +1373,14 @@ def patch_project_config(
             raise ProjectConfigError("invalid_config") from None
         if len(encoded) > _MAX_CONFIG_BYTES:
             raise ProjectConfigError("config_too_large")
+        def check_revision() -> None:
+            latest, latest_mode = _read_project_config_bytes(path, project_root)
+            latest_revision = "missing" if latest_mode is None else hashlib.sha256(latest).hexdigest()
+            if latest_revision != current_revision:
+                raise ProjectConfigError("revision_conflict")
+
         if encoded == raw:
+            check_revision()
             return {"success": True, "changed": False, "revision": current_revision}
 
         descriptor, temporary_name = tempfile.mkstemp(
@@ -1387,6 +1395,9 @@ def patch_project_config(
                 stream.write(encoded)
                 stream.flush()
                 os.fsync(stream.fileno())
+            # A different process may have changed the file while the candidate
+            # was prepared or flushed. Never publish over that observed revision.
+            check_revision()
             os.replace(temporary, path)
             if os.name != "nt" and hasattr(os, "O_DIRECTORY"):
                 directory_fd = os.open(project_root, os.O_RDONLY | os.O_DIRECTORY)
@@ -1506,6 +1517,8 @@ def _resolve_project_config(
     try:
         for source, path, containment_root in layers:
             if source == "project" and project_layer_override is not _PROJECT_LAYER_UNSET:
+                if not isinstance(project_layer_override, dict):
+                    raise ValueError("invalid project layer override")
                 layer = dict(project_layer_override)
                 _normalize(layer, require_verification_commands=False)
                 combined = _merge(combined, _canonicalize_path_override_keys(layer))
@@ -1601,9 +1614,8 @@ def resolve_project_context(
     after_snapshot = tuple((path, _config_file_signature(path)) for path in config_paths)
     unchanged = git_stable and after_snapshot == config_snapshot
     if not unchanged:
-        # Do not publish a resolution that mixed two observed policy revisions.
-        settings = ProjectSettings()
-        resolution = ProjectConfigResolution(settings, ("defaults",), ("config_changed",), _digest(settings))
+        # Never substitute permissive defaults for an unstable policy revision.
+        raise ProjectConfigError("config_changed")
     verified = known_snapshot and unchanged
     hint_store = ProjectPathHintStore(
         state_dir,

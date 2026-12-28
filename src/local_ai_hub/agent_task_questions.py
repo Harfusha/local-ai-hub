@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+from .agent_task_contract import TaskStoreContract
+
 from contextlib import closing
 from pathlib import Path
 import hashlib
@@ -18,10 +22,13 @@ from .sqlite_support import connect_sqlite, retry_busy, write_transaction
 from .task_memory_wire import mcp_wire_tokens
 
 
-TaskStore = None
+if TYPE_CHECKING:
+    from .agent_tasks import TaskStore
+else:
+    TaskStore = None
 
 
-class TaskQuestionMixin:
+class TaskQuestionMixin(TaskStoreContract):
     def _db_path_available(self) -> bool:
         """Return whether the projection database path is usable.
 
@@ -356,10 +363,10 @@ class TaskQuestionMixin:
                 question_record = self._question_row_to_dict(row)
                 return question_record if not task_value or question_record["task_id"] == task_value else None
 
-            result = retry_busy(_read, retries=5, base_delay_seconds=0.02)
-            if result is not None:
-                self._preflight_question_response(result, response_budget_tokens)
-            return result
+            read_result: dict[str, Any] | None = retry_busy(_read, retries=5, base_delay_seconds=0.02)
+            if read_result is not None:
+                self._preflight_question_response(read_result, response_budget_tokens)
+            return read_result
 
         question_value = self._validate_question_text(question, "question")
         actor_value = str(actor or "agent").strip() or "agent"

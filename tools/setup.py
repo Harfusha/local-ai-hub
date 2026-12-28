@@ -120,6 +120,7 @@ SOURCE_ROOT = Path(__file__).resolve().parents[1]
 UPDATE_SOURCE_ROOT = Path(__file__).absolute().parents[1]
 VERIFIED_SOURCE_REVISION: str | None = None
 VERIFIED_INSTALL_ROOT: Path | None = None
+VERIFIED_ALLOW_DIRTY_SOURCE = False
 SRC = SOURCE_ROOT / "src"
 if str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
@@ -146,7 +147,6 @@ from tools.config_migrations import _set_table_value, run_config_migrations  # n
 from tools.provider_generation_migration import (  # noqa: E402
     CODEX_MCP, incoming_codex_portable_preimages, legacy_codex_transport_preimages,
     previous_codex_transport_bytes, retire_owned_codex_standalone, retire_owned_json_standalone,
-    read_provider_update_report, refresh_owned_instruction_block, refresh_owned_json_mcp_entry,
     verified_local_provider_origin, retire_owned_json_key,
 )
 from tools.local_provider_bundle import refresh_local_provider_bundle  # noqa: E402
@@ -435,7 +435,8 @@ def _verified_portable_source_root() -> Path | None:
     revision = VERIFIED_SOURCE_REVISION
     if revision is None:
         return None
-    verify_source_revision(revision, source_root=UPDATE_SOURCE_ROOT, install_root=VERIFIED_INSTALL_ROOT)
+    verify_source_revision(revision, source_root=UPDATE_SOURCE_ROOT, install_root=VERIFIED_INSTALL_ROOT,
+                           allow_dirty_source=VERIFIED_ALLOW_DIRTY_SOURCE)
     return UPDATE_SOURCE_ROOT
 
 
@@ -6043,7 +6044,7 @@ def prepared_setup_config(
 
 def main() -> int:
     global _ADOPT_UNOWNED_HUB_BLOCKS, _REPLACE_EDITED_HUB_BLOCKS, _REFRESH_HUB_SKILLS
-    global VERIFIED_SOURCE_REVISION, VERIFIED_INSTALL_ROOT
+    global VERIFIED_SOURCE_REVISION, VERIFIED_INSTALL_ROOT, VERIFIED_ALLOW_DIRTY_SOURCE
     if sys.version_info < (3, 11):
         raise SystemExit("Python 3.11+ is required. Use install.ps1/install.sh to bootstrap a supported Python automatically.")
     parser = argparse.ArgumentParser(description="Install Local AI Hub")
@@ -6180,6 +6181,7 @@ def main() -> int:
                 verified_revision = verify_source_revision(args.expected_revision, install_root=install_root)
             VERIFIED_INSTALL_ROOT = install_root
             VERIFIED_SOURCE_REVISION = verified_revision
+            VERIFIED_ALLOW_DIRTY_SOURCE = bool(args.allow_dirty_source)
         except (ValueError, RuntimeError) as exc:
             parser.error(str(exc))
         source_label = "development source commit (dirty files allowed)" if args.allow_dirty_source else "clean source commit"
@@ -6276,6 +6278,17 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
             # run. It is intentionally absent from the persisted runtime config.
             effective["_setup_ollama_models"] = set(args.ollama_model)
         return install_managed_runtime(args, prepared, effective, install_dir, setup_choices)
+
+
+def verify_previous_service_owner(install_dir: Path, state_dir: Path, expected_identity: Any) -> None:
+    """Require matching restored install and state ownership before restarting a service."""
+    if expected_identity is None:
+        raise InstallIdentityError("previous service installation identity is unverified")
+    with state_directory_lease(state_dir):
+        if read_install_identity(install_dir) != expected_identity:
+            raise InstallIdentityError("restored service installation identity changed")
+        if read_state_owner_identity(state_dir) != expected_identity:
+            raise InstallIdentityError("restored service state ownership is unverified")
 
 
 def install_managed_runtime(
@@ -6695,6 +6708,7 @@ def install_managed_runtime(
     def finish_rollback() -> None:
         nonlocal rollback_confirmed
         if resume_previous_service:
+            verify_previous_service_owner(install_dir, state_dir, previous_install_identity)
             result = run(
                 [str(old_python), str(old_service), "start"],
                 check=False,

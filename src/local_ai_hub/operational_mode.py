@@ -64,7 +64,7 @@ def _state_writer_lock(state_dir: str | Path) -> Iterator[None]:
             stream.write(b"\0")
             stream.flush()
         deadline = time.monotonic() + _WRITER_LOCK_TIMEOUT_SECONDS
-        if os.name == "nt":
+        if sys.platform == "win32":
             import msvcrt
 
             while True:
@@ -92,7 +92,7 @@ def _state_writer_lock(state_dir: str | Path) -> Iterator[None]:
         try:
             yield
         finally:
-            if os.name == "nt":
+            if sys.platform == "win32":
                 stream.seek(0)
                 msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
             else:
@@ -269,9 +269,11 @@ def publish_preprocessing_ready(state_dir: str | Path, snapshot: OperationalMode
             raise
 
 
-def preprocessing_generation_gate_error(state_dir: str | Path, snapshot: OperationalModeSnapshot | None):
+def preprocessing_generation_gate_error(
+    state_dir: str | Path, snapshot: OperationalModeSnapshot | None,
+) -> dict[str, object] | None:
     """Admit internal preprocessing only after the current revision drained foreground work."""
-    if preprocessing_mode_ready(state_dir, snapshot):
+    if snapshot is not None and preprocessing_mode_ready(state_dir, snapshot):
         return None
     return operational_mode_gate_error(snapshot, "preprocess")
 

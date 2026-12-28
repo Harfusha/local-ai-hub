@@ -25,14 +25,14 @@ def set_context(
     request_id: Any = "",
     trace_id: Any = "",
     agent: Any = "",
-) -> tuple[Token, Token, Token]:
+) -> tuple[Token[str], Token[str], Token[str]]:
     request = _sanitize_ident(request_id)
     trace = _sanitize_ident(trace_id or request)
     agent_id = _sanitize_ident(agent)
     return (_request_id.set(request), _trace_id.set(trace), _agent.set(agent_id))
 
 
-def reset_context(tokens: tuple[Token, Token, Token] | Sequence[Token] | Token | None) -> None:
+def reset_context(tokens: tuple[Token[str], Token[str], Token[str]] | Sequence[Token[str]] | Token[str] | None) -> None:
     if tokens is None:
         return
     variables = (_request_id, _trace_id, _agent)
@@ -63,11 +63,11 @@ def scoped_context(
         reset_context(tokens)
 
 
-def set_observer(value: Any | None) -> Token:
+def set_observer(value: Any | None) -> Token[Any]:
     return _observer.set(value)
 
 
-def reset_observer(token: Token) -> None:
+def reset_observer(token: Token[Any]) -> None:
     if not isinstance(token, Token):
         return
     try:
@@ -89,7 +89,7 @@ def observer() -> Any | None:
     return _observer.get()
 
 
-def set_metadata(metadata: Mapping[str, Any] | None = None, **fields: Any) -> Token:
+def set_metadata(metadata: Mapping[str, Any] | None = None, **fields: Any) -> Token[dict[str, Any] | None]:
     """Set payload-free token metadata for the current request context."""
     from .token_accounting import token_efficiency_metadata
 
@@ -103,7 +103,7 @@ def set_metadata(metadata: Mapping[str, Any] | None = None, **fields: Any) -> To
     return _efficiency_metadata.set(token_efficiency_metadata(value))
 
 
-def reset_metadata(token: Token) -> None:
+def reset_metadata(token: Token[dict[str, Any] | None]) -> None:
     if not isinstance(token, Token):
         return
     try:
@@ -147,7 +147,7 @@ def current_agent() -> str:
 
 
 def current() -> dict[str, Any]:
-    value = {"request_id": _request_id.get(), "trace_id": _trace_id.get(), "agent": _agent.get()}
+    value: dict[str, Any] = {"request_id": _request_id.get(), "trace_id": _trace_id.get(), "agent": _agent.get()}
     metadata = efficiency_metadata()
     if metadata:
         value["token_efficiency"] = metadata

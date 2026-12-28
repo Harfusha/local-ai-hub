@@ -9,12 +9,15 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 from contextlib import contextmanager
+from collections.abc import Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 _WORK_CANCEL_EVENT: ContextVar[threading.Event | None] = ContextVar("bounded_work_cancel_event", default=None)
@@ -311,14 +314,15 @@ def _work_model_observation(response: Any) -> dict[str, Any]:
 
 
 
-def _get_subprocess():
+def _get_subprocess() -> ModuleType:
     import sys
     mod = sys.modules.get("local_ai_hub.work_orchestrator")
-    if mod is not None and hasattr(mod, "subprocess"):
-        return mod.subprocess
+    override = vars(mod).get("subprocess") if mod is not None else None
+    if isinstance(override, ModuleType):
+        return override
     return subprocess
 
-def _run_git_patch(command: list[str], patch: str) -> subprocess.CompletedProcess:
+def _run_git_patch(command: list[str], patch: str) -> subprocess.CompletedProcess[str]:
     # Git's autocrlf and repository attributes may otherwise rewrite every line
     # of an edited file. A disposable Git dir gives exact per-file EOL attributes
     # highest precedence without changing the caller's repository or config.
@@ -748,9 +752,9 @@ def _safe_work_target(root: Path | str, relative: str) -> Path:
 
 
 @contextmanager
-def _pin_windows_work_directories(root: Path, paths: list[str]):
+def _pin_windows_work_directories(root: Path, paths: list[str]) -> Iterator[None]:
     """Keep validated parent directories from being replaced during git apply."""
-    if os.name != "nt":
+    if sys.platform != "win32":
         yield
         return
     import ctypes
@@ -801,9 +805,11 @@ def _pin_windows_work_directories(root: Path, paths: list[str]):
 
 
 @contextmanager
-def _pin_windows_rollback_files(root: Path, journal: list[_JournalEntry]):
+def _pin_windows_rollback_files(
+    root: Path, journal: list[_JournalEntry],
+) -> Iterator[dict[str, tuple[int, int]]]:
     """Open existing rollback targets exclusively against writes and name replacement."""
-    if os.name != "nt":
+    if sys.platform != "win32":
         yield {}
         return
     import ctypes
@@ -867,6 +873,8 @@ def _write_windows_rollback_file(fd: int, data: bytes) -> None:
 
 
 def _delete_windows_rollback_file(handle: int) -> None:
+    if sys.platform != "win32":
+        raise OSError("Windows rollback requires Windows")
     import ctypes
     from ctypes import wintypes
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)

@@ -4,7 +4,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from .search_pagination import MAX_PAGE_SIZE, MAX_PAGE_WINDOW, pagination_bounds_error
+from .search_pagination import MAX_PAGE_WINDOW, pagination_bounds_error
 
 API_SPEC_PAGE_DEFAULT = 50
 API_SPEC_SNAPSHOT_CONTRACT = 1

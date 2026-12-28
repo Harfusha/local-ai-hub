@@ -1,5 +1,46 @@
 import pytest
 
+
+@pytest.mark.parametrize("category,preferred", [
+    ("model_route", "fast"),
+    ("context_budget", "standard"),
+    ("next_step", "inspect_source"),
+    ("redundant_step", "validation_still_required"),
+    ("delegation", "no_delegation"),
+])
+def test_task_scoped_baseline_does_not_substitute_unrelated_option(category, preferred):
+    from types import SimpleNamespace
+    from local_ai_hub.app_laya_observation import AppLayaObservationMixin
+
+    request = SimpleNamespace(category=DecisionCategory(category), options=("other",),
+                              evidence_ids=("evidence",))
+    task = SimpleNamespace(status="active", checkpoint=SimpleNamespace(evidence_ids=("evidence",)))
+    derive = AppLayaObservationMixin()._derive_laya_decision_baseline
+    assert derive(request, task) is None
+    request.options = ("other", preferred)
+    assert derive(request, task)["suggestion"] == preferred
+
+
+@pytest.mark.parametrize("category,preferred", [
+    ("model_route", "fast"),
+    ("context_budget", "standard"),
+    ("retrieval_strategy", "hybrid"),
+    ("next_step", "inspect_source"),
+    ("delegation", "review_only"),
+    ("subagent_budget", "single_agent"),
+])
+def test_baseline_requires_preferred_option(category, preferred):
+    from types import SimpleNamespace
+    from local_ai_hub.app_laya_observation import AppLayaObservationMixin
+
+    request = SimpleNamespace(category=DecisionCategory(category), options=("other",),
+                              evidence_ids=("evidence",))
+    derive = AppLayaObservationMixin()._derive_laya_decision_baseline
+    assert derive(request, None) is None
+    request.options = ("other", preferred)
+    assert derive(request, None)["suggestion"] == preferred
+
+
 from local_ai_hub.laya_decisions import (
     ContextSourceEvidence,
     DecisionCategory,

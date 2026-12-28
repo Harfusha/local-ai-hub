@@ -36,7 +36,10 @@ RepositoryTools = None
 _PATH_VALIDATION_SLOTS = threading.BoundedSemaphore(2)
 
 
-class RepoToolsProjectSearchMixin:
+from .repo_tools_contract import RepoToolsContract
+
+
+class RepoToolsProjectSearchMixin(RepoToolsContract):
     @staticmethod
     def _project_settings_values(project_settings: Any | None) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], int | None]:
         if project_settings is None:
@@ -277,7 +280,13 @@ class RepoToolsProjectSearchMixin:
         if search_scope is not None and search_scope.is_file():
             candidates = [search_scope]
         elif git_files is not None:
-            candidates = [path for path in git_files if within_scope(path)]
+            # The normal whole-repository query needs no subtree filter. Avoid
+            # resolving thousands of paths before bounded ranking. Each selected
+            # path still passes validation_pairs and _project_file_allowed.
+            if search_scope is None or search_scope == base:
+                candidates = list(git_files)
+            else:
+                candidates = [path for path in git_files if within_scope(path)]
         else:
             candidates = []
             entry_budget = max(256, min(65_536, limit * 16))
@@ -395,7 +404,7 @@ class RepoToolsProjectSearchMixin:
 
         candidate_path_validation_started = time.perf_counter()
         try:
-            def validation_pairs():
+            def validation_pairs() -> Iterable[tuple[Path, str]]:
                 for path in candidates:
                     if yielded >= limit:
                         break
@@ -416,7 +425,7 @@ class RepoToolsProjectSearchMixin:
                     project_path_policy=project_path_policy,
                 )
 
-            def accept_validated(items: Iterable[tuple[Path, str]], allowed: Iterable[bool]):
+            def accept_validated(items: Iterable[tuple[Path, str]], allowed: Iterable[bool]) -> Iterable[Path]:
                 nonlocal yielded
                 for (path, key), is_valid in zip(items, allowed):
                     if not is_valid:
@@ -469,7 +478,7 @@ class RepoToolsProjectSearchMixin:
 
     def _read_search_snapshots(
         self, jobs: list[tuple[Any, Path]],
-    ):
+    ) -> Iterable[tuple[Any, str | None, list[str] | None, OSError | None]]:
         """Read search files in order with bounded workers and queued snapshots."""
         if not jobs:
             return
@@ -850,7 +859,7 @@ class RepoToolsProjectSearchMixin:
             # Exact Python matching below still reads, validates and counts each
             # eligible current source before results are returned.
             if git_grep_candidates_authoritative and matching_relpaths is not None:
-                forced_inventory: set[str] = set()
+                forced_inventory = set()
                 for forced_path in self._expand_project_force_paths(
                     base, project_settings, file_cap, extra_patterns=force_patterns,
                 ):
@@ -971,7 +980,7 @@ class RepoToolsProjectSearchMixin:
             # authoritative for file contents. Git roots keep their inventory
             # contract above; this accelerator only avoids a filesystem walk.
             if matching_relpaths is not None:
-                forced_inventory: set[str] = set()
+                forced_inventory = set()
                 for forced_path in self._expand_project_force_paths(
                     base, project_settings, file_cap, extra_patterns=force_patterns,
                 ):
@@ -1033,7 +1042,7 @@ class RepoToolsProjectSearchMixin:
                 )
 
             def __lt__(self, other: Any) -> bool:
-                return self.rank > other.rank
+                return bool(self.rank > other.rank)
 
         def retain(heap: list[Any], item: dict[str, Any], maximum: int) -> None:
             entry = _WorstFirst(item)
@@ -1201,7 +1210,7 @@ class RepoToolsProjectSearchMixin:
                             score += 6
                     start = max(0, idx - snippet_lines)
                     end = min(len(lines), idx + snippet_lines + 1)
-                    hit = {
+                    hit: dict[str, Any] = {
                         "path": rel, "start_line": start + 1, "end_line": end,
                         "score": round(score, 3),
                         "text": "",

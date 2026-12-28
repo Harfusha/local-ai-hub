@@ -42,14 +42,21 @@ def test_artifact_missing_status_survives_http_and_mcp(tmp_path, monkeypatch):
         client.base_url = f"http://127.0.0.1:{client._http_port}"
         monkeypatch.setattr(mcp_server, "CLIENT", client)
         try:
-            async def get(id):
+            async def get(id, *, binary=False):
                 _, result = await mcp_server.mcp.call_tool(
-                    "local_ai_artifact", {"action": "get", "artifact_id": id}
+                    "local_ai_artifact", {"action": "get", "artifact_id": id, "binary": binary}
                 )
                 return result
 
             present = asyncio.run(get(artifact_id))
             assert present["success"] is True and present["text"] == "bounded evidence"
+            import base64
+            image = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2cAAAAASUVORK5CYII=")
+            image_id = store.put_bytes(image, kind="fixture-image", mime_type="image/png")
+            metadata = asyncio.run(get(image_id, binary=True))
+            assert metadata["success"] is True, metadata
+            assert metadata["size_bytes"] == len(image)
+            assert metadata["mime_type"] == "image/png" and "data_base64" not in metadata
             missing = asyncio.run(get("art_" + "0" * 24))
             assert missing["success"] is False
             assert missing["status_code"] == 404

@@ -1,6 +1,7 @@
 from pathlib import Path
 import importlib.util
 import os
+import shutil
 import pytest
 from local_ai_hub.config import load_config
 from provider_generation_support import seal_plugin
@@ -10,6 +11,13 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("hub_setup_antigravity_test", ROOT / "tools" / "setup.py")
 setup = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(setup)
+
+
+def _install_plugin_fixture(install: Path) -> None:
+    plugin = install / "plugins" / "antigravity" / "local-ai-hub"
+    shutil.copytree(ROOT / "plugins" / "antigravity" / "local-ai-hub", plugin,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    seal_plugin(plugin)
 
 
 def test_antigravity_policy_preserves_unmanaged_text_and_is_idempotent(tmp_path):
@@ -24,7 +32,7 @@ def test_antigravity_policy_preserves_unmanaged_text_and_is_idempotent(tmp_path)
     assert "using-superpowers/SKILL.md" in first
     assert "caveman/SKILL.md" in first
     assert "local-ai-orchestrator/SKILL.md" in first
-    assert "ultra" in first.lower()
+    assert "Caveman defaults to full mode" in first
     assert "normal mode" in first and "stop caveman" in first
 
 
@@ -92,6 +100,7 @@ def test_antigravity_setup_can_be_selected_without_gemini_cli_mcp_or_hooks(tmp_p
 
     gemini = tmp_path / ".gemini"
     install = tmp_path / "install"
+    _install_plugin_fixture(install)
     calls = []
     monkeypatch.setattr(setup, "gemini_cli_extension_active", lambda *_args: False)
     monkeypatch.setattr(setup, "install_agent_skills", lambda *_args, **_kwargs: None)
@@ -130,7 +139,7 @@ def test_antigravity_setup_can_be_selected_without_gemini_cli_mcp_or_hooks(tmp_p
 def test_antigravity_mcp_and_hooks_are_generated_when_selection_omits_them(tmp_path, monkeypatch):
     gemini = tmp_path / ".gemini"
     install = tmp_path / "install"
-    install.mkdir()
+    _install_plugin_fixture(install)
     config_dir = gemini / "config"
     config_dir.mkdir(parents=True)
     (config_dir / "mcp_config.json").write_text(
@@ -232,7 +241,7 @@ def test_antigravity_policy_is_prepended_and_targets_discoverable_skills(tmp_pat
     assert "~/.gemini/skills/using-superpowers/SKILL.md" in text
     assert "~/.gemini/skills/caveman/SKILL.md" in text
     assert "~/.gemini/config/skills/" not in text
-    assert "ultra mode" in text
+    assert "Caveman defaults to full mode" in text
 
 
 def test_antigravity_policy_accepts_exact_unowned_block_without_rewriting(tmp_path, monkeypatch):
@@ -458,7 +467,7 @@ def test_project_and_global_rules_are_idempotent_and_preserve_unmanaged_skills(t
     assert "Project user rule." in project_rules
     assert unmanaged.read_text(encoding="utf-8") == "User skill"
     assert "caveman" in setup.COMPANION_SKILLS
-    assert "ultra mode" in project_rules
+    assert "full mode" in project_rules
 
 
 def test_gemini_clean_install_and_repeat_install_real_skills(tmp_path, monkeypatch):
@@ -685,7 +694,7 @@ def test_sync_antigravity_hooks_json_migrates_only_recognized_unowned_runner(
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-def test_remove_duplicate_antigravity_hooks_removes_only_exact_generated_group(tmp_path, legacy):
+def test_remove_duplicate_antigravity_hooks_preserves_unowned_groups(tmp_path, legacy):
     import json
     import os
 
@@ -719,18 +728,34 @@ def test_remove_duplicate_antigravity_hooks_removes_only_exact_generated_group(t
     custom = {"enabled": True, "PreInvocation": []}
     hook["SessionStart"][0]["timeout"] = 99
     hooks_file.write_text(json.dumps({"custom": custom, "local-ai-hub": hook}), encoding="utf-8")
-    assert setup._remove_duplicate_antigravity_hooks(hooks_file, False) is False
+    install = tmp_path / "install"
+    install.mkdir()
+    assert setup._remove_duplicate_antigravity_hooks(hooks_file, install, False) is False
     assert json.loads(hooks_file.read_text(encoding="utf-8"))["local-ai-hub"] == hook
     hook["SessionStart"][0]["timeout"] = 10
     hooks_file.write_text(json.dumps({"custom": custom, "local-ai-hub": hook}), encoding="utf-8")
 
-    assert setup._remove_duplicate_antigravity_hooks(hooks_file, False) is True
+    # Even an exact generated shape is preserved without an ownership record.
+    assert setup._remove_duplicate_antigravity_hooks(hooks_file, install, False) is False
     data = json.loads(hooks_file.read_text(encoding="utf-8"))
-    assert "local-ai-hub" not in data
+    assert data["local-ai-hub"] == hook
     assert data["custom"] == {"enabled": True, "PreInvocation": []}
+
+    setup.write_install_manifest(install)
+    setup.record_external_json_key(install, hooks_file, container="", key="local-ai-hub",
+                                   preimage=None, postimage=hook)
+    # An edited owned key must also be preserved.
+    hook["SessionStart"][0]["timeout"] = 99
+    hooks_file.write_text(json.dumps({"custom": custom, "local-ai-hub": hook}), encoding="utf-8")
+    assert setup._remove_duplicate_antigravity_hooks(hooks_file, install, False) is False
+    hook["SessionStart"][0]["timeout"] = 10
+    hooks_file.write_text(json.dumps({"custom": custom, "local-ai-hub": hook}), encoding="utf-8")
+    assert setup._remove_duplicate_antigravity_hooks(hooks_file, install, False) is True
+    assert json.loads(hooks_file.read_text(encoding="utf-8")) == {"custom": custom}
 
 
 def test_provider_plugin_skills_ignore_host_generated_profile(tmp_path, monkeypatch):
+    monkeypatch.setattr(setup, "write_provider_capability_manifests", lambda _root: None)
     import json
 
     source = setup.SOURCE_ROOT
@@ -845,19 +870,20 @@ def test_antigravity_plugin_is_native_portable_bundle(tmp_path, monkeypatch):
     monkeypatch.setenv("USERPROFILE", str(isolated_home))
     monkeypatch.setenv("HOME", str(isolated_home))
     monkeypatch.chdir(isolated_home)
-    assert runner.resolve_hub_install() is None
+    with pytest.raises(runner.HubInstallResolutionError, match="LOCAL_AI_HUB_DIR"):
+        runner.resolve_hub_install()
 
 
 def test_antigravity_profile_plugin_route_receives_central_hub_path(tmp_path, monkeypatch):
     import json
 
-    source_root = tmp_path / "hub-source"
+    source_root = tmp_path / "installed-hub"
     source_plugin = source_root / "plugins" / "antigravity" / "local-ai-hub"
     source_plugin.mkdir(parents=True)
     (source_plugin / "plugin.json").write_text(
         json.dumps({"name": "local-ai-hub", "version": "8.2.0"}), encoding="utf-8"
     )
-    hub_install = tmp_path / "installed-hub"
+    hub_install = source_root
     (source_plugin / "mcp_config.json").write_text(
         json.dumps({"mcpServers": {"local-ai": {
             "command": "python", "args": ["runner.py"],
@@ -874,6 +900,9 @@ def test_antigravity_profile_plugin_route_receives_central_hub_path(tmp_path, mo
     )
     monkeypatch.setattr(setup, "SOURCE_ROOT", source_root)
 
+    # Unowned installations must be preserved until ownership is established.
+    assert setup.sync_antigravity_plugin_bundle(gemini_dir, backup_enabled=False, hub_dir=hub_install) is False
+    seal_plugin(installed_plugin)
     assert setup.sync_antigravity_plugin_bundle(gemini_dir, backup_enabled=False, hub_dir=hub_install) is True
 
     installed = json.loads((installed_plugin / "mcp_config.json").read_text(encoding="utf-8"))
@@ -890,7 +919,7 @@ def test_sync_antigravity_plugin_bundle_installs_missing_profile_idempotently(tm
     source_plugin.mkdir(parents=True)
     (source_plugin / "plugin.json").write_text('{"name":"local-ai-hub","version":"8.2.0"}\n', encoding="utf-8")
     (source_plugin / "README.md").write_text("Hub plugin\n", encoding="utf-8")
-    hub_dir = tmp_path / "hub"
+    hub_dir = source_root
     (source_plugin / "mcp_config.json").write_text(json.dumps({
         "mcpServers": {"local-ai": {
             "command": "python", "env": {"LOCAL_AI_AGENT": "antigravity"}
@@ -910,7 +939,7 @@ def test_sync_antigravity_plugin_bundle_installs_missing_profile_idempotently(tm
     assert (target / "README.md").read_text(encoding="utf-8") == "Hub plugin\n"
     assert not (target / "scripts" / "__pycache__").exists()
     config = json.loads((target / "mcp_config.json").read_text(encoding="utf-8"))
-    assert config["mcpServers"]["local-ai"]["env"]["LOCAL_AI_HUB_DIR"] == str((tmp_path / "hub").resolve())
+    assert config["mcpServers"]["local-ai"]["env"]["LOCAL_AI_HUB_DIR"] == str(hub_dir.resolve())
     first = {path.relative_to(target): path.read_bytes() for path in target.rglob("*") if path.is_file()}
 
     assert setup.sync_antigravity_plugin_bundle(gemini_dir, backup_enabled=False, hub_dir=hub_dir) is True
@@ -921,7 +950,8 @@ def test_sync_antigravity_plugin_bundle_preserves_unrecognized_profile_directory
     source_root = tmp_path / "source"
     source_plugin = source_root / "plugins" / "antigravity" / "local-ai-hub"
     source_plugin.mkdir(parents=True)
-    (source_plugin / "plugin.json").write_text('{"name":"local-ai-hub"}\n', encoding="utf-8")
+    (source_plugin / "plugin.json").write_text('{"name":"local-ai-hub","version":"8.2.0"}\n', encoding="utf-8")
+    seal_plugin(source_plugin)
     monkeypatch.setattr(setup, "SOURCE_ROOT", source_root)
     gemini_dir = tmp_path / "profile" / ".gemini"
     target = gemini_dir / "config" / "plugins" / "local-ai-hub"
@@ -929,7 +959,7 @@ def test_sync_antigravity_plugin_bundle_preserves_unrecognized_profile_directory
     custom = target / "custom.json"
     custom.write_text('{"keep":true}\n', encoding="utf-8")
 
-    assert setup.sync_antigravity_plugin_bundle(gemini_dir, backup_enabled=False) is False
+    assert setup.sync_antigravity_plugin_bundle(gemini_dir, backup_enabled=False, hub_dir=source_root) is False
     assert custom.read_text(encoding="utf-8") == '{"keep":true}\n'
     assert not (target / "plugin.json").exists()
 

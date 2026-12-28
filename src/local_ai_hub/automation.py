@@ -136,7 +136,7 @@ class _Session:
     backend: Any
     expires: float
     lock: Any = field(default_factory=threading.Lock)
-    journal: Any = field(default_factory=OrderedDict)
+    journal: OrderedDict[str, tuple[str, dict[str, Any]]] = field(default_factory=OrderedDict)
     fenced: bool = False
     close_requested: bool = False
     window_id: int = 0
@@ -146,7 +146,7 @@ class _Session:
 
 class AutomationBroker:
     """Bounded active capacity; no fixed count of agents and no implicit retries."""
-    def __init__(self, config: dict[str, Any], *, backend_factory: Callable, clock=time.monotonic):
+    def __init__(self, config: dict[str, Any], *, backend_factory: Callable[[str, dict[str, Any], dict[str, Any], TargetPolicy], Any], clock: Callable[[], float] = time.monotonic):
         validate_config(config)
         self.config = dict(config)
         self.policy = TargetPolicy(config.get("allowed_targets", []))
@@ -157,7 +157,7 @@ class AutomationBroker:
         self.desktop_lock = threading.Lock()
         self.closed = False
         self._stop = threading.Event()
-        self._reaper = None
+        self._reaper: threading.Thread | None = None
 
     def _close_backend(self, session: _Session) -> None:
         if session.backend is not None:
@@ -172,7 +172,7 @@ class AutomationBroker:
         with self.lock:
             self.sessions.pop(identity, None)
 
-    def _reap_loop(self):
+    def _reap_loop(self) -> None:
         while not self._stop.wait(min(30, self.config.get("session_ttl_seconds", 900))):
             try:
                 self.reap()
@@ -255,7 +255,7 @@ class AutomationBroker:
         except (ValueError, TypeError, OSError) as exc:
             return error("invalid_automation_request", str(exc)[:300])
 
-    def _open(self, owner, request):
+    def _open(self, owner: tuple[str, str], request: dict[str, Any]) -> dict[str, Any]:
         if set(request) - {"op", "mode", "url", "window_id", "application", "timeout_seconds",
                            "require_network_egress_isolation"}:
             raise ValueError("open accepts only mode, URL/window target and timeout")
@@ -314,7 +314,7 @@ class AutomationBroker:
                                       "configured_target_count": len(self.policy.rules)},
                 "network_egress_policy": {"status": "isolation_not_proven", "enforced": False}}}
 
-    def _act(self, session, request, timeout):
+    def _act(self, session: _Session, request: dict[str, Any], timeout: float) -> dict[str, Any]:
         identity = request.get("request_id")
         if not isinstance(identity, str) or not identity.strip() or len(identity) > 128:
             raise ValueError("act requires a non-empty request_id of at most 128 characters")

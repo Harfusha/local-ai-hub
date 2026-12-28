@@ -52,6 +52,7 @@ def _make_orchestrator(tmp_path: Path, *, max_pending: int = 8):
     root.mkdir()
     state_dir = tmp_path / "state"
     config = {
+        "models": {"general": "fixture-text"},
         "work_orchestrator": {
             "enabled": True,
             "max_pending_work_orders": max_pending,
@@ -491,7 +492,7 @@ def test_process_crash_after_patch_write_recovers_from_persisted_journal(
                 return f"artifact-{kind}"
 
         root, state_dir, work_id = Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
-        config = {"work_orchestrator": {"enabled": True}}
+        config = {"work_orchestrator": {"enabled": True}, "models": {"general": "fixture-text"}}
         orchestrator = WorkOrchestrator(
             config, state_dir, services=object(), commands=object(),
             leases=Leases(), artifacts=Artifacts(),
@@ -920,7 +921,7 @@ def test_recovery_reacquires_fence_after_writer_ttl_and_rejects_stale_commit(
     old_store = FencingLeaseStore(fence_path, clock=lambda: now[0])
     monkeypatch.setattr(WorkOrchestrator, "_ensure_workers", lambda _self: None)
     orchestrator = WorkOrchestrator(
-        {"work_orchestrator": {"enabled": True}}, state_dir,
+        {"work_orchestrator": {"enabled": True}, "models": {"general": "fixture-text"}}, state_dir,
         services=object(), commands=object(), leases=_Leases(), artifacts=_Artifacts(),
         fencing_store=old_store,
     )
@@ -950,7 +951,7 @@ def test_recovery_reacquires_fence_after_writer_ttl_and_rejects_stale_commit(
         now[0] = 106.0
         recovered_store = FencingLeaseStore(fence_path, clock=lambda: now[0])
         recovered = WorkOrchestrator(
-            {"work_orchestrator": {"enabled": True}}, state_dir,
+            {"work_orchestrator": {"enabled": True}, "models": {"general": "fixture-text"}}, state_dir,
             services=object(), commands=object(), leases=_Leases(), artifacts=_Artifacts(),
             fencing_store=recovered_store,
         )
@@ -975,7 +976,7 @@ def test_stale_attempt_cannot_complete_or_clear_successor_journal(tmp_path: Path
     now = [100.0]
     fencing = FencingLeaseStore(state_dir / "work_fencing.sqlite3", clock=lambda: now[0])
     orchestrator = WorkOrchestrator(
-        {"work_orchestrator": {"enabled": True}}, state_dir,
+        {"work_orchestrator": {"enabled": True}, "models": {"general": "fixture-text"}}, state_dir,
         services=object(), commands=object(), leases=_Leases(), artifacts=_Artifacts(),
         fencing_store=fencing,
     )
@@ -1071,7 +1072,7 @@ def test_recovery_defers_live_attempt_without_journal(tmp_path: Path, monkeypatc
     fencing = FencingLeaseStore(state_dir / "work_fencing.sqlite3", clock=lambda: now[0])
     monkeypatch.setattr(WorkOrchestrator, "_ensure_workers", lambda _self: None)
     orchestrator = WorkOrchestrator(
-        {"work_orchestrator": {"enabled": True}}, state_dir,
+        {"work_orchestrator": {"enabled": True}, "models": {"general": "fixture-text"}}, state_dir,
         services=object(), commands=object(), leases=_Leases(), artifacts=_Artifacts(),
         fencing_store=fencing,
     )
@@ -1147,6 +1148,7 @@ def test_real_command_broker_accepts_forwarded_work_attempt_fence(tmp_path: Path
     attempt = fencing.claim_attempt(str(root), "work-real-broker", "acceptance", ttl_seconds=5)
     services = object.__new__(LocalAIServices)
     services.commands = broker
+    services.config = config
     services.agent_state = None
     command = f'"{sys.executable}" -B -c "print(123)"'
 

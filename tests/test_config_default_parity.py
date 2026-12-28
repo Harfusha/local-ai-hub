@@ -8,3 +8,4 @@ def test_checkout_and_packaged_defaults_have_the_same_values():
     packaged = tomllib.loads((root / "src/local_ai_hub/defaults.toml").read_text(encoding="utf-8"))
     assert checkout == packaged
     assert checkout["llama_cpp"]["models"] == {}
+    assert checkout["scheduler"]["model_vram_estimates_bytes"]["qwen3.5:4b-q4_K_M"] == 12 * 1024**3

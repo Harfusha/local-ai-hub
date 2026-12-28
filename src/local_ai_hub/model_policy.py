@@ -75,13 +75,14 @@ def observed_resident_context(runtime: Any, model: str, *, task_strategy: str) -
     if len(matches) != 1:
         return None
     for row in matches:
+        context = row.get("context_length")
         if (row.get("placement_observed") is True
                 and type(row.get("size_bytes")) is int and row["size_bytes"] > 0
                 and type(row.get("vram_bytes")) is int and 0 < row["vram_bytes"] <= row["size_bytes"]
                 and type(row.get("cpu_bytes")) is int and row["cpu_bytes"] >= 0
                 and row["vram_bytes"] + row["cpu_bytes"] == row["size_bytes"]
-                and type(row.get("context_length")) is int and row["context_length"] >= 4096):
-            return row["context_length"]
+                and type(context) is int and context >= 4096):
+            return context
     return None
 
 
@@ -119,10 +120,10 @@ def observe_basalt_context(runtime: Any, model: str) -> tuple[int | None, str]:
                 or not isinstance(digest, str) or len(digest) != 64
                 or any(c not in "0123456789abcdef" for c in digest)):
             return None, "native_identity_mismatch"
+        context = row.get("context_length")
         if (row.get("name") == row.get("model") == model and row.get("backend") == "basalt-cuda"
-                and row.get("status") == "loaded" and type(row.get("context_length")) is int
-                and row["context_length"] >= 4096):
-            return row["context_length"], "native_resident_verified"
+                and row.get("status") == "loaded" and type(context) is int and context >= 4096):
+            return context, "native_resident_verified"
         return None, "native_identity_mismatch"
     except (AttributeError, TypeError, RuntimeError, OSError):
         return None, "native_inventory_unavailable"
@@ -154,6 +155,8 @@ def explicit_mini_context_limit(runtime: Any, model: str, requested: Any) -> int
     if not experimental_mini(model) or type(requested) is not int or requested < 65536:
         return None
     provider = getattr(getattr(runtime, "fast", runtime), "basalt", None)
+    if provider is None:
+        return None
     try:
         route = provider.route_for_model(model)
         c = route.native
@@ -290,7 +293,7 @@ class ModelExecutionPolicy:
     inflating the foreground runner's KV allocation.
     """
 
-    def __init__(self, config: dict[str, Any]):
+    def __init__(self, config: dict[str, Any]) -> None:
         self.config = config if isinstance(config, Mapping) else {}
         raw_models = self.config.get("models", {})
         raw_cfg = self.config.get("model_execution", {})
@@ -332,6 +335,11 @@ class ModelExecutionPolicy:
 
     def _configured_runtime_context_limit(self, model: str) -> int | None:
         """Return a configured native runtime context cap for a routed model."""
+        magnitude = self.config.get("magnitude", {})
+        if (isinstance(magnitude, Mapping) and magnitude.get("enabled") is True
+                and magnitude.get("model") == _clean_str(model).strip()):
+            context = magnitude.get("context_tokens")
+            return context if type(context) is int and context > 0 else None
         basalt_cfg = self.config.get("basalt", {})
         if isinstance(basalt_cfg, Mapping) and basalt_cfg.get("enabled") is True:
             target = _clean_str(model).strip()
@@ -339,7 +347,10 @@ class ModelExecutionPolicy:
             if experimental_mini(target):
                 from .basalt_routes import configured_basalt_routes
                 mini_route = configured_basalt_routes(self.config).get(target)
-                return mini_route.get("context_tokens", 32768) if mini_route else None
+                if not mini_route:
+                    return None
+                context = mini_route.get("context_tokens", 32768)
+                return context if type(context) is int and context > 0 else None
             routes = basalt_cfg.get("models", {})
             entry = routes.get(target) if isinstance(routes, Mapping) else None
             if (isinstance(entry, Mapping) and entry.get("enabled", True) is not False
@@ -360,7 +371,7 @@ class ModelExecutionPolicy:
         if not isinstance(entry, Mapping):
             return None
         raw_limit = entry.get("context_length")
-        if isinstance(raw_limit, bool) or (isinstance(raw_limit, float) and not raw_limit.is_integer()):
+        if raw_limit is None or isinstance(raw_limit, bool) or (isinstance(raw_limit, float) and not raw_limit.is_integer()):
             return None
         try:
             limit = int(raw_limit)
@@ -429,7 +440,7 @@ class ModelExecutionPolicy:
         explicit_keys = explicit_tiers.get(tier) if isinstance(explicit_tiers, Mapping) else None
         inherited_context = isinstance(explicit_keys, (list, tuple)) and "max_context_tokens" not in explicit_keys
         inherited_prompt = isinstance(explicit_keys, (list, tuple)) and "max_prompt_tokens" not in explicit_keys
-        if plain_context and inherited_context:
+        if plain_context and inherited_context and explicit_plain_native_context_limit is not None:
             max_ctx = explicit_plain_native_context_limit
         if max_ctx > 65536:
             # A larger already-resident cache is measured capacity, not a model-name guess.
@@ -439,7 +450,7 @@ class ModelExecutionPolicy:
                            if type(fixed_resident_context_tokens) is int
                            and _clean_str(resource_device).strip().lower() not in {"cpu", "none"}
                            else 0)
-            explicit_limit = (explicit_native_context_limit if native_output_fit else explicit_plain_native_context_limit if plain_context else 0)
+            explicit_limit = (explicit_native_context_limit if native_output_fit else explicit_plain_native_context_limit if plain_context else 0) or 0
             max_ctx = min(max_ctx, max(65536, resident_limit, fixed_limit, explicit_limit))
             default_ctx = min(default_ctx, max_ctx)
             large_ctx = min(large_ctx, max_ctx)
@@ -531,7 +542,7 @@ class ModelExecutionPolicy:
         effort = raw_effort if raw_effort in {"none", "low", "medium", "high", "max"} and not background and role_l != "complete_code" else ""
         if effort not in ("", "none") and tier == "fast" and role_l == "classify" and safe_in <= 512 and safe_out <= 256:
             effort = "low"
-        if requested_reasoning_effort in {"none", "low", "medium", "high", "xhigh", "max"}:
+        if requested_reasoning_effort is not None and requested_reasoning_effort in {"none", "low", "medium", "high", "xhigh", "max"}:
             effort = requested_reasoning_effort
         default_think = effort != "none" if effort else bool(cfg.get("thinking", False))
         raw_think_roles = cfg.get("thinking_roles", ["reasoning", "critic", "second-opinion"])
@@ -557,7 +568,9 @@ class ModelExecutionPolicy:
             think = force_think is not False and requested_reasoning_effort != "none"
         if role_l == "complete_code" and force_think is None and requested_reasoning_effort is None:
             think = False
-        if (role_l == "classify" and 0 < safe_out <= 256 and force_think is None
+        # Short structured assistance needs its output budget for the answer.
+        # Explicit reasoning requests still retain their requested behavior.
+        if (role_l in {"classify", "extract", "summarize"} and 0 < safe_out <= 256 and force_think is None
                 and requested_reasoning_effort is None):
             think = False
             effort = "none"
@@ -654,15 +667,18 @@ class ModelExecutionPolicy:
         # workers. Preserve the requested lifetime without model-specific
         # evidence, including for CPU and hybrid placements.
         options["num_ctx"] = profile.num_ctx
+        magnitude = self.config.get("magnitude", {})
+        magnitude_selected = (isinstance(magnitude, Mapping) and magnitude.get("enabled") is True
+                              and magnitude.get("model") == model)
         if self._is_small_model(model) or "qwen2.5-coder:7b" in _clean_str(model).lower():
             if "repeat_penalty" not in options:
                 options["repeat_penalty"] = 1.18
-            if "repeat_last_n" not in options:
+            if "repeat_last_n" not in options and not magnitude_selected:
                 options["repeat_last_n"] = 128
         else:
             if "repeat_penalty" not in options:
                 options["repeat_penalty"] = 1.12
-            if "repeat_last_n" not in options:
+            if "repeat_last_n" not in options and not magnitude_selected:
                 options["repeat_last_n"] = 64
         # Near-greedy sampling can make Qwen coder repeat fragments and emit
         # low-quality filler. Keep explicit temperature=0 for deterministic probes,

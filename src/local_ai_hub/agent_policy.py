@@ -7,6 +7,7 @@ import logging
 import json
 import math
 import numbers
+from pathlib import Path
 import re
 import sqlite3
 import threading
@@ -413,6 +414,12 @@ class PolicyEngine:
         self._initialized = False
         self._init_table()
 
+    def _db_path(self) -> str | Path:
+        path = getattr(self.state_store, "db_path", None)
+        if not isinstance(path, (str, Path)):
+            raise BudgetUnavailableError("durable budget database unavailable")
+        return path
+
     def _init_table(self) -> None:
         if self._initialized or not self.state_store or not getattr(self.state_store, "enabled", False):
             return
@@ -422,7 +429,7 @@ class PolicyEngine:
             if hasattr(self.state_store, "_ensure_schema"):
                 self.state_store._ensure_schema()
             def _setup() -> None:
-                with closing(connect_sqlite(self.state_store.db_path)) as con:
+                with closing(connect_sqlite(self._db_path())) as con:
                     with con:
                         con.execute(
                             """
@@ -722,8 +729,8 @@ class PolicyEngine:
     def get_budget(self, task_id: str) -> Budget:
         self._init_table()
         if self.state_store and getattr(self.state_store, "enabled", False) and getattr(self.state_store, "db_path", None):
-            def _fetch():
-                with closing(connect_sqlite(self.state_store.db_path)) as con:
+            def _fetch() -> Budget | None:
+                with closing(connect_sqlite(self._db_path())) as con:
                     row = con.execute(
                         "SELECT task_id, max_tokens, used_tokens, max_compute_seconds, used_compute_seconds, max_external_calls, used_external_calls FROM agent_budgets WHERE task_id = ?",
                         (task_id,),
@@ -909,7 +916,7 @@ class PolicyEngine:
         self._init_table()
 
         def reserve() -> ExternalCallReservation:
-            with closing(connect_sqlite(self.state_store.db_path)) as con:
+            with closing(connect_sqlite(self._db_path())) as con:
                 with write_transaction(
                     con, max_duration_seconds=2.0, rollback_label="external-call budget reservation"
                 ):
@@ -984,7 +991,7 @@ class PolicyEngine:
                 self._init_table()
 
                 def mutate() -> Budget:
-                    with closing(connect_sqlite(self.state_store.db_path)) as con, write_transaction(
+                    with closing(connect_sqlite(self._db_path())) as con, write_transaction(
                         con, max_duration_seconds=2.0, rollback_label="agent policy budget"
                     ):
                         # Serialize the complete read/modify/write across engine instances.
@@ -1025,8 +1032,8 @@ class PolicyEngine:
             return
         self._init_table()
         now = time.time()
-        def _save():
-            with closing(connect_sqlite(self.state_store.db_path)) as con:
+        def _save() -> None:
+            with closing(connect_sqlite(self._db_path())) as con:
                 with con:
                     con.execute(
                         """
@@ -1064,8 +1071,8 @@ class PolicyEngine:
                 return True
         if self.state_store and getattr(self.state_store, "enabled", False) and getattr(self.state_store, "db_path", None):
             self._init_table()
-            def _check():
-                with closing(connect_sqlite(self.state_store.db_path)) as con:
+            def _check() -> bool:
+                with closing(connect_sqlite(self._db_path())) as con:
                     row = con.execute("SELECT 1 FROM agent_budgets WHERE task_id = ?", (clean_id,)).fetchone()
                     return bool(row)
             try:
@@ -1085,8 +1092,8 @@ class PolicyEngine:
             self._budgets.pop(clean_id, None)
         if self.state_store and getattr(self.state_store, "enabled", False) and getattr(self.state_store, "db_path", None):
             self._init_table()
-            def _del():
-                with closing(connect_sqlite(self.state_store.db_path)) as con:
+            def _del() -> bool:
+                with closing(connect_sqlite(self._db_path())) as con:
                     with con:
                         cur = con.execute("DELETE FROM agent_budgets WHERE task_id = ?", (clean_id,))
                         return cur.rowcount > 0

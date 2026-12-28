@@ -1,4 +1,6 @@
-import time,threading,json
+import time
+import threading
+import json
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -174,10 +176,10 @@ def test_unknown_device_identity_only_existing_owned_exclusive_fallback(tmp_path
     admission=s._admission();admission.pop('capacity_gpu_identity');s._admission=lambda **kw:dict(admission)
     s._claim_internal_gpu=lambda:True
     s._capacity_sharing_active=lambda:False
-    # The first snapshot has no ownership; the exact fallback must positively own the generation.
+    # Native routes require an exact capacity grant and cannot use an exclusive fence.
     observations=[None, 'a'*64 if owns_fence else None]
     s._owned_internal_gpu_digest=lambda:observations.pop(0) if observations else None
-    assert s._claim_job_capacity(j) is owns_fence
+    assert s._claim_job_capacity(j) is False
     assert j.gpu_capacity_lease is None
 
 def test_native_bind_keeps_planned_and_startup_allowance_separate(tmp_path):
@@ -250,7 +252,8 @@ def test_shared_headroom_drift_fails_before_bind_or_launch(drift):
 
 def test_startup_output_only_fixed_category_no_raw_or_after_ready():
     from local_ai_hub.basalt_runtime import _NativeStartupOutput
-    import io,os
+    import io
+    import os
     secret=b'fixture-private-token-123'
     diagnostic=_NativeStartupOutput(io.BytesIO(b'prefix '+secret+b'\n'+b'expert-cache requested count does not fit '+secret+b'\n'))
     assert diagnostic.failure_detail()=='Basalt native expert cache capacity refused'

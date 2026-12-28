@@ -1230,7 +1230,7 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
         )
         res = self._ask(root, prompt, json_dumps(context, ensure_ascii=False)[:14000], requested_max_tokens)
         if not _certain_work_model_response(res):
-            raise ValueError(_work_model_response_error(res, "work planner"))
+            raise ValueError(_work_model_response_error(res, "planner"))
         parsed = _json_object(str(res.get("text", ""))) if isinstance(res, dict) and res.get("success", True) else None
         if not parsed or not isinstance(parsed.get("steps"), list):
             if payload.get("mode") == "bounded":

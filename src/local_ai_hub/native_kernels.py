@@ -13,24 +13,23 @@ import os
 import re
 import sys
 from functools import lru_cache
+from importlib import import_module
+from types import ModuleType
 from typing import Any
 
-def _load_cython_simhash():
-    import cython_simhash_votes
-    return cython_simhash_votes
+def _load_cython_simhash() -> ModuleType:
+    return import_module("cython_simhash_votes")
 
 
-def _load_package_simhash():
-    from . import _simhash_native
-    return _simhash_native
+def _load_package_simhash() -> ModuleType:
+    return import_module("._simhash_native", package=__package__)
 
 
-def _load_standalone_simhash():
-    import _simhash_native
-    return _simhash_native
+def _load_standalone_simhash() -> ModuleType:
+    return import_module("_simhash_native")
 
 
-def _load_optional_simhash():
+def _load_optional_simhash() -> tuple[ModuleType | None, str | None]:
     error = None
 
     try:

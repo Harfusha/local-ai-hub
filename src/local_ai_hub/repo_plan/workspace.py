@@ -12,7 +12,7 @@ import inspect
 import json
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Concatenate, Iterator, ParamSpec, TypeVar
 from uuid import uuid4
 
 from local_ai_hub.project_config import resolve_project_config
@@ -35,6 +35,8 @@ from .schema_validation import (
 from .storage import OperationIntent, RepoPlanStorage, _guard_storage_paths, get_git_context
 
 logger = logging.getLogger(__name__)
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 _UNSET = object()
 _BOARD_DESCRIPTION_MAX_CHARS = 2048
 
@@ -48,19 +50,19 @@ def _reject_unverified_execution_completion(task: dict[str, Any]) -> None:
 
 
 @contextmanager
-def _workspace_storage_lock(storage):
+def _workspace_storage_lock(storage: RepoPlanStorage) -> Iterator[None]:
     with _guard_storage_paths(storage):
         storage._ensure_intents_dir()
         with storage._lock_storage():
             yield
 
 
-def _replayable_plan_edit(method):
+def _replayable_plan_edit(method: Callable[Concatenate[RepoPlanWorkspace, _P], dict[str, Any]]) -> Callable[Concatenate[RepoPlanWorkspace, _P], dict[str, Any]]:
     """Serialize client identity checks with the underlying durable save."""
     signature = inspect.signature(method)
 
     @functools.wraps(method)
-    def wrapped(self, *args, **kwargs):
+    def wrapped(self: RepoPlanWorkspace, /, *args: _P.args, **kwargs: _P.kwargs) -> dict[str, Any]:
         bound = signature.bind(self, *args, **kwargs)
         bound.apply_defaults()
         values = {name: value for name, value in bound.arguments.items()
@@ -115,7 +117,12 @@ def _replayable_plan_edit(method):
                     outcomes = self.storage.recover_pending_intents(only_key=key, resume_unapplied=True)
                     if len(outcomes) != 1 or outcomes[0].get("status") != "completed":
                         raise RepoPlanConflictError("Idempotent operation requires reconciliation")
-                stored = self.storage._request_replay(key, record.get("payload_sha256"))
+                payload_sha = record.get("payload_sha256")
+                if not isinstance(payload_sha, str):
+                    raise RepoPlanConflictError("Idempotent request has no payload revision")
+                stored = self.storage._request_replay(key, payload_sha)
+                if stored is None:
+                    raise RepoPlanConflictError("Idempotent result is missing")
                 snapshot = stored.get("client_plan_snapshot")
                 if snapshot is None and stored.get("no_op") is False:
                     intent_id = stored.get("intent_id")
@@ -168,7 +175,8 @@ def _replayable_plan_edit(method):
                 else:
                     replay["plan"] = copy.deepcopy(snapshot)
                 return replay
-            return method(self, *args, **kwargs, _client_request_fingerprint=fingerprint)
+            call_with_fingerprint: Callable[..., dict[str, Any]] = method
+            return call_with_fingerprint(self, *args, **kwargs, _client_request_fingerprint=fingerprint)
 
     return wrapped
 
@@ -455,7 +463,7 @@ class RepoPlanWorkspace:
         if full_path.exists() and not idempotency_key:
             raise RepoPlanConflictError(f"Plan file already exists: {rel_path}")
 
-        plan_dict = {
+        plan_dict: dict[str, Any] = {
             "schema_version": 1,
             "id": plan_id,
             "title": title,
@@ -759,7 +767,10 @@ class RepoPlanWorkspace:
         _client_request_fingerprint: str = "",
     ) -> dict[str, Any]:
         """Archive a plan file by setting its lifecycle to 'archived'."""
-        return self.update_plan.__wrapped__(
+        update = getattr(type(self).update_plan, "__wrapped__", None)
+        if not callable(update):
+            raise RuntimeError("Plan edit wrapper is unavailable")
+        result = update(
             self,
             plan_id=plan_id,
             lifecycle=PlanLifecycle.ARCHIVED.value,
@@ -768,6 +779,9 @@ class RepoPlanWorkspace:
             idempotency_key=idempotency_key,
             _client_request_fingerprint=_client_request_fingerprint,
         )
+        if not isinstance(result, dict):
+            raise RuntimeError("Invalid plan edit result")
+        return result
 
     def validate_plan(self, plan_id: str, *, canonical_only: bool = False) -> dict[str, Any]:
         """Validate an existing plan file against schema and semantic invariants."""

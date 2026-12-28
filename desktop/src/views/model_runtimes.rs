@@ -173,6 +173,7 @@ fn store_count(
 
 fn field(ui: &mut egui::Ui, locale: crate::settings::Locale, label: &'static str, value: String) {
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
         ui.label(
             egui::RichText::new(translations::text(locale, label))
                 .size(12.0)
@@ -527,6 +528,7 @@ fn runtime_card(
             );
         });
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 24.0;
             field(ui, locale, "Configured batch", number(locale, &data["batch_size"], ""));
             field(ui, locale, "Configured input limit", number(
                 locale,
@@ -571,6 +573,7 @@ fn runtime_card(
         }
         if data["priority_gate"].is_object() {
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 24.0;
                 field(
                     ui,
                     locale,

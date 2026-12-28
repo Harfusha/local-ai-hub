@@ -40,7 +40,10 @@ def describe_call_sequence(flow: dict[str, Any]) -> str:
         visited = ancestors | {node}
         if step["kind"] == "action":
             following = describe(outgoing[0]["to"], visited)
-            return step["title"] + (f", then {following}" if following else "")
+            title = step["title"]
+            if not isinstance(title, str):
+                raise ValueError("Invalid process step title")
+            return title + (f", then {following}" if following else "")
         # The source builders emit the positive edge first, then its complement.
         positive, negative = outgoing
         body = describe(positive["to"], visited)
@@ -78,6 +81,7 @@ def source_call_sequence_processes(source: Path, expected_digest: str, *,
     result: list[dict[str, Any]] = []
 
     def call_target(statement: ast.stmt) -> str | None:
+        value: ast.expr | None
         if isinstance(statement, ast.Expr):
             value = statement.value
         elif isinstance(statement, (ast.Assign, ast.AnnAssign, ast.Return)):
@@ -547,6 +551,7 @@ def source_call_sequence_processes(source: Path, expected_digest: str, *,
         if (len(body) >= 2 and isinstance(body[-2], ast.If)
                 and isinstance(body[-1], ast.Return)):
             branch, tail = body[-2:]
+            assert isinstance(branch, ast.If) and isinstance(tail, ast.Return)
             if not branch.orelse and branch.body and isinstance(branch.body[-1], ast.Return):
                 combined = ast.copy_location(ast.If(test=branch.test, body=branch.body, orelse=[tail]), branch)
                 combined.end_lineno, combined.end_col_offset = tail.end_lineno, tail.end_col_offset

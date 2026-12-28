@@ -50,6 +50,14 @@ fn endpoint_overview_distinguishes_loading_error_unknown_and_missing_counts() {
 }
 
 #[test]
+fn overview_warming_retry_waits_for_the_next_interval() {
+    assert!(!overview_warming_retry_due(10.0, None));
+    assert!(!overview_warming_retry_due(14.99, Some(15.0)));
+    assert!(overview_warming_retry_due(15.0, Some(15.0)));
+    assert!(overview_warming_retry_due(16.0, Some(15.0)));
+}
+
+#[test]
 fn overview_warming_refresh_guard_survives_a_missing_snapshot() {
     let (attempted, refresh_due) = overview_warming_refresh_state(Some(true), false);
     assert!(!attempted);
@@ -1465,6 +1473,41 @@ fn overview_keeps_source_counts_visible_when_work_rows_are_missing() {
         .iter()
         .any(|label| label.contains("Plánovač · běží: Bez údajů")));
     assert!(!partial_labels.contains(&"Není hlášena žádná aktuální práce"));
+}
+
+#[test]
+fn overview_does_not_claim_idle_when_zero_counts_conflict_with_rows_or_pagination() {
+    for case in 0..4 {
+        let mut snapshot = observed();
+        snapshot["observability"]["active_request_count"] = json!(0);
+        snapshot["observability"]["active_requests"] = json!([]);
+        snapshot["scheduler"]["inflight"] = json!(0);
+        snapshot["scheduler"]["inflight_jobs"] = json!([]);
+        snapshot["scheduler"]["pending_jobs_total"] = json!(0);
+        snapshot["scheduler"]["pending_jobs"] = json!([]);
+        match case {
+            0 => snapshot["observability"]["active_requests"] = json!([{"request_id":"active-1"}]),
+            1 => snapshot["observability"]["active_requests_has_more"] = json!(true),
+            2 => snapshot["scheduler"]["inflight_jobs"] = json!([{"source":"worker"}]),
+            _ => snapshot["scheduler"]["pending_jobs"] = json!([{"source":"worker"}]),
+        }
+        let mut desktop = app(snapshot);
+        let output = frame(&mut desktop, &context(), egui::vec2(1000.0, 1000.0), vec![], false);
+        assert!(!labels(&output).contains(&"No current work reported"), "case {case}");
+    }
+}
+
+#[test]
+fn recent_request_fallback_keys_keep_distinct_roots_and_ignore_masked_ids() {
+    let first = json!({"request_id":"[redacted]","created_at":1700000000,"action":"local_ai_repo","root":"C:/a/shared"});
+    let second = json!({"request_id":"[redacted]","created_at":1700000000,"action":"local_ai_repo","root":"C:/b/shared"});
+    let first_safe = crate::views::inspector::sanitized_record(&first);
+    let second_safe = crate::views::inspector::sanitized_record(&second);
+    assert_ne!(recent_request_key(&first, &first_safe, 0), recent_request_key(&second, &second_safe, 1));
+    let mut without_id = first.clone();
+    without_id["request_id"] = Value::Null;
+    assert_eq!(recent_request_key(&first, &first_safe, 0),
+        recent_request_key(&without_id, &crate::views::inspector::sanitized_record(&without_id), 1));
 }
 
 #[test]

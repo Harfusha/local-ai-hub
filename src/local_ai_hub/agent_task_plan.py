@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+from .agent_task_contract import TaskStoreContract
+
 from contextlib import closing, contextmanager, ExitStack, nullcontext
 from dataclasses import replace
 import hashlib
@@ -8,15 +12,15 @@ import math
 import os
 from pathlib import Path
 import sqlite3
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 import uuid
 
 from .agent_events import AgentEvent
+from .agent_identity import ScopeContext
 from .agent_task_models import (
     _AGENT_TASK_WRITE_TIMEOUT_SECONDS,
     ConcurrentTaskUpdateError,
     GoalContract,
-    ScopeContext,
     TaskCheckpoint,
     TaskPlanCheckpointSyncError,
     TaskIdempotencyConflictError,
@@ -32,11 +36,14 @@ from .json_utils import dumps as json_dumps
 from .sqlite_support import connect_sqlite, write_transaction
 
 
-TaskStore = None
+if TYPE_CHECKING:
+    from .agent_tasks import TaskStore
+else:
+    TaskStore = None
 
 
 @contextmanager
-def _task_commit_file_update(path: Path):
+def _task_commit_file_update(path: Path) -> Iterator[None]:
     from .file_locks import exclusive_file_update
 
     with ExitStack() as stack:
@@ -76,7 +83,7 @@ def _same_task_create_request(left: dict[str, Any], right: dict[str, Any]) -> bo
     )
 
 
-class TaskPlanSyncMixin:
+class TaskPlanSyncMixin(TaskStoreContract):
     def preview_missing_task_projection_recovery(
         self, repo_root: str, *, limit: int = 100, offset: int = 0,
     ) -> dict[str, Any]:
@@ -302,7 +309,7 @@ class TaskPlanSyncMixin:
         entries = record.get("entries")
         if not isinstance(entries, list) or not entries or len(entries) > 64:
             raise ValueError("checkpoint recovery entries are invalid")
-        committed = []
+        committed: list[dict[str, Any]] = []
         seen = set()
         with closing(connect_sqlite(self.state_store.db_path)) as con:
             for index, entry in enumerate(entries):
@@ -1139,11 +1146,16 @@ class TaskPlanSyncMixin:
                 if export.get("success") is not True:
                     raise RuntimeError("Completed task verification receipts are unavailable for canonical publication")
                 task_data["verification_receipts"] = dict(state.verification_receipts)
+                if source_snapshot_id is None:
+                    raise RuntimeError("Verified task requires a source snapshot")
                 task_data["historical_verification"] = build_historical_verification(
                     task_data, export.get("receipts", []), source_snapshot_id=source_snapshot_id,
                 )
             candidate = build_project_task_record(store, task_data)
-            return candidate["payload"]
+            payload = candidate.get("payload")
+            if not isinstance(payload, dict):
+                raise RuntimeError("Canonical task payload is invalid")
+            return payload
 
         current_payload = durable_projection(current)
         updated_payload = durable_projection(updated)
@@ -1201,7 +1213,7 @@ class TaskPlanSyncMixin:
                 "owner": event.actor or "agent-task-update",
                 "idempotency_key": idempotency_key,
             }
-        return self._apply_project_task_update(root, {
+        self._apply_project_task_update(root, {
             "version": 1,
             "task_id": current.task_id,
             "source_snapshot_id": source_snapshot_id,
@@ -1213,6 +1225,7 @@ class TaskPlanSyncMixin:
             "owner": event.actor or "agent-task-update",
             "idempotency_key": idempotency_key,
         }, work_snapshot=work_snapshot)
+        return None
 
     def _apply_project_task_update(
         self, root: str, prepared: dict[str, Any], *,
@@ -1238,20 +1251,11 @@ class TaskPlanSyncMixin:
         from .project_identity import repository_snapshot_id
 
         source_snapshot_id = prepared.get("source_snapshot_id")
-        if source_snapshot_id is None:
-            scope_current = _project_task_write_scope_current(
-                root, prepared.get("project_id", ""), prepared.get("worktree_id", ""), None
-            )
-        else:
-            try:
-                scope_current = repository_snapshot_id(root) == source_snapshot_id
-            except (OSError, RepoPlanValidationError) as exc:
-                raise TaskRepositorySnapshotUnavailableError(
-                    "repository snapshot unavailable; canonical task update remains pending"
-                ) from exc
-        if not scope_current or (work_snapshot is not None and not work_snapshot.is_current()):
+        if not _project_task_write_scope_current(
+            root, prepared.get("project_id", ""), prepared.get("worktree_id", ""), None
+        ):
             raise ConcurrentTaskUpdateError(
-                "repository scope changed; canonical task update remains pending"
+                "repository identity changed; canonical task update remains pending"
             )
         store = _shared_project_task_store(root)
         existing = store.get("task", task_id, verify_sources=False)
@@ -1266,7 +1270,25 @@ class TaskPlanSyncMixin:
             )
 
         if has_payload(actual_payload, after_payload):
+            # Recovery may replay after publication but before intent removal.
+            # An unrelated source change must not prevent acknowledging a
+            # write that already happened in this same project and worktree.
             return None
+        if source_snapshot_id is not None:
+            try:
+                scope_current = repository_snapshot_id(root) == source_snapshot_id
+            except (OSError, RepoPlanValidationError) as exc:
+                raise TaskRepositorySnapshotUnavailableError(
+                    "repository snapshot unavailable; canonical task update remains pending"
+                ) from exc
+            if not scope_current:
+                raise ConcurrentTaskUpdateError(
+                    "repository scope changed; canonical task update remains pending"
+                )
+        if work_snapshot is not None and not work_snapshot.is_current():
+            raise ConcurrentTaskUpdateError(
+                "repository scope changed; canonical task update remains pending"
+            )
         if existing["revision"] != expected_revision or not has_payload(actual_payload, before_payload):
             raise ConcurrentTaskUpdateError(
                 f"Canonical task {task_id} changed in Git; reconcile pending task update"

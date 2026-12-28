@@ -577,6 +577,10 @@ class ServiceBoundedAssistMixin:
                 use_cache=True, internal=True,
                 format=_classification_schema(labels, text) if kind == "classify" else _structured_assist_schema(kind, text, fields),
                 allow_model_fallback=False,
+                # Synchronous MCP clients may abandon a call before the general
+                # server timeout. Bound this advisory invocation and let the
+                # scheduler report its actual cleanup outcome.
+                request_timeout_seconds=120.0,
                 route={**route, "language": language,
                        "modality": "text", "domain": "general",
                        "prompt_contract": BOUNDED_ASSIST_PROMPT_CONTRACT,

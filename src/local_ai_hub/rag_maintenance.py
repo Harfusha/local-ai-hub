@@ -17,10 +17,10 @@ from .rag_chunking import (
     _read_bounded_file,
     _serialize_embedding,
 )
+from . import rag_constants
 from .rag_constants import (
     EmbeddingChunkContractUnavailable,
     ProjectPolicySyncError,
-    RAG_CHUNKER_VERSION as RAG_CHUNKER_VERSION,
     _INDEX_EMBED_BATCH_SIZE,
     _RAGSourceChangedBeforePublish,
 )
@@ -32,6 +32,7 @@ from .sqlite_support import is_busy_error, retry_busy, write_transaction
 
 
 RAGStore = None
+RAG_CHUNKER_VERSION = rag_constants.RAG_CHUNKER_VERSION
 
 
 class _RAGLanguageProvenanceChanged(RuntimeError):
@@ -94,6 +95,23 @@ class RAGMaintenanceMixin:
                 (workspace, owner_root),
             ).fetchall()}
             deleted = owned - current
+            if inventory_path_excluded is not None:
+                # The inventory may predate a concurrent source publication.
+                # Retire only paths whose exclusion is still independently proven.
+                confirmed_deleted: set[str] = set()
+                for rel in deleted:
+                    absent = self._uncertainty_path_is_absent(base, rel)
+                    if not inventory_path_excluded(rel, absent):
+                        continue
+                    if absent:
+                        # Recheck retained inventory after the first proof. A source
+                        # reference can be republished while the file remains absent.
+                        if (not self._uncertainty_path_is_absent(base, rel)
+                                or not inventory_path_excluded(rel, True)
+                                or not self._uncertainty_path_is_absent(base, rel)):
+                            continue
+                    confirmed_deleted.add(rel)
+                deleted = confirmed_deleted
             for rel in deleted:
                 con.execute(
                     "DELETE FROM project_file_owners WHERE workspace=? AND root=? AND path=?",
@@ -124,6 +142,12 @@ class RAGMaintenanceMixin:
         return policy_removed + len(deleted)
 
     def _delete_rag_path_rows(self, con: sqlite3.Connection, workspace: str, path: str) -> None:
+        # A stale project owner may predate the cross-kind ownership guard.
+        # Retiring that owner must preserve a separately ingested document.
+        if con.execute(
+            "SELECT 1 FROM rag_documents WHERE workspace=? AND path=? LIMIT 1", (workspace, path),
+        ).fetchone() is not None:
+            return
         con.execute("DELETE FROM chunks WHERE workspace=? AND path=?", (workspace, path))
         con.execute("DELETE FROM files WHERE workspace=? AND path=?", (workspace, path))
         con.execute("DELETE FROM rag_file_chunker_versions WHERE workspace=? AND path=?", (workspace, path))
@@ -194,16 +218,16 @@ class RAGMaintenanceMixin:
             return 0
         removed = 0
         with self._get_workspace_lock(workspace,), closing(self._connect()) as con:
+            con.execute("BEGIN IMMEDIATE")
             changes_before = con.total_changes
             for rel in unique:
                 row = con.execute(
-                    "SELECT 1 FROM files WHERE workspace=? AND path=?",
+                    """SELECT 1 FROM files f WHERE f.workspace=? AND f.path=?
+                       AND NOT EXISTS (SELECT 1 FROM rag_documents d
+                                       WHERE d.workspace=f.workspace AND d.path=f.path)""",
                     (workspace, rel),
                 ).fetchone()
-                con.execute("DELETE FROM chunks WHERE workspace=? AND path=?", (workspace, rel))
-                con.execute("DELETE FROM files WHERE workspace=? AND path=?", (workspace, rel))
-                con.execute("DELETE FROM rag_file_chunker_versions WHERE workspace=? AND path=?", (workspace, rel))
-                self._delete_chunk_fts_paths(con, workspace, [rel])
+                self._delete_rag_path_rows(con, workspace, rel)
                 con.execute(
                     "DELETE FROM project_file_owners WHERE workspace=? AND path=?",
                     (workspace, rel),
@@ -1179,6 +1203,11 @@ class RAGMaintenanceMixin:
                 ):
                     publish_started = time.monotonic()
                     for item in file_data:
+                        if con.execute(
+                            "SELECT 1 FROM rag_documents WHERE workspace=? AND path=? LIMIT 1",
+                            (workspace, item["rel"]),
+                        ).fetchone() is not None:
+                            raise _RAGDeletionOwnershipConflict(item["rel"])
                         current = con.execute(
                             "SELECT language,route_id,source_hash FROM files WHERE workspace=? AND path=?",
                             (workspace, item["rel"]),

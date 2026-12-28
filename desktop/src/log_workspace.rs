@@ -158,7 +158,8 @@ impl Level {
             Self::Error => ui.visuals().error_fg_color,
             Self::Warning => ui.visuals().warn_fg_color,
             Self::Info => theme::accent(ui),
-            Self::Debug | Self::Other => theme::muted(ui),
+            Self::Debug => theme::series_color(ui, 2),
+            Self::Other => theme::muted(ui),
         }
     }
 }
@@ -175,6 +176,48 @@ struct Entry {
     traceback: bool,
     atomic: bool,
     metadata: Option<String>,
+}
+
+impl Entry {
+    // Previews only. The original message remains the source for search, selection and copy.
+    fn headline(&self, locale: crate::settings::Locale) -> std::borrow::Cow<'_, str> {
+        use std::borrow::Cow::{Borrowed, Owned};
+        let raw = self.message.as_str();
+        if self.timestamp.is_none() || self.level == Level::Other || self.atomic {
+            return Borrowed(raw);
+        }
+        let text = raw.strip_prefix("local_ai_hub ").unwrap_or(raw);
+        let cz = locale == crate::settings::Locale::Czech;
+        if let Some(rest) = text.strip_prefix("agent_state schema preflight path=") {
+            let status = rest.rsplit_once(" status=").and_then(|(_, tail)| tail.split_whitespace().next());
+            let title = if cz { "Kontrola databáze agentů" } else { "Agent database check" };
+            return match status {
+                Some("ok") => Owned(format!("{title} · OK")),
+                Some(status) => Owned(format!("{title} · {status}")),
+                None => Borrowed(title),
+            };
+        }
+        if text.starts_with("RAG index fingerprint differs; continuing with per-workspace embedding-space checks and lexical fallback") {
+            return Borrowed(if cz { "Index RAG se liší · kontrola pracovních prostorů a záložní textové hledání" }
+                else { "RAG index mismatch · workspace checks and text search fallback" });
+        }
+        if text.starts_with("RAG search failed metadata=") {
+            return Borrowed(if cz { "Vyhledávání RAG selhalo" } else { "RAG search failed" });
+        }
+        if text == "Hub shutdown cleanup remains unconfirmed" {
+            return Borrowed(if cz { "Dokončení úklidu při vypínání Hubu není potvrzené" }
+                else { "Hub shutdown cleanup unconfirmed" });
+        }
+        for (prefix, title) in [
+            ("hub started version=", if cz { "Hub spuštěn" } else { "Hub started" }),
+            ("hub stopping version=", if cz { "Hub se vypíná" } else { "Hub stopping" }),
+        ] {
+            if let Some(version) = text.strip_prefix(prefix).and_then(|tail| tail.split_whitespace().next()) {
+                return Owned(format!("{title} · {version}"));
+            }
+        }
+        Borrowed(text)
+    }
 }
 
 #[derive(Clone)]
@@ -225,6 +268,7 @@ pub(super) struct State {
     page: Option<Page>,
     severity: Option<Level>,
     wrap: bool,
+    compact_entries: bool,
     selected_entry: Option<usize>,
     error: Option<String>,
     reset_required: bool,
@@ -246,6 +290,7 @@ impl Default for State {
             page: None,
             severity: None,
             wrap: true,
+            compact_entries: true,
             selected_entry: None,
             error: None,
             reset_required: false,
@@ -1099,6 +1144,11 @@ impl Desktop {
                 }
             });
             if let Some(page) = self.logs.page.as_ref().filter(|page| page.available) {
+                let parts = Level::ALL.map(|level| {
+                    let count = page.entries.iter().filter(|entry| entry.level == level).count();
+                    (level.label(self.locale), count as u64, level.color(ui))
+                });
+                theme::distribution_track(ui, &parts);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().interact_size.y = 24.0;
                     ui.spacing_mut().button_padding = egui::vec2(6.0, 2.0);
@@ -1106,11 +1156,10 @@ impl Desktop {
                     if ui.selectable_label(self.logs.severity.is_none(), format!("{} {total}", translations::text(self.locale, "All"))).clicked() {
                         self.logs.severity = None;
                     }
-                    for level in Level::ALL {
-                        let count = page.entries.iter().filter(|entry| entry.level == level).count();
+                    for (level, (label, count, color)) in Level::ALL.into_iter().zip(parts) {
                         if ui.selectable_label(
                             self.logs.severity == Some(level),
-                            egui::RichText::new(format!("{} {count}", level.label(self.locale))).color(level.color(ui)),
+                            egui::RichText::new(format!("{label} {count}")).color(color),
                         ).on_hover_text(translations::text(self.locale, "Filter recognized entries in this loaded page. Continuation lines stay with their entry.")).clicked() {
                             self.logs.severity = Some(level);
                         }
@@ -1142,6 +1191,10 @@ impl Desktop {
                                     }
                                 }).response.labelled_by(page_size_label.id);
                             ui.checkbox(&mut self.logs.wrap, translations::text(self.locale, "Wrap"));
+                            ui.checkbox(&mut self.logs.compact_entries, match self.locale {
+                                crate::settings::Locale::English => "One-line previews",
+                                crate::settings::Locale::Czech => "Jednořádkové náhledy",
+                            });
                         });
                     });
                 });
@@ -1188,7 +1241,9 @@ impl Desktop {
             }
             return;
         }
-        if let Some(error) = self.logs.sources_error.as_deref() {
+        if let Some(error) = self.logs.sources_error.as_deref()
+            .filter(|message| Some(*message) != self.logs.error.as_deref())
+        {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(error)
@@ -1218,8 +1273,12 @@ impl Desktop {
                     .strong()
                     .color(ui.visuals().warn_fg_color),
                 );
-                ui.add(egui::Label::new(error).wrap().selectable(true));
-                if self.service == Some(false) && self.logs.page.is_none() {
+                let offline = self.service == Some(false);
+                // The localized offline notice already explains the common transport error.
+                if !offline || error.trim().trim_end_matches('.') != "Hub is not reachable" {
+                    ui.add(egui::Label::new(error).wrap().selectable(true));
+                }
+                if offline && self.logs.page.is_none() {
                     ui.small(translations::text(self.locale, "Hub is disconnected. No log snapshot is available."));
                 }
             });
@@ -1386,6 +1445,8 @@ impl Desktop {
         }
         let reader_height = ui.available_height().max(60.0);
         let wrap = self.logs.wrap;
+        // Search hits, errors and selected records always expose the complete message.
+        let compact = self.logs.compact_entries && wrap && self.filter.trim().is_empty();
         let selected = &mut self.logs.selected_entry;
         egui::Frame::new()
             .fill(ui.visuals().extreme_bg_color)
@@ -1422,6 +1483,8 @@ impl Desktop {
                                 ui.push_id(*index, |ui| {
                                     let fill = if *selected == Some(*index) {
                                         ui.visuals().selection.bg_fill.gamma_multiply(0.35)
+                                    } else if matches!(entry.level, Level::Error | Level::Warning) {
+                                        entry.level.color(ui).gamma_multiply(0.10)
                                     } else if position % 2 == 0 {
                                         ui.visuals().faint_bg_color
                                     } else {
@@ -1432,23 +1495,74 @@ impl Desktop {
                                         if wrap { ui.set_max_width((width - 10.0).max(0.0)); }
                                         ui.horizontal_top(|ui| {
                                             let line_label = if entry.end == entry.first + 1 { format!("{}", entry.first + 1) } else { format!("{}–{}", entry.first + 1, entry.end) };
-                                            if ui.selectable_label(*selected == Some(*index), egui::RichText::new(line_label).size(11.0).monospace().color(theme::muted(ui))).on_hover_text(translations::text(self.locale, "Select this entry for Copy entry. Numbers are local to this page.")).clicked() {
-                                                *selected = Some(*index);
+                                            let can_expand = compact && entry.level != Level::Error;
+                                            let preview = can_expand && *selected != Some(*index);
+                                            let prefix = if preview { "▸ " } else if can_expand { "▾ " } else { "" };
+                                            let hint = if can_expand {
+                                                match self.locale {
+                                                    crate::settings::Locale::English => "Expand or collapse this entry. Select it to copy the full text.",
+                                                    crate::settings::Locale::Czech => "Rozbalit nebo sbalit záznam. Výběrem ho připravíte ke kopírování.",
+                                                }
+                                            } else {
+                                                translations::text(self.locale, "Select this entry for Copy entry. Numbers are local to this page.")
+                                            };
+                                            if ui.selectable_label(
+                                                *selected == Some(*index),
+                                                egui::RichText::new(format!("{prefix}{line_label}")).size(11.0).monospace().color(theme::muted(ui)),
+                                            ).on_hover_text(hint).clicked() {
+                                                *selected = if can_expand && !preview { None } else { Some(*index) };
                                             }
                                             let mut line = egui::text::LayoutJob::default();
-                                            let font = egui::FontId::monospace(11.5);
+                                            let font = egui::FontId::monospace(12.0);
                                             let muted = egui::TextFormat { font_id: font.clone(), color: theme::muted(ui), ..Default::default() };
                                             if let Some(timestamp) = &entry.timestamp {
-                                                line.append(&format!("{}  ", timestamp.get(11..).unwrap_or(timestamp)), 0.0, muted.clone());
+                                                let time = if preview {
+                                                    timestamp.get(11..19).unwrap_or(timestamp)
+                                                } else {
+                                                    timestamp.get(11..).unwrap_or(timestamp)
+                                                };
+                                                line.append(&format!("{time}  "), 0.0, muted.clone());
                                             }
-                                            line.append(&format!("{:<7} ", entry.level_text), 0.0, egui::TextFormat { font_id: font.clone(), color: entry.level.color(ui), ..Default::default() });
-                                            if let Some(component) = &entry.component {
-                                                line.append(&format!("{}  ", component.strip_prefix("local_ai_hub.").unwrap_or(component)), 0.0, muted);
+                                            let severity = match (preview, self.locale, entry.level_text.as_str()) {
+                                                (true, crate::settings::Locale::Czech, "WARNING" | "WARN") => "POZOR",
+                                                _ => &entry.level_text,
+                                            };
+                                            line.append(&format!("{severity:<7} "), 0.0, egui::TextFormat {
+                                                font_id: font.clone(), color: entry.level.color(ui), ..Default::default()
+                                            });
+                                            if preview {
+                                                line.append(&entry.headline(self.locale), 0.0, egui::TextFormat {
+                                                    font_id: egui::FontId::proportional(14.0),
+                                                    color: ui.visuals().text_color(), ..Default::default()
+                                                });
+                                            } else {
+                                                if let Some(component) = &entry.component {
+                                                    line.append(&format!("{component}  "), 0.0, muted);
+                                                }
+                                                line.append(&entry.message, 0.0, egui::TextFormat {
+                                                    font_id: font, color: ui.visuals().text_color(), ..Default::default()
+                                                });
                                             }
-                                            line.append(&entry.message, 0.0, egui::TextFormat { font_id: font, color: ui.visuals().text_color(), ..Default::default() });
-                                            let label = egui::Label::new(line).selectable(true);
-                                            ui.add(if wrap { label.wrap() } else { label.extend() })
-                                                .on_hover_text(format!("{}{}{}", entry.timestamp.as_deref().unwrap_or(translations::text(self.locale, "No recognized timestamp")), entry.component.as_ref().map(|component| format!(" · {component}")).unwrap_or_default(), entry.metadata.as_ref().map(|metadata| format!("\n{metadata}")).unwrap_or_default()));
+                                            let label = egui::Label::new(line);
+                                            let response = if preview {
+                                                ui.add(label.truncate().selectable(false).sense(egui::Sense::click()))
+                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            } else {
+                                                let label = label.selectable(true);
+                                                ui.add(if wrap { label.wrap() } else { label.extend() })
+                                            };
+                                            if preview {
+                                                // The preview opens the full entry. Expose that
+                                                // action to assistive technology as well as pointer users.
+                                                response.widget_info(|| egui::WidgetInfo::labeled(
+                                                    egui::Role::Button, ui.is_enabled(),
+                                                    format!("{hint} · {}", entry.headline(self.locale)),
+                                                ));
+                                                if response.clicked() {
+                                                    *selected = Some(*index);
+                                                }
+                                            }
+                                            response.on_hover_text(format!("{}{}{}", entry.timestamp.as_deref().unwrap_or(translations::text(self.locale, "No recognized timestamp")), entry.component.as_ref().map(|component| format!(" · {component}")).unwrap_or_default(), entry.metadata.as_ref().map(|metadata| format!("\n{metadata}")).unwrap_or_default()));
                                         });
                                     });
                                 });
@@ -1929,6 +2043,20 @@ mod tests {
         app.receive();
     }
 
+    fn count_visible(shape: &egui::Shape, clip: egui::Rect, needle: &str) -> usize {
+        match shape {
+            egui::Shape::Text(text) => usize::from(
+                text.galley.text().contains(needle)
+                    && clip.contains_rect(text.galley.rect.translate(text.pos.to_vec2())),
+            ),
+            egui::Shape::Vec(shapes) => shapes
+                .iter()
+                .map(|shape| count_visible(shape, clip, needle))
+                .sum(),
+            _ => 0,
+        }
+    }
+
     #[test]
     fn log_read_error_keeps_sources_and_distinguishes_the_first_failure_from_retained_content() {
         for retained in [false, true] {
@@ -1960,11 +2088,17 @@ mod tests {
             assert!(app.response_error.is_none());
             assert!(!app.auto_log);
             app.service = Some(false);
+            app.logs.sources_error = app.logs.error.clone();
             let ctx = egui::Context::default();
             theme::install(&ctx);
             ctx.enable_accesskit();
             frame(&mut app, &ctx, vec![]);
-            let tree = frame(&mut app, &ctx, vec![])
+            let output = frame(&mut app, &ctx, vec![]);
+            let visible: usize = output.shapes.iter().map(|shape| {
+                count_visible(&shape.shape, shape.clip_rect, "Isolated log read failure.")
+            }).sum();
+            assert_eq!(visible, 1, "Duplicate transport errors should paint once");
+            let tree = output
                 .platform_output
                 .accesskit_update
                 .unwrap();
@@ -2047,6 +2181,85 @@ mod tests {
         assert!(
             app.operations.is_empty(),
             "Diagnostics access must not be changed automatically"
+        );
+    }
+
+    #[test]
+    fn log_headlines_hide_technical_details_without_altering_searchable_messages() {
+        use crate::settings::Locale::{Czech, English};
+        let lines = [
+            "2026-11-30 20:12:34,123 INFO local_ai_hub hub started version=8.2.1 bind=127.0.0.1 port=11435",
+            "2026-11-30 20:12:35,123 INFO local_ai_hub.agent_events agent_state schema preflight path=two words status=failed phase=retry",
+            "2026-11-30 20:12:36,123 INFO local_ai_hub RAG search failed metadata={} elapsed_seconds=2.3",
+        ].map(str::to_owned);
+        let parsed = entries(&lines);
+        assert_eq!(parsed[0].headline(Czech), "Hub spuštěn · 8.2.1");
+        assert_eq!(parsed[0].headline(English), "Hub started · 8.2.1");
+        assert_eq!(parsed[1].headline(Czech), "Kontrola databáze agentů · failed");
+        assert_eq!(parsed[2].headline(English), "RAG search failed");
+        assert_eq!(parsed[2].level, Level::Info);
+        assert!(parsed[1].message.contains("path=two words"));
+        assert!(parsed[2].message.contains("elapsed_seconds=2.3"));
+    }
+
+    #[test]
+    fn compact_log_preview_opens_the_exact_entry_and_keeps_original_text() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let _ = frame(&mut app, &ctx, vec![]);
+        let output = frame(&mut app, &ctx, vec![]);
+        let update = output.platform_output.accesskit_update.unwrap();
+        let bounds = update.nodes.iter().find_map(|(_, node)| {
+            (node.role() == egui::accesskit::Role::Button)
+                .then(|| node.label().or_else(|| node.value()))
+                .flatten()
+                .filter(|label| label.contains("Queue ready"))
+                .and_then(|_| node.bounds())
+        }).expect("The preview should be present");
+        let pos = egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
+        for pressed in [true, false] {
+            let _ = frame(&mut app, &ctx, vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+        assert_eq!(app.logs.selected_entry, Some(1));
+        assert_eq!(
+            visible_text(app.logs.page.as_ref().unwrap(), &[1]),
+            "2026-11-30 20:12:35,123 INFO local_ai_hub.scheduler Queue ready"
+        );
+    }
+
+    #[test]
+    fn compact_log_preview_accepts_accessibility_activation() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let _ = frame(&mut app, &ctx, vec![]);
+        let output = frame(&mut app, &ctx, vec![]);
+        let target_node = output.platform_output.accesskit_update.unwrap().nodes.into_iter()
+            .find_map(|(id, node)| {
+                (node.role() == egui::accesskit::Role::Button
+                    && node.label().is_some_and(|label| label.contains("Queue ready")))
+                    .then_some(id)
+            }).expect("Accessible log preview button");
+        let _ = frame(&mut app, &ctx, vec![egui::Event::AccessKitActionRequest(
+            egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Click,
+                target_node,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                data: None,
+            },
+        )]);
+        assert_eq!(app.logs.selected_entry, Some(1));
+        assert_eq!(
+            visible_text(app.logs.page.as_ref().unwrap(), &[1]),
+            "2026-11-30 20:12:35,123 INFO local_ai_hub.scheduler Queue ready"
         );
     }
 
@@ -2311,19 +2524,7 @@ mod tests {
             };
             let _ = render(&mut app);
             let output = render(&mut app);
-            fn count_visible(shape: &egui::Shape, clip: egui::Rect, needle: &str) -> usize {
-                match shape {
-                    egui::Shape::Text(text) => usize::from(
-                        text.galley.text().contains(needle)
-                            && clip.contains_rect(text.galley.rect.translate(text.pos.to_vec2())),
-                    ),
-                    egui::Shape::Vec(shapes) => shapes
-                        .iter()
-                        .map(|shape| count_visible(shape, clip, needle))
-                        .sum(),
-                    _ => 0,
-                }
-            }
+
             let visible: usize = output
                 .shapes
                 .iter()

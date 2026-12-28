@@ -222,6 +222,11 @@ fn model_number_label(locale: crate::settings::Locale, value: &Value, unit: &str
 }
 
 fn model_memory_share(item: &Value) -> Option<f32> {
+    // Both byte counters can exist without verified placement. Preserve
+    // the producer's decision to withhold a GPU share in that case.
+    if item["placement_observed"] == false {
+        return None;
+    }
     item["gpu_fraction"]
         .as_f64()
         .filter(|number| number.is_finite() && (0.0..=1.0).contains(number))
@@ -345,13 +350,14 @@ fn model_list_page<'a>(
         };
         let reported = translations::text(locale, reported_label)
             .replace("{count}", &reported_count.to_string());
-        ui.small(if needle.is_empty() {
+        let summary = if needle.is_empty() {
             reported
         } else {
             let matches = translations::text(locale, "Matches · {count}")
                 .replace("{count}", &count.to_string());
             format!("{matches} / {reported}")
-        });
+        };
+        theme::badge(ui, &summary, theme::series_color(ui, 2));
         if group_variants {
             let matched_variants = groups
                 .iter()
@@ -360,7 +366,7 @@ fn model_list_page<'a>(
             let variants = translations::text(locale, "Variants · {count} / {total}")
                 .replace("{count}", &matched_variants.to_string())
                 .replace("{total}", &reported_variants.to_string());
-            ui.small(variants);
+            theme::badge(ui, &variants, theme::series_color(ui, 0));
         }
         if count > MODEL_PAGE_SIZE {
             if ui
@@ -456,7 +462,7 @@ impl Desktop {
             }
         });
         if resident {
-            self.model_residency_facts(ui, record);
+            self.model_inventory_facts(ui, record, true, true);
         }
         false
     }
@@ -712,9 +718,9 @@ impl Desktop {
             let name = item[name_key].as_str().unwrap_or_default();
             ui.push_id(("model_library_row", name), |ui| {
                 let margin = if page_names.len() <= 3 {
-                    egui::Margin::symmetric(12, 8)
+                    egui::Margin::symmetric(12, 9)
                 } else {
-                    egui::Margin::symmetric(9, 3)
+                    egui::Margin::symmetric(9, 6)
                 };
                 let surface = theme::card(ui).inner_margin(margin).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -798,43 +804,10 @@ impl Desktop {
                         },
                     );
                 }
-                if !resident {
-                    let has_inventory_facts = !item["size_bytes"].is_null()
-                        || item["context_length"].as_u64().is_some()
-                        || item["backend"]
-                            .as_str()
-                            .is_some_and(|value| !value.trim().is_empty());
-                    if has_inventory_facts {
-                        ui.horizontal_wrapped(|ui| {
-                            if !item["size_bytes"].is_null() {
-                                model_fact(
-                                    ui,
-                                    self.locale,
-                                    "On disk",
-                                    model_size_label(self.locale, &item["size_bytes"]),
-                                );
-                            }
-                            if let Some(tokens) = item["context_length"].as_u64() {
-                                model_fact(
-                                    ui,
-                                    self.locale,
-                                    "Context",
-                                    format!(
-                                        "{tokens} {}",
-                                        translations::text(self.locale, "tokens")
-                                    ),
-                                );
-                            }
-                            if let Some(backend) = item["backend"].as_str() {
-                                model_fact(ui, self.locale, "Runtime", backend.to_owned());
-                            }
-                        });
-                    }
-                }
                 if resident {
-                    ui.weak(translations::text(self.locale, "In memory"));
-                    self.model_residency_summary(ui, item);
+                    theme::badge(ui, translations::text(self.locale, "In memory"), theme::accent(ui));
                 }
+                self.model_inventory_facts(ui, item, resident, false);
                 if !name.trim().is_empty() {
                     if let Some(row) = self.last_model_activity()
                         .and_then(|(rows, events)| super::exact_model_activity(rows, name, events))
@@ -872,85 +845,77 @@ impl Desktop {
         }
     }
 
-    fn model_residency_facts(&self, ui: &mut egui::Ui, item: &Value) {
-        let context = item["context_length"].as_u64().map_or_else(
-            || translations::text(self.locale, "Not reported").into(),
-            |tokens| format!("{tokens} {}", translations::text(self.locale, "tokens")),
-        );
-        ui.horizontal_wrapped(|ui| {
-            model_fact(
-                ui,
-                self.locale,
-                "Memory",
-                model_size_label(self.locale, &item["size_bytes"]),
-            );
-            model_fact(
-                ui,
-                self.locale,
-                "GPU memory",
-                model_size_label(self.locale, &item["vram_bytes"]),
-            );
-            model_fact(ui, self.locale, "Context", context);
-            if let Some(backend) = item["backend"].as_str() {
-                model_fact(ui, self.locale, "Runtime", backend.to_owned());
-            }
-        });
-        if let Some(share) = model_memory_share(item) {
-            theme::meter(ui, share, Some(&format!(
-                        "{:.0} {}",
-                        share * 100.0,
-                        translations::text(self.locale, "% of model memory on GPU")
-                    )), 280.0, theme::accent(ui))
-            .on_hover_text(translations::text(
-                self.locale,
-                "Reported model memory placement, not GPU utilization.",
-            ));
+    fn model_inventory_facts(
+        &self,
+        ui: &mut egui::Ui,
+        item: &Value,
+        resident: bool,
+        detail: bool,
+    ) {
+        let locale = self.locale;
+        let mut facts = Vec::with_capacity(4);
+        if detail || !item["size_bytes"].is_null() {
+            let label = if detail { "Memory" } else if resident { "Resident size" } else { "On disk" };
+            facts.push((label, model_size_label(locale, &item["size_bytes"]), 1, 2));
         }
-    }
-
-    fn model_residency_summary(&self, ui: &mut egui::Ui, item: &Value) {
-        let context = item["context_length"].as_u64().map(|tokens| {
-            format!("{tokens} {}", translations::text(self.locale, "tokens"))
-        });
-        let mut facts = Vec::new();
-        if !item["size_bytes"].is_null() {
-            facts.push(format!(
-                "{} {}",
-                translations::text(self.locale, "Resident size"),
-                model_size_label(self.locale, &item["size_bytes"])
-            ));
+        if resident {
+            facts.push(("GPU memory", model_size_label(locale, &item["vram_bytes"]), 4, 0));
         }
-        if !item["vram_bytes"].is_null() {
-            facts.push(format!(
-                "{} {}",
-                translations::text(self.locale, "GPU memory"),
-                model_size_label(self.locale, &item["vram_bytes"])
-            ));
-        } else {
-            facts.push(format!(
-                "{} {}",
-                translations::text(self.locale, "GPU memory"),
-                translations::text(self.locale, "Not reported")
-            ));
+        if let Some(tokens) = item["context_length"].as_u64() {
+            facts.push(("Context", format!("{tokens} {}", translations::text(locale, "tokens")), 3, 1));
+        } else if detail {
+            facts.push(("Context", translations::text(locale, "Not reported").to_owned(), 3, 1));
         }
-        if let Some(context) = context {
-            facts.push(format!(
-                "{} {context}",
-                translations::text(self.locale, "Context")
-            ));
+        if let Some(runtime) = item["backend"].as_str().filter(|v| !v.trim().is_empty()) {
+            facts.push(("Runtime", runtime.to_owned(), 5, 0));
         }
-        if let Some(runtime) = item["backend"].as_str().filter(|value| !value.trim().is_empty()) {
-            facts.push(format!(
-                "{} {runtime}",
-                translations::text(self.locale, "Runtime")
-            ));
-        }
-        if !facts.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                for fact in facts {
-                    ui.small(fact);
+        // Keep equal columns on wide screens. Never draw placeholder gauges
+        // for bytes, context limits, or backends without a measured capacity.
+        let columns = ((ui.available_width() / 136.0) as usize).min(facts.len()).max(1);
+        for row in facts.chunks(columns) {
+            ui.columns(columns, |cells| {
+                for (cell, (label, value, icon, series)) in cells.iter_mut().zip(row) {
+                    let color = theme::series_color(cell, *series);
+                    egui::Frame::new()
+                        .fill(color.gamma_multiply(0.07))
+                        .corner_radius(6)
+                        .inner_margin(egui::Margin::symmetric(8, 5))
+                        .show(cell, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            let label = translations::text(locale, label);
+                            if resident && !detail {
+                                ui.add(egui::Label::new(
+                                    egui::RichText::new(format!("{label} {value}")).size(13.0).color(color)
+                                ).wrap());
+                            } else {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    // A read-only caption does not need a full button-height row.
+                                    if !detail {
+                                        ui.spacing_mut().interact_size.y = 18.0;
+                                    }
+                                    let (rect, _) = ui.allocate_exact_size(egui::vec2(15.0, 15.0), egui::Sense::hover());
+                                    theme::icon(ui.painter(), rect, *icon, color);
+                                    ui.add(egui::Label::new(egui::RichText::new(label).size(12.0).color(theme::muted(ui))).wrap());
+                                });
+                                ui.add(egui::Label::new(theme::title(value, 16.0)).wrap());
+                            }
+                        });
                 }
             });
+        }
+        if let Some(share) = resident.then(|| model_memory_share(item)).flatten() {
+            let label = format!(
+                "{:.0} {}",
+                share * 100.0,
+                translations::text(locale, "% of model memory on GPU")
+            );
+            theme::meter(ui, share, Some(&label), ui.available_width(), theme::accent(ui))
+                .on_hover_text(translations::text(
+                    locale,
+                    "Reported model memory placement, not GPU utilization.",
+                ));
         }
     }
 
@@ -1150,22 +1115,31 @@ impl Desktop {
                     ui.separator();
                     ui.scope(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        for (family, variants) in &page {
-                            self.model_library_group(
-                                ui,
-                                ModelLibraryGroup {
-                                    view,
-                                    family,
-                                    variants,
-                                    resident,
-                                    name_key,
-                                },
-                                &mut destination,
-                                &mut destination_return_focus,
-                                &page_filter,
-                                &page_names,
-                                focus_name.as_deref(),
-                            );
+                        // Keep bare identifiers and grouped aliases in a single dense list.
+                        let compare = !resident && page.len() > 1 && ui.available_width() >= 930.0
+                            && page.iter().all(|(_, group)| group.len() == 1
+                                && (group[0]["size_bytes"].is_number() || group[0]["context_length"].is_number()));
+                        let columns = if compare { 2 } else { 1 };
+                        for row in page.chunks(columns) {
+                            ui.columns(columns, |cells| {
+                                for (ui, (family, variants)) in cells.iter_mut().zip(row) {
+                                    self.model_library_group(
+                                        ui,
+                                        ModelLibraryGroup {
+                                            view,
+                                            family,
+                                            variants,
+                                            resident,
+                                            name_key,
+                                        },
+                                        &mut destination,
+                                        &mut destination_return_focus,
+                                        &page_filter,
+                                        &page_names,
+                                        focus_name.as_deref(),
+                                    );
+                                }
+                            });
                         }
                     });
                 }
@@ -1237,15 +1211,17 @@ impl Desktop {
         }
         let name_input = theme::card(ui).inner_margin(8).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(translations::text(self.locale, "Download or update"));
+            ui.label(theme::title(translations::text(self.locale, "Download or update"), 15.0));
+            let input = ui.horizontal_wrapped(|ui| {
                 let label = ui.label(translations::text(self.locale, "Model name"));
-                let input = ui.add(
+                ui.add(
                     egui::TextEdit::singleline(&mut self.entity)
                         .hint_text(translations::text(self.locale, "namespace/model:tag"))
-                        .desired_width(ui.available_width().clamp(160.0, 340.0)),
+                        .desired_width((ui.available_width() - 12.0).max(120.0)),
                 )
-                .labelled_by(label.id);
+                .labelled_by(label.id)
+            }).inner;
+            ui.horizontal_wrapped(|ui| {
                 let name = self.entity.trim().to_owned();
                 let valid = model_identifier_valid(&name, 256);
                 let blocker = model_delete_blocker(self.locale, inventory.as_ref(), &name);
@@ -1271,7 +1247,10 @@ impl Desktop {
                 if ui
                     .add_enabled(
                         blocker.is_none(),
-                        egui::Button::new(translations::text(self.locale, "Remove model…")),
+                        egui::Button::new(
+                            egui::RichText::new(translations::text(self.locale, "Remove model…"))
+                                .color(if blocker.is_none() { ui.visuals().error_fg_color } else { theme::muted(ui) })
+                        ),
                     )
                     .on_disabled_hover_text(blocker.unwrap_or_default())
                     .clicked()
@@ -1284,11 +1263,15 @@ impl Desktop {
                         ),
                     );
                 }
-                input
-            })
-        })
-        .inner
-        .inner;
+                if name.is_empty() {
+                    ui.add(egui::Label::new(egui::RichText::new(match self.locale {
+                        crate::settings::Locale::English => "Enter a model name or select one below.",
+                        crate::settings::Locale::Czech => "Zadejte název modelu nebo ho vyberte ze seznamu.",
+                    }).small().color(theme::muted(ui))).wrap());
+                }
+            });
+            input
+        }).inner;
         let name = self.entity.trim().to_owned();
         let valid = model_identifier_valid(&name, 256);
         let blocker = model_delete_blocker(self.locale, inventory.as_ref(), &name);
@@ -1334,6 +1317,8 @@ impl Desktop {
                         group_variants: false,
                     },
                 );
+                let largest = rows.iter().filter_map(|row| row["size_gb"].as_f64())
+                    .filter(|n| n.is_finite() && *n > 0.0).reduce(f64::max);
                 for (_, group) in &page {
                     let Some(item) = group.first() else {
                         continue;
@@ -1344,7 +1329,7 @@ impl Desktop {
                         .flatten();
                     ui.push_id(("ollama_model", name), |ui| {
                         let selected = self.entity.trim() == name;
-                        ui.horizontal_wrapped(|ui| {
+                        let mut show_name = |ui: &mut egui::Ui| {
                             if ui
                                 .selectable_label(selected, theme::title(name, 14.0))
                                 .on_hover_text(translations::text(
@@ -1357,6 +1342,8 @@ impl Desktop {
                                 name_input.request_focus();
                                 name_input.scroll_to_me(Some(egui::Align::Min));
                             }
+                        };
+                        let show_info = |ui: &mut egui::Ui| ui.horizontal_wrapped(|ui| {
                             let state = match running {
                                 Some(true) => translations::text(self.locale, "In memory"),
                                 Some(false) => translations::text(self.locale, "Not loaded"),
@@ -1372,8 +1359,19 @@ impl Desktop {
                                 },
                             );
                             if item["size_gb"].is_number() {
-                                ui.small(model_number_label(self.locale, &item["size_gb"], "GiB"))
-                                    .on_hover_text(translations::text(self.locale, "Download size"));
+                                let label = model_number_label(self.locale, &item["size_gb"], "GiB");
+                                ui.small(&label).on_hover_text(translations::text(self.locale, "Download size"));
+                                if let Some((size, max)) = item["size_gb"].as_f64()
+                                    .filter(|size| size.is_finite() && *size >= 0.0).zip(largest)
+                                {
+                                    let hint = match self.locale {
+                                        crate::settings::Locale::English => "Largest reported download",
+                                        crate::settings::Locale::Czech => "Největší nahlášená velikost ke stažení",
+                                    };
+                                    let tint = theme::series_color(ui, 2);
+                                    theme::progress_track(ui, (size / max) as f32, 64.0, tint)
+                                        .on_hover_text(format!("{hint} · {max:.1} GiB"));
+                                }
                             }
                             if running == Some(true) && item["vram_mb"].is_number() {
                                 ui.small(format!(
@@ -1389,6 +1387,17 @@ impl Desktop {
                                 ctx.copy_text(name.into());
                             }
                         });
+                        if ui.available_width() >= 780.0 {
+                            ui.columns(2, |cols| {
+                                show_name(&mut cols[0]);
+                                show_info(&mut cols[1]);
+                            });
+                        } else {
+                            ui.horizontal_wrapped(|ui| {
+                                show_name(ui);
+                                show_info(ui);
+                            });
+                        }
                         ui.separator();
                     });
                 }

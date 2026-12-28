@@ -43,7 +43,8 @@ def test_async_speculative_lint_uses_same_operator_setting(config, enabled):
 
 @pytest.mark.parametrize("enabled", [True, False])
 def test_http_bounded_work_uses_same_default_as_feature_set(enabled):
-    config = {"hardware": {"profile": "high"}, "_hardware": {"profile": "high"}}
+    config = {"hardware": {"profile": "high"}, "_hardware": {"profile": "high"},
+              "models": {"general": "fixture-text"}}
     if not enabled:
         config["features"] = {"bounded_local_work": False}
     features = FeatureSet(config)
@@ -85,9 +86,10 @@ def _hardware(profile):
 
 
 def test_cpu_preserves_bounded_work_gate_without_advertising_unconfigured_reasoning():
-    features = FeatureSet(_hardware("cpu"))
+    features = FeatureSet({**_hardware("cpu"), "models": {"general": "fixture-text"}})
     assert features.operation_enabled("local_ai_work", "submit")
-    assert not features.operation_enabled("local_ai_task", "reason")
+    unconfigured = FeatureSet(_hardware("cpu"))
+    assert not unconfigured.operation_enabled("local_ai_task", "reason")
     disabled = FeatureSet({**_hardware("cpu"), "features": {"bounded_local_work": False}})
     assert not disabled.operation_enabled("local_ai_work", "submit")
 

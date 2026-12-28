@@ -313,6 +313,14 @@ def _run_supervisor_health_sequence(
     return supervisor, children, terminations, status_history, health_observations
 
 
+def test_cold_start_logs_only_actual_failed_runtime_probes(tmp_path, monkeypatch):
+    s, _, _, _, _ = _run_supervisor_health_sequence(tmp_path, monkeypatch, [True, False, True])
+    messages = []
+    s.log = messages.append
+    assert s.run() == 0
+    assert sum("hub health probe failed" in line for line in messages) == 1
+
+
 def test_transient_runtime_health_failure_recovers_without_recycling(tmp_path, monkeypatch):
     supervisor, children, terminations, statuses, _observations = _run_supervisor_health_sequence(
         tmp_path, monkeypatch, [True, False, True]

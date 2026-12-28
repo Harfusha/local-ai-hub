@@ -33,7 +33,11 @@ fn recent_event_title(locale: crate::settings::Locale, event: &Value) -> &'stati
             "request_start" => "Request started",
             "inference" => "Model response",
             "tool_accounting" => "Tool usage",
-            "system" => "Hub activity",
+            "system" => match event["action"].as_str() {
+                Some("admin.authorization") => "Authorization check",
+                Some("admin.action.result") => "Admin action result",
+                _ => "Hub activity",
+            },
             "error" => "Something went wrong",
             "stage" => "Processing step",
             "coordination" => "Coordination activity",
@@ -43,19 +47,29 @@ fn recent_event_title(locale: crate::settings::Locale, event: &Value) -> &'stati
     translations::text(locale, key)
 }
 
-fn recent_event_result(locale: crate::settings::Locale, event: &Value) -> &'static str {
+fn reported_outcome(event: &Value) -> Option<bool> {
     let status_failed = event["status_code"]
         .as_i64()
         .is_some_and(|status| status >= 400);
     let success = event["success"]
         .as_bool()
         .or_else(|| event["success"].as_i64().map(|value| value != 0));
-    if status_failed || success == Some(false) {
-        translations::text(locale, "Failed")
-    } else if success == Some(true) {
-        translations::text(locale, "Successful")
-    } else {
-        translations::text(locale, "Result not reported")
+    if status_failed { Some(false) } else { success }
+}
+
+fn recent_event_result(locale: crate::settings::Locale, event: &Value) -> &'static str {
+    match reported_outcome(event) {
+        Some(false) => translations::text(locale, "Failed"),
+        Some(true) => translations::text(locale, "Successful"),
+        None => translations::text(locale, "Result not reported"),
+    }
+}
+
+fn event_color(ui: &egui::Ui, outcome: Option<bool>) -> egui::Color32 {
+    match outcome {
+        Some(false) => ui.visuals().error_fg_color,
+        Some(true) => theme::status_color(ui, Some(true)),
+        None => theme::muted(ui),
     }
 }
 
@@ -115,6 +129,9 @@ fn activity_action(locale: crate::settings::Locale, event: &Value) -> Option<&st
         "admin.action.result" => Some(translations::text(locale, "Admin action result")),
         _ => None,
     };
+    if translated.is_some_and(|label| label == recent_event_title(locale, event)) {
+        return None;
+    }
     translated.or_else(|| super::known_request_action_label(locale, action))
         .or_else(|| (!action.starts_with("local_ai_")).then_some(action))
 }
@@ -284,8 +301,32 @@ fn render_recent_activity(
         .iter()
         .filter_map(|event| event["seq"].as_i64())
         .min();
+    let mut outcomes = [
+        (translations::text(app.locale, "Failed"), 0_u64, event_color(ui, Some(false))),
+        (translations::text(app.locale, "Successful"), 0, event_color(ui, Some(true))),
+        (translations::text(app.locale, "Result not reported"), 0, event_color(ui, None)),
+    ];
+    let mut longest_ms = 0.0_f64;
+    for event in &ordered {
+        let index = match reported_outcome(event) {
+            Some(false) => 0,
+            Some(true) => 1,
+            None => 2,
+        };
+        outcomes[index].1 += 1;
+        if let Some(duration) = event["duration_ms"].as_f64() {
+            longest_ms = longest_ms.max(duration);
+        }
+    }
     ui.horizontal_wrapped(|ui| {
         ui.small(count_label.as_str());
+        if ordered.len() > 1 {
+            for (label, count, color) in outcomes {
+                if count > 0 {
+                    ui.label(egui::RichText::new(format!("{label} · {count}")).small().color(color));
+                }
+            }
+        }
         if app.activity_events.len() >= 500 && !app.activity_older_exhausted
             && !app.activity_older_locally_limited
         {
@@ -337,6 +378,9 @@ fn render_recent_activity(
 
     let mut open_request_trace = None;
     let mut selected = None;
+    if outcomes.iter().filter(|(_, count, _)| *count > 0).count() > 1 {
+        theme::distribution_track(ui, &outcomes);
+    }
     let show_trace_column = ordered.iter().any(|event| activity_has_exact_trace(event));
     let slot = egui::Id::unique(("activity_return", app.scope_id));
     let restore = ui.data_mut(|data| {
@@ -358,7 +402,7 @@ fn render_recent_activity(
                 if event_link(ui, app, event, index, restore) {
                     selected = Some(event.clone());
                 }
-                ui.label(recent_event_result(app.locale, event));
+                ui.colored_label(event_color(ui, reported_outcome(event)), recent_event_result(app.locale, event));
                 if let Some(duration) = event["duration_ms"].as_f64() {
                     ui.label(format!("{duration:.0} ms"));
                 }
@@ -493,7 +537,8 @@ fn render_recent_activity(
         .unwrap_or_else(|| translations::text(app.locale, "Not available").to_owned());
         let agent = event["agent"]
             .as_str()
-            .or_else(|| event["kind"].as_str())
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| event["kind"].as_str().filter(|value| !value.trim().is_empty()))
             .unwrap_or("—");
         let row_rect = ui
             .allocate_exact_size(egui::vec2(row_width, row_height), egui::Sense::hover())
@@ -535,13 +580,31 @@ fn render_recent_activity(
         x += column_widths[2] + spacing;
         activity_table_cell(ui, rect(x, column_widths[3]), row_id.with("result"), |cell| {
             let result = recent_event_result(app.locale, event);
-            cell.add(egui::Label::new(result).truncate()).on_hover_text(result);
+            let color = event_color(cell, reported_outcome(event));
+            cell.add(egui::Label::new(egui::RichText::new(result).color(color)).truncate()).on_hover_text(result);
         });
         x += column_widths[3] + spacing;
         activity_table_cell(ui, rect(x, column_widths[4]), row_id.with("duration"), |cell| {
             if let Some(duration) = event["duration_ms"].as_f64() {
-                let duration = format!("{duration:.0} ms");
-                cell.add(egui::Label::new(duration.as_str()).truncate()).on_hover_text(duration);
+                let label = format!("{duration:.0} ms");
+                let response = cell.add(egui::Label::new(label.as_str()).truncate());
+                if longest_ms > 0.0 && duration >= 0.0 {
+                    let rect = cell.max_rect();
+                    let origin = rect.left_bottom() - egui::vec2(0.0, 3.0);
+                    let width = rect.width() * (duration / longest_ms) as f32;
+                    if width > 0.0 {
+                        cell.painter().rect_filled(
+                            egui::Rect::from_min_size(origin, egui::vec2(width, 3.0)),
+                            1.5, theme::series_color(cell, 2),
+                        );
+                    }
+                    response.on_hover_text(match app.locale {
+                        crate::settings::Locale::English => format!("{label} · Longest shown: {longest_ms:.0} ms"),
+                        crate::settings::Locale::Czech => format!("{label} · Nejdelší zobrazená doba: {longest_ms:.0} ms"),
+                    });
+                } else {
+                    response.on_hover_text(label);
+                }
             } else {
                 let missing = translations::text(app.locale, "Not available");
                 cell.add(egui::Label::new(missing).truncate()).on_hover_text(missing);
@@ -727,7 +790,10 @@ impl Desktop {
                         )
                     });
                 if ui
-                    .button(translations::text(self.locale, "Reset filters"))
+                    .add_enabled(
+                        source_active || !self.event_severity_filter.is_empty() || self.recent_activity_period != "all",
+                        egui::Button::new(translations::text(self.locale, "Reset filters")).small(),
+                    )
                     .clicked()
                 {
                     self.event_kind_filter.clear();
@@ -1084,6 +1150,9 @@ mod tests {
             crate::settings::Locale::English,
             crate::settings::Locale::Czech,
         ] {
+            let authorization = json!({"event_type":"system","action":"admin.authorization"});
+            assert_eq!(recent_event_title(locale, &authorization), translations::text(locale, "Authorization check"));
+            assert!(activity_action(locale, &authorization).is_none());
             assert_eq!(
                 recent_event_title(locale, &json!({"kind":"tool.completed"})),
                 translations::text(locale, "Tool completed")

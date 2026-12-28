@@ -6,9 +6,7 @@ unsupported external caches remain separate reported outcomes.
 """
 from __future__ import annotations
 
-import json
 import os
-import tomllib
 from pathlib import Path
 from typing import Any
 

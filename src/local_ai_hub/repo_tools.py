@@ -91,7 +91,7 @@ for _repo_tools_module in (
     _repo_tools_patch,
     _repo_tools_files,
 ):
-    _repo_tools_module.RepositoryTools = RepositoryTools
+    setattr(_repo_tools_module, "RepositoryTools", RepositoryTools)
 
 
 class _RepositoryToolsModuleProxy(types.ModuleType):

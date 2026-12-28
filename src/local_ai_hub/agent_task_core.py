@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+from .agent_task_contract import TaskStoreContract
+
 from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import replace
@@ -35,7 +39,10 @@ from .project_identity import project_scope_id, repository_snapshot_id, worktree
 from .sqlite_support import connect_sqlite, retry_busy
 
 
-TaskStore = None
+if TYPE_CHECKING:
+    from .agent_tasks import TaskStore
+else:
+    TaskStore = None
 
 
 def _shared_project_task_store(repo_root: str, *, read_only: bool = False) -> Any:
@@ -65,7 +72,7 @@ def _ensure_shared_project_task_store(repo_root: str) -> Any:
         return _shared_project_task_store(repo_root, read_only=True)
 
 
-class TaskCoreMixin:
+class TaskCoreMixin(TaskStoreContract):
     def _publish_project_task_contract(
         self,
         state: TaskState,
@@ -613,7 +620,7 @@ class TaskCoreMixin:
             "ON agent_task_search_grams(gram, task_id)"
         )
         scope = ""
-        params = ()
+        params: tuple[str, ...] = ()
         if task_ids is not None:
             scope = " WHERE task_id IN (SELECT value FROM json_each(?))"
             params = (json_dumps(sorted(task_ids)),)
@@ -778,7 +785,7 @@ class TaskCoreMixin:
             return all(any(term in value for value in normalized_fields) for term in query_terms)
 
         def _fetch_tasks() -> tuple[list[Any], bool, tuple[int, int] | None]:
-            read_options = {"read_only": True, "wal": False, "timeout_seconds": 0.25} if exact_recorded_root else {}
+            read_options: dict[str, Any] = {"read_only": True, "wal": False, "timeout_seconds": 0.25} if exact_recorded_root else {}
             with closing(connect_sqlite(self.state_store.db_path, **read_options)) as con:
                 if exact_recorded_root:
                     deadline = time.monotonic() + 1.0
@@ -917,7 +924,7 @@ class TaskCoreMixin:
         def _fetch_count() -> int:
             with closing(connect_sqlite(self.state_store.db_path)) as con:
                 where_clauses = []
-                params = []
+                params: list[str | float | None] = []
                 if status is not None:
                     where_clauses.append("status = ?")
                     params.append(status.value)

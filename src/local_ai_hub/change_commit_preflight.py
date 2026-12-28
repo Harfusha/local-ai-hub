@@ -118,7 +118,9 @@ def commit_preflight(result: dict[str, Any], paths: list[str] | None, expected: 
     if any("dependency_cycle_or_blocked" in group.get("risks", []) for group in selected_groups):
         advisories.append("dependency_cycle_or_blocked")
     for group in selected_groups:
-        component = group.get("dependency_component_keys", [])
+        component = group.get("dependency_component_keys")
+        if isinstance(component, list) and len(component) > 256:
+            advisories.append("incomplete_dependency_context")
         if not isinstance(component, list) or any(not isinstance(key, str) or key not in group_keys for key in component[:256]):
             advisories.append("partial_dependency_component")
     exact_index = not blockers and not to_stage and set(staged) == selection

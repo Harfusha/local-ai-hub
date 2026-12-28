@@ -49,8 +49,8 @@ def test_installed_metadata_matches_enabled_selector_and_nested_schemas(profile)
     # These are advisory local operations. The active provider and request
     # resource envelope are checked at execution; hardware labels do not hide
     # them from the live action schema.
-    assert "reason" in schemas["local_ai_task"]["x-operation-contract"]["actions"]
-    assert "solve" in schemas["local_ai_repo"]["x-operation-contract"]["actions"]
+    assert "compress" in schemas["local_ai_task"]["x-operation-contract"]["actions"]
+    assert "context" in schemas["local_ai_repo"]["x-operation-contract"]["actions"]
 
 
 def test_bounded_work_is_discoverable_without_model_qualification():
@@ -109,12 +109,14 @@ def test_hooks_only_mention_laya_when_enabled_without_probing_hardware(tmp_path,
         "prompt": "private prompt must never enter advice",
     })
     advice = result["hookSpecificOutput"]["additionalContext"]
-    assert ("Laya" in advice) is enabled
+    from local_ai_hub.features import FeatureSet
+    advertised = "laya_decision" in FeatureSet({"laya": {"enabled": enabled}}).supported_coord_actions()
+    assert ("Laya" in advice) is advertised
     assert "indexed repository evidence" in advice
     assert "permissions" in advice
     assert "private prompt" not in advice
-    if enabled:
-        assert "is advertised and its provider is ready" in advice
+    if advertised:
+        assert "advertised and ready" in advice
 
 
 def test_hook_configuration_failure_or_disabled_coord_keeps_exact_guidance(monkeypatch):

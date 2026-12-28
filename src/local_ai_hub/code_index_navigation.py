@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .code_index_protocol import CodeIndexProtocol
+
 from contextlib import closing
 from pathlib import Path
 import sqlite3
@@ -22,11 +24,11 @@ CodeIndex = None
 
 
 class CodeIndexNavigationMixin:
-    def inspect_symbol(self, root: str, symbol_name: str) -> dict[str, Any]:
+    def inspect_symbol(self: CodeIndexProtocol, root: str, symbol_name: str) -> dict[str, Any]:
         decl = self.find_declaration(root, symbol_name)
         if decl.get("success"):
             d = decl["declaration"]
-            result = {
+            result: dict[str, Any] = {
                 "success": True,
                 "root": canonical_root(root),
                 "name": d["name"],
@@ -46,13 +48,13 @@ class CodeIndexNavigationMixin:
             result["coverage"] = decl["coverage"]
         return result
 
-    def find_dead_code(self, root: str, limit: int = 50) -> dict[str, Any]:
+    def find_dead_code(self: CodeIndexProtocol, root: str, limit: int = 50) -> dict[str, Any]:
         """Detect unreferenced symbols using the precomputed symbols and refs tables."""
         resolved_root = canonical_root(root)
         eviction_coverage = self._eviction_coverage(resolved_root)
         try:
             with self._lock, closing(self._connect(register_archive_function=False)) as con:
-                archive_paths = []
+                archive_paths: list[str] = []
                 with closing(
                     con.execute(
                         "SELECT path FROM symbols WHERE root=? UNION SELECT f.path FROM compact_graph_files f "
@@ -103,7 +105,7 @@ class CodeIndexNavigationMixin:
                     "access": r["access"] or "public",
                     "reason": "no indexed references found",
                 })
-            result = {
+            result: dict[str, Any] = {
                 "success": True,
                 "candidate_count": len(dead_symbols),
                 "dead_code": dead_symbols,
@@ -115,7 +117,7 @@ class CodeIndexNavigationMixin:
         except Exception as exc:
             return {"success": False, "error": str(exc), "candidate_count": 0, "dead_code": []}
 
-    def status(self, root: str | None = None) -> dict[str, Any]:
+    def status(self: CodeIndexProtocol, root: str | None = None) -> dict[str, Any]:
         self._cache_generation()
         now = time.monotonic()
         key = str(root or "__all__")
@@ -140,7 +142,7 @@ class CodeIndexNavigationMixin:
         except sqlite3.DatabaseError as exc:
             return {"success": False, "healthy": False, "error": str(exc)}
 
-    def find_callers(self, root: str, symbol: str, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+    def find_callers(self: CodeIndexProtocol, root: str, symbol: str, limit: int = 50, offset: int = 0) -> dict[str, Any]:
         """Find all call sites and references to a symbol across repository AST."""
         bounds_error = pagination_bounds_error(limit, offset)
         if bounds_error:
@@ -199,7 +201,7 @@ class CodeIndexNavigationMixin:
             {"caller": str(r["src"]), "callee": str(r["dst"]), "kind": str(r["kind"]), "path": str(r["path"]), "line": int(r["line"])}
             for r in rows[:result_limit]
         ]
-        result = {
+        result: dict[str, Any] = {
             "success": True,
             "symbol": sym,
             "callers": callers,
@@ -225,7 +227,7 @@ class CodeIndexNavigationMixin:
             result["next_offset"] = offset + len(callers)
         return result
 
-    def find_callees(self, root: str, symbol: str, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+    def find_callees(self: CodeIndexProtocol, root: str, symbol: str, limit: int = 50, offset: int = 0) -> dict[str, Any]:
         """Find all functions/methods called by a symbol."""
         bounds_error = pagination_bounds_error(limit, offset)
         if bounds_error:
@@ -284,7 +286,7 @@ class CodeIndexNavigationMixin:
             {"caller": str(r["src"]), "callee": str(r["dst"]), "kind": str(r["kind"]), "path": str(r["path"]), "line": int(r["line"])}
             for r in rows[:result_limit]
         ]
-        result = {
+        result: dict[str, Any] = {
             "success": True,
             "symbol": sym,
             "callees": callees,
@@ -310,7 +312,7 @@ class CodeIndexNavigationMixin:
             result["next_offset"] = offset + len(callees)
         return result
 
-    def python_module_import_graph(self, root: str) -> dict[str, Any]:
+    def python_module_import_graph(self: CodeIndexProtocol, root: str) -> dict[str, Any]:
         """Return the fresh Python import edges already stored for one indexed root."""
         resolved_root = canonical_root(root)
         eviction_coverage = self._eviction_coverage(resolved_root)
@@ -324,7 +326,7 @@ class CodeIndexNavigationMixin:
                 (resolved_root,),
             ).fetchall()
             if not rows:
-                result = {"success": False, "state": "unindexed", "error": "no indexed Python files"}
+                result: dict[str, Any] = {"success": False, "state": "unindexed", "error": "no indexed Python files"}
                 if eviction_coverage is not None:
                     result["coverage"] = eviction_coverage
                 return result

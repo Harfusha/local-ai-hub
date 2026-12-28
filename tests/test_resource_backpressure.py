@@ -1198,25 +1198,31 @@ def test_async_admission_states_and_queued_result_are_explicit(tmp_path) -> None
         manager.close()
 
 
-def test_async_admission_degrades_with_context_pressure(tmp_path) -> None:
+def test_async_queue_defers_model_capacity_check_until_dispatch(tmp_path) -> None:
     class _PressureScheduler:
+        def __init__(self) -> None:
+            self.probes = 0
+
         def _resource_status(self) -> dict[str, object]:
+            self.probes += 1
             return {"pressure_level": "high", "context_budget_factor": 0.5, "throttle_background": False}
 
+    scheduler = _PressureScheduler()
     manager = AsyncJobManager(
         {
             "models": {"general": "fixture"}, "server": {"state_dir": str(tmp_path / "state")},
             "async_jobs": {"max_pending": 1},
             "_hardware": {"profile": "high"},
         },
-        scheduler=_PressureScheduler(),
+        scheduler=scheduler,
         artifacts=None,
         executor=lambda _action, _payload: {"success": True},
     )
     try:
         submitted = manager.submit("reason", {"task": "pressure"}, dispatch_delay_seconds=30)
-        assert submitted["admission"]["state"] == "degraded"
-        assert submitted["admission"]["context_budget_factor"] == 0.5
+        assert submitted["admission"]["state"] == "accepted"
+        assert submitted["admission"]["reason"] == "model_capacity_checked_at_dispatch"
+        assert scheduler.probes == 0
     finally:
         manager.cancel(submitted["job_id"])
         manager.close()
@@ -1503,12 +1509,18 @@ def test_ollama_resident_budget_requires_prepared_context_size():
 
 @pytest.mark.parametrize("changes", [
     {"placement_observed": False},
+    {"placement_observed": None},
     {"size_bytes": True},
+    {"size_bytes": 0},
     {"vram_bytes": True},
+    {"vram_bytes": 101},
     {"cpu_bytes": True},
+    {"cpu_bytes": -1},
     {"size_bytes": 101},
     {"vram_bytes": 0},
     {"context_length": 4096},
+    {"context_length": None},
+    {"context_length": True},
 ])
 def test_hybrid_residency_rejects_unknown_or_inconsistent_measurements(changes):
     scheduler = _scheduler(None)
@@ -1518,6 +1530,25 @@ def test_hybrid_residency_rejects_unknown_or_inconsistent_measurements(changes):
         "context_length": 8192, "placement_observed": True, "digest": "a" * 64,
     }
     row.update(changes)
+    scheduler.runtime.loaded_model_details = lambda **_kw: [row]
+    scheduler.runtime.model_digest = lambda *_a, **_kw: "a" * 64
+    try:
+        assert scheduler._is_gpu_resident_for_model("alias") is False
+    finally:
+        scheduler.close()
+
+
+@pytest.mark.parametrize("missing", [
+    "placement_observed", "size_bytes", "vram_bytes", "cpu_bytes", "context_length", "digest",
+])
+def test_hybrid_residency_rejects_missing_measurement_or_identity(missing):
+    scheduler = _scheduler(None)
+    scheduler.runtime.model_policy = SimpleNamespace(profile=lambda *_a, **_kw: SimpleNamespace(num_ctx=8192))
+    row = {
+        "name": "alias", "size_bytes": 100, "vram_bytes": 80, "cpu_bytes": 20,
+        "context_length": 8192, "placement_observed": True, "digest": "a" * 64,
+    }
+    row.pop(missing)
     scheduler.runtime.loaded_model_details = lambda **_kw: [row]
     scheduler.runtime.model_digest = lambda *_a, **_kw: "a" * 64
     try:

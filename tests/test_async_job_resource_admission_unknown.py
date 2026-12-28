@@ -76,7 +76,7 @@ def test_resource_admission_does_not_claim_capacity_without_telemetry(
 
 def test_status_reports_persisted_job_without_claiming_current_capacity(tmp_path, monkeypatch):
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path)}},
+        {"server": {"state_dir": str(tmp_path)}, "models": {"fast_code": "fixture-model"}},
         object(),
         _Artifacts(),
         lambda action, payload: {"success": True, "action": action},
@@ -90,7 +90,7 @@ def test_status_reports_persisted_job_without_claiming_current_capacity(tmp_path
         submitted = manager.submit(
             "reason", {"task": "bounded"}, dispatch_delay_seconds=30
         )
-        assert submitted["success"] is True
+        assert submitted["success"] is True, submitted
         assert submitted["admission"]["reason"] == "model_capacity_checked_at_dispatch"
 
         status = manager.status(submitted["job_id"])
@@ -106,7 +106,7 @@ def test_worker_short_circuit_does_not_claim_capacity_for_terminal_unknown_job(
     tmp_path, monkeypatch
 ):
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path)}},
+        {"server": {"state_dir": str(tmp_path)}, "models": {"fast_code": "fixture-model"}},
         object(),
         _Artifacts(),
         lambda _action, _payload: pytest.fail("terminal job must not execute"),
@@ -120,7 +120,7 @@ def test_worker_short_circuit_does_not_claim_capacity_for_terminal_unknown_job(
         submitted = manager.submit(
             "reason", {"task": "bounded"}, dispatch_delay_seconds=30
         )
-        assert submitted["success"] is True
+        assert submitted["success"] is True, submitted
         with closing(manager._connect()) as connection:
             connection.execute(
                 "UPDATE async_jobs SET state='outcome_unknown', error=? WHERE job_id=?",

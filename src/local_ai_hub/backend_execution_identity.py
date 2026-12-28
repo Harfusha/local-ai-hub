@@ -21,7 +21,7 @@ import stat
 import sys
 import struct
 import threading
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote, urlsplit
 from urllib.request import Request
 
@@ -32,8 +32,8 @@ from .monotonic_deadline import MonotonicDeadline, current_deadline
 
 _MAX_FILE_BYTES = 64 * 1024**3
 _MAX_METADATA_BYTES = 64 * 1024**2
-_HASH_CACHE: OrderedDict[tuple, dict[str, Any]] = OrderedDict()
-_MEMORY_CACHE: OrderedDict[tuple, _GGUFMemoryMetadata] = OrderedDict()
+_HASH_CACHE: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
+_MEMORY_CACHE: OrderedDict[tuple[Any, ...], _GGUFMemoryMetadata] = OrderedDict()
 _MEMORY_FLIGHTS = SingleFlightGroup(default_timeout_seconds=5)
 _HASH_FLIGHTS = SingleFlightGroup(default_timeout_seconds=180)
 _CACHE_LOCK = threading.Lock()
@@ -68,11 +68,11 @@ def _hash(value: Any) -> str:
                                      separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
-def _stat_key(info: os.stat_result) -> tuple:
+def _stat_key(info: os.stat_result) -> tuple[int, ...]:
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def _path_descriptor_key(info: os.stat_result) -> tuple:
+def _path_descriptor_key(info: os.stat_result) -> tuple[int, ...]:
     # Windows path stat and handle fstat can report different change times for the same file.
     if os.name == "nt":
         birth_time = getattr(info, "st_birthtime_ns", None)
@@ -121,6 +121,49 @@ class _GGUFReader:
         raw = self.read(length, keep=keep)
         return raw.decode("utf-8") if keep else None
 
+    def _skip_string_array(self, count: int) -> None:
+        """Hash GGUF string entries in blocks without retaining the vocabulary."""
+        buffer = b""
+        cursor = 0
+
+        def ensure(size: int) -> None:
+            nonlocal buffer
+            while len(buffer) - cursor < size:
+                self.deadline.check("native model identity")
+                remaining = _MAX_METADATA_BYTES - self.position - len(buffer)
+                if remaining <= 0:
+                    raise ValueError("GGUF metadata exceeds the bounded reader")
+                chunk = self.handle.read(min(64 * 1024, remaining))
+                if not chunk:
+                    raise ValueError("incomplete GGUF metadata")
+                buffer += chunk
+
+        def commit() -> None:
+            nonlocal buffer, cursor
+            if self.hash_metadata:
+                self.digest.update(buffer[:cursor])
+            if self.capture_tokenizer:
+                self.tokenizer.update(buffer[:cursor])
+            self.position += cursor
+            buffer, cursor = buffer[cursor:], 0
+
+        for index in range(count):
+            if index % 1024 == 0:
+                self.deadline.check("native model identity")
+            ensure(8)
+            length = struct.unpack_from("<Q", buffer, cursor)[0]
+            cursor += 8
+            if length > 1024 * 1024:
+                raise ValueError("GGUF string exceeds its bound")
+            ensure(length)
+            cursor += length
+            if cursor >= 64 * 1024:
+                commit()
+        commit()
+        # The block read may include the following metadata key or tensor table.
+        if buffer:
+            self.handle.seek(-len(buffer), 1)
+
     def value(self, kind: int, *, keep: bool = False, depth: int = 0) -> Any:
         if kind in _SCALARS:
             code = _SCALARS[kind]
@@ -135,7 +178,9 @@ class _GGUFReader:
             element, count = self.integer(), self.integer(8)
             if count > 4_000_000:
                 raise ValueError("GGUF array exceeds its bound")
-            if element in _SCALARS:
+            if element == 8:
+                self._skip_string_array(count)
+            elif element in _SCALARS:
                 self.read(struct.calcsize(_SCALARS[element]) * count, keep=False)
             else:
                 for _ in range(count):
@@ -144,7 +189,7 @@ class _GGUFReader:
         raise ValueError("unsupported GGUF metadata type")
 
 
-def _file_identity(path: Path, deadline: MonotonicDeadline, *, gguf: bool) -> dict[str, Any]:
+def _file_identity(path: Path, deadline: MonotonicDeadline, *, gguf: bool, verified_digest: Callable[[Path, tuple[int, ...]], str | None] | None = None) -> dict[str, Any]:
     """Coalesce hashing of the same observed artifact across callers."""
     deadline.check("native artifact identity")
     if not path.is_absolute() or path.is_symlink():
@@ -158,7 +203,7 @@ def _file_identity(path: Path, deadline: MonotonicDeadline, *, gguf: bool) -> di
             return False
 
     key = repr((str(resolved), gguf, observed))
-    result, _ = _HASH_FLIGHTS.do(key, lambda: _read_file_identity(resolved, deadline, gguf=gguf),
+    result, _ = _HASH_FLIGHTS.do(key, lambda: _read_file_identity(resolved, deadline, gguf=gguf, verified_digest=verified_digest),
                                  timeout_seconds=deadline.remaining_seconds, cancel_event=WaitBudget())
     if model_file_identity.model_file_stat_identity(resolved) != result["change_identity"]:
         raise ValueError("native artifact changed while hashing")
@@ -166,7 +211,7 @@ def _file_identity(path: Path, deadline: MonotonicDeadline, *, gguf: bool) -> di
     return dict(result)
 
 
-def _read_file_identity(path: Path, deadline: MonotonicDeadline, *, gguf: bool) -> dict[str, Any]:
+def _read_file_identity(path: Path, deadline: MonotonicDeadline, *, gguf: bool, verified_digest: Callable[[Path, tuple[int, ...]], str | None] | None = None) -> dict[str, Any]:
     deadline.check("native artifact identity")
     if not path.is_absolute() or path.is_symlink():
         raise ValueError("native model/executable must be an absolute regular local file")
@@ -178,6 +223,10 @@ def _read_file_identity(path: Path, deadline: MonotonicDeadline, *, gguf: bool) 
     # Windows st_ctime is creation time. Include the native change identity so
     # restoring mtime after an in-place rewrite cannot reuse an old digest.
     change_identity = model_file_identity.model_file_stat_identity(path)
+    trusted_digest = verified_digest(path, change_identity) if gguf and verified_digest else None
+    if trusted_digest is not None and (type(trusted_digest) is not str or len(trusted_digest) != 64
+                                       or any(c not in "0123456789abcdef" for c in trusted_digest)):
+        raise ValueError("invalid verified model digest")
     cache_key = (str(path), gguf, *_stat_key(info), change_identity)
     with _CACHE_LOCK:
         cached = _HASH_CACHE.get(cache_key)
@@ -223,22 +272,27 @@ def _read_file_identity(path: Path, deadline: MonotonicDeadline, *, gguf: bool) 
                        "model_context_tokens": context}
             digest = reader.digest
         total = handle.tell()
-        while True:
-            deadline.check("native artifact hashing")
-            chunk = handle.read(1024 * 1024)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > maximum:
-                raise ValueError("native artifact grew beyond the byte bound")
-            digest.update(chunk)
+        if trusted_digest is None:
+            while True:
+                deadline.check("native artifact hashing")
+                chunk = handle.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > maximum:
+                    raise ValueError("native artifact grew beyond the byte bound")
+                digest.update(chunk)
+        else:
+            total = info.st_size
+            if verified_digest is None or verified_digest(path, change_identity) != trusted_digest:
+                raise ValueError("verified model identity changed during metadata read")
         if (total != info.st_size or _stat_key(os.fstat(handle.fileno())) != _stat_key(opened_info)
                 or _stat_key(path.stat()) != _stat_key(info)
                 or model_file_identity.model_file_stat_identity(path) != change_identity):
             raise ValueError("native artifact changed while hashing")
     change_ns = ((change_identity[-1] - 116444736000000000) * 100
                  if os.name == "nt" else change_identity[-1])
-    result = {**details, "digest": digest.hexdigest(), "size_bytes": info.st_size,
+    result = {**details, "digest": trusted_digest or digest.hexdigest(), "size_bytes": info.st_size,
               "modified_ns": max(info.st_mtime_ns, change_ns), "file_identity": _stat_key(info),
               "change_identity": change_identity}
     with _CACHE_LOCK:
@@ -301,6 +355,12 @@ def _read_gguf_memory_metadata(path: Path, info: os.stat_result,
                 metadata[key] = value
         architecture = metadata.get("general.architecture")
         prefix = f"{architecture}." if isinstance(architecture, str) else ""
+        # The bound below covers ordinary attention KV storage only. Hybrid
+        # recurrent state and auxiliary indexers need their own memory bounds.
+        if prefix and any(key.startswith(prefix + feature) for key in keys for feature in (
+            "ssm.", "attention.indexer.", "hyper_connection.", "recurrent.",
+        )):
+            return None
         model_context = metadata.get(prefix + "context_length")
         layers = metadata.get(prefix + "block_count")
         width = metadata.get(prefix + "embedding_length")
@@ -308,7 +368,8 @@ def _read_gguf_memory_metadata(path: Path, info: os.stat_result,
         kv_heads = metadata.get(prefix + "attention.head_count_kv", heads)
         if (not prefix or type(metadata.get("general.file_type")) is not int
                 or type(model_context) is not int or model_context < 1
-                or any(type(value) is not int or value <= 0 for value in (layers, width, heads, kv_heads))
+                or type(layers) is not int or layers <= 0 or type(width) is not int or width <= 0
+                or type(heads) is not int or heads <= 0 or type(kv_heads) is not int or kv_heads <= 0
                 or kv_heads > heads or metadata.get("split.count", 1) != 1):
             return None
         if (_path_descriptor_key(os.fstat(handle.fileno())) != _path_descriptor_key(info)
@@ -400,7 +461,7 @@ def inspect_gguf_cpu_memory(
         return None
 
 
-def _json_get(url: str, deadline: _IdentityDeadline) -> dict:
+def _json_get(url: str, deadline: _IdentityDeadline) -> dict[str, Any]:
     deadline.check("native server metadata")
     request = Request(url, headers={"Accept": "application/json"})
     with _open_interruptible_response(request, deadline.deadline, deadline.should_stop) as response, _cancel_response_on_stop(response, deadline.should_stop, deadline.deadline):
@@ -436,7 +497,7 @@ def _flags(command: list[str]) -> dict[str, Any]:
     return result
 
 
-def _process_info(process: Any, deadline: MonotonicDeadline) -> dict:
+def _process_info(process: Any, deadline: MonotonicDeadline) -> dict[str, Any]:
     deadline.check("native process ownership")
     started, command, executable = process.create_time(), process.cmdline(), Path(process.exe())
     if not process.is_running() or not isinstance(command, list) or any(type(item) is not str for item in command):
@@ -447,7 +508,7 @@ def _process_info(process: Any, deadline: MonotonicDeadline) -> dict:
             "executable": executable, "cwd": Path(process.cwd())}
 
 
-def _listener(url: str, deadline: MonotonicDeadline) -> dict:
+def _listener(url: str, deadline: MonotonicDeadline) -> dict[str, Any]:
     import psutil
     deadline.check("native listener ownership")
     address = urlsplit(url)
@@ -461,7 +522,7 @@ def _listener(url: str, deadline: MonotonicDeadline) -> dict:
     return _process_info(psutil.Process(next(iter(owners))), deadline)
 
 
-def _selected(runtime: Any, model: str) -> tuple[Any, dict, str, str]:
+def _selected(runtime: Any, model: str) -> tuple[Any, dict[str, Any], str, str]:
     router = getattr(runtime, "llama_cpp", None)
     selected = router._entry(model) if router is not None else None
     if not selected:
@@ -473,6 +534,22 @@ def _selected(runtime: Any, model: str) -> tuple[Any, dict, str, str]:
     if type(alias) is not str or not 1 <= len(alias) <= 512:
         raise ValueError("native served model alias is unavailable")
     return router, entry, url, alias
+
+
+def _managed_model_identity(path: Path, deadline: MonotonicDeadline, managed: Any, model: str,
+                            *, launched: bool) -> dict[str, Any]:
+    """Reuse a managed asset receipt only for its unchanged physical file."""
+    def verified_digest(candidate: Path, identity: tuple[int, ...]) -> str | None:
+        proof = getattr(managed, "_verified_preset_models", {}).get(model)
+        verify = getattr(managed, "launched_model_digest" if launched else "verified_preset_model_digest", None)
+        if (not isinstance(proof, dict) or not callable(verify)
+                or not isinstance(proof.get("path"), Path)
+                or proof["path"].resolve(strict=True) != candidate or proof.get("stat") != identity):
+            return None
+        digest = verify(model)
+        return digest if digest == proof.get("digest") else None
+
+    return _file_identity(path, deadline, gguf=True, verified_digest=verified_digest)
 
 
 def _absolute(value: Any, cwd: Path) -> Path:
@@ -542,7 +619,7 @@ def observe_llama_cpp_identity(runtime: Any, model: str, *, payload: Any = None,
             return None
         serving, path = matched[0]
         threads, batch_threads = _cpu_settings(serving["flags"])
-        artifact = _file_identity(path, limit, gguf=True)
+        artifact = _managed_model_identity(path, limit, getattr(_router, "managed_runtime", None), model, launched=True)
         # A file changed after the serving process started cannot prove which
         # bytes an existing mapping loaded; require an observed new load.
         if artifact["modified_ns"] > int(serving["started"] * 1_000_000_000):
@@ -676,7 +753,7 @@ def verify_llama_cpp_cpu_load_plan(runtime: Any, model: str, *, payload: Any, de
                 return None
         if not path.resolve(strict=True).is_relative_to(Path(managed.model_dir).resolve(strict=True)):
             return None
-        artifact = _file_identity(path, limit, gguf=True)
+        artifact = _managed_model_identity(path, limit, managed, model, launched=False)
         executable = _file_identity(owner["executable"], limit, gguf=False)
         if executable["modified_ns"] > int(owner["started"] * 1_000_000_000):
             return None

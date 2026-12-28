@@ -26,7 +26,8 @@ TESTS = ("tests/test_business_logic_query_projection.py", "tests/test_business_l
          "tests/test_business_logic_rust_graph.py", "tests/test_business_logic_go_graph.py",
          "tests/test_module_link_cache.py")
 SUPPORT = ("tests/__init__.py", "tests/conftest.py", "tests/offline_support.py",
-           "tests/agent_fixture_support.py", "tests/test_agent_tasks.py", "pyproject.toml", "defaults.toml")
+           "tests/agent_fixture_support.py", "tests/source_desktop_command.py",
+           "tests/test_agent_tasks.py", "pyproject.toml", "defaults.toml")
 MIGRATION_TESTS = ("tests/test_git_first_task_scope_migration.py",
                    "tests/test_repo_knowledge_sync.py", "tests/test_agent_t08_migration_recovery.py",
                    "tests/test_e2e_git_first_agent_os.py", "tests/test_agent_state_projection_rebuild.py",
@@ -177,7 +178,8 @@ def main(*, desktop: bool = False, migration: bool = False, diagnostics: bool = 
         tests = subprocess.run(
             [sys.executable, "-c", "from tools.knowledge_wheel_check import _installed_tests; "
              f"raise SystemExit(_installed_tests(migration={migration!r}, diagnostics={diagnostics!r}))"], cwd=base,
-            env={**env, "PYTHONPATH": str(base / "site")}, timeout=420,
+            env={**env, "PYTHONPATH": str(base / "site"),
+                 "LOCAL_AI_HUB_TEST_INSTALLED_SITE": str(base / "site")}, timeout=420,
         )
         desktop_exit = _desktop_check(base, env) if desktop else None
         dependency_wheels = _dependency_install_check(base, wheel, build) if dependencies else None

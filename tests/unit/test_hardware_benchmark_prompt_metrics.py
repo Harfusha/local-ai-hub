@@ -5,6 +5,26 @@ from local_ai_hub.benchmark import HardwareBenchmarkRunner
 from local_ai_hub.model_policy import ModelExecutionPolicy
 
 
+@pytest.mark.parametrize("sample", ["missing", "raises", "unavailable", "too_large"])
+def test_hardware_benchmark_preflight_refusal_records_zero_inferences(tmp_path, sample):
+    from types import SimpleNamespace
+
+    def sample_vram():
+        if sample == "raises":
+            raise RuntimeError("telemetry unavailable")
+        return {"available": sample != "unavailable", "dynamic_context_tokens": 4096}
+
+    balancer = SimpleNamespace() if sample == "missing" else SimpleNamespace(sample_vram=sample_vram)
+    runner = HardwareBenchmarkRunner(tmp_path / "benchmarks.json", runtime=object(), vram_balancer=balancer)
+    result = runner.run(model="fixture-model", context_tokens=8192)
+    assert result["success"] is False
+    assert result["operation_not_started"] is True
+    assert result["terminal"] is True and result["retryable"] is False
+    assert result["inference_attempts"] == 0
+    assert result["inference_attempts_status"] == "observed_zero"
+    assert result["attempt_recorded"] is True
+
+
 def test_hardware_benchmark_records_backend_prompt_count_and_prefill_rate(tmp_path):
     class Runtime:
         def generate_stream(self, model, prompt, options=None):

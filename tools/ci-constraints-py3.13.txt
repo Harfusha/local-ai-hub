@@ -8,6 +8,9 @@ pytest-cov==6.3.0
 pyflakes==3.2.0
 coverage==7.6.12
 psutil==7.0.0
+jsonschema==4.26.0
+types-jsonschema==4.26.0.20261224
+types-psutil==7.0.0.20251116
 # Same setuptools pin as release-build-requirements.txt.
 setuptools==84.2.0
 wheel==0.45.1

@@ -74,13 +74,35 @@ passes an explicit dev-only dirty-source opt-in to `tools/setup.py`. The normal
 .\install-dev.ps1 -Profile auto -WithDesktop
 ```
 
+Use `-SkipAgentConfig` to preserve existing agent configurations and generated
+provider files during a development update. It forwards `--skip-agent-config`
+to setup. Existing ownership conflicts still require separate reconciliation
+before those provider files can be updated.
+
 The dev wrapper uses the configured install directory and normal update
 transaction, preserving the existing config and state unless you explicitly
 provide `-Config`. It never requests a full reinstall. Model pulls and local NLP
 preloads are skipped by default; `-AllowModelDownloads` opts into them. The
 installer still verifies that `HEAD` matches `-ExpectedRevision` when supplied.
 Dirty source changes are intentionally installed, so review the printed dirty
-entry count and use this only for a development installation.
+entry count and use this only for a development installation. To stage a
+reviewable candidate from selected dirty files, pass each repository-relative
+path with `-CandidatePaths`. The wrapper creates a temporary local clone pinned
+to the current `HEAD`, overlays only those dirty regular files, checks that the
+candidate contains exactly those paths, then runs the same update transaction
+from that candidate. It prints each candidate file's SHA-256; deleted files are
+listed as deleted:
+
+```powershell
+.\install-dev.ps1 -CandidatePaths path/to/dirty-source.py,path/to/dirty-test.py -Profile auto -DryRun
+```
+
+Replace example paths with files that are dirty in current checkout.
+Candidate mode accepts modified, untracked, or deleted files. It rejects clean
+paths, duplicate paths, directories, links, renames, and paths outside the
+checkout. Dry run creates and verifies the candidate, prints exact paths and
+command, then removes the temporary clone without invoking setup. Omit
+`-CandidatePaths` to keep existing full dirty checkout behavior.
 
 ## What setup creates
 

@@ -589,6 +589,9 @@ def test_search_retries_failed_reranker_then_caches_recovered_ranking(tmp_path, 
         device = "cpu"
         calls = 0
 
+        def _cache_identity(self, **_kwargs):
+            return "quality-reranker-v1"
+
         def rerank(self, *_args, **_kwargs):
             self.calls += 1
             if self.calls == 1:

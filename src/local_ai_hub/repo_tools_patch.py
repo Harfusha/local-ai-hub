@@ -24,7 +24,10 @@ from .retrieval import is_source_context_query, source_context_path_tier
 RepositoryTools = None
 
 
-class RepoToolsPatchMixin:
+from .repo_tools_contract import RepoToolsContract
+
+
+class RepoToolsPatchMixin(RepoToolsContract):
     def _path_extension_is_searchable(
         self, path: str | os.PathLike[str], *, project_settings: Any | None = None,
     ) -> bool:
@@ -205,9 +208,9 @@ class RepoToolsPatchMixin:
         normalized_inputs: list[tuple[str, Path]] = []
         for value in paths[:_MAX_PATH_CONTROLS]:
             try:
-                normalized = self._validated_context_path(base, value, "paths")
-                if self._in_search_scope(base, normalized[1], search_scope):
-                    normalized_inputs.append(normalized)
+                normalized_path = self._validated_context_path(base, value, "paths")
+                if self._in_search_scope(base, normalized_path[1], search_scope):
+                    normalized_inputs.append(normalized_path)
             except ValueError as exc:
                 if "repository-relative" in str(exc) or "symlinks" in str(exc):
                     return {"success": False, "error": str(exc)}
@@ -270,21 +273,21 @@ class RepoToolsPatchMixin:
         scanned = 0
         seen_paths: set[str] = set()
         path_rank = {rel: rank for rank, (rel, _path) in enumerate(targets)}
-        for rel, path in targets:
+        for rel, _target in targets:
             if rel in seen_paths:
                 continue
             seen_paths.add(rel)
-            path = (base / rel).resolve(strict=False)
-            if not self._in_search_scope(base, path, search_scope):
+            target = (base / rel).resolve(strict=False)
+            if not self._in_search_scope(base, target, search_scope):
                 continue
             try:
-                relative = path.relative_to(base)
+                relative = target.relative_to(base)
             except ValueError:
                 continue
             forced = self._path_control_matches(rel, forced_values)
             if self._is_ignored_relative_path(relative) and not forced:
                 continue
-            if not path.is_file():
+            if not target.is_file():
                 continue
             if (
                 git_paths is not None
@@ -298,7 +301,7 @@ class RepoToolsPatchMixin:
                 continue
             scanned += 1
             try:
-                file_hash, lines = self._read_snapshot(path)
+                file_hash, lines = self._read_snapshot(target)
             except Exception:
                 continue
             path_lower = rel.lower()
@@ -607,7 +610,7 @@ class RepoToolsPatchMixin:
                         "status_code": 400,
                     }
 
-        if matched_strategy is None:
+        if matched_strategy is None or new_content is None:
             return {
                 "success": False,
                 "error": "Target old_code was not found in the file (tried exact, line-ending normalized, and whitespace-tolerant)",

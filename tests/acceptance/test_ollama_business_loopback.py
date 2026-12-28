@@ -101,6 +101,81 @@ def test_ollama_metadata_and_chat_cross_http_boundary(running_http_hub, tmp_path
         thread.join(timeout=5)
 
 
+def test_installed_cold_model_metadata_does_not_warm_model(running_http_hub, tmp_path, monkeypatch):
+    base, app = running_http_hub
+    calls = []
+    digest = "d" * 64
+
+    class NativeHandler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            calls.append(("GET", self.path))
+            if self.path == "/api/tags":
+                body = {"models": [{"name": "cold:latest", "digest": digest, "size": 123}]}
+            elif self.path == "/api/ps":
+                body = {"models": []}
+            else:
+                self.send_error(404)
+                return
+            data = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append(("POST", self.path))
+            if self.path != "/api/show" or payload.get("model") != "cold:latest":
+                self.send_error(404)
+                return
+            body = {"template": "installed cold template", "details": {"quantization_level": "Q4"},
+                    "model_info": {"architecture": "fixture"}}
+            data = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), NativeHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        runtime = OllamaRuntime({
+            "server": {"ollama_url": f"http://127.0.0.1:{server.server_port}",
+                       "state_dir": str(tmp_path / "cold-metadata")},
+            "ollama": {"enabled": True, "request_attempts": 1}, "llama_cpp": {"mode": "off"},
+        })
+        monkeypatch.setattr(app, "runtime", runtime)
+        monkeypatch.setattr(app.services, "runtime", runtime)
+
+        def read(path, payload=None):
+            request = Request(base + path, data=json.dumps(payload).encode() if payload is not None else None,
+                              headers={"Content-Type": "application/json"} if payload is not None else {})
+            with urlopen(request, timeout=15) as response:
+                return json.load(response)
+
+        tags = read("/api/tags")
+        show = read("/api/show", {"model": "cold:latest"})
+        ps = read("/api/ps")
+
+        assert tags["complete"] is True and tags["identity_complete"] is True
+        assert tags["models"] == [{"name": "cold:latest", "model": "cold:latest", "size": 123,
+                                   "digest": digest, "context_length": None, "identity_available": True}]
+        assert show["identity_available"] is True and show["digest"] == digest
+        assert ps["complete"] is True and ps["models"] == []
+        assert ("POST", "/api/show") in calls and ("GET", "/api/ps") in calls
+        assert not any(path in {"/api/generate", "/api/chat", "/api/pull"} for _method, path in calls)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
 def test_reason_fallback_across_http_boundary(running_http_hub, monkeypatch):
     from types import SimpleNamespace
     from local_ai_hub.model_policy import ModelExecutionPolicy

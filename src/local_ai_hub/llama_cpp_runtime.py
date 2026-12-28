@@ -107,7 +107,7 @@ _CPU_VARIANTS_REQUIRING_AVX512_OR_AVX_VNNI = frozenset({
 
 def _windows_avx512f_available() -> bool:
     """Return whether Windows enabled AVX-512 state for this process."""
-    if os.name != "nt":
+    if sys.platform != "win32":
         return True
     try:
         import ctypes
@@ -313,7 +313,7 @@ class LlamaCppManagedRuntime:
                 **hidden_run_kwargs(),
             )
             help_text = (result.stdout or "") + "\n" + (result.stderr or "")
-            if (result.returncode == 0 and not result.stdout_truncated and not result.stderr_truncated
+            if (result.returncode == 0 and not getattr(result, "stdout_truncated", False) and not getattr(result, "stderr_truncated", False)
                     and len(help_text) <= 1_000_000):
                 option_set = {"--" + name for name in re.findall(r"(?<![A-Za-z0-9])--([a-z0-9]+(?:-[a-z0-9]+)*)", help_text)}
                 if re.search(r"\bLLAMA_MOE_RAM_CACHE_MIB\b", help_text):
@@ -429,24 +429,24 @@ class LlamaCppManagedRuntime:
                     if mode & 0o111:
                         target.chmod(target.stat().st_mode | 0o111)
             return
-        with tarfile.open(archive, "r:gz") as bundle:
-            for item in bundle.getmembers():
-                expanded += max(0, item.size)
+        with tarfile.open(archive, "r:gz") as tar_bundle:
+            for member in tar_bundle.getmembers():
+                expanded += max(0, member.size)
                 if expanded > MAX_EXTRACTED_BYTES:
                     raise RuntimeError("llama.cpp archive exceeded the extraction size limit")
-                target = cls._safe_member(destination, item.name)
-                if item.isdir():
+                target = cls._safe_member(destination, member.name)
+                if member.isdir():
                     target.mkdir(parents=True, exist_ok=True)
                     continue
-                if not item.isfile():
-                    raise RuntimeError(f"Links and special files are not allowed in llama.cpp archives: {item.name}")
-                source = bundle.extractfile(item)
-                if source is None:
-                    raise RuntimeError(f"Could not read llama.cpp archive member: {item.name}")
+                if not member.isfile():
+                    raise RuntimeError(f"Links and special files are not allowed in llama.cpp archives: {member.name}")
+                tar_source = tar_bundle.extractfile(member)
+                if tar_source is None:
+                    raise RuntimeError(f"Could not read llama.cpp archive member: {member.name}")
                 target.parent.mkdir(parents=True, exist_ok=True)
-                with source, target.open("wb") as output:
-                    shutil.copyfileobj(source, output, length=1024 * 1024)
-                target.chmod(item.mode & 0o777)
+                with tar_source, target.open("wb") as output:
+                    shutil.copyfileobj(tar_source, output, length=1024 * 1024)
+                target.chmod(member.mode & 0o777)
 
     def _reuse_verified_runtime_archive(self, archive: Path, digest: str) -> bool:
         """Reuse the exact foreground archive for an isolated worker, without sharing presets."""
@@ -472,6 +472,7 @@ class LlamaCppManagedRuntime:
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         self.model_dir.mkdir(parents=True, exist_ok=True)
         gpus = (self.config.get("_hardware", {}) or {}).get("gpus", [])
+        assets: tuple[tuple[str, str, str], ...]
         if self._preprocessing_igpu is not None:
             intel_gpu = any("intel" in str(row.get("vendor", "")).lower()
                             or "intel" in str(row.get("name", "")).lower()
@@ -493,14 +494,14 @@ class LlamaCppManagedRuntime:
             assets = (VULKAN_WINDOWS_X64,)
             version = VULKAN_VERSION
         else:
-            asset = self.runtime_asset()
+            selected_asset = self.runtime_asset()
             intel_gpu = os.name == "nt" and any(
                 "intel" in str(row.get("vendor", "")).lower() or "intel" in str(row.get("name", "")).lower()
                 for row in gpus if isinstance(row, dict)
             )
             if intel_gpu and self._preprocessing_cpu is None and self._host_platform() == ("win32", "amd64"):
-                asset = SYCL_WINDOWS_X64
-            assets = (asset,)
+                selected_asset = SYCL_WINDOWS_X64
+            assets = (selected_asset,)
             version = LLAMA_VERSION
         expected_marker = ":".join(spec[1] for spec in assets)
         binary = self._find_server(self.runtime_dir)
@@ -711,7 +712,7 @@ class LlamaCppManagedRuntime:
                     or model_file_stat_identity(path) != proof["stat"]
                     or model_file_stat_identity(self.runtime_dir / "hub.models.ini") != proof["preset_stat"]):
                 return None
-            return proof["digest"]
+            return str(proof["digest"])
         except (OSError, ValueError, TypeError, KeyError):
             return None
 
@@ -746,7 +747,7 @@ class LlamaCppManagedRuntime:
                 if url.hostname in {"localhost", "127.0.0.1", "::1"}:
                     port = int(url.port or (443 if url.scheme == "https" else 80))
                 alias = entry.get("served_model", logical)
-                if not valid_managed_alias(alias):
+                if not isinstance(alias, str) or not valid_managed_alias(alias):
                     raise ValueError(f"Invalid managed llama.cpp served alias for {logical}")
                 if alias in {item[0] for item in rows}:
                     raise ValueError(f"Duplicate managed llama.cpp served alias: {alias}")
@@ -1161,12 +1162,12 @@ class LlamaCppManagedRuntime:
         )
         if set(vision_assets) == {"model_filename", "mmproj_filename"}:
             from .model_file_identity import model_file_stat_identity
-            preset_stat = list(model_file_stat_identity(preset))
+            vision_preset_stat = list(model_file_stat_identity(preset))
             preset_digest = self._sha256(preset)
-            if list(model_file_stat_identity(preset)) != preset_stat:
+            if list(model_file_stat_identity(preset)) != vision_preset_stat:
                 raise RuntimeError("Vision preset changed during verification")
             self._vision_preset_proof = {"route": self._vision_route_digest(), "preset_sha256": preset_digest,
-                                         "preset_stat": preset_stat, "assets": vision_assets}
+                                         "preset_stat": vision_preset_stat, "assets": vision_assets}
         if lazy_policy:
             verified = {logical: lazy_assets[configured[logical]["model_filename"]]
                         for logical in managed_model_names(self.llama_config)}
@@ -1246,7 +1247,7 @@ class LlamaCppManagedRuntime:
                                     **hidden_run_kwargs())
             except (OSError, subprocess.SubprocessError):
                 return []
-            if result.returncode != 0 or result.stdout_truncated or result.stderr_truncated:
+            if result.returncode != 0 or getattr(result, "stdout_truncated", False) or getattr(result, "stderr_truncated", False):
                 return []
             device = qualified_sycl_device(result.stdout + "\n" + result.stderr,
                                            self._preprocessing_igpu["name"])
@@ -1430,18 +1431,37 @@ class LlamaCppManagedRuntime:
             # Do not let an inherited disable override the selected auto route.
             child_env.pop("LLAMA_MOE_CACHE_DIRECT_IO", None)
         ram_cache_mib = self._configured_moe_ram_cache_mib()
-        if (ram_cache_mib is not None and ram_cache_mib > 0 and device.startswith("CUDA")
-                and supported_options is not None
-                and "env:LLAMA_MOE_RAM_CACHE_MIB" in supported_options):
-            plan = self._plan_moe_ram_cache(ram_cache_mib)
-            cap = getattr(self, "_moe_ram_cache_cap_mib", None)
-            if type(cap) is int and cap >= 0 and plan["effective_mib"] > cap:
-                plan["effective_mib"] = cap
-                plan["reason"] = "request_boundary_host_pressure"
-            self._moe_ram_cache_plan = plan
-            if child_env is None:
-                child_env = os.environ.copy()
-            child_env["LLAMA_MOE_RAM_CACHE_MIB"] = str(plan["effective_mib"])
+        if ram_cache_mib is not None and ram_cache_mib > 0:
+            if not device.startswith("CUDA"):
+                self._moe_ram_cache_plan = {
+                    "requested_mib": ram_cache_mib, "effective_mib": 0,
+                    "capability_status": "unsupported", "reason": "device_not_cuda",
+                }
+            elif supported_options is None:
+                self._moe_ram_cache_plan = {
+                    "requested_mib": ram_cache_mib, "effective_mib": 0,
+                    "capability_status": "unknown", "reason": "runner_capabilities_unavailable",
+                }
+            elif "env:LLAMA_MOE_RAM_CACHE_MIB" not in supported_options:
+                self._moe_ram_cache_plan = {
+                    "requested_mib": ram_cache_mib, "effective_mib": 0,
+                    "capability_status": "unsupported", "reason": "runner_capability_unavailable",
+                }
+            else:
+                plan = self._plan_moe_ram_cache(ram_cache_mib)
+                cap = getattr(self, "_moe_ram_cache_cap_mib", None)
+                if type(cap) is int and cap >= 0 and plan["effective_mib"] > cap:
+                    plan["effective_mib"] = cap
+                    plan["reason"] = "request_boundary_host_pressure"
+                plan["capability_status"] = "supported"
+                self._moe_ram_cache_plan = plan
+                if child_env is None:
+                    child_env = os.environ.copy()
+                child_env["LLAMA_MOE_RAM_CACHE_MIB"] = str(plan["effective_mib"])
+            if self._moe_ram_cache_plan.get("capability_status") != "supported":
+                if child_env is None:
+                    child_env = os.environ.copy()
+                child_env["LLAMA_MOE_RAM_CACHE_MIB"] = "0"
         elif ram_cache_mib == 0 or "LLAMA_MOE_RAM_CACHE_MIB" in os.environ:
             if child_env is None:
                 child_env = os.environ.copy()
@@ -1469,7 +1489,11 @@ class LlamaCppManagedRuntime:
                 or not cgroup_known or (commit_required and (type(commit) is not int or commit < 0))):
             effective, reason = 0, "memory_headroom_unknown"
         else:
-            available = min(physical, commit // (1024 ** 2)) if commit_required else physical
+            available = physical
+            if commit_required:
+                if type(commit) is not int:
+                    raise ValueError("commit headroom unavailable")
+                available = min(available, commit // (1024 ** 2))
             if cgroup_headroom is not None:
                 available = min(available, cgroup_headroom // (1024 ** 2))
             headroom = max(0, available - reserve_mib)
@@ -1488,7 +1512,7 @@ class LlamaCppManagedRuntime:
         model = getattr(self, "vision_model_logical", None)
         models = llama.get("models", {})
         entry = models.get(model) if isinstance(models, dict) and isinstance(model, str) else None
-        if isinstance(entry, dict):
+        if isinstance(model, str) and isinstance(entry, dict):
             try:
                 entry = catalog_pinned_model_entry(model, entry)
             except ValueError:
@@ -1660,7 +1684,7 @@ class LlamaCppManagedRuntime:
                 or list(model_file_stat_identity(preset)) != proof.get("preset_stat")):
             return False
         route = self.llama_config.get("models", {}).get(self.vision_model_logical, {})
-        if not isinstance(route, dict):
+        if not isinstance(self.vision_model_logical, str) or not isinstance(route, dict):
             return False
         try:
             route = catalog_pinned_model_entry(self.vision_model_logical, route)
@@ -1757,9 +1781,24 @@ class LlamaCppManagedRuntime:
 
     def publish_supervisor_inventory_owner(self) -> bool:
         """Publish read-only alias inventory authority from the launching supervisor."""
+        return self._supervisor_inventory_enabled() and self._publish_inventory_receipt(residency=False)
+
+    def mixed_cuda_route(self, model: str) -> bool:
+        return (self.llama_config.get("managed_with_ollama") is True
+                and self.llama_config.get("mode") == "on"
+                and self.llama_config.get("backend") == "cuda"
+                and model in managed_model_names(self.llama_config)
+                and model != self.vision_model_logical
+                and all(marker is None for marker in (self._preprocessing_igpu, self._preprocessing_cuda,
+                                                       self._preprocessing_cpu)))
+
+    def publish_supervisor_residency(self) -> bool:
+        """Publish launch proofs separately from exclusive inventory authority."""
+        return (any(self.mixed_cuda_route(name) for name in managed_model_names(self.llama_config))
+                and self._publish_inventory_receipt(residency=True))
+
+    def _publish_inventory_receipt(self, *, residency: bool) -> bool:
         try:
-            if not self._supervisor_inventory_enabled():
-                return False
             supervisor = self._verified_supervisor_owner()
             identity = self.process_identity()
             native = self._managed_process_identity
@@ -1785,18 +1824,66 @@ class LlamaCppManagedRuntime:
                 return False
             receipt = {"schema_version": 1, "supervisor": supervisor, "native": native,
                        "artifacts": proof, "url": url, "device": device}
-            atomic_write_file(self.state_dir / "llama.cpp.inventory-owner.json", json.dumps(receipt, sort_keys=True))
+            filename = "llama.cpp.inventory-owner.json"
+            if residency:
+                if device != "CUDA0":
+                    return False
+                filename = "llama.cpp.residency.json"
+                models = {}
+                for alias, name in self._configured_routes()[1]:
+                    digest = self.launched_model_digest(name)
+                    if digest and self.mixed_cuda_route(name):
+                        models[name] = {"alias": alias, "digest": digest,
+                                        "stat": list(self._verified_preset_models[name]["stat"])}
+                if not models or self.process_identity() != identity:
+                    return False
+                receipt["models"] = models
+            atomic_write_file(self.state_dir / filename, json.dumps(receipt, sort_keys=True))
             return True
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
             return False
 
     def supervisor_inventory_identity(self, url: str) -> tuple[int, int] | None:
         """Attest an owned sibling listener for inventory only, never process control."""
+        if not self._supervisor_inventory_enabled():
+            return None
+        return self._inventory_identity(url)
+
+    def mixed_residency(self, model: str) -> tuple[tuple[int, int], str, str, str] | None:
+        """Bind the exact deployed text asset to a live supervisor-owned CUDA listener."""
         try:
-            if not self._supervisor_inventory_enabled() or url != self._port_and_url()[1]:
+            if not self.mixed_cuda_route(model):
                 return None
-            receipt_path = self.state_dir / "llama.cpp.inventory-owner.json"
+            from .model_file_identity import model_file_stat_identity
+            entry = catalog_pinned_model_entry(model, self.llama_config["models"][model])
+            url = self._port_and_url()[1]
+            alias = entry.get("served_model", model)
+            if entry.get("url") != url or (alias, model) not in self._configured_routes()[1]:
+                return None
+            receipt = self._read_vision_owner(self.state_dir / "llama.cpp.residency.json")
+            if not receipt or receipt.get("device") != "CUDA0":
+                return None
+            record = receipt["models"][model]
+            path = self.model_dir / entry["model_filename"]
+            digest = entry["model_sha256"]
+            if (not re.fullmatch(r"[a-f0-9]{64}", digest) or path.is_symlink()
+                    or path.resolve().parent != self.model_dir.resolve() or not path.is_file()
+                    or record != {"alias": alias, "digest": digest, "stat": list(model_file_stat_identity(path))}):
+                return None
+            identity = self._inventory_identity(url, expected=receipt)
+            return (identity, url, alias, digest) if identity else None
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+            return None
+
+    def _inventory_identity(self, url: str, *, expected: dict[str, Any] | None = None) -> tuple[int, int] | None:
+        try:
+            if url != self._port_and_url()[1]:
+                return None
+            receipt_path = self.state_dir / ("llama.cpp.residency.json" if expected is not None
+                                             else "llama.cpp.inventory-owner.json")
             receipt = self._read_vision_owner(receipt_path)
+            if expected is not None and receipt != expected:
+                return None
             supervisor = self._verified_supervisor_owner()
             if (receipt is None or type(receipt.get("schema_version")) is not int
                     or receipt.get("schema_version") != 1 or supervisor is None
@@ -1809,7 +1896,7 @@ class LlamaCppManagedRuntime:
             hub, own = sibling
             native = receipt.get("native")
             device = receipt["device"]
-            if not self._native_supervisor_owner_matches(native, supervisor, device):
+            if not isinstance(native, dict) or not self._native_supervisor_owner_matches(native, supervisor, device):
                 return None
             proof = self._inventory_artifact_proof(native)
             if (proof is None or proof != receipt.get("artifacts")
@@ -1838,7 +1925,7 @@ class LlamaCppManagedRuntime:
                     or not self._native_vision_owner_matches(native, supervisor)
                     or self.process_identity() != identity or self._verified_supervisor_owner() != supervisor):
                 return False
-            receipt = {"supervisor": supervisor, "native": native, "preset": preset,
+            receipt: dict[str, Any] = {"supervisor": supervisor, "native": native, "preset": preset,
                        "url": self._port_and_url()[1], "device": "CUDA0"}
             if self._explicit_vision_loads_selected() and self._exact_no_autoload_argv(argv):
                 receipt["explicit_model_loads"] = True
@@ -1866,7 +1953,7 @@ class LlamaCppManagedRuntime:
                 return None
             hub, own = sibling
             native = receipt.get("native")
-            if (not self._native_vision_owner_matches(native, supervisor)
+            if (not isinstance(native, dict) or not self._native_vision_owner_matches(native, supervisor)
                     or self._verified_supervisor_owner() != supervisor
                     or process_owner_state(hub, self.state_dir, "hub") != "owned"
                     or read_process_identity(os.getpid()) != own
@@ -2133,7 +2220,7 @@ class LlamaCppManagedRuntime:
                 try:
                     port, _ = self._port_and_url()
                     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-                        if os.name == "nt":
+                        if sys.platform == "win32":
                             probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
                         probe.bind(("127.0.0.1", port))
                 except (OSError, ValueError, TypeError) as exc:
@@ -2271,11 +2358,11 @@ class LlamaCppManagedRuntime:
                     self._managed_process = proc
                     self._managed_process_identity = process_identity
                     self._managed_device = device
-                    if listener_owned:
+                    if listener_owned and process_identity is not None:
                         self._launched_model_digests = (
                             (proc.pid, process_identity["creation_identity"]), launch_digests
                         )
-                    if listener_owned:
+                    if listener_owned and process_identity is not None:
                         self._owned_startup_generation = (url, proc.pid, process_identity["creation_identity"])
                     self._recovery_process = proc
                     self._prepared_recovery_routes = dict(self._recovery_routes)

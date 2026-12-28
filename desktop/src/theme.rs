@@ -29,7 +29,7 @@ pub(super) fn install(ctx: &egui::Context) {
         ctx.style_mut_of(theme, |style| {
             let dark = theme == egui::Theme::Dark;
             let background = if dark {
-                rgb(16, 22, 33)
+                rgb(12, 18, 29)
             } else {
                 rgb(243, 246, 251)
             };
@@ -83,7 +83,8 @@ pub(super) fn install(ctx: &egui::Context) {
             style.spacing.button_padding = egui::vec2(10.0, 6.0);
             style.spacing.interact_size = egui::vec2(40.0, 32.0);
             style.spacing.window_margin = Margin::same(20);
-            style.spacing.indent = 16.0;
+            // Native collapsing headers use this width for both the icon and its gutters.
+            style.spacing.indent = 26.0;
             style.visuals.panel_fill = background;
             style.visuals.window_fill = surface;
             style.visuals.extreme_bg_color = background;
@@ -159,7 +160,7 @@ pub(super) fn card_colors(ui: &egui::Ui) -> (Color32, Color32) {
 }
 
 pub(super) fn sidebar_fill(_ui: &egui::Ui) -> Color32 {
-    rgb(12, 18, 29)
+    rgb(8, 13, 23)
 }
 
 /// Raised surface for the primary record or overview heading.
@@ -197,9 +198,9 @@ pub(super) fn series_card(ui: &egui::Ui, index: usize) -> egui::Frame {
 
 /// Each category is a disjoint part of the same snapshot. Keep the labels
 /// and exact counts visible even when a segment is narrower than one pixel.
-pub(super) fn distribution(ui: &mut egui::Ui, parts: &[(&str, u64, Color32)], interactive: bool) -> Option<usize> {
+pub(super) fn distribution_track(ui: &mut egui::Ui, parts: &[(&str, u64, Color32)]) {
     let total: u128 = parts.iter().map(|(_, n, _)| u128::from(*n)).sum();
-    if total == 0 { return None; }
+    if total == 0 { return; }
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width().max(1.0), 10.0), egui::Sense::hover(),
     );
@@ -220,9 +221,15 @@ pub(super) fn distribution(ui: &mut egui::Ui, parts: &[(&str, u64, Color32)], in
     let summary = labels.join("   /   ");
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &summary));
     response.on_hover_text(summary);
+}
+
+pub(super) fn distribution(ui: &mut egui::Ui, parts: &[(&str, u64, Color32)], interactive: bool) -> Option<usize> {
+    if parts.iter().all(|(_, n, _)| *n == 0) { return None; }
+    distribution_track(ui, parts);
     let mut selected = None;
     ui.horizontal_wrapped(|ui| {
-        for (index, (text, &(_, _, color))) in labels.iter().zip(parts).enumerate() {
+        for (index, &(label, count, color)) in parts.iter().enumerate() {
+            let text = format!("{label} · {count}");
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 let (dot, _) = ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
@@ -349,8 +356,7 @@ pub(super) fn disclosure(
                 ui.data_mut(|data| data.insert_temp(id, open));
             }
             if open {
-                ui.separator();
-                egui::Frame::new().inner_margin(12).show(ui, |ui| {
+                egui::Frame::new().inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     body(ui);
                 });
@@ -587,10 +593,13 @@ pub(super) fn tab(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Respo
 pub(super) fn section(ui: &mut egui::Ui, text: &str) {
     let response = ui.add(egui::Label::new(title(text, 16.0)).wrap());
     let rect = response.rect;
-    ui.painter().line_segment(
-        [rect.left_bottom(), rect.left_bottom() + egui::vec2(rect.width().min(48.0), 0.0)],
-        Stroke::new(2.0, accent(ui)),
-    );
+    let end = ui.max_rect().right();
+    if !ui.layout().main_dir.is_horizontal() && end > rect.right() + 28.0 {
+        ui.painter().line_segment(
+            [rect.right_center() + egui::vec2(12.0, 0.0), egui::pos2(end, rect.center().y)],
+            Stroke::new(1.0, card_colors(ui).1),
+        );
+    }
 }
 
 pub(super) fn status_color(ui: &egui::Ui, state: Option<bool>) -> Color32 {
@@ -612,6 +621,17 @@ pub(super) fn muted(ui: &egui::Ui) -> Color32 {
 
 /// A compact semantic label, with readable text as well as color.
 pub(super) fn badge(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
+    // Reserve room for the entire badge before the frame lays out its label.
+    if ui.layout().main_wrap() && ui.layout().main_dir().is_horizontal()
+        && ui.cursor().left() > ui.max_rect().left() + 1.0
+    {
+        let width = ui.painter().layout_no_wrap(
+            text.to_owned(), egui::FontId::proportional(12.0), color,
+        ).size().x + 22.0;
+        if ui.available_size_before_wrap().x < width {
+            ui.end_row();
+        }
+    }
     egui::Frame::new()
         .fill(color.gamma_multiply(if ui.visuals().dark_mode { 0.13 } else { 0.08 }))
         .stroke(Stroke::new(1.0, color.gamma_multiply(0.45)))
@@ -648,13 +668,13 @@ pub(super) fn feature_heading(ui: &mut egui::Ui, title: &str) {
 }
 
 pub(super) fn metric(ui: &mut egui::Ui, label: &str, value: &str, detail: &str, color: Color32) {
-    card(ui).show(ui, |ui| {
+    card(ui).inner_margin(13).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(28.0, 3.0), egui::Sense::hover());
-        ui.painter().rect_filled(rect, 2.0, color);
-        ui.add_space(4.0);
+        let available = ui.available_width();
+        let size = if value.chars().count() > 10 || available < 125.0 { 20.0 } else { 27.0 };
+        ui.spacing_mut().item_spacing.y = 4.0;
         ui.add(egui::Label::new(egui::RichText::new(label).color(muted(ui)).size(13.0)).wrap());
-        ui.add(egui::Label::new(title(value, 29.0)).wrap());
+        ui.add(egui::Label::new(title(value, size).color(color)).wrap());
         if !detail.is_empty() {
             ui.add(
                 egui::Label::new(egui::RichText::new(detail).color(muted(ui)).size(13.0)).wrap(),
@@ -874,7 +894,7 @@ pub(super) fn nav_button(
     } else {
         TextStyle::Body.resolve(ui.style())
     };
-    font.size = if compact { 10.0 } else { 13.0 };
+    font.size = if compact { 11.0 } else { 14.0 };
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
@@ -916,7 +936,7 @@ pub(super) fn nav_button(
     };
     if enabled && (selected || response.hovered() || response.has_focus()) {
         ui.painter().rect_filled(rect, 9.0, if selected {
-            rgb(30, 48, 70)
+            rgb(32, 54, 76)
         } else {
             rgb(30, 44, 64)
         });
@@ -1222,6 +1242,23 @@ mod tests {
                     && node.toggled() == Some(egui::accesskit::Toggled::True)
             }));
         }
+    }
+
+    #[test]
+    fn wrapped_badge_stays_on_one_line_when_the_previous_row_is_full() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let _ = crate::run_ui_frame(&ctx, egui::RawInput::default(), |ui| {
+            ui.set_width(160.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let (_, lead) = ui.allocate_space(egui::vec2(136.0, 20.0));
+                let status = badge(ui, "Indexing", accent(ui)).rect;
+                assert!(status.top() >= lead.bottom());
+                assert!(status.height() < 24.0);
+                assert!(status.right() <= lead.right());
+            });
+        });
     }
 
     #[test]

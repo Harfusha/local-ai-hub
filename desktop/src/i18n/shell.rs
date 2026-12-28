@@ -67,7 +67,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Open all task controls. Your result and edits are kept.", "Otevřít všechny ovládací prvky úkolu. Výsledek i úpravy zůstanou zachovány."),
     ("Go to a view", "Přejít na zobrazení"),
     ("Where do you want to go?", "Kam chcete přejít?"),
-    ("Search by view name or action…", "Hledat podle názvu zobrazení nebo akce…"),
+    ("View, action or symptom, e.g. slow responses", "Pohled, akce nebo problém, třeba pomalé odpovědi"),
     ("Arrow Up/Down: select · Enter: open · Esc: close", "Šipky nahoru/dolů: vybrat · Enter: otevřít · Esc: zavřít"),
     ("No matching views. Try a shorter search.", "Žádná zobrazení neodpovídají. Zkuste kratší hledání."),
     ("Open a local folder", "Otevřít místní složku"),

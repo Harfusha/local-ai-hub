@@ -46,7 +46,8 @@ def test_sdk_job_control_uses_bounded_default_and_honors_override():
 def test_mcp_submit_uses_admission_budget(mcp_diagnostics_enabled):
     from local_ai_hub import mcp_server
 
-    features = FeatureSet({'features': {'tasks': True}, 'async_jobs': {'enabled': True}})
+    features = FeatureSet({'features': {'tasks': True}, 'async_jobs': {'enabled': True},
+                           'models': {'fast_code': 'fixture-model'}})
     with (
         patch.object(mcp_server, 'FEATURES', features),
         patch.object(mcp_server, 'MCP_CFG', {'quick_timeout_seconds': 180, 'job_submit_timeout_seconds': 9}),

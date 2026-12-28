@@ -300,6 +300,7 @@ class VRAMBalancer:
             result["host_cpu_utilization_pct"] = None
             result["host_cpu_sample_state"] = "unknown"
             return result
+        assert isinstance(timestamp, numbers.Real)
         sample_timestamp = float(timestamp)
         with self._condition:
             previous = self._host_cpu_sample_timestamp
@@ -586,23 +587,23 @@ class VRAMBalancer:
                 total_mb = 0.0
                 measurement_basis = "unmeasured"
 
-            if total_mb <= 0 or not pool_keys:
+            if total_mb is None or total_mb <= 0 or not pool_keys:
                 return unknown_sample("sample_unavailable")
 
             measured_percentages = [
-                metrics[key]
+                percent_value
                 for key in pool_keys
-                if key.endswith("_pct") and metrics[key] is not None
+                if key.endswith("_pct") and (percent_value := metrics[key]) is not None
             ]
             measured_used = [
-                metrics[key]
+                used_metric
                 for key in pool_keys
-                if key.endswith("_used_mb") and metrics[key] is not None
+                if key.endswith("_used_mb") and (used_metric := metrics[key]) is not None
             ]
             measured_available = [
-                metrics[key]
+                available_metric
                 for key in pool_keys
-                if key.endswith("_available_mb") and metrics[key] is not None
+                if key.endswith("_available_mb") and (available_metric := metrics[key]) is not None
             ]
             pressure_percentages = list(measured_percentages)
             for used_value in measured_used:

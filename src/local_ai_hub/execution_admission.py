@@ -7,7 +7,7 @@ from contextvars import ContextVar
 from functools import wraps
 import hashlib
 import json
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from .budget import estimate_tokens
 from .model_capability_matrix import load_execution_manifest
@@ -30,7 +30,7 @@ def _qualification_payload_identity(payload: Mapping[str, Any]) -> str:
 
 @contextmanager
 def qualification_boundary(config: Mapping[str, Any], *, endpoint: str,
-                           payload: Mapping[str, Any], provider: str | None = None):
+                           payload: Mapping[str, Any], provider: str | None = None) -> Iterator[None]:
     """Allow one reserved payload from an explicit offline evaluation owner.
 
     A client flag cannot establish this context. Another provider, model,
@@ -119,6 +119,8 @@ def explicit_evaluation_request(
         result = runtime.request_stream(
             "/api/generate", applied, on_delta or (lambda _value: None),
             **request_kwargs)
+    if not isinstance(result, dict):
+        raise TypeError("generation response must be a mapping")
     ticket.complete(input_tokens=measured_usage(result, "prompt_eval_count"),
                     output_tokens=measured_usage(result, "eval_count"),
                     confirmed=result.get("done") is True and not result.get("_lah_retry_count") and not any(
@@ -235,7 +237,7 @@ def advisory_local_vision_generation(source: str, route: Mapping[str, Any]) -> b
 
 
 @contextmanager
-def generation_boundary(config: Mapping[str, Any], source: str, route: Mapping[str, Any] | None = None):
+def generation_boundary(config: Mapping[str, Any], source: str, route: Mapping[str, Any] | None = None) -> Iterator[None]:
     """Carry the admitted task to the final physical provider and retry boundary."""
     token = _TRANSPORT_POLICY.set((config, source, dict(route or {})))
     try:
@@ -264,7 +266,10 @@ def admit_transport(runtime: Any, endpoint: str, payload: Mapping[str, Any], *,
             basalt = getattr(runtime, "basalt", None)
             owns_basalt = (provider == "basalt-cuda" and basalt is not None
                            and basalt.supports(str(payload.get("model", ""))))
-            if not (provider == "ollama" or provider.startswith("llama.cpp") or owns_basalt):
+            magnitude = getattr(runtime, "magnitude", None)
+            owns_magnitude = (provider == "magnitude" and magnitude is not None
+                              and magnitude.supports(str(payload.get("model", ""))))
+            if not (provider == "ollama" or provider.startswith("llama.cpp") or owns_basalt or owns_magnitude):
                 return reject("external_dispatch_not_allowed", "This operation is configured for the local inference backend.")
 
     evaluation = _QUALIFICATION_TRANSPORT.get()
@@ -304,7 +309,7 @@ def admit_transport(runtime: Any, endpoint: str, payload: Mapping[str, Any], *,
         deadline = current_resident_relevance_deadline()
         # Resident-only work needs a fresh inventory. Ordinary dispatch checks
         # worker readiness and identity at the provider, without another health read.
-        if deadline is not None and (deadline.is_expired or not owns_basalt
+        if deadline is not None and (deadline.is_expired or not owns_basalt or basalt is None
                 or not basalt.ready_for_model(str(payload.get("model", "")))):
             return {**reject("resident_basalt_unavailable", "Exact resident Basalt is unavailable."),
                     "request_not_sent": True}
@@ -367,7 +372,7 @@ def _native_proxy_budget_config(config: Mapping[str, Any], runtime: Any, payload
     limits = dict(section.get("limits", {}))
     explicit = config.get("_explicit_execution_budget_limits")
     explicit = set(explicit) if isinstance(explicit, (list, tuple)) else set(limits)
-    keys = ("max_input_tokens_per_call", "max_input_tokens")
+    keys: tuple[str, ...] = ("max_input_tokens_per_call", "max_input_tokens")
     if output_fit_limit is not None:
         keys += ("max_output_tokens",)
     for key in keys:
@@ -409,9 +414,9 @@ def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
         if budget is None and "max_tokens" in parameters.parameters and "max_tokens" not in payload:
             # Direct generation calls can pass the output ceiling positionally
             # instead of using a request object.
-            supplied = parameters.bind_partial(self, *args, **kwargs).arguments.get("max_tokens")
-            if supplied is not None:
-                payload = {**payload, "max_tokens": supplied}
+            supplied_tokens = parameters.bind_partial(self, *args, **kwargs).arguments.get("max_tokens")
+            if supplied_tokens is not None:
+                payload = {**payload, "max_tokens": supplied_tokens}
         if budget is None and function.__module__ == "local_ai_hub.tool_agent" and function.__name__ == "run_profile":
             supplied = parameters.bind_partial(self, *args, **kwargs).arguments
             payload = {**payload, "profile": supplied.get("profile_name"), "root": supplied.get("root")}
@@ -487,7 +492,7 @@ def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
                         "error_code": "invalid_execution_budget", "status_code": 400,
                         "terminal": True, "retryable": False, "operation_not_started": True}
             raise
-    wrapped._request_budget_wrapped = True
+    setattr(wrapped, "_request_budget_wrapped", True)
     return wrapped
 
 

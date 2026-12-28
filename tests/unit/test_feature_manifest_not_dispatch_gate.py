@@ -5,6 +5,7 @@ def test_missing_green_evaluation_manifest_does_not_disable_configured_model_rou
     features = FeatureSet({
         "features": {"tasks": True, "local_models": True, "repo": True},
         "ollama": {"enabled": True},
+        "models": {"fast_code": "test-text-model"},
         "_assist_manifest": {
             "capabilities": {
                 "semantic_analysis": {"state": "grey", "routes": []},

@@ -24,7 +24,7 @@ def _preprocessor(state_dir: Path) -> ProjectPreprocessor:
         con.execute(
             "CREATE TABLE IF NOT EXISTS projects ("
             "root TEXT PRIMARY KEY, paused INTEGER DEFAULT 0, phase TEXT, status TEXT, updated_at REAL, "
-            "stats_json TEXT NOT NULL DEFAULT '{}', "
+            "stats_json TEXT NOT NULL DEFAULT '{}', retry_after REAL, "
             "inventory_request_generation INTEGER NOT NULL DEFAULT 0, "
             "inventory_completed_generation INTEGER NOT NULL DEFAULT 0)"
         )
@@ -197,8 +197,9 @@ def test_gaming_gpu_loop_does_not_schedule_another_project_step(tmp_path: Path) 
     assert selected == []
 
 
+@pytest.mark.parametrize("late_event", [True, False])
 def test_gaming_unschedules_watcher_and_active_resyncs_once(
-    tmp_path: Path, monkeypatch,
+    tmp_path: Path, monkeypatch, late_event: bool,
 ) -> None:
     root = tmp_path / "repo"
     root.mkdir()
@@ -246,7 +247,7 @@ def test_gaming_unschedules_watcher_and_active_resyncs_once(
 
         def unschedule(self, handle):
             self.unscheduled.append(handle)
-            if len(self.unscheduled) == 1:
+            if late_event and len(self.unscheduled) == 1:
                 _, handler, watched_root, _ = self.scheduled[0]
                 handler.on_any_event(SimpleNamespace(
                     event_type="modified",

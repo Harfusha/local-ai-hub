@@ -4,7 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Callable, Iterator, Protocol
 
 
 # Native elastic expert-cache default segment (documented 512 MiB).
@@ -25,6 +25,7 @@ class NativeCapacityGrant:
     reserve_bytes: int
     lease_id: str
     bind: NativeCapacityBind
+    valid: Callable[[], bool] = lambda: False
 
 
 _CURRENT: ContextVar[NativeCapacityGrant | None] = ContextVar("basalt_capacity_grant", default=None)
@@ -36,7 +37,7 @@ def current_native_capacity_grant(model: str | None = None) -> NativeCapacityGra
 
 
 @contextmanager
-def scoped_native_capacity_grant(grant: NativeCapacityGrant | None):
+def scoped_native_capacity_grant(grant: NativeCapacityGrant | None) -> Iterator[None]:
     token = _CURRENT.set(grant)
     try:
         yield

@@ -9,7 +9,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Mapping
+from typing import Any, Literal, Mapping, overload
 
 
 class DecisionCategory(StrEnum):
@@ -203,6 +203,14 @@ def filter_installed_model_route_options(
     if len(available_models) < 2:
         return frozenset()
     return filter_available_model_route_options(available)
+
+
+@overload
+def _identifier(value: Any, field: str, *, optional: Literal[False] = False) -> str: ...
+
+
+@overload
+def _identifier(value: Any, field: str, *, optional: Literal[True]) -> str | None: ...
 
 
 def _identifier(value: Any, field: str, *, optional: bool = False) -> str | None:

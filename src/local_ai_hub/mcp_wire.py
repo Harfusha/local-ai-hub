@@ -849,6 +849,12 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
         value = services_module._agent_output(value, name, arguments)
         services_module._restore_checkpoint_projection_fields(projection_source, value)
     if isinstance(original_value, dict) and isinstance(value, dict):
+        if (name == "local_ai_task" and isinstance(original_value.get("job_id"), str)
+                and original_value["job_id"]):
+            for field in ("job_id", "state", "trace_id", "outcome_unknown", "operation_not_started",
+                          "in_progress", "retryable", "terminal", "error_code", "durability", "coalesced"):
+                if field in original_value and isinstance(original_value[field], (str, bool)):
+                    value[field] = original_value[field]
         if (name == "local_ai_coord" and arguments.get("action") == "plan_update"
                 and original_value.get("success") is True
                 and isinstance(original_value.get("mutation_applied"), bool)
@@ -1294,12 +1300,12 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
             return None, measured
 
         def fit_prefix(rows: list[Any], *, upper: int, compact: bool = False,
-                       minimal: bool = False) -> tuple[Any, int, int]:
+                       minimal: bool = False, include_summary: bool = False) -> tuple[Any, int, int]:
             low, high = (1 if rows else 0), upper
             best, best_count, required = None, 0, 0
             while low <= high:
                 count = (low + high) // 2
-                fitted, measured = projects_page(count, rows, include_summary=False,
+                fitted, measured = projects_page(count, rows, include_summary=include_summary,
                                                  compact=compact, minimal=minimal)
                 if fitted is None:
                     required = measured
@@ -1315,6 +1321,13 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
         if full is not None:
             return full
         if has_summary:
+            # Strip oversized per-project details before dropping page summaries.
+            # Consumers use those summaries to validate and combine pages.
+            compact_projects = [compact_project(row) for row in projects]
+            if compact_projects != projects:
+                compact_page, _, _ = fit_prefix(compact_projects, upper=len(projects), compact=True, include_summary=True)
+                if compact_page is not None:
+                    return compact_page
             rows_only, required = projects_page(len(projects), include_summary=False)
             if rows_only is not None:
                 return rows_only
@@ -2687,6 +2700,7 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
             return project_early_result(services_module._build_mcp_budget_payload(name, arguments, rejection))
     artifact_action = str(arguments.get("action") or "get").lower()
     if (name == "local_ai_artifact" and artifact_action in {"get", "slice"}
+            and arguments.get("binary") is not True
             and isinstance(value, dict) and value.get("success") is True):
         if isinstance(value.get("text"), str):
             def exact_or_partial(candidate: Any) -> bool:

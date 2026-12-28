@@ -21,6 +21,10 @@ from .sqlite_support import is_busy_error, retry_busy, write_transaction
 RAGStore = None
 
 
+class _RAGDocumentOwnershipConflict(RuntimeError):
+    pass
+
+
 class _RAGDocumentProvenanceChanged(RuntimeError):
     pass
 
@@ -600,6 +604,11 @@ class RAGWorkspaceMixin:
                 with closing(self._connect()) as con, write_transaction(
                     con, max_duration_seconds=5.0, rollback_label="RAG document publish"
                 ):
+                    if con.execute(
+                        "SELECT 1 FROM project_file_owners WHERE workspace=? AND path=? LIMIT 1",
+                        (clean_ws, doc_path),
+                    ).fetchone() is not None:
+                        raise _RAGDocumentOwnershipConflict("RAG path belongs to a project source")
                     current = con.execute(
                         "SELECT language,route_id,content_hash FROM rag_documents WHERE workspace=? AND path=?",
                         (clean_ws, doc_path),
@@ -672,15 +681,17 @@ class RAGWorkspaceMixin:
             )
         except Exception as exc:
             provenance_conflict = isinstance(exc, _RAGDocumentProvenanceChanged)
+            ownership_conflict = isinstance(exc, _RAGDocumentOwnershipConflict)
             retryable = is_busy_error(exc) or isinstance(exc, TimeoutError)
             return {
                 "success": False,
                 "workspace": clean_ws,
                 "document_title": doc_title,
                 "error": "ingest_publish_failed",
-                "error_code": "language_provenance_changed_before_publish" if provenance_conflict
+                "error_code": "rag_path_ownership_conflict" if ownership_conflict
+                else "language_provenance_changed_before_publish" if provenance_conflict
                 else "rag_workspace_busy" if retryable else "ingest_publish_failed",
-                "status_code": 409 if provenance_conflict else 503 if retryable else 500,
+                "status_code": 409 if provenance_conflict or ownership_conflict else 503 if retryable else 500,
                 "terminal": not retryable,
                 "retryable": retryable,
                 "failure_kind": type(exc).__name__[:64],

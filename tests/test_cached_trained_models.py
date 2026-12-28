@@ -357,7 +357,9 @@ def test_verified_model_cache_keeps_role_identities_and_fresh_process_rehashes(t
 
 
 def test_verified_model_cache_coalesces_concurrent_exact_loads(tmp_path,monkeypatch):
-    import hashlib,threading,time
+    import hashlib
+    import threading
+    import time
     from concurrent.futures import ThreadPoolExecutor
     from local_ai_hub import model_file_identity as identity
 
@@ -381,7 +383,8 @@ def test_verified_model_cache_coalesces_concurrent_exact_loads(tmp_path,monkeypa
 
 
 def test_verified_model_cache_changed_missing_failure_is_not_cached(tmp_path,monkeypatch):
-    import hashlib,os
+    import hashlib
+    import os
     from local_ai_hub import model_file_identity as identity
 
     weight=tmp_path/"model.safetensors";payload=b"syntheticA";weight.write_bytes(payload)

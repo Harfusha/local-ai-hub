@@ -785,6 +785,7 @@ jobs:
               signer = $signature.SignerCertificate.Subject
               revision = $env:GITHUB_SHA
               sha256 = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+              acceptance_sha256 = (Get-FileHash -LiteralPath (Join-Path $dist 'windows-setup-acceptance.json') -Algorithm SHA256).Hash.ToLowerInvariant()
             } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dist 'windows-setup-signing.json') -Encoding utf8
           } finally {
             if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx }

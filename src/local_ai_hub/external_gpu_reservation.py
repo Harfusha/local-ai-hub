@@ -14,7 +14,8 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, TypeGuard
+import sys
 
 from .file_locks import replace_with_windows_retry
 
@@ -305,7 +306,7 @@ class ExternalGpuReservationStore:
                 # Ownerless, malformed, symlinked, or partially committed state
                 # remains fenced until an explicit audited operator release.
                 return None
-            record = {
+            record: dict[str, Any] = {
                 "schema_version": 1,
                 "generation": uuid.uuid4().hex,
                 "token_digest": token_digest,
@@ -386,10 +387,10 @@ class ExternalGpuReservationStore:
             if expected_internal_digest is not None:
                 # _read_unlocked already validated the fence against this
                 # metadata while the store lock is held.
-                if (not internal_record or record.get("owner") != self._internal_owner()
+                if (record is None or not internal_record or record.get("owner") != self._internal_owner()
                         or not hmac.compare_digest(record["token_digest"], expected_internal_digest)):
                     return None
-                reservation_generation = f"internal:{expected_internal_digest}"
+                reservation_generation: str | None = f"internal:{expected_internal_digest}"
             else:
                 if reservation is None and (
                         self.path.exists() or self.path.is_symlink()
@@ -797,11 +798,11 @@ class ExternalGpuReservationStore:
             if expected_internal_digest is not None:
                 # _read_unlocked already validated the fence against this
                 # metadata while the store lock is held.
-                if (not internal_record or record.get("owner") != self._internal_owner()
+                if (record is None or not internal_record or record.get("owner") != self._internal_owner()
                         or not hmac.compare_digest(record["token_digest"], expected_internal_digest)):
                     return None, "internal_reservation_mismatch"
                 internal_fence_digest = expected_internal_digest
-            elif internal_record:
+            elif internal_record and record is not None:
                 # Another scheduler may still own provider work after expiry.
                 # Report the distinction without exposing its identity or
                 # removing its fence. Recovery needs explicit generation consent.
@@ -822,7 +823,7 @@ class ExternalGpuReservationStore:
             )
             if any(item["reservation_generation"] != reservation_generation for item in leases["leases"]):
                 return None, "capacity_lease_generation_mismatch"
-            snapshot = {
+            snapshot: dict[str, Any] = {
                 "reservation": dict(reservation) if reservation is not None else None,
                 "leases": [dict(item) for item in leases["leases"]],
             }
@@ -836,7 +837,8 @@ class ExternalGpuReservationStore:
         record = self._read_unlocked()
         if record is not None:
             if self._is_internal_record(record):
-                return record["token_digest"]
+                digest = record.get("token_digest")
+                return digest if isinstance(digest, str) else None
             return None
         if self.metadata_path.exists():
             return None
@@ -1171,7 +1173,7 @@ class ExternalGpuReservationStore:
     def _internal_owner(self) -> str:
         return f"hub-scheduler:{os.getpid()}"
 
-    def _is_internal_record(self, record: dict[str, Any] | None) -> bool:
+    def _is_internal_record(self, record: dict[str, Any] | None) -> TypeGuard[dict[str, Any]]:
         if record is None or record.get("state") != "active":
             return False
         owner = record.get("owner")
@@ -1297,7 +1299,7 @@ class ExternalGpuReservationStore:
                 resident, observed = lease.get("resident_bytes"), lease.get("resident_observed_at")
                 if (not lease["owner"].startswith("preprocess-runtime:") or type(resident) is not int
                         or resident <= 0 or lease["requested_bytes"] != resident + 1024**3
-                        or type(observed) not in (int, float) or not math.isfinite(observed)
+                        or not isinstance(observed, (int, float)) or isinstance(observed, bool) or not math.isfinite(observed)
                         or observed < lease["created_at"]):
                     return None
             if "owner_process_identity" in lease:
@@ -1348,7 +1350,7 @@ class ExternalGpuReservationStore:
             return self.capacity_leases_path.exists() or self.capacity_leases_path.is_symlink()
         return any(item.get("reservation_generation") == generation for item in capacity["leases"])
 
-    def _matches(self, record: dict[str, Any] | None, token_digest: str, generation: str) -> bool:
+    def _matches(self, record: dict[str, Any] | None, token_digest: str, generation: str) -> TypeGuard[dict[str, Any]]:
         return bool(
             record is not None
             and record.get("generation") == generation
@@ -1634,7 +1636,7 @@ def _validate_digest(value: str) -> None:
 
 def _lock_file(stream: Any) -> None:
     deadline = time.monotonic() + 5.0
-    if os.name == "nt":
+    if sys.platform == "win32":
         import msvcrt
 
         stream.seek(0, os.SEEK_END)
@@ -1664,7 +1666,7 @@ def _lock_file(stream: Any) -> None:
 
 
 def _unlock_file(stream: Any) -> None:
-    if os.name == "nt":
+    if sys.platform == "win32":
         import msvcrt
 
         stream.seek(0)

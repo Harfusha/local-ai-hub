@@ -19,6 +19,40 @@ _DEFAULTS = {
     "opencode": {"max_text": 3800, "max_evidence": 11, "raw_evidence": 3, "risks": "important", "relationships": True, "commands": True},
 }
 
+EVIDENCE_PROVENANCE_FIELDS = frozenset({
+    "partial", "truncated", "omitted_lines", "requested_end_line", "returned_end_line",
+    "original_end_line", "truncation_reason", "read_at", "slice_recovery", "revision_verified",
+    "snapshot_verified", "content_hash", "repository_revision", "revision", "freshness",
+    "source_kind", "original_source_kind", "fallback_reason", "projection_truncated",
+    "projection_truncation_reason", "projection_recovery",
+})
+
+
+def mark_evidence_projection_partial(out: dict[str, Any], source: dict[str, Any], reason: str) -> None:
+    """Describe projection loss without claiming the displayed text covers the full range."""
+    out.update(partial=True, truncated=True)
+    if any(field in source for field in ("snapshot_verified", "revision_verified", "slice_recovery", "read_at")):
+        out.update(projection_truncated=True, projection_truncation_reason=reason)
+    digest = source.get("content_hash")
+    if digest is None and isinstance(source.get("slice_recovery"), dict):
+        digest = source["slice_recovery"].get("content_hash")
+    start, end = source.get("start_line"), source.get("end_line")
+    if (source.get("snapshot_verified") is True and isinstance(digest, str)
+            and re.fullmatch(r"[0-9a-f]{64}", digest)
+            and type(start) is int and type(end) is int and 1 <= start <= end):
+        # The caller must reauthorize root/path and pass this hash to source reads.
+        out["projection_recovery"] = {
+            "path": source.get("path"), "start_line": start, "end_line": end,
+            "content_hash": digest, "repository_revision": source.get("repository_revision") or source.get("revision"),
+        }
+
+
+def has_evidence_provenance(item: dict[str, Any]) -> bool:
+    """Distinguish a recovery receipt from a plain search hit's internal hash."""
+    return any(key in item for key in ("snapshot_verified", "revision_verified", "slice_recovery",
+                                       "partial", "truncated", "read_at", "omitted_lines"))
+
+
 VENDOR_RE = re.compile(r"site-packages|dist-packages|node_modules|python\d+[\\/]lib|node:internal|\.venv[\\/]lib", re.IGNORECASE)
 
 
@@ -463,7 +497,8 @@ class AgentProjector:
         by_path: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for idx, item in enumerate(results):
             p = str(item.get("path", ""))
-            if not p or "start_line" not in item or "end_line" not in item:
+            if (not p or "start_line" not in item or "end_line" not in item
+                    or EVIDENCE_PROVENANCE_FIELDS.intersection(item)):
                 by_path[f"__non_source_{idx}__"].append(item)
             else:
                 by_path[p].append(item)
@@ -520,14 +555,19 @@ class AgentProjector:
         if not isinstance(item, dict):
             return item
         extra = extra_fields or set()
-        keep = {"path", "start_line", "end_line", "line", "symbol", "severity", "evidence_id", "raw", "text"} | extra
+        keep = ({"path", "start_line", "end_line", "line", "symbol", "severity", "evidence_id", "raw", "text"}
+                | (EVIDENCE_PROVENANCE_FIELDS if has_evidence_provenance(item) else frozenset()) | extra)
         out = {k: v for k, v in item.items() if k in keep}
         if not include_raw and "raw" not in extra and "text" not in extra:
-            out.pop("raw", None); out.pop("text", None)
-        # Lossless routed evidence may include exact raw lines. Bound each slice separately.
+            removed = any(isinstance(out.get(key), str) and bool(out[key]) for key in ("raw", "text"))
+            out.pop("raw", None)
+            out.pop("text", None)
+            if removed:
+                mark_evidence_projection_partial(out, item, "raw_evidence_limit")
         for key in ("raw", "text"):
             if isinstance(out.get(key), str) and len(out[key]) > 1400:
-                out[key] = _dense_text(out[key], 1400)
+                out[key] = _dense_text(out[key], 1400, artifact_backed=False)
+                mark_evidence_projection_partial(out, item, "evidence_text_limit")
         return out
 
     @staticmethod

@@ -47,7 +47,7 @@ def operator_settings_provenance(
             value = value[part]
         return value, True
 
-    keys = ("hardware.profile", "telemetry.mode", *_BOOLEAN_SETTINGS)
+    keys = ("hardware.profile", "telemetry.mode", *sorted(_BOOLEAN_SETTINGS))
     entries = []
     for key in keys:
         default, has_default = read(defaults, key)

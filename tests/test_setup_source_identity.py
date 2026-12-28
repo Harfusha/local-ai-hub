@@ -65,3 +65,13 @@ def test_service_failure_report_distinguishes_committed_core(tmp_path, monkeypat
         "automatic_rollback": "not_attempted",
     }
     assert reports[0]["failure"]["stage"] == "hub_restart"
+def test_portable_source_recheck_preserves_explicit_development_mode(monkeypatch, tmp_path):
+    from tools import setup
+
+    calls = []
+    monkeypatch.setattr(setup, "VERIFIED_SOURCE_REVISION", "a" * 40)
+    monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", tmp_path)
+    monkeypatch.setattr(setup, "VERIFIED_ALLOW_DIRTY_SOURCE", True)
+    monkeypatch.setattr(setup, "verify_source_revision", lambda revision, **kwargs: calls.append(kwargs))
+    assert setup._verified_portable_source_root() == tmp_path
+    assert calls[0]["allow_dirty_source"] is True

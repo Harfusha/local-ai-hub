@@ -26,7 +26,7 @@ def active_business_catalog(catalog: Mapping[str, Any]) -> Mapping[str, Any]:
     prefix = ("Unreviewed business-rule interpretation; verify against behavior: "
               "Documented requirement, verify runtime behavior: ")
     candidates = []
-    referenced = set()
+    referenced: set[tuple[str, str]] = set()
     for item in catalog["records"]:
         record = item["record"]
         referenced.update((ref["target_kind"], ref["target_id"]) for ref in record.get("relations", []))
@@ -53,7 +53,8 @@ def active_business_catalog(catalog: Mapping[str, Any]) -> Mapping[str, Any]:
     for record_id, source, start, end, statement in candidates:
         if ("business_rule", record_id) in referenced or start == end:
             continue
-        position, parts = start, []
+        position = start
+        parts: list[str] = []
         while position <= end and len(parts) < 16:
             choices = [c for c in by_start.get((source, position), [])
                        if c[0] != record_id and c[3] <= end and (c[2] > start or c[3] < end)]

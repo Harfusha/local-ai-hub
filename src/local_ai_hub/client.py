@@ -23,11 +23,12 @@ import uuid
 import subprocess
 import sys
 import time
+from email.message import Message
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from .process_utils import find_listening_pid, pid_alive, popen_managed, process_identity, retain_process_job_in_child, terminate_tree
-from typing import Any, Mapping, Protocol, Sequence
+from typing import Any, Iterator, Mapping, NotRequired, Protocol, Sequence, TypedDict
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -86,6 +87,12 @@ _PATH_HINT_FIELDS = frozenset(
     {"path", "purpose", "scope", "evidence_id", "provenance", "repository_revision", "config_digest", "expires_at"}
 )
 _PATH_HINT_REQUIRED_FIELDS = ("path", "purpose", "scope")
+
+
+class _OpenOptions(TypedDict):
+    operational_action: str | None
+    requires_heavy_work: bool
+    cancel_event: NotRequired[threading.Event]
 
 
 class _InProcessTransport(Protocol):
@@ -156,7 +163,7 @@ def _acquire_start_lock(path: Path, stale_seconds: float = 20.0) -> Any | None:
     handle = path.open("a+b")
     locked = False
     try:
-        if os.name == "nt":
+        if sys.platform == "win32":
             import msvcrt
 
             handle.seek(0)
@@ -392,7 +399,7 @@ class HubClient:
                     if callable(settimeout):
                         settimeout(max(0.001, deadline - time.monotonic()))
                 request_send_started = True
-                return original_send(data)
+                original_send(data)
 
             if original_send is not None:
                 conn.send = tracked_send  # type: ignore[method-assign]
@@ -427,7 +434,13 @@ class HubClient:
         if bool(getattr(response, "will_close", False)):
             self._drop_connection()
         if int(response.status) >= 400:
-            response_headers = getattr(response, "headers", {})
+            raw_headers = getattr(response, "headers", None)
+            response_headers = Message()
+            if isinstance(raw_headers, Message):
+                response_headers = raw_headers
+            elif isinstance(raw_headers, Mapping):
+                for name, value in raw_headers.items():
+                    response_headers[str(name)] = str(value)
             raise HTTPError(f"{self.base_url}{path}", int(response.status), str(response.reason), response_headers, io.BytesIO(raw))
         return raw
 
@@ -627,7 +640,7 @@ class HubClient:
                 error = TimeoutError("coalesced hub request timed out")
                 owner_request_id = flight.get("request_id", request_id)
                 if owner_request_id is not None:
-                    error.request_id = owner_request_id
+                    setattr(error, "request_id", owner_request_id)
                 raise error
             if flight["event"].wait(min(0.05, remaining)):
                 break
@@ -638,6 +651,8 @@ class HubClient:
             result["coalesced"] = True
             if flight.get("request_id") is not None:
                 result.setdefault("request_id", flight["request_id"])
+        if not isinstance(result, dict):
+            raise TypeError("coalesced response must be an object")
         return result
 
     def _online(self, timeout: float | None = None) -> bool:
@@ -655,7 +670,7 @@ class HubClient:
                         self._readiness_local.retryable = payload["retryable"]
                 except Exception:
                     pass
-                return response.status == 200
+                return bool(response.status == 200)
         except HTTPError as exc:
             with exc:
                 try:
@@ -949,8 +964,8 @@ class HubClient:
                     return False
                 if sys.platform != "win32":
                     # start_new_session makes this child the leader of its own group.
-                    process._local_ai_process_group = process.pid
-                    process._local_ai_process_identity = process_identity(process.pid)
+                    setattr(process, "_local_ai_process_group", process.pid)
+                    setattr(process, "_local_ai_process_identity", process_identity(process.pid))
                 _retain_detached_child(process)
             while remaining() > 0 and not cancelled():
                 online, retryable = probe_online(probe_timeout())
@@ -1083,9 +1098,10 @@ class HubClient:
             if query is not None:
                 roots = list(query_values.get("root", []))
                 scopes = query_values.get("scope", [])
-                containers = [query_values]
+                containers: list[Mapping[str, Any]] = [query_values]
             else:
-                record = data.get("record") if isinstance(data.get("record"), dict) else {}
+                raw_record = data.get("record")
+                record = raw_record if isinstance(raw_record, dict) else {}
                 containers = [data, record]
                 for container in tuple(containers):
                     provenance = container.get("provenance")
@@ -1221,7 +1237,7 @@ class HubClient:
                 # server's own search policy; it cannot extend that policy.
                 headers[RAG_CALLER_TIMEOUT_HEADER] = str(attempt_timeout)
             try:
-                open_options = {
+                open_options: _OpenOptions = {
                     "operational_action": operational_action,
                     "requires_heavy_work": requires_heavy_work,
                 }
@@ -1406,7 +1422,7 @@ class HubClient:
 
         def once(attempt_timeout: float) -> dict[str, Any]:
             try:
-                open_options = {
+                open_options: _OpenOptions = {
                     "operational_action": operational_action,
                     "requires_heavy_work": requires_heavy_work,
                 }
@@ -1650,8 +1666,15 @@ class HubClient:
         path_hints: Sequence[PathHint | Mapping[str, str]] | None = None,
         cancel_event: threading.Event | None = None,
         cancel_on_disconnect: bool = False,
+        operational_action: str | None = None,
+        requires_heavy_work: bool | None = None,
     ) -> dict[str, Any]:
         clean_payload = dict(payload or {})
+        policy_kwargs: dict[str, Any] = {}
+        if operational_action is not None:
+            policy_kwargs["operational_action"] = operational_action
+        if requires_heavy_work is not None:
+            policy_kwargs["requires_heavy_work"] = requires_heavy_work
         route = path.lower().split("?", 1)[0]
         if route == "/api/search":
             explicit_path = isinstance(clean_payload.get("path"), str) and bool(clean_payload["path"].strip())
@@ -1690,6 +1713,7 @@ class HubClient:
                 replay_safe=replay_safe,
                 cancel_event=cancel_event,
                 cancel_on_disconnect=cancel_on_disconnect,
+                **policy_kwargs,
             )
         return self.request(
             path,
@@ -1699,6 +1723,7 @@ class HubClient:
             request_id=request_id,
             cancel_event=cancel_event,
             cancel_on_disconnect=cancel_on_disconnect,
+            **policy_kwargs,
         )
 
     def status(self, detail: str = "brief", scope: str = "process", *,
@@ -1802,9 +1827,9 @@ class HubClient:
             payload = {**kwargs, "action": task_action}
             if response_budget_tokens is not None:
                 payload["response_budget_tokens"] = response_budget_tokens
-            return self.post("/api/agent-state/tasks", payload, **({"timeout": 15.0} if task_action in {"get", "list"} else {}))
+            return self.post("/api/agent-state/tasks", payload, timeout=15.0 if task_action in {"get", "list"} else 360.0)
         if act.startswith("memory_"):
-            return self.post("/api/agent-state/memory", {**kwargs, "action": act.removeprefix("memory_")}, **({"timeout": 15.0} if act == "memory_find" else {}))
+            return self.post("/api/agent-state/memory", {**kwargs, "action": act.removeprefix("memory_")}, timeout=15.0 if act == "memory_find" else 360.0)
         if act in {"incident_decision", "negative_knowledge_preview", "negative_knowledge_record", "negative_knowledge_find"}:
             validation_error = validate_operation_arguments(
                 "local_ai_coord",
@@ -1887,6 +1912,8 @@ class HubClient:
 
             root = kwargs.get("root")
             try:
+                if not isinstance(root, (str, Path)) or not root:
+                    raise ValueError("root is required")
                 canonical = build_project_incident_record(
                     RepoKnowledgeStore(root), record, provenance={"origin_kind": "agent_preview"},
                 )
@@ -2098,7 +2125,7 @@ class HubClient:
 
     def list_plans(self, root: str, query: str = "", lifecycle: str | None = None,
                    limit: int = 50, offset: int = 0) -> dict[str, Any]:
-        arguments = dict(root=root, query=query, limit=limit, offset=offset)
+        arguments: dict[str, Any] = dict(root=root, query=query, limit=limit, offset=offset)
         if lifecycle is not None:
             arguments["lifecycle"] = lifecycle
         return self.coord(action="plan_list", **arguments)
@@ -2112,7 +2139,7 @@ class HubClient:
                     spec_refs: list[dict[str, Any]] | None = None,
                     tasks: dict[str, Any] | None = None, accountable_role: str | None = None,
                     owner: str = "agent", idempotency_key: str = "") -> dict[str, Any]:
-        arguments = dict(root=root, plan_id=plan_id, title=title, description=description,
+        arguments: dict[str, Any] = dict(root=root, plan_id=plan_id, title=title, description=description,
                          lifecycle=lifecycle, default_target_ref=default_target_ref,
                          owner=owner, idempotency_key=idempotency_key)
         for field, value in (("spec_refs", spec_refs), ("tasks", tasks), ("accountable_role", accountable_role)):
@@ -2141,7 +2168,7 @@ class HubClient:
 
     def validate_plan(self, plan_id: str, *, root: str, include: list[str] | None = None,
                       task_offset: int = 0, task_limit: int = 64) -> dict[str, Any]:
-        arguments = {"action": "plan_validate", "plan_id": plan_id, "root": root,
+        arguments: dict[str, Any] = {"action": "plan_validate", "plan_id": plan_id, "root": root,
                      "task_offset": task_offset, "task_limit": task_limit}
         if include is not None:
             arguments["include"] = include
@@ -2161,7 +2188,7 @@ class HubClient:
 
     def bind_plan_task(self, task_id: str, plan_id: str, plan_task_id: str, *, root: str,
                        expected_revision: str | None = None, session_id: str = "") -> dict[str, Any]:
-        arguments = dict(root=root, task_id=task_id, plan_id=plan_id,
+        arguments: dict[str, Any] = dict(root=root, task_id=task_id, plan_id=plan_id,
                          plan_task_id=plan_task_id, session_id=session_id)
         if expected_revision is not None:
             arguments["expected_revision"] = expected_revision
@@ -2322,7 +2349,7 @@ class HubClient:
                 raise TypeError(f"{name} must be a list of strings")
         if state_data is not None and not isinstance(state_data, dict):
             raise TypeError("state_data must be an object")
-        payload = {
+        payload: dict[str, Any] = {
             "action": "checkpoint",
             "task_id": task_id,
             "checkpoint": {
@@ -2469,7 +2496,7 @@ class HubClient:
         *,
         root: str = "",
         cancel_event: threading.Event | None = None,
-    ):
+    ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Yield parsed SSE events (event_type, data_dict) from /api/agent-state/events/stream."""
         import urllib.parse
         if not _valid_timeout_seconds(timeout):
@@ -2542,7 +2569,7 @@ class HubClient:
                 watcher = threading.Thread(target=close_on_interrupt, daemon=True)
                 watcher.start()
                 cur_event = ""
-                cur_data = []
+                cur_data: list[str] = []
                 for raw_line in resp:
                     if cancel_event is not None and cancel_event.is_set():
                         return

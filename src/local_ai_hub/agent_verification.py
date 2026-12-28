@@ -16,7 +16,7 @@ import time
 import uuid
 from contextlib import closing
 from dataclasses import dataclass, field, replace
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Sequence, TypeGuard
 
 from .agent_events import AgentEvent, AgentStateStore
 from .sqlite_support import connect_sqlite, retry_busy, write_transaction
@@ -161,13 +161,13 @@ class VerificationReceipt:
         if not isinstance(self.details, Mapping):
             raise ValueError("verification receipt details must be a mapping")
         object.__setattr__(self, "details", copy.deepcopy(dict(self.details)))
-        for name, value in (("observed_at", self.observed_at), ("expires_at", self.expires_at)):
-            if name == "expires_at" and value is None:
+        for name, timestamp in (("observed_at", self.observed_at), ("expires_at", self.expires_at)):
+            if name == "expires_at" and timestamp is None:
                 continue
-            if isinstance(value, bool) or not isinstance(value, numbers.Real):
+            if isinstance(timestamp, bool) or not isinstance(timestamp, numbers.Real):
                 raise ValueError(f"verification receipt {name} must be a finite number")
             try:
-                finite = math.isfinite(value)
+                finite = math.isfinite(timestamp)
             except (OverflowError, TypeError, ValueError):
                 finite = False
             if not finite:
@@ -997,10 +997,10 @@ def evaluate_completion_receipts(
 
     current_time = float(time.time() if now is None else now)
     latest_by_criterion: dict[str, VerificationReceipt] = {}
-    for receipt in receipts:
-        previous = latest_by_criterion.get(receipt.criterion)
-        if previous is None or receipt.observed_at > previous.observed_at:
-            latest_by_criterion[receipt.criterion] = receipt
+    for candidate_receipt in receipts:
+        previous = latest_by_criterion.get(candidate_receipt.criterion)
+        if previous is None or candidate_receipt.observed_at > previous.observed_at:
+            latest_by_criterion[candidate_receipt.criterion] = candidate_receipt
 
     satisfied: list[str] = []
     unsatisfied: list[str] = []
@@ -1319,7 +1319,7 @@ def _receipt_evidence_matches(
                     for token in lowered_tokens
                 ):
                     return False
-                if classify_verification_command(actual_command) != receipt.evidence_type:
+                if not isinstance(actual_command, str) or classify_verification_command(actual_command) != receipt.evidence_type:
                     return False
             binding_fields = {
                 "project_alias": receipt.criterion,
@@ -1429,7 +1429,7 @@ def _receipt_evidence_matches(
     )
 
 
-def _valid_criterion_hashes(inputs: Any) -> bool:
+def _valid_criterion_hashes(inputs: object) -> TypeGuard[Mapping[str, str]]:
     return isinstance(inputs, Mapping) and 0 < len(inputs) <= 512 and all(
         type(path) is str and 0 < len(path) <= 360
         and "\\" not in path and not path.startswith("/") and not re.match(r"^[A-Za-z]:", path)

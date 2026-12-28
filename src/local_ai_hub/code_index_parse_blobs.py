@@ -65,14 +65,14 @@ def load_parse_blobs(
             for row in rows:
                 data = decode_parse_blob(row[2])
                 if isinstance(data, dict):
-                    diagnostic = data.get("parse_outcome")
-                    if not isinstance(diagnostic, dict):
-                        diagnostic = {"status": "unknown", "parser": "unknown", "fallback_used": False}
+                    stored_diagnostic = data.get("parse_outcome")
+                    if not isinstance(stored_diagnostic, dict):
+                        stored_diagnostic = {"status": "unknown", "parser": "unknown", "fallback_used": False}
                     blob_map[(str(row[0]), str(row[1]))] = (
                         list(data.get("symbols", [])),
                         list(data.get("refs", [])),
                         list(data.get("edges", [])),
-                        diagnostic,
+                        stored_diagnostic,
                     )
     except Exception:
         pass

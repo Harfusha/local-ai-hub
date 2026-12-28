@@ -28,6 +28,7 @@ def test_extraction_prompt_and_source_validation():
                "text": "Duration: 12 seconds.", "fields": {"duration_seconds": "integer"}}
     service = Fake(output={"fields": {"duration_seconds": {"value": 12, "span": "12"}}})
     assert service.assist(request)["complete"] is True
+    assert service.calls[0][1]["request_timeout_seconds"] == 120.0
     service.output = {"fields": {"duration_seconds": {"value": 12, "span": "12 seconds"}}}
     result = service.assist(request)
     assert result["complete"] is True

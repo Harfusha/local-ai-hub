@@ -92,13 +92,7 @@ class BaseClientAdapter:
             planner = get_managed_planner_instructions()
         except ImportError:
             planner = ""
-        try:
-            from local_ai_hub.caveman_instructions import get_caveman_instructions
-            caveman = get_caveman_instructions(client_id=self.client_id)
-        except Exception:
-            caveman = ""
-        parts = [p for p in (planner, caveman) if p]
-        return "\n\n".join(parts)
+        return planner
 
     def filter_tools(self, tools: list[Any]) -> list[Any]:
         """Filter MCP tools list according to client capabilities."""

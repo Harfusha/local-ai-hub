@@ -3591,13 +3591,13 @@ def test_cpu_background_session_reserves_measured_ram_without_qualification_and_
     assert worker._cpu_lease is False
 
 
-def test_cpu_background_session_rejects_qwen4b_before_capacity_admission(tmp_path):
+def test_cpu_background_qwen4b_override_uses_normal_capacity_admission(tmp_path):
     worker, loaded, _released, reservations, _stopped, _events = _cpu_capacity_worker(tmp_path)
     worker.model = "qwen3.5:4b-q4_K_M"
 
-    assert worker._acquire_cpu_session() is False
-    assert loaded == []
-    assert reservations == []
+    assert worker._acquire_cpu_session() is True
+    assert loaded == ["start", "load"]
+    assert len(reservations) == 1
 
 
 def test_cpu_capacity_denial_prevents_model_load(tmp_path):

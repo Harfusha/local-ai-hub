@@ -578,7 +578,11 @@ class PreprocessPhaseMixin:
         # External language-server/graph indexing can be CPU/RAM intensive. Never
         # start it while foreground inference is active; this is a background phase.
         if not self._scheduler_background_allowed() or self.scheduler.foreground_busy():
-            return False
+            raise services_module._RetryablePreprocessingError(
+                "Optional external index is waiting for background admission",
+                retry_after_seconds=60.0,
+                error_code="external_index_background_deferred",
+            )
         revision = self._external_revision(root)
         force_refresh = bool(row.get("force_refresh"))
         retry_count = 0

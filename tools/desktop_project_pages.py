@@ -7,6 +7,9 @@ from urllib.parse import urlencode
 
 from local_ai_hub.preprocess_project_page import validate_preprocess_projects_page
 
+# Keep each status query within the server's bounded read deadline.
+PROJECT_PAGE_SIZE = 8
+
 
 def desktop_project_pages(client: Any) -> dict[str, Any]:
     deadline = time.monotonic() + 15.0
@@ -17,7 +20,7 @@ def desktop_project_pages(client: Any) -> dict[str, Any]:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise RuntimeError("Project inventory deadline exceeded.")
-        query = {"page": 1, "offset": offset, "limit": 100}
+        query = {"page": 1, "offset": offset, "limit": PROJECT_PAGE_SIZE}
         if revision is not None:
             query["revision"] = revision
         raw = client.get("/api/preprocess/projects?" + urlencode(query),
@@ -34,7 +37,7 @@ def desktop_project_pages(client: Any) -> dict[str, Any]:
                                          == "read request unavailable after bounded transport recovery")))
             if not pages or unsent_transport:
                 return raw
-        page = validate_preprocess_projects_page(raw, offset, 100, revision)
+        page = validate_preprocess_projects_page(raw, offset, PROJECT_PAGE_SIZE, revision)
         if page.get("success") is not True:
             raise RuntimeError(str(page.get("error_code") or page.get("error") or "Project inventory unavailable"))
         if pages:

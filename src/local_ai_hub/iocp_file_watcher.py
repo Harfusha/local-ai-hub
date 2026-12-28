@@ -18,7 +18,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Any, Callable, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -59,8 +59,33 @@ DEFAULT_FILTER = (
 )
 
 BUFFER_SIZE = 64 * 1024  # 64 KB buffer for notification records
+MAX_DEBOUNCE_ENTRIES = 65536
 ERROR_IO_PENDING = 997
 WAIT_TIMEOUT = 258
+
+
+def _windows_kernel32() -> Any:
+    if sys.platform != "win32":
+        raise OSError("IOCP requires Windows")
+    return ctypes.windll.kernel32
+
+
+def _configure_kernel32(k32: Any) -> None:
+    """Use pointer-sized Windows handles and completion keys on 64-bit hosts."""
+    from ctypes import wintypes
+
+    handle = wintypes.HANDLE
+    ptr = ctypes.c_void_p
+    dword = wintypes.DWORD
+    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, dword, dword, ptr, dword, dword, handle]
+    k32.CreateFileW.restype = handle
+    k32.CreateIoCompletionPort.argtypes = [handle, handle, ctypes.c_size_t, dword]
+    k32.CreateIoCompletionPort.restype = handle
+    k32.GetQueuedCompletionStatus.argtypes = [handle, ptr, ptr, ptr, dword]
+    k32.ReadDirectoryChangesW.argtypes = [handle, ptr, dword, wintypes.BOOL, dword, ptr, ptr, ptr]
+    k32.PostQueuedCompletionStatus.argtypes = [handle, dword, ctypes.c_size_t, ptr]
+    k32.CancelIoEx.argtypes = [handle, ptr]
+    k32.CloseHandle.argtypes = [handle]
 
 
 @dataclass(frozen=True)
@@ -93,19 +118,28 @@ class IOCPFileWatcher:
 
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
-        self._dir_handle = None
-        self._iocp_handle = None
-        self._recent_events: Dict[str, float] = {}
+        self._dir_handle: int | None = None
+        self._iocp_handle: int | None = None
+        self._recent_events: collections.OrderedDict[tuple[str, str], float] = collections.OrderedDict()
         self._event_queue: collections.deque[FileChangeEvent] = collections.deque()
         self._lock = threading.Lock()
+        self._pending_read = False
+        self._read_buffer: ctypes.Array[ctypes.c_char] | None = None
+        self._overlapped: ctypes.Array[ctypes.c_char] | None = None
+        self._kernel32: Any = None
 
     def start(self) -> None:
         """Start IOCP file watcher in background thread."""
+        if self._thread and self._thread.is_alive():
+            raise RuntimeError("IOCP watcher is already running")
         if sys.platform != "win32":
             logger.info("IOCP file watcher only supported on Windows; running mock loop")
             return
 
-        k32 = ctypes.windll.kernel32
+        # Keep function signatures private to this watcher. Other modules may
+        # use the shared ctypes.windll kernel32 with different bindings.
+        k32 = self._kernel32 = ctypes.WinDLL("kernel32")
+        _configure_kernel32(k32)
 
         # 1. Open directory handle with overlapped flag
         self._dir_handle = k32.CreateFileW(
@@ -118,16 +152,20 @@ class IOCPFileWatcher:
             None,
         )
 
-        if self._dir_handle == -1 or self._dir_handle == 0:
+        if self._dir_handle in (None, -1, 0, ctypes.c_void_p(-1).value):
             raise OSError(f"Failed to open directory handle for {self.directory} (err={k32.GetLastError()})")
 
         # 2. Create Completion Port
         self._iocp_handle = k32.CreateIoCompletionPort(
             self._dir_handle,
             None,
-            ctypes.c_ulong(1),
+            1,
             0,
         )
+        if not self._iocp_handle:
+            k32.CloseHandle(self._dir_handle)
+            self._dir_handle = None
+            raise OSError(f"Failed to create completion port for {self.directory}")
 
         self._stop_event.clear()
         self._thread = threading.Thread(target=self._worker_loop, name="IOCPFileWatcher", daemon=True)
@@ -143,15 +181,19 @@ class IOCPFileWatcher:
                 # An unexpected worker exit makes cached filesystem state
                 # untrustworthy. Keep consumers on their full-scan fallback.
                 self._publish_control_event("watcher_error")
+        finally:
+            self._close_handles()
 
     def _worker_loop_body(self) -> None:
         """Run completion handling; the public thread target fails closed."""
-        k32 = ctypes.windll.kernel32
+        k32 = self._kernel32 or _windows_kernel32()
 
         buffer = ctypes.create_string_buffer(BUFFER_SIZE)
         overlapped = ctypes.c_buffer(32)  # OVERLAPPED struct
+        self._read_buffer, self._overlapped = buffer, overlapped
 
         armed = self._arm_read(k32, buffer, overlapped)
+        self._pending_read = armed
         recovery_pending = not armed
         if not armed:
             self._publish_control_event("watcher_error")
@@ -162,7 +204,7 @@ class IOCPFileWatcher:
 
         while not self._stop_event.is_set():
             num_bytes = ctypes.c_ulong(0)
-            comp_key = ctypes.c_ulong(0)
+            comp_key = ctypes.c_size_t(0)
             p_overlapped = ctypes.c_void_p(0)
 
             # Wait for event with 150ms timeout
@@ -174,6 +216,9 @@ class IOCPFileWatcher:
                 150,
             )
             completion_error = 0 if res else k32.GetLastError()
+
+            if p_overlapped.value:
+                self._pending_read = False
 
             if self._stop_event.is_set():
                 break
@@ -187,6 +232,7 @@ class IOCPFileWatcher:
                     recovery_pending = True
                 if not armed:
                     armed = self._arm_read(k32, buffer, overlapped)
+                    self._pending_read = armed
                     if armed and recovery_pending:
                         self._publish_control_event("watcher_rearmed")
                         recovery_pending = False
@@ -195,6 +241,7 @@ class IOCPFileWatcher:
                 continue
 
             armed = False
+            self._pending_read = False
             if not res:
                 # A failed completion may have lost notifications. Consumers
                 # must reconcile the full root before trusting cached state.
@@ -211,6 +258,7 @@ class IOCPFileWatcher:
 
             if not self._stop_event.is_set():
                 armed = self._arm_read(k32, buffer, overlapped)
+                self._pending_read = armed
                 if not armed:
                     self._publish_control_event("watcher_error")
                     recovery_pending = True
@@ -218,13 +266,13 @@ class IOCPFileWatcher:
                     self._publish_control_event("watcher_rearmed")
                     recovery_pending = False
 
-    def _arm_read(self, k32, buffer, overlapped) -> bool:
+    def _arm_read(self, k32: Any, buffer: ctypes.Array[ctypes.c_char], overlapped: ctypes.Array[ctypes.c_char]) -> bool:
         """Arm a directory read, accepting the normal overlapped-pending result."""
         started = k32.ReadDirectoryChangesW(
             self._dir_handle,
             buffer,
             BUFFER_SIZE,
-            ctypes.c_bool(self.recursive),
+            self.recursive,
             DEFAULT_FILTER,
             None,
             overlapped,
@@ -232,7 +280,7 @@ class IOCPFileWatcher:
         )
         if started:
             return True
-        return k32.GetLastError() == ERROR_IO_PENDING
+        return bool(k32.GetLastError() == ERROR_IO_PENDING)
 
     def _publish_control_event(self, action: str) -> None:
         """Publish root-wide invalidation when event details are incomplete."""
@@ -280,18 +328,31 @@ class IOCPFileWatcher:
         for rel_path, action_name in records:
             full_path = str(self.directory / rel_path)
             with self._lock:
-                last_time = self._recent_events.get(full_path, 0.0)
+                # A create followed by a write must reach consumers even inside
+                # the debounce window, since the first scan may precede the write.
+                event_key = (full_path, action_name)
+                while self._recent_events:
+                    oldest = next(iter(self._recent_events.values()))
+                    if now - oldest < self.debounce_seconds:
+                        break
+                    self._recent_events.popitem(last=False)
+                last_time = self._recent_events.get(event_key, 0.0)
                 if self.debounce_seconds <= 0 or now - last_time >= self.debounce_seconds:
                     if self.debounce_seconds > 0:
-                        self._recent_events[full_path] = now
+                        self._recent_events[event_key] = now
+                        self._recent_events.move_to_end(event_key)
+                        if len(self._recent_events) > MAX_DEBOUNCE_ENTRIES:
+                            self._recent_events.popitem(last=False)
                     evt = FileChangeEvent(path=full_path, action=action_name, timestamp=now)
                     if self.queue_events:
                         self._event_queue.append(evt)
-                    if self.callback:
-                        try:
-                            self.callback(evt)
-                        except Exception as e:
-                            logger.warning("Watcher callback error: %s", e)
+                else:
+                    continue
+            if self.callback:
+                try:
+                    self.callback(evt)
+                except Exception as e:
+                    logger.warning("Watcher callback error: %s", e)
         return True
 
     def poll_events(self) -> List[FileChangeEvent]:
@@ -302,18 +363,36 @@ class IOCPFileWatcher:
             return events
 
     def stop(self) -> None:
-        """Stop watcher and release kernel handles."""
+        """Signal the worker, which owns cancellation and handle cleanup."""
         self._stop_event.set()
         if sys.platform == "win32":
-            k32 = ctypes.windll.kernel32
+            k32 = self._kernel32 or _windows_kernel32()
             if self._iocp_handle:
-                # Wake up worker thread
                 k32.PostQueuedCompletionStatus(self._iocp_handle, 0, 0, None)
-            if self._thread and self._thread.is_alive():
+            if self._thread and self._thread.is_alive() and self._thread is not threading.current_thread():
                 self._thread.join(timeout=1.0)
-            if self._dir_handle:
-                k32.CloseHandle(self._dir_handle)
-                self._dir_handle = None
-            if self._iocp_handle:
-                k32.CloseHandle(self._iocp_handle)
-                self._iocp_handle = None
+            if not self._thread or not self._thread.is_alive():
+                self._close_handles()
+
+    def _close_handles(self) -> None:
+        if sys.platform != "win32":
+            return
+        k32 = self._kernel32 or _windows_kernel32()
+        if self._dir_handle and self._pending_read and self._overlapped is not None:
+            k32.CancelIoEx(self._dir_handle, self._overlapped)
+            # IOCP completion must be dequeued before the OVERLAPPED storage
+            # can be released. A posted wakeup may precede the cancellation.
+            while True:
+                transferred, key, completed = ctypes.c_ulong(), ctypes.c_size_t(), ctypes.c_void_p()
+                k32.GetQueuedCompletionStatus(self._iocp_handle, ctypes.byref(transferred),
+                                               ctypes.byref(key), ctypes.byref(completed), 150)
+                if completed.value:
+                    break
+        self._pending_read = False
+        if self._dir_handle:
+            k32.CloseHandle(self._dir_handle)
+            self._dir_handle = None
+        if self._iocp_handle:
+            k32.CloseHandle(self._iocp_handle)
+            self._iocp_handle = None
+        self._read_buffer = self._overlapped = None

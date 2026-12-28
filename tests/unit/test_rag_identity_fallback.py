@@ -73,7 +73,7 @@ def test_http_search_falls_back_to_real_lexical_index(tmp_path, monkeypatch):
     server = None
     thread = None
     try:
-        store = app.rag
+        store = app.rag.legacy_store
         store._sync_workspace_project_policy_identity(root, "work", None)
         store.require_workspace_root(workspace="work", root=str(root))
         with closing(store._connect()) as con:

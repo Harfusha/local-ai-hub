@@ -14,9 +14,9 @@ def test_affected_tests_without_index_do_not_persist_full_project(tmp_path: Path
         "src/shared.py": "VALUE = 1\n",
         "src/core.py": "from src.shared import VALUE\n",
         "src/app.py": "from src.core import VALUE\n",
-        "tests/test_shared.py": "from src.shared import VALUE\n",
-        "tests/test_core.py": "from src.core import VALUE\n",
-        "tests/test_app.py": "from src.app import VALUE\n",
+        "tests/test_shared.py": "from src.shared import VALUE\ndef test_shared(): assert VALUE == 1\n",
+        "tests/test_core.py": "from src.core import VALUE\ndef test_core(): assert VALUE == 1\n",
+        "tests/test_app.py": "from src.app import VALUE\ndef test_app(): assert VALUE == 1\n",
     }
     for relative, content in sources.items():
         (tmp_path / relative).write_text(content, encoding="utf-8")
