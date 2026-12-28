@@ -52,6 +52,7 @@ ANTIGRAVITY_POLICY_END = "<!-- END LOCAL AI HUB ANTIGRAVITY SKILLS -->"
 
 from local_ai_hub.features import FeatureSet
 from local_ai_hub.operation_contracts import (
+    ASSIST_PURPOSE_FORMAT_HINT,
     operation_contract,
     operation_enabled,
     operation_metadata,
@@ -91,7 +92,12 @@ _SEMANTIC_TASK_ACTION_GUIDANCE = {
     "reason": 'For causal diagnosis or design reasoning after evidence, call `local_ai_task(action="reason", problem="...")` and pass concise evidence in `context`.',
     "review": 'When an independent review could reveal a concrete defect, consider `local_ai_task(action="review", code="...", task="Report actionable defects only.")`.',
     "second_opinion": 'For a distinct independent critique, call `local_ai_task(action="second_opinion", question="...")` with the candidate and evidence.',
-    "assist": 'For bounded supplied-text work, use `local_ai_task(action="assist")` with task kind, purpose, language and input; include labels or fields when needed.',
+    "assist": (
+        'For bounded supplied-text work, call `local_ai_task(action="assist", task_kind="summarize", purpose="summary", text="...")` '
+        f'(purpose: {ASSIST_PURPOSE_FORMAT_HINT}; text: 1-8192 chars; optional language: auto|*|2-8 letter code, max_tokens: 64-512; '
+        'classify requires `labels` [2-12], extract requires `fields` [1-8], summarize omits both; '
+        'omit `delivery`, `task`, `context`, `root`, and `task_id`).'
+    ),
     "compress": 'For large evidence after deterministic compression is insufficient, call `local_ai_task(action="compress", text="...")` with optional instructions in `task`.',
 }
 
@@ -409,6 +415,11 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
 """
     task_action_notes = []
     advertised_task_actions = set(fs.supported_task_actions())
+    if "assist" in advertised_task_actions:
+        task_action_notes.append(
+            f"`assist` requires `task_kind`, `purpose` ({ASSIST_PURPOSE_FORMAT_HINT}), and `text` (1-8192 chars); "
+            "omit `delivery`, `task`, `context`, `root`, and `task_id`."
+        )
     if "benchmark" in advertised_task_actions:
         task_action_notes.append("`benchmark` runs the configured model suite with a fixed prompt and does not accept per-input `model`, `prompt`, `timeout_seconds`, or `execution_budget`.")
     if "hardware_benchmark" in advertised_task_actions:

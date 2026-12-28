@@ -4,6 +4,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from .agent_instruction_contracts import HUB_POST_CALL_FALLBACK, business_logic_discovery_hint
+from .operation_contracts import ASSIST_PURPOSE_FORMAT_HINT
 
 
 def describe_status(specialized_note: Callable[[str], str]) -> str:
@@ -103,7 +104,12 @@ def describe_task(
     if "compress" in semantic_actions:
         semantic_labels.append("semantic compression")
     assist_note = (
-        " For assist, provide supplied text, task_kind, purpose and any required bounded labels or typed fields."
+        " For assist, pass task_kind (classify|extract|summarize), "
+        f"purpose ({ASSIST_PURPOSE_FORMAT_HINT}), text (1..8192 chars), "
+        "optional language (auto|*|2-8 letter code), max_tokens (64..512), model; "
+        "classify needs labels (2..12), extract needs fields (1..8), summarize omits both; "
+        "omit delivery, task, context, root, and task_id. "
+        'Example: local_ai_task(action="assist", task_kind="summarize", purpose="summary", text="...").'
         if "assist" in supported_actions else ""
     )
     semantic_summary = ", ".join(semantic_labels)
