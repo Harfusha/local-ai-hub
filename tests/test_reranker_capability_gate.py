@@ -140,7 +140,7 @@ def test_stale_mcp_search_client_uses_configured_reranker_without_evidence(tmp_p
             return {"success": True, "results": [], "reranked": kwargs["use_reranker"]}
 
     app = SimpleNamespace(
-        config=config, recovery=None, rag=Rag(),
+        config=config, recovery=None, rag=Rag(), telemetry=None,
         services=SimpleNamespace(_touch_project=lambda _root: None),
     )
     handler = http_server.Handler.__new__(http_server.Handler)
@@ -176,6 +176,7 @@ def test_stale_mcp_search_client_uses_configured_reranker_without_evidence(tmp_p
     assert calls[-1][1]["use_reranker"] is True
     assert "reranker_qualification" not in calls[-1][1]
     assert len(responses) == 3
+    assert all(status == 200 and result["success"] for status, result in responses)
 
 
 def test_direct_rerank_endpoint_does_not_require_live_evaluation_evidence(tmp_path, monkeypatch):

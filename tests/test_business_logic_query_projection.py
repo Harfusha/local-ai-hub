@@ -59,7 +59,7 @@ def test_project_prompt_budget_preserves_related_sources_first():
         {"id": "B", "retrieval_hint": "shared_identifier", "source": {"quote": "Payment settles order"}},
         {"id": "C", "source": {"quote": "unrelated " * 400}},
     ]}
-    fitted = _fit_project_business_prompt({}, {}, [], inventory, lambda n: {"type": "object"},
+    fitted = _fit_project_business_prompt({}, {}, [], inventory, lambda n, _largest_group: {"type": "object"},
                                          policy, "model", "system", 100)
     assert fitted is not None
     assert fitted[1] == {"A", "B"}

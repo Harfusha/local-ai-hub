@@ -426,7 +426,8 @@ def test_resident_general_admission_owns_first_native_probe(tmp_path, monkeypatc
     service.config["models"]["general"] = alias
     service.config["features"] = {"tasks": True, "local_models": True}
     service.config["_hardware"] = {"basalt": {"compatible": True, "candidate": {"pack": "fixture"}}}
-    service.config["basalt"] = {"enabled": True, "models": {alias: {"pack": "fixture.basalt"}}}
+    service.config["basalt"] = {"enabled": True, "models": {alias: {"pack": "fixture.basalt", "alias": "fixture-native",
+                                                                  "executable": "fixture.exe", "python": "fixture-python.exe"}}}
     runtime._recheck_expected_model_digest = Mock(side_effect=lambda endpoint, payload: (payload, None))
     row = {"name": alias, "model": alias, "backend": "basalt-cuda", "status": "loaded", "context_length": 262144,
            "identity_verified": True, "digest": "a"*64}
@@ -434,6 +435,7 @@ def test_resident_general_admission_owns_first_native_probe(tmp_path, monkeypatc
         execution_identity=lambda target: {"model": target, "model_digest": "a"*64,
                                           "provider": "basalt-cuda", "identity_verified": True},
         inventory=Mock(return_value={"complete": True, "models": [row]}))
+    router.resident_role_inventory = router.inventory
     runtime.basalt = router
     scheduler.submit = Mock(side_effect=AssertionError("ordinary queue forbidden"))
     # The GET is a real projection but not an authorization; only scheduler

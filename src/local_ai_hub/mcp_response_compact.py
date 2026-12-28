@@ -95,7 +95,7 @@ def _compact(
         # and structuredContent. Generic status/pointer clipping loses memory.
         _requested, profile, reuse_key, enabled = services_module._response_budget(task_kind, options)
         if enabled:
-            repeated, previous = services_module._reuse_state(reuse_key, memory_projection)
+            repeated, previous = services_module._reuse_state(reuse_key, memory_projection, task_kind=task_kind)
             if profile == "delta" and previous is not None and not repeated:
                 current = memory_projection
                 memory_projection = services_module.delta_response(previous, current, result_id=services_module.result_id(current))
@@ -122,6 +122,9 @@ def _compact(
         return services_module._normalize_task_memory_response(projected_memory)
     raw_value = value
     tool, action = options.get("tool"), options.get("action")
+    arguments = options.get("arguments")
+    scoped_git_status = (tool == "local_ai_repo" and action == "git_status"
+                         and isinstance(arguments, dict) and bool(arguments.get("path")))
     if tool == "local_ai_task" and action == "vision" and isinstance(raw_value, dict):
         # HTTP vision normalizes its own error envelope, but MCP can be hosted
         # against another compatible server. Keep optional detail from turning
@@ -362,7 +365,10 @@ def _compact(
             if key in raw_value:
                 compacted[key] = services_module.copy.deepcopy(raw_value[key])
     if task_kind == "status" and isinstance(projected, dict) and isinstance(compacted, dict):
-        for key in ("modified", "staged", "untracked", "deleted", "unmerged", "changed_paths", "files"):
+        path_fields = ("modified", "staged", "untracked", "deleted", "unmerged", "changed_paths", "files")
+        if scoped_git_status:
+            path_fields += ("conflicts", "renames")
+        for key in path_fields:
             original, shown = projected.get(key), compacted.get(key)
             if isinstance(original, list) and isinstance(shown, list) and len(original) > len(shown):
                 compacted["truncated"] = True
@@ -414,7 +420,7 @@ def _compact(
     requested, profile, reuse_key, enabled = services_module._response_budget(task_kind, options)
     if enabled:
         expected_context_delta = None
-        repeated, previous = services_module._reuse_state(reuse_key, compacted)
+        repeated, previous = services_module._reuse_state(reuse_key, compacted, task_kind=task_kind)
         if profile == "delta" and previous is not None:
             if repeated and isinstance(compacted, dict):
                 if task_kind == "context":
@@ -439,10 +445,17 @@ def _compact(
                     compacted = services_module.delta_response(previous, compacted, result_id=services_module.result_id(compacted))
             if task_kind == "context" and isinstance(compacted, dict) and isinstance(compacted.get("delta"), dict):
                 expected_context_delta = services_module.copy.deepcopy(compacted["delta"])
+                from .mcp_response_budget import _remember_wire_context_delta
+                _remember_wire_context_delta(expected_context_delta, unchanged=compacted.get("unchanged") is True)
         if task_kind == "coord" and isinstance(raw_value, dict) and isinstance(compacted, dict):
             if "checkpoint_sync" in raw_value:
                 compacted["checkpoint_sync"] = raw_value["checkpoint_sync"]
+        scoped_git_keys = ()
+        if scoped_git_status:
+            from .mcp_tools_repo import GIT_STATUS_SCOPE_PROTECTED_KEYS
+            scoped_git_keys = GIT_STATUS_SCOPE_PROTECTED_KEYS
         protected_keys = tuple(dict.fromkeys((
+            *scoped_git_keys,
             *services_module._RELIABILITY_PROTECTED_KEYS,
             *business_payloads,
             *(("query_mode", "answer_status") if business_payloads else ()),
@@ -465,7 +478,8 @@ def _compact(
                'lexical_total_matches', 'lexical_count_exact', 'lexical_priority', 'candidate_count', 'candidate_count_exact',
                'rag_candidate_count', 'rag_candidate_count_exact', 'degraded', 'degradation_reason', 'reranker',
                'sources') if task_kind == "search" else ()),
-            *(('slices', 'truncated', 'budget_limited', 'kind', 'text', 'offset', 'next_offset', 'total_chars', 'sections')
+            *(('slices', 'truncated', 'budget_limited', 'kind', 'text', 'offset', 'next_offset', 'total_chars', 'sections',
+               'section', 'requested_max_chars', 'effective_max_chars')
               if artifact_page else (('slices', 'truncated', 'budget_limited') if task_kind == "artifact" else ())),
             *(SOURCE_SLICE_FIELDS if source_slice and raw_value.get("success") is True else ()),
             *(services_module._CONTEXT_PROTECTED_KEYS if task_kind in {"context", "context_compile"} else ()),
@@ -661,7 +675,7 @@ def _compact(
         ):
             compacted = {key: raw_value[key] for key in (
                 "success", "artifact_id", "offset", "kind", "total_chars", "sections",
-                "sections_truncated", "response_budget",
+                "sections_truncated", "response_budget", "section", "requested_max_chars", "effective_max_chars",
             ) if key in raw_value}
             returned_text = exact_artifact_text[:max(1, requested // 16)]
             compacted["text"] = returned_text

@@ -99,9 +99,13 @@ def local_ai_status(
     }:
         vram_pressure = "unknown"
     result["vram_pressure"] = vram_pressure
-    if services_module.detailed_diagnostics_enabled(services_module.CFG):
+    wants_accounting = response_profile == "debug" or "mcp_accounting" in (extra_fields or ())
+    if wants_accounting and services_module.detailed_diagnostics_enabled(services_module.CFG):
         result["mcp_accounting"] = services_module._ACCOUNTING_REPORTER.diagnostic_snapshot(
             enabled=telemetry_mode_settings(services_module.CFG)[1],
+        )
+        result["mcp_accounting"]["adoption"] = services_module._ADOPTION_REPORTER.diagnostic_snapshot(
+            enabled=True, available=services_module.ADOPTION_METRICS is not None,
         )
     vram = status.get("vram_balancer")
     if isinstance(vram, dict):

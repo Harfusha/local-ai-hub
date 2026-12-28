@@ -60,7 +60,7 @@ def test_preemption_reduces_batch_until_progress_and_keeps_other_roots_independe
     roots = [tmp_path / 'one', tmp_path / 'two']
     with closing(sqlite3.connect(db)) as con:
         con.execute('CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL, centrality_score REAL DEFAULT 0.0)')
-        con.execute('CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT)')
+        con.execute("CREATE TABLE source_index(root TEXT NOT NULL, path TEXT NOT NULL, content_hash TEXT NOT NULL, text TEXT NOT NULL, updated_at REAL NOT NULL, text_origin TEXT NOT NULL DEFAULT 'unknown', PRIMARY KEY(root,path))")
         con.execute('CREATE TABLE file_refs_revision(root TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0)')
         content_hash = hashlib.sha256(b'text').hexdigest()
         for root in roots:
@@ -69,7 +69,7 @@ def test_preemption_reduces_batch_until_progress_and_keeps_other_roots_independe
                 name = f'{i}.py'
                 (root / name).write_text('text', encoding='utf-8')
                 con.execute('INSERT INTO file_refs(root,path,content_hash,needs_hash,rag_hash,last_accessed_at,size,updated_at) VALUES(?, ?, ?, 0, NULL, 0, 4, 0)', (str(root), name, content_hash))
-                con.execute('INSERT INTO source_index VALUES(?, ?, ?, ?)', (str(root), name, content_hash, 'text'))
+                con.execute("INSERT INTO source_index VALUES(?, ?, ?, ?, 0, 'source')", (str(root), name, content_hash, 'text'))
         con.commit()
 
     def connect():
@@ -120,14 +120,14 @@ def test_batch_recovers_after_sustained_progress(tmp_path):
     root.mkdir()
     with closing(sqlite3.connect(db)) as con:
         con.execute('CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL, centrality_score REAL DEFAULT 0.0)')
-        con.execute('CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT)')
+        con.execute("CREATE TABLE source_index(root TEXT NOT NULL, path TEXT NOT NULL, content_hash TEXT NOT NULL, text TEXT NOT NULL, updated_at REAL NOT NULL, text_origin TEXT NOT NULL DEFAULT 'unknown', PRIMARY KEY(root,path))")
         con.execute('CREATE TABLE file_refs_revision(root TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0)')
         content_hash = hashlib.sha256(b'text').hexdigest()
         for i in range(20):
             name = f'{i:02}.py'
             (root / name).write_text('text', encoding='utf-8')
             con.execute('INSERT INTO file_refs(root,path,content_hash,needs_hash,rag_hash,last_accessed_at,size,updated_at) VALUES(?, ?, ?, 0, NULL, 0, 4, 0)', (str(root), name, content_hash))
-            con.execute('INSERT INTO source_index VALUES(?, ?, ?, ?)', (str(root), name, content_hash, 'text'))
+            con.execute("INSERT INTO source_index VALUES(?, ?, ?, ?, 0, 'source')", (str(root), name, content_hash, 'text'))
         con.commit()
 
     def connect():
@@ -304,6 +304,8 @@ def test_missing_reference_cleanup_commits_bounded_transactions(tmp_path, monkey
     with closing(connect()) as con:
         con.execute("CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT)")
         con.execute("CREATE TABLE source_index(root TEXT, path TEXT)")
+        con.execute("CREATE TABLE project_business_logic_pages(root TEXT,path TEXT,input_digest TEXT,draft_json TEXT,updated_at REAL, PRIMARY KEY(root,path,input_digest))")
+        con.execute("CREATE TABLE project_business_logic_terms(root TEXT,term TEXT,path TEXT,input_digest TEXT, PRIMARY KEY(root,term,path,input_digest))")
         con.executemany(
             "INSERT INTO file_refs VALUES(?, ?, ?, 0, 'indexed')",
             [(root, path, pending_hashes[path]) for path in missing + ["uncertain.py"]]

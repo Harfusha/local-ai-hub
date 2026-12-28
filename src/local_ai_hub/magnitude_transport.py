@@ -64,8 +64,9 @@ def admitted_stream_opener(
     return open_stream
 
 
-def build_payload(endpoint: str, payload: dict[str, Any], *, alias: str, context: int) -> dict[str, Any]:
-    """Translate only the text contract currently qualified for this adapter."""
+def _validate_payload_shape(endpoint: str, payload: dict[str, Any], *, alias: str, context: int,
+                            check_context: bool = True) -> bool | None:
+    """Validate the existing capability contract and resolve its binary control."""
     if endpoint not in {"/api/chat", "/api/generate"} or payload.get("raw"):
         raise ValueError("Magnitude requires a chat-form text request")
     if not isinstance(alias, str) or not alias or type(context) is not int or context < 1:
@@ -93,14 +94,68 @@ def build_payload(endpoint: str, payload: dict[str, Any], *, alias: str, context
     }:
         raise ValueError("Magnitude request options are not qualified")
     requested = options.get("num_ctx", context)
-    if type(requested) is not int or not 0 < requested <= context:
+    if check_context and (type(requested) is not int or not 0 < requested <= context):
         raise ValueError("Magnitude request exceeds admitted context")
     think = payload.get("think")
     if think is not None and type(think) is not bool:
-        raise ValueError("Magnitude reasoning effort is not qualified")
+        raise ValueError("Magnitude requires boolean think; named reasoning effort is not qualified")
+    effort = payload.get("reasoning_effort")
+    if effort is not None:
+        if effort != "none":
+            raise ValueError("Magnitude supports boolean think and an optional thinking_budget_tokens, not named reasoning effort")
+        if think is True:
+            raise ValueError("Magnitude reasoning_effort none conflicts with think=true")
+        think = False
     budget = payload.get("thinking_budget_tokens")
     if budget is not None and (type(budget) is not int or budget < 0 or think is False):
         raise ValueError("Invalid Magnitude thinking budget")
+    return think
+
+
+def validate_payload(endpoint: str, payload: dict[str, Any], *, context: int, check_context: bool = True) -> None:
+    """Validate also the native schema wrapper before any resource or model work."""
+    _validate_payload_shape(endpoint, payload, alias="configured-route", context=context, check_context=check_context)
+    fmt = payload.get("format")
+    normalized: Any = None
+    if fmt == "json":
+        normalized = {"type": "json_object"}
+    elif isinstance(fmt, dict):
+        wrapper = fmt if fmt.get("type") in ("json_schema", "json_object") else {"type": "json_schema", "schema": fmt}
+        normalized = LlamaCppRouter._native_response_format(wrapper)
+    if "response_format" in payload:
+        explicit = LlamaCppRouter._native_response_format(payload["response_format"])
+        if normalized is not None and normalized != explicit:
+            raise ValueError("native response_format conflicts with format")
+
+
+def unsupported_request(error: str) -> dict[str, Any]:
+    return {"success": False, "error_code": "magnitude_request_unsupported", "error": error,
+            "status_code": 400, "_lah_provider": PROVIDER, "request_not_sent": True,
+            "operation_not_started": True, "outcome_unknown": False, "terminal": True, "retryable": False}
+
+
+def predispatch_rejection(runtime: Any, model: str, endpoint: str, payload: Any, *,
+                          check_context: bool = True) -> dict[str, Any] | None:
+    """Only a positively selected existing native Magnitude route owns this gate."""
+    if endpoint not in {"/api/chat", "/api/generate"} or not isinstance(payload, dict):
+        return None
+    provider = getattr(runtime, "magnitude", None)
+    route = getattr(provider, "route", None)
+    if route is None or getattr(route, "model", None) != model or not provider.supports(model):
+        return None
+    from .model_retirement import is_model_unload
+    if is_model_unload(endpoint, payload):
+        return None
+    try:
+        validate_payload(endpoint, payload, context=route.context, check_context=check_context)
+    except (ValueError, KeyError, TypeError) as exc:
+        return unsupported_request(str(exc) if isinstance(exc, ValueError) else "Invalid Magnitude response format")
+    return None
+
+
+def build_payload(endpoint: str, payload: dict[str, Any], *, alias: str, context: int) -> dict[str, Any]:
+    """Translate only the text contract currently qualified for this adapter."""
+    think = _validate_payload_shape(endpoint, payload, alias=alias, context=context)
     try:
         body = LlamaCppRouter._openai_payload(endpoint, payload, {"served_model": alias})
     except (TypeError, KeyError) as exc:
@@ -138,7 +193,7 @@ def request_stream(
     try:
         body = build_payload(endpoint, payload, alias=alias, context=context)
     except ValueError as exc:
-        return failure(str(exc))
+        return unsupported_request(str(exc))
     if time.monotonic() >= deadline or (should_stop and should_stop()):
         return failure("Magnitude request expired before dispatch")
     try:

@@ -2853,15 +2853,7 @@ def antigravity_plugin_installed(gemini_dir: Path) -> bool:
 
 def generate_provider_plugin_skills() -> None:
     """Build portable provider skills and align bundled versions with the Hub release."""
-    manifests = {
-        "antigravity": "plugin.json",
-        "claude": ".claude-plugin/plugin.json",
-        "codex": "plugin.json",
-        "copilot": "plugin.json",
-        "cursor": ".cursor-plugin/plugin.json",
-        "devin": "plugin.json",
-        "gemini": "gemini-extension.json",
-    }
+    from local_ai_hub.generated_assets import PORTABLE_PROVIDER_MANIFESTS as manifests
     project = tomllib.loads((SOURCE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     version = project.get("project", {}).get("version")
     if not isinstance(version, str) or not version.strip():
@@ -4888,9 +4880,18 @@ def _write_current_generated(
 ) -> dict[str, list[str]]:
     from local_ai_hub.model_capability_matrix import load_execution_manifest
 
+    source_snapshot = kwargs.pop("source_portable_snapshot", False)
     baseline = dict(kwargs.get("portable_assets") or {})
+    source_baseline = {}
     if install_dir.resolve() == SOURCE_ROOT.resolve():
-        baseline = {**_in_place_portable_assets(install_dir), **baseline}
+        source_baseline = _in_place_portable_assets(install_dir)
+        baseline = {**source_baseline, **baseline}
+    if source_snapshot:
+        if install_dir.resolve() != SOURCE_ROOT.resolve() or kwargs.get("include_profiled_plugin_assets", True):
+            raise ValueError("Portable source publication requires the unprofiled source checkout")
+        canonical, updates = _portable_source_publication(install_dir, source_baseline)
+        kwargs["portable_source_assets"] = canonical
+        kwargs["portable_source_updates"] = updates
     if kwargs.get("include_profiled_plugin_assets", True):
         # The retired setup writer changed two actual plugin files after the
         # previous global generation was sealed. Admit only its exact proven
@@ -4918,6 +4919,147 @@ def _write_current_generated(
     return results
 
 
+def _committed_regular_source_blobs(root: Path, git: str, wanted: set[str], limit: int) -> dict[str, bytes]:
+    """Read only bounded regular files from one pinned commit of this exact checkout."""
+    if not wanted:
+        return {}
+    committed: dict[str, bytes] = {}
+    try:
+        # One pinned commit from this exact repository, not a mutable HEAD
+        # lookup for each file or a parent repository's unrelated path.
+        identity = subprocess.run([git, "-C", str(root), "rev-parse", "--show-toplevel", "HEAD^{commit}"],
+                                  capture_output=True, timeout=5, check=False)
+        lines = identity.stdout.splitlines()
+        if (identity.returncode != 0 or len(lines) != 2 or Path(os.fsdecode(lines[0])).resolve() != root.resolve()
+                or re.fullmatch(rb"[0-9a-f]{40}|[0-9a-f]{64}", lines[1]) is None):
+            return {}
+        revision = lines[1].decode("ascii")
+        tree = subprocess.run([git, "-C", str(root), "ls-tree", "-r", "-l", "-z", revision, "--", *sorted(wanted)],
+                              capture_output=True, timeout=10, check=False)
+        if tree.returncode != 0:
+            return {}
+        for record in tree.stdout.split(b"\0"):
+            if not record:
+                continue
+            fields, separator, raw_name = record.partition(b"\t")
+            parts = fields.split()
+            name = os.fsdecode(raw_name)
+            if (not separator or name not in wanted or len(parts) != 4 or parts[:2] != [b"100644", b"blob"]
+                    or re.fullmatch(rb"[0-9a-f]{40}|[0-9a-f]{64}", parts[2]) is None
+                    or not parts[3].isdigit()):
+                continue
+            size = int(parts[3])
+            if not 0 < size <= limit:
+                continue
+            blob = subprocess.run([git, "-C", str(root), "cat-file", "blob", parts[2].decode("ascii")],
+                                  capture_output=True, timeout=5, check=False)
+            if blob.returncode == 0 and len(blob.stdout) == size:
+                committed[name] = blob.stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+
+    return committed
+
+
+def _committed_generated_skill_preimages(
+    root: Path, git: str, shared: dict[str, bytes], baseline: dict[str, bytes],
+) -> dict[str, bytes]:
+    """Admit stale clean source snapshots only with their committed provider proof."""
+    from tools.provider_generation_migration import _bounded_regular
+
+    from local_ai_hub.generated_assets import PORTABLE_PROVIDER_SOURCE_COPIES
+
+    # Generated provider documents and the two exact portable copies only;
+    # neither runtime entrypoints nor arbitrary marker paths are admitted.
+    managed = {f"skills/{name}" for name in shared
+               if name == "local-ai-orchestrator/SKILL.md"
+               or name.startswith("local-ai-orchestrator/references/")
+               or name == "token-economizer/SKILL.md"
+               or f"skills/{name}" in PORTABLE_PROVIDER_SOURCE_COPIES}
+    provider_roots = {f"plugins/{provider}/local-ai-hub" for provider in PROVIDERS}
+    candidates = {f"{provider}/{name}": (provider, name)
+                  for provider in provider_roots for name in managed}
+    for provider, relative in (("antigravity", "rules/AGENTS.md"), ("codex", "AGENTS.md")):
+        name = f"plugins/{provider}/local-ai-hub/{relative}"
+        if name in baseline:
+            candidates[name] = (name.rsplit("/"+relative, 1)[0], relative)
+    root_token = "skills/token-economizer/SKILL.md"
+    # The root orchestrator and its references are not tracked portable
+    # snapshots. Only the tracked, shared token skill has provider proof.
+    if root_token in baseline:
+        candidates[root_token] = ("", root_token)
+    working: dict[str, bytes] = {}
+    limit = 1024 * 1024
+    for name in candidates:
+        try:
+            current = _bounded_regular(root / name, limit)
+        except (OSError, ValueError):
+            continue
+        if current != baseline.get(name):
+            working[name] = current
+    if not working:
+        return {}
+
+    marker_paths = {f"{provider}/capability-generation.json" for provider, _ in
+                    (candidates[name] for name in working) if provider}
+    if root_token in working:
+        marker_paths.update(f"{provider}/capability-generation.json" for provider in provider_roots)
+    wanted = set(working) | marker_paths
+    committed = _committed_regular_source_blobs(root, git, wanted, limit)
+
+    def unique_fields(pairs):
+        value = {}
+        for name, item in pairs:
+            if name in value:
+                raise ValueError("Duplicate provider marker field")
+            value[name] = item
+        return value
+
+    proofs: dict[str, dict[str, str]] = {}
+    for marker_path in marker_paths:
+        raw = committed.get(marker_path)
+        if raw is None:
+            continue
+        try:
+            # Even a committed valid marker is not authority when its current
+            # copy has been edited, replaced, or linked.
+            if _bounded_regular(root / marker_path, limit) != raw:
+                continue
+            marker = json.loads(raw, object_pairs_hook=unique_fields)
+            if (not isinstance(marker, dict)
+                    or set(marker) != {"schema_version", "generator_contract", "capability_generation", "files", "content_id"}
+                    or type(marker["schema_version"]) is not int or marker["schema_version"] != 1
+                    or type(marker["generator_contract"]) is not int or marker["generator_contract"] != 2
+                    or not isinstance(marker["capability_generation"], str) or not marker["capability_generation"]
+                    or not isinstance(marker["files"], dict) or not 1 <= len(marker["files"]) <= 1024):
+                continue
+            basis = {key: value for key, value in marker.items() if key != "content_id"}
+            digest = hashlib.sha256(json.dumps(basis, sort_keys=True, ensure_ascii=False,
+                                               separators=(",", ":")).encode("utf-8")).hexdigest()
+            if marker["content_id"] != digest or any(
+                not isinstance(name, str) or not name or "\\" in name or "\0" in name
+                or name.startswith("/") or ":" in name or ".." in name.split("/")
+                or not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None
+                for name, value in marker["files"].items()
+            ):
+                continue
+            proofs[marker_path.rsplit("/", 1)[0]] = marker["files"]
+        except (OSError, ValueError, UnicodeError, RecursionError):
+            continue
+    admitted = {}
+    for name, current in working.items():
+        old = committed.get(name)
+        if old is None or old != current:
+            continue
+        provider, relative = candidates[name]
+        digest = hashlib.sha256(old).hexdigest()
+        valid = (proofs.get(provider, {}).get(relative) == digest if provider
+                 else any(proof.get(relative) == digest for proof in proofs.values()))
+        if valid:
+            admitted[name] = old
+    return admitted
+
+
 def _in_place_portable_assets(root: Path) -> dict[str, bytes]:
     """Independent portable bytes, never a self-comparison of mutable targets."""
     baseline: dict[str, bytes] = {}
@@ -4942,6 +5084,7 @@ def _in_place_portable_assets(root: Path) -> dict[str, bytes]:
              if (root / "plugins" / provider / "local-ai-hub" / entrypoint).is_file()]
     git = shutil.which("git")
     if git:
+        baseline.update(_committed_generated_skill_preimages(root, git, shared, baseline))
         for name in names:
             if name in baseline:
                 continue
@@ -4953,6 +5096,68 @@ def _in_place_portable_assets(root: Path) -> dict[str, bytes]:
             except (OSError, subprocess.SubprocessError):
                 break
     return baseline
+
+
+def _portable_source_publication(
+    root: Path, baseline: dict[str, bytes],
+) -> tuple[dict[str, bytes], dict[str, tuple[bytes | None, bytes]]]:
+    """Plan final portable markers and only the exact supplemental source writes."""
+    from local_ai_hub.generated_assets import (
+        PORTABLE_PROVIDER_MANIFESTS, PORTABLE_PROVIDER_SOURCE_COPIES, _regular_target,
+    )
+    from tools.provider_generation_migration import _bounded_regular
+    from tools.sync_provider_docs import provider_capability_manifests
+
+    expected = expected_portable_provider_files(root)
+    version = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8")).get("project", {}).get("version")
+    if not isinstance(version, str) or not version.strip():
+        raise ValueError("Project version is missing from pyproject.toml")
+    limit = 1024 * 1024
+    updates: dict[str, tuple[bytes | None, bytes]] = {}
+    manifest_changes: dict[str, tuple[bytes, bytes]] = {}
+    runtime_overrides: dict[Path, bytes] = {}
+    for provider, relative_manifest in PORTABLE_PROVIDER_MANIFESTS.items():
+        plugin = f"plugins/{provider}/local-ai-hub"
+        for relative in PORTABLE_PROVIDER_SOURCE_COPIES:
+            name = f"{plugin}/{relative}"
+            path = _regular_target(root, name)
+            desired = expected[path]
+            current = _bounded_regular(path, limit) if path.is_file() else None
+            if current == desired:
+                continue
+            if current is not None and baseline.get(name) != current:
+                raise ValueError(f"managed generation conflict: {name}")
+            updates[name] = (current, desired)
+        name = f"{plugin}/{relative_manifest}"
+        path = _regular_target(root, name)
+        current = _bounded_regular(path, limit)
+        manifest = json.loads(current)
+        if not isinstance(manifest, dict) or manifest.get("name") != "local-ai-hub":
+            raise ValueError(f"Provider plugin manifest is not a Local AI Hub manifest: {name}")
+        if manifest.get("version") != version:
+            manifest["version"] = version
+            desired = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            manifest_changes[name] = (current, desired)
+            runtime_overrides[path] = desired
+    if manifest_changes:
+        git = shutil.which("git")
+        committed = _committed_regular_source_blobs(root, git, set(manifest_changes), limit) if git else {}
+        for name, pair in manifest_changes.items():
+            if committed.get(name) != pair[0]:
+                raise ValueError(f"managed generation conflict: {name}")
+            updates[name] = pair
+
+    # Both the managed generation and the provider cache verification see the
+    # final canonical marker bytes. No later provider-marker writer runs.
+    assets = {path.relative_to(root).as_posix(): content
+              for path, content in provider_capability_manifests(
+                  root, generated_files=expected, runtime_overrides=runtime_overrides,
+              ).items()}
+    for name in ("plugins/antigravity/local-ai-hub/rules/AGENTS.md", "plugins/codex/local-ai-hub/AGENTS.md"):
+        path = _regular_target(root, name)
+        if path.is_file():
+            assets[name] = expected[path]
+    return assets, updates
 
 
 def build_codex_mcp_entries(install_dir: Path, hub_python: Path, serena: Path | None, cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -6233,18 +6438,16 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         sync_packaged_defaults()
         source_is_install = install_dir.resolve() == SOURCE_ROOT.resolve()
         configure_selected = not args.skip_agent_config and bool(cfg.get("setup", {}).get("install_agent_configs", True))
+        profiled_source = should_include_profiled_plugin_assets(cfg, SOURCE_ROOT, source_root=SOURCE_ROOT)
         if not (source_is_install and configure_selected):
             _write_current_generated(
                 cfg, SOURCE_ROOT, hub_python,
                 portable_root=_verified_portable_source_root(),
-                include_profiled_plugin_assets=should_include_profiled_plugin_assets(
-                    cfg, SOURCE_ROOT, source_root=SOURCE_ROOT,
-                ),
+                include_profiled_plugin_assets=profiled_source,
+                **({} if profiled_source else {"source_portable_snapshot": True}),
                 **({"recover_owned_generated_conflicts": True} if source_is_install else {}),
             )
         try:
-            if not should_include_profiled_plugin_assets(cfg, SOURCE_ROOT, source_root=SOURCE_ROOT):
-                generate_provider_plugin_skills()
             sync_generated_prompt_policies()
         except Exception as exc:
             log(f"Provider plugin skill generation failed: {exc}")

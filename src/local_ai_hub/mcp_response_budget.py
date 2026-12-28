@@ -1,7 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextvars import ContextVar
+import math
+import re
+import threading
 from typing import Any
+import weakref
 
 from .mcp_context_guard import get_mcp_server_module
 from .projection import EVIDENCE_PROVENANCE_FIELDS, has_evidence_provenance, mark_evidence_projection_partial
@@ -15,7 +20,7 @@ from .search_page_metadata import exact_search_metadata
 EVIDENCE_PAGE_FIELDS = (
     "success", "evidence_id", "root", "path", "file_sha256", "start_line", "end_line",
     "stale", "source_verified", "text", "slices", "offset", "next_offset", "total_chars",
-    "partial", "truncated", "complete", "has_more", "budget_limited",
+    "partial", "truncated", "complete", "has_more", "budget_limited", "requested_max_chars", "effective_max_chars",
 )
 
 
@@ -25,6 +30,203 @@ def is_evidence_page(value: Any, tool: str, action: Any) -> bool:
         and isinstance(value, dict) and value.get("success") is True
         and isinstance(value.get("evidence_id"), str) and "artifact_id" not in value
     )
+
+
+# Binary MCP calls request stored metadata only. Never return inline bytes or
+# imply this receipt reverified the underlying payload digest.
+BINARY_ARTIFACT_METADATA_FIELDS = ("success", "artifact_id", "kind", "mime_type", "encoding",
+                                   "size_bytes", "sha256", "identity", "binary_payload", "request_id")
+_BINARY_ARTIFACT_POINTER = "available through /api/artifact/get with binary=true"
+
+
+def is_binary_artifact_metadata(value: Any, tool: str, arguments: dict[str, Any]) -> bool:
+    return (tool == "local_ai_artifact" and arguments.get("action") in (None, "", "get", "slice")
+            and arguments.get("binary") is True and isinstance(value, dict) and value.get("success") is True)
+
+
+def binary_artifact_metadata_receipt(value: dict[str, Any], artifact_id: Any) -> dict[str, Any] | None:
+    kind, mime = value.get("kind"), value.get("mime_type")
+    size, digest, identity = value.get("size_bytes"), value.get("sha256"), value.get("identity")
+    if (value.get("success") is not True or not isinstance(artifact_id, str) or not artifact_id
+            or value.get("artifact_id") != artifact_id or not isinstance(kind, str)
+            or not isinstance(mime, str) or not (mime.startswith("image/") or mime == "application/octet-stream")
+            or value.get("encoding") != "base64" or type(size) is not int or size < 0
+            or not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+            or not isinstance(identity, dict) or type(identity.get("size_bytes")) is not int
+            or any(key in value for key in ("data_base64", "blob", "binary_data", "text", "slices"))
+            or value.get("binary_payload", _BINARY_ARTIFACT_POINTER) != _BINARY_ARTIFACT_POINTER):
+        return None
+    # The current store publishes these exact six identity fields. Unknown
+    # extensions are not a license to send more artifact data to the agent.
+    expected = {"artifact_id": artifact_id, "kind": kind, "mime_type": mime,
+                "encoding": "base64", "size_bytes": size, "checksum": digest}
+    if any(identity.get(key) != item for key, item in expected.items()):
+        return None
+    receipt = {"success": True, **{key: item for key, item in expected.items() if key != "checksum"},
+               "sha256": digest, "identity": expected, "binary_payload": _BINARY_ARTIFACT_POINTER}
+    request_id = value.get("request_id")
+    if isinstance(request_id, str) and request_id and len(request_id) <= 160 and not any(
+            ord(char) < 32 or ord(char) == 127 for char in request_id):
+        receipt["request_id"] = request_id
+    return receipt
+
+
+def invalid_binary_artifact_metadata() -> dict[str, Any]:
+    return {"success": False, "status_code": 502, "terminal": True, "retryable": False,
+            "error": "Artifact server returned invalid binary metadata. Update or repair Hub runtime."}
+
+
+# File inventory rows are complete relative paths from a single backend page.
+# Generic text/list clipping must never advance its offset over omitted rows.
+FILE_PAGE_FIELDS = ("success", "root", "pattern", "files", "count", "total_matches",
+                    "limit", "offset", "has_more")
+
+
+def is_file_page(value: Any, tool: str, action: Any) -> bool:
+    return (tool == "local_ai_repo" and action == "find_files"
+            and isinstance(value, dict) and value.get("success") is True)
+
+
+def valid_file_page(value: dict[str, Any]) -> bool:
+    from .search_pagination import MAX_PAGE_SIZE, MAX_PAGE_WINDOW
+
+    if any(key not in value for key in FILE_PAGE_FIELDS):
+        return False
+    files = value["files"]
+    if (value["success"] is not True or not isinstance(files, list)
+            or any(not isinstance(path, str) or not path or "\x00" in path for path in files)
+            or any(not isinstance(value[key], str) or not value[key] for key in ("root", "pattern"))
+            or any(type(value[key]) is not int for key in ("count", "total_matches", "limit", "offset"))
+            or not 1 <= value["limit"] <= MAX_PAGE_SIZE or not 0 <= value["offset"] < MAX_PAGE_WINDOW
+            or value["total_matches"] < 0 or type(value["has_more"]) is not bool):
+        return False
+    expected = min(value["limit"], max(0, value["total_matches"] - value["offset"]))
+    return (len(files) == value["count"] == expected
+            and value["has_more"] is (value["offset"] + expected < value["total_matches"]))
+
+
+def file_page_prefix(value: dict[str, Any], count: int) -> dict[str, Any]:
+    from .search_pagination import MAX_PAGE_WINDOW
+
+    page = {key: value[key] for key in FILE_PAGE_FIELDS}
+    end = page["offset"] + count
+    more = end < page["total_matches"]
+    page.update(files=value["files"][:count], count=count, has_more=more,
+                truncated=count < len(value["files"]),
+                next_offset=end if more and count and end < MAX_PAGE_WINDOW else None)
+    if more and page["next_offset"] is None:
+        page["continuation_reason"] = "page_window_limit"
+    request_id = value.get("request_id")
+    if isinstance(request_id, str) and request_id and len(request_id) <= 160 and not any(
+            ord(char) < 32 or ord(char) == 127 for char in request_id):
+        page["request_id"] = request_id
+    return page
+
+
+def invalid_file_page() -> dict[str, Any]:
+    return {"success": False, "status_code": 502, "terminal": True, "retryable": False,
+            "error": "File inventory server returned an invalid page receipt. Update or repair Hub runtime."}
+
+
+# Workspace inventory is a list of identities, not arbitrary retrieval text.
+WORKSPACE_PAGE_FIELDS = ("success", "workspaces", "total", "limit", "offset", "count",
+                         "has_more", "next_offset", "truncated", "continuation_reason")
+_WORKSPACE_COUNTS = ("chunks", "files", "chunked_files", "index_generation", "read_uncertain_files", "route_epoch")
+_WORKSPACE_FLAGS = ("coverage_observed", "coverage_unknown", "fully_indexed")
+_WORKSPACE_ROUTE_FIELDS = ("active_profile", "route_status", "route_observation_scope")
+
+
+def is_workspace_page(value: Any, tool: str, action: Any) -> bool:
+    return (tool == "local_ai_rag" and action == "list" and isinstance(value, dict)
+            and value.get("success") is True)
+
+
+def _workspace_row(value: Any) -> dict[str, Any] | None:
+    """Only the published workspace identity, coverage and registration observation."""
+    if not isinstance(value, dict):
+        return None
+    workspace = value.get("workspace_id")
+    registration = value.get("registration_status")
+    if (not isinstance(workspace, str) or not workspace or "\x00" in workspace
+            or registration not in ("registered", "unregistered", "unknown")
+            or any(field not in value for field in ("chunks", "files"))):
+        return None
+    row = {"workspace_id": workspace, "registration_status": registration}
+    for key in _WORKSPACE_COUNTS:
+        if key in value:
+            item = value[key]
+            if item is not None and (type(item) is not int or item < 0):
+                return None
+            row[key] = item
+    for key in _WORKSPACE_FLAGS:
+        if key in value:
+            if type(value[key]) is not bool:
+                return None
+            row[key] = value[key]
+    for key in _WORKSPACE_ROUTE_FIELDS:
+        if key in value:
+            if not isinstance(value[key], str):
+                return None
+            row[key] = value[key]
+    if registration == "registered":
+        preprocessing = value.get("preprocessing")
+        updated_at = preprocessing.get("updated_at") if isinstance(preprocessing, dict) else None
+        if (not isinstance(value.get("root"), str) or not value["root"] or "\x00" in value["root"]
+                or not isinstance(value.get("project"), str) or "root_available" not in value
+                or (value["root_available"] is not None and type(value["root_available"]) is not bool)
+                or not isinstance(preprocessing, dict)
+                or not all(isinstance(preprocessing.get(key), str) for key in ("status", "phase"))
+                or type(updated_at) not in (int, float)
+                or (type(updated_at) is float and not math.isfinite(updated_at))):
+            return None
+        row.update(root=value["root"], project=value["project"], root_available=value["root_available"],
+                   preprocessing={key: preprocessing[key] for key in ("status", "phase", "updated_at")})
+    elif any(key in value for key in ("root", "project", "root_available", "preprocessing")):
+        # An unregistered or ambiguous workspace is not an authoritative root.
+        return None
+    return row
+
+
+def workspace_page_receipt(value: dict[str, Any], *, limit: int, offset: int) -> dict[str, Any] | None:
+    from .rag_constants import RAG_WORKSPACE_MAX_LIMIT, RAG_WORKSPACE_MAX_OFFSET
+
+    if (value.get("success") is not True or not isinstance(value.get("workspaces"), list)
+            or any(type(value.get(k)) is not int for k in ("total", "limit", "offset"))
+            or value["limit"] != limit or value["offset"] != offset
+            or not 1 <= limit <= RAG_WORKSPACE_MAX_LIMIT or not 0 <= offset <= RAG_WORKSPACE_MAX_OFFSET
+            or value["total"] < 0
+            or len(value["workspaces"]) != min(limit, max(0, value["total"] - offset))):
+        return None
+    rows = [_workspace_row(row) for row in value["workspaces"]]
+    if any(row is None for row in rows) or len({row["workspace_id"] for row in rows}) != len(rows):
+        return None
+    page = {"success": True, "workspaces": rows, "total": value["total"], "limit": limit, "offset": offset}
+    request_id = value.get("request_id")
+    if isinstance(request_id, str) and request_id and len(request_id) <= 160 and not any(
+            ord(char) < 32 or ord(char) == 127 for char in request_id):
+        page["request_id"] = request_id
+    return page
+
+
+def workspace_page_prefix(value: dict[str, Any], count: int) -> dict[str, Any]:
+    from .rag_constants import RAG_WORKSPACE_MAX_OFFSET
+
+    page = {key: value[key] for key in ("success", "total", "limit", "offset")}
+    end = page["offset"] + count
+    more = end < page["total"]
+    page.update(workspaces=value["workspaces"][:count], count=count, has_more=more,
+                truncated=count < len(value["workspaces"]),
+                next_offset=end if more and count and end <= RAG_WORKSPACE_MAX_OFFSET else None)
+    if more and page["next_offset"] is None:
+        page["continuation_reason"] = "page_window_limit"
+    if "request_id" in value:
+        page["request_id"] = value["request_id"]
+    return page
+
+
+def invalid_workspace_page() -> dict[str, Any]:
+    return {"success": False, "status_code": 502, "terminal": True, "retryable": False,
+            "error": "RAG workspace inventory returned an invalid page receipt. Update or repair Hub runtime."}
 
 
 def _subminimum_budget_rejection(options: dict[str, Any]) -> dict[str, Any] | None:
@@ -134,33 +336,212 @@ def _response_budget(task_kind: str, options: dict[str, Any]) -> tuple[int, str,
     return max(128, requested), profile, str(options.get("reuse_key") or "")[:160], (services_module.RESPONSE_BUDGET_ENABLED or explicit_budget)
 
 
-def _reuse_state(key: str, value: Any) -> tuple[bool, Any]:
-    services_module = get_mcp_server_module()
+# Reuse is optional. Exact selection metadata is kept in memory only, with
+# a small cap; oversized or non-JSON-shaped requests simply receive full results.
+_REUSE_LOCK = threading.Lock()
+# An SDK call's context baseline is only eligible after the final wire budget
+# and public projection succeed. This is not a network/client-read ACK.
+_PENDING_WIRE_CONTEXT_REUSE: ContextVar[list[dict[str, Any] | None] | None] = ContextVar(
+    "pending_wire_context_reuse", default=None,
+)
+_REUSE_SELECTION_ITEMS = 512
+_REUSE_SELECTION_CHARS = 8192
+_REUSE_SELECTION_DEPTH = 8
+_REUSE_RESPONSE_CONTROLS = frozenset({"reuse_key", "response_profile", "max_response_tokens"})
+
+
+def _reuse_scope_key(services_module: Any, key: str, task_kind: str) -> tuple[Any, ...] | None:
     if not key:
-        return False, None
-    # Transport correlation changes for each request, even when its answer does
-    # not. Retain the current identity in the response and stored snapshot.
-    identity = {field: item for field, item in value.items() if field != "request_id"} if isinstance(value, dict) else value
-    digest = services_module.hashlib.sha256(repr(services_module._normalize_deterministic(identity)).encode("utf-8", errors="replace")).hexdigest()
-    previous = services_module._REUSE_DIGESTS.get(key)
-    previous_value = services_module._REUSE_VALUES.get(key)
-    services_module._REUSE_DIGESTS[key] = digest
-    services_module._REUSE_VALUES[key] = value
-    services_module._REUSE_DIGESTS.move_to_end(key)
-    services_module._REUSE_VALUES.move_to_end(key)
+        return None
+    options = services_module._CURRENT_RESPONSE_OPTIONS.get()
+    raw_key = options.get("reuse_key", key)
+    # The public response budget truncates its echoed key; never join two
+    # distinct caller keys based on that truncated prefix.
+    if type(raw_key) is not str or raw_key != key or len(raw_key) > 160:
+        return None
+    try:
+        from mcp.server.lowlevel.server import request_ctx
+        from mcp.server.session import ServerSession
+        session = request_ctx.get().session
+    except (ImportError, LookupError, AttributeError):
+        session = None
+    if session is None:
+        if services_module._SHARED_HTTP_TRANSPORT:
+            # Never substitute a process-wide namespace for a shared client.
+            return None
+        owner = None  # Standalone direct-Python callers are process-local.
+    else:
+        if (not isinstance(session, ServerSession) or type(session).__hash__ is not object.__hash__
+                or type(session).__eq__ is not object.__eq__):
+            return None
+        try:
+            owner = weakref.ref(session)
+            hash(owner)  # Keep a stable hash even after the session is collected.
+        except TypeError:
+            return None
+    # Include the exact dispatched tool arguments, not a guessed subset of
+    # roots. Only the three response-shaping controls are excluded. This also
+    # scopes path, workspace, task, query, page/offset, revision and any new
+    # action arguments automatically; no source read or extra payload hash.
+    arguments = options.get("arguments", {})
+    if not isinstance(arguments, dict):
+        return None
+    if len(arguments) > _REUSE_SELECTION_ITEMS or any(type(name) is not str for name in arguments):
+        return None
+    remaining_items = _REUSE_SELECTION_ITEMS
+    remaining_chars = _REUSE_SELECTION_CHARS
+    def freeze(value: Any, depth: int = 0) -> Any:
+        nonlocal remaining_items, remaining_chars
+        remaining_items -= 1
+        if remaining_items < 0 or depth > _REUSE_SELECTION_DEPTH:
+            raise ValueError("reuse selection limit")
+        kind = type(value)
+        if kind is str:
+            remaining_chars -= len(value)
+            if remaining_chars < 0:
+                raise ValueError("reuse selection text limit")
+            return ("str", value)
+        if kind is bool or value is None:
+            return ("bool", value) if kind is bool else ("null",)
+        if kind is int and value.bit_length() <= 128:
+            return ("int", value)
+        if kind is float and math.isfinite(value):
+            return ("float", value.hex())
+        if kind is list or kind is tuple:
+            if len(value) > remaining_items:
+                raise ValueError("reuse selection sequence limit")
+            return ("sequence", tuple(freeze(item, depth + 1) for item in value))
+        if kind is dict:
+            if len(value) > remaining_items or any(type(name) is not str for name in value):
+                raise ValueError("reuse selection mapping limit")
+            return ("mapping", tuple((freeze(name, depth + 1), freeze(value[name], depth + 1))
+                                     for name in sorted(value)))
+        raise ValueError("unsupported reuse selection")
+    try:
+        selection = freeze({name: value for name, value in arguments.items() if name not in _REUSE_RESPONSE_CONTROLS})
+        context = freeze((options.get("tool", ""), options.get("action", ""), task_kind,
+                          services_module._CURRENT_OPENCODE_SESSION_ID.get(),
+                          services_module._CURRENT_OPENCODE_CLIENT_INSTANCE_ID.get()))
+    except (TypeError, ValueError, RecursionError):
+        return None
+    # SDK object identity is an authority boundary. OpenCode's declared IDs
+    # only narrow the namespace inside that session; they are not authorizers.
+    return (owner, context, selection, raw_key)
+
+
+def _store_reuse_snapshot(services_module: Any, scoped_key: tuple[Any, ...], digest: str, snapshot: Any) -> None:
+    """Store and bound a pair under the caller's reuse lock."""
+    services_module._REUSE_DIGESTS[scoped_key] = digest
+    services_module._REUSE_VALUES[scoped_key] = snapshot
+    services_module._REUSE_DIGESTS.move_to_end(scoped_key)
+    services_module._REUSE_VALUES.move_to_end(scoped_key)
     while len(services_module._REUSE_DIGESTS) > services_module.RESPONSE_REUSE_LIMIT:
         services_module._REUSE_DIGESTS.popitem(last=False)
     while len(services_module._REUSE_VALUES) > services_module.RESPONSE_REUSE_LIMIT:
         services_module._REUSE_VALUES.popitem(last=False)
-    return previous == digest, previous_value
+
+
+def _reuse_state(key: str, value: Any, *, task_kind: str = "") -> tuple[bool, Any]:
+    if not key:
+        return False, None
+    services_module = get_mcp_server_module()
+    pending = _PENDING_WIRE_CONTEXT_REUSE.get() if task_kind == "context" else None
+    scoped_key = _reuse_scope_key(services_module, key, task_kind)
+    if scoped_key is None:
+        if pending is not None:
+            pending.append(None)
+        return False, None
+    # Transport correlation changes for each request, even when its answer does
+    # not. Retain the current identity in the response and stored snapshot.
+    identity = {field: item for field, item in value.items() if field != "request_id"} if isinstance(value, dict) else value
+    normalized = services_module._normalize_deterministic(identity)
+    digest = services_module.hashlib.sha256(repr(normalized).encode("utf-8", errors="replace")).hexdigest()
+    # Reuse the already detached normalized snapshot, preserving top-level
+    # field order and the request identity. Later projection of the current
+    # result must not mutate the cached digest's corresponding baseline.
+    snapshot = ({field: (services_module._normalize_deterministic(item) if field == "request_id" else normalized[field])
+                 for field, item in value.items()} if isinstance(value, dict) else normalized)
+    # Calls run on independent worker threads. Keep each digest and baseline
+    # paired through lookup, replacement, LRU trimming, and invalidation.
+    with _REUSE_LOCK:
+        previous = services_module._REUSE_DIGESTS.get(scoped_key)
+        previous_value = services_module._REUSE_VALUES.get(scoped_key) if previous is not None else None
+        if pending is None:
+            _store_reuse_snapshot(services_module, scoped_key, digest, snapshot)
+        else:
+            # Never let a concurrent or later request reuse a context before
+            # the final MCP response even knows whether it can deliver it.
+            pending.append({"key": scoped_key, "digest": digest, "snapshot": snapshot,
+                            "previous_digest": previous, "previous_snapshot": previous_value,
+                            "delta": None, "unchanged": False})
+        return previous == digest and previous_value is not None, previous_value
+
+
+def _remember_wire_context_delta(expected: dict[str, Any], *, unchanged: bool) -> None:
+    """Retain the already detached, exact expected delta for final comparison."""
+    pending = _PENDING_WIRE_CONTEXT_REUSE.get()
+    if pending and pending[-1] is not None:
+        pending[-1]["delta"] = expected
+        pending[-1]["unchanged"] = unchanged
+
+
+def _finish_wire_context_reuse(pending: list[dict[str, Any] | None], value: Any, *,
+                               services_module: Any, same_value: Callable[[Any, Any], bool]) -> None:
+    """Publish only a complete visible context or exact delta from this call."""
+    records = [receipt for receipt in pending if receipt is not None]
+    if not records:
+        return
+    # A compound result has no single proof that every nested context was sent.
+    valid = len(records) == 1 and isinstance(value, dict) and value.get("success") is True
+    if valid:
+        budget = value.get("response_budget")
+        valid = not (value.get("complete") is False or value.get("coverage_complete") is False
+                     or any(value.get(field) is True for field in ("partial", "truncated", "budget_limited", "response_truncated", "projection_incomplete", "context_truncated", "has_more"))
+                     or (isinstance(budget, dict) and budget.get("truncated") is True))
+    for receipt in records:
+        full = receipt["snapshot"]
+        expected_delta = receipt["delta"]
+        if expected_delta is not None:
+            delivered = (valid and receipt["previous_snapshot"] is not None and "delta" in value
+                         and same_value(value["delta"], expected_delta)
+                         and (not receipt["unchanged"] or value.get("unchanged") is True))
+        else:
+            # Only protocol diagnostics can be legitimately omitted from
+            # the final public envelope. Every semantic field must survive.
+            delivered = (valid and isinstance(full, dict)
+                         and any(name in full for name in ("context", "context_pack", "adaptive_context_pack", "task_context", "task_context_artifact_id", "artifact_id")) and all(
+                name in value and same_value(value[name], field)
+                for name, field in full.items()
+                if name not in {"response_budget", "token_efficiency", "_token_accounting", "request_id"}
+            ))
+        # Compare potentially large result values outside the cache lock.
+        # Only the small identity check and the paired LRU mutation are atomic.
+        with _REUSE_LOCK:
+            key = receipt["key"]
+            previous = services_module._REUSE_DIGESTS.get(key)
+            previous_snapshot = services_module._REUSE_VALUES.get(key) if previous is not None else None
+            if previous != receipt["previous_digest"] or previous_snapshot is not receipt["previous_snapshot"]:
+                continue  # Concurrent newer ownership: never erase or replace it.
+            if delivered:
+                _store_reuse_snapshot(services_module, key, receipt["digest"], full)
+            else:
+                # Failure/truncation does not establish a new baseline. A
+                # subsequent larger retry must send full context, not delta.
+                services_module._REUSE_DIGESTS.pop(key, None)
+                services_module._REUSE_VALUES.pop(key, None)
+
 
 def _context_delta_budget_error(value: Any, requested: int, reuse_key: str) -> dict[str, Any]:
-    # A rejected delta was never delivered. Forget its snapshot so a later call
-    # cannot incorrectly tell the caller that it already has the new context.
+    # A rejected delta was never delivered. Forget only its scoped snapshot so
+    # a later call cannot claim it already has the new context.
     services_module = get_mcp_server_module()
-    if reuse_key:
-        services_module._REUSE_DIGESTS.pop(reuse_key, None)
-        services_module._REUSE_VALUES.pop(reuse_key, None)
+    if _PENDING_WIRE_CONTEXT_REUSE.get() is None:
+        scoped_key = _reuse_scope_key(services_module, reuse_key, "context")
+        if scoped_key is not None:
+            with _REUSE_LOCK:
+                services_module._REUSE_DIGESTS.pop(scoped_key, None)
+                services_module._REUSE_VALUES.pop(scoped_key, None)
+    # A wire call invalidates only its exact prior receipt at finalization.
     result = {"success": False, "status_code": 413, "terminal": True, "retryable": False,
               "error": services_module._CONTEXT_DELTA_BUDGET_ERROR}
     if isinstance(value, dict):
@@ -707,16 +1088,36 @@ def _validate_context_pack_inputs(
         )
     return None
 
-def _bound_context_json(value: Any, depth: int = 0) -> Any:
-    services_module = get_mcp_server_module()
+def _bound_context_json_impl(value: Any, depth: int, recurse: Callable[[Any, int], Any]) -> Any:
     if depth > 5:
         return "[…depth…]"
     if isinstance(value, str):
         return value[:6000]
     if isinstance(value, list):
-        return [services_module._bound_context_json(item, depth + 1) for item in value[:64]]
+        return [recurse(item, depth + 1) for item in value[:64]]
     if isinstance(value, dict):
-        return {str(key)[:160]: services_module._bound_context_json(item, depth + 1) for key, item in list(value.items())[:64]}
+        return {str(key)[:160]: recurse(item, depth + 1) for key, item in list(value.items())[:64]}
     if value is None or isinstance(value, (bool, int, float)):
         return value
     return str(value)[:600]
+
+
+def _bound_context_json_recursor(services_module: Any) -> Callable[..., Any]:
+    # Capture the supplied owner once within the current synchronous projection.
+    # An explicit alternate hook still owns its recursive calls.
+    hook = services_module._bound_context_json
+    if hook is not _bound_context_json:
+        return hook
+
+    def bound(value: Any, depth: int = 0) -> Any:
+        return _bound_context_json_impl(value, depth, bound)
+
+    return bound
+
+
+def _bound_context_json(value: Any, depth: int = 0) -> Any:
+    if depth > 5 or not isinstance(value, (list, dict)):
+        # Scalar and terminal depth projection never consult service authority.
+        return _bound_context_json_impl(value, depth, _bound_context_json)
+    recurse = _bound_context_json_recursor(get_mcp_server_module())
+    return _bound_context_json_impl(value, depth, recurse)

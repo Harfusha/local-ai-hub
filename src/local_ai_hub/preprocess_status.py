@@ -428,11 +428,155 @@ def fetch_file_and_external_counts(
     return file_counts, external_by_root, pending_stub_counts, failed_enrichment_counts, unknown_enrichment_counts, terminal_enrichment_counts
 
 
+_BUSINESS_CARD_STATUS_MAX_BYTES = 1_048_576
+_BUSINESS_SOURCE_SCAN_STATES = (
+    "pending", "complete", "partial", "authorization_unavailable", "publication_unavailable", "unknown",
+)
+_BUSINESS_PAGE_SCAN_STATES = ("pending", "complete", "partial", "disabled")
+_BUSINESS_SOURCE_FAILURE_CODES = (
+    "not_authorized", "not_shared", "uninitialized", "changed",
+    "source_unavailable", "source_changed", "source_read_error", "writer_unavailable",
+    "analysis_limited", "unexpected_publication_outcome",
+)
+# These are deliberately only known status/counter scalars. Never select
+# evidence, claims, quotes, paths, prompts, arbitrary strings or draft content.
+_BUSINESS_CARD_STATUS_FIELDS = (
+    ("", "synthesis_pending", "bool", ()),
+    ("source_scan", "status", "enum", _BUSINESS_SOURCE_SCAN_STATES),
+    ("source_scan", "scanned_files", "count", ()),
+    ("source_scan", "skipped_files", "count", ()),
+    ("source_scan", "limited_files", "count", ()),
+    ("source_scan", "current_file_observations_processed", "count", ()),
+    ("source_scan", "last_failure_code", "enum", _BUSINESS_SOURCE_FAILURE_CODES),
+    ("page_scan", "status", "enum", _BUSINESS_PAGE_SCAN_STATES),
+    ("page_scan", "processed_files", "count", ()),
+    ("page_scan", "generated_pages", "count", ()),
+    ("page_scan", "failed_pages", "count", ()),
+    ("page_scan", "truncated_files", "count", ()),
+    ("page_scan", "uncited_evidence", "count", ()),
+    ("coverage", "source_files", "count", ()),
+    ("coverage", "files_with_current_cards", "count", ()),
+    ("coverage", "files_with_business_evidence", "count", ()),
+    ("coverage", "truncated", "bool", ()),
+    ("coverage", "complete", "bool", ()),
+    ("coverage", "source_check_limit_reached", "bool", ()),
+)
+_BUSINESS_CARD_STATUS_SECTIONS = ("source_scan", "page_scan", "coverage")
+
+
+def _business_progress_state(state: str, *, updated_at: Any = None) -> dict[str, Any]:
+    return {
+        "scope": "selected_project_cached_card_metadata", "state": state,
+        "card_updated_at": _wall_timestamp(updated_at), "source_freshness_checked": False,
+        "source_scan": None, "page_scan": None, "coverage": None, "synthesis_pending": None,
+    }
+
+
+def _scoped_business_card_status_query() -> str:
+    fields = []
+    for section, key, kind, choices in _BUSINESS_CARD_STATUS_FIELDS:
+        path = "$.business_logic." + (section + "." if section else "") + key
+        value = f"json_extract(card, '{path}')"
+        value_type = f"json_type(card, '{path}')"
+        if kind == "count":
+            safe = f"CASE WHEN {value_type}='integer' AND typeof({value})='integer' AND {value}>=0 THEN {value} END"
+        elif kind == "bool":
+            safe = f"CASE {value_type} WHEN 'true' THEN 1 WHEN 'false' THEN 0 END"
+        else:
+            literals = ",".join(f"'{choice}'" for choice in choices)
+            safe = f"CASE WHEN {value_type}='text' AND {value} IN ({literals}) THEN {value} END"
+        fields.extend((value_type, safe))
+    sections = ",".join(f"json_type(card, '$.business_logic.{section}')" for section in _BUSINESS_CARD_STATUS_SECTIONS)
+    # Materialize only the selected primary-key row. The nested CASE keeps
+    # oversized JSON out of json_valid/json_extract entirely. The full card
+    # never crosses the SQLite connection boundary.
+    return f"""WITH scoped AS MATERIALIZED (
+        SELECT root, updated_at, length(CAST(card_json AS BLOB)) AS byte_size,
+               CASE WHEN length(CAST(card_json AS BLOB)) <= {_BUSINESS_CARD_STATUS_MAX_BYTES}
+                    THEN CASE WHEN json_valid(card_json) THEN card_json END END AS card
+        FROM project_cards WHERE root=?
+    )
+    SELECT root, byte_size, updated_at, json_type(card),
+           json_type(card, '$.business_logic'), {sections}, {",".join(fields)}
+    FROM scoped"""
+
+
+def _decode_business_card_status(row: Any) -> dict[str, Any]:
+    size, updated_at, card_type, business_type = row[1:5]
+    if type(size) is not int or size < 0:
+        return _business_progress_state("invalid_card", updated_at=updated_at)
+    if size > _BUSINESS_CARD_STATUS_MAX_BYTES:
+        return _business_progress_state("card_too_large", updated_at=updated_at)
+    if card_type != "object" or business_type not in {"object", "null", None}:
+        return _business_progress_state("invalid_card", updated_at=updated_at)
+    receipt = _business_progress_state("not_reported", updated_at=updated_at)
+    if business_type != "object":
+        return receipt
+    section_types = dict(zip(_BUSINESS_CARD_STATUS_SECTIONS, row[5:8]))
+    sections: dict[str, dict[str, Any]] = {section: {} for section in _BUSINESS_CARD_STATUS_SECTIONS}
+    malformed = any(value not in {"object", "null", None} for value in section_types.values())
+    for index, (section, key, kind, choices) in enumerate(_BUSINESS_CARD_STATUS_FIELDS):
+        value_type, value = row[8 + 2 * index:10 + 2 * index]
+        if section and section_types[section] != "object":
+            continue
+        if value_type in {None, "null"}:
+            continue
+        if kind == "bool":
+            valid = value_type in {"true", "false"} and type(value) is int and value in {0, 1}
+            value = bool(value) if valid else None
+        elif kind == "count":
+            valid = value_type == "integer" and type(value) is int and value >= 0
+        else:
+            valid = value_type == "text" and isinstance(value, str) and value in choices
+        if not valid:
+            malformed = True
+            continue
+        if section:
+            sections[section][key] = value
+        else:
+            receipt[key] = value
+
+    coverage = sections["coverage"]
+    total = coverage.get("source_files")
+    if type(total) is int:
+        for key in ("files_with_current_cards", "files_with_business_evidence"):
+            count = coverage.get(key)
+            if type(count) is int and count > total:
+                coverage.pop(key)
+                malformed = True
+    for section, values in sections.items():
+        receipt[section] = values or None
+    scan_partial = any(
+        values.get("status") in {"partial", "unknown", "authorization_unavailable", "publication_unavailable"}
+        or (bool(values) and "status" not in values)
+        for values in (sections["source_scan"], sections["page_scan"])
+    ) or coverage.get("truncated") is True or coverage.get("complete") is False
+    if malformed or scan_partial:
+        receipt["state"] = "partial"
+    elif any(sections.values()) or receipt["synthesis_pending"] is not None:
+        receipt["state"] = "recorded"
+    return receipt
+
+
+def _business_progress_for_project(
+    root: str, observations: dict[str, dict[str, Any]], *, root_available: bool | None, metadata_only: bool,
+) -> dict[str, Any]:
+    if root_available is not True or metadata_only:
+        return _business_progress_state("unavailable")
+    return observations.get(root, _business_progress_state("no_project_card"))
+
+
 def fetch_derived_index_counts(
     con: sqlite3.Connection,
     roots: list[str],
+    *,
+    business_card_observations: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[dict[str, int], dict[str, int], dict[str, int]]:
-    """Batch-fetch source index, module cards, and project cards counts."""
+    """Batch-fetch counts; only an explicitly scoped status may project cached business metadata."""
+    if business_card_observations is not None:
+        if len(roots) > 1:
+            raise ValueError("Business card status requires one selected project")
+        business_card_observations.clear()
     source_counts: dict[str, int] = {}
     module_counts: dict[str, int] = {}
     project_card_counts: dict[str, int] = {}
@@ -443,6 +587,14 @@ def fetch_derived_index_counts(
             ("module_cards", module_counts),
             ("project_cards", project_card_counts),
         ):
+            if table == "project_cards" and business_card_observations is not None:
+                # project_cards.root is the primary key; the selected query
+                # replaces this count query rather than adding a read.
+                for card_row in con.execute(_scoped_business_card_status_query(), batch):
+                    card_root = str(card_row[0])
+                    target[card_root] = 1
+                    business_card_observations[card_root] = _decode_business_card_status(card_row)
+                continue
             count_rows = con.execute(
                 f"SELECT root, COUNT(*) FROM {table} WHERE root IN ({placeholders}) GROUP BY root",
                 batch,
@@ -1071,7 +1223,16 @@ def _derive_preprocess_status(
             con, failure_roots, enrichment_model, enrichment_pipeline, file_card_max_bytes
         ) if failure_roots else {}
 
-        source_counts, module_counts, project_card_counts = fetch_derived_index_counts(con, roots)
+        business_card_observations: dict[str, dict[str, Any]] | None = (
+            {} if root is not None and selected_roots is None and not include_vector_coverage else None
+        )
+        if business_card_observations is not None:
+            source_counts, module_counts, project_card_counts = fetch_derived_index_counts(
+                con, roots, business_card_observations=business_card_observations,
+            )
+        else:
+            # Global and paged status keep the original covering-index counts.
+            source_counts, module_counts, project_card_counts = fetch_derived_index_counts(con, roots)
 
         code_index_counts, code_index_known = _index_file_count_snapshot(
             getattr(preprocessor, "code_index", None), "Code-index", roots
@@ -1556,6 +1717,10 @@ def _derive_preprocess_status(
                 "lexical_files": source_count,
                 "deterministic_files": det_count if status_str != "complete" else None,
                 "module_cards": module_count, "project_cards": project_card_count,
+                **({"business_logic_progress": _business_progress_for_project(
+                    str(row["root"]), business_card_observations,
+                    root_available=root_available, metadata_only=metadata_only,
+                )} if business_card_observations is not None else {}),
                 "pending_stub_cards": pending_stub_cards,
                 "pending_file_card_enrichment": pending_stub_cards,
                 "failed_file_card_enrichment": failed_enrichment_counts.get(str(row["root"]), 0),
@@ -1587,17 +1752,21 @@ def _derive_preprocess_status(
         global_diagnostic = "Preprocessing startup recovery is unconfirmed. Restore state storage and resume all projects."
     route_error_reader = getattr(getattr(preprocessor, "background_gpu", None), "preprocessing_route_error", None)
     route_error = route_error_reader() if callable(route_error_reader) else None
-    if route_error != "registered_preprocessing_cpu_route_unavailable":
+    if (not isinstance(route_error, str)
+            or route_error not in {"registered_preprocessing_cpu_route_unavailable", "basalt_mini_request_unsupported"}):
         route_error = None
     if route_error:
         for project in projects:
             if project.get("waiting_reason") == "Waiting for preprocessing model or resources" and not project.get("paused"):
                 project["preprocessing_route_error"] = route_error
-    if (route_error and enabled and not (is_paused or mode_paused) and bg_allowed
+    if (route_error == "registered_preprocessing_cpu_route_unavailable" and enabled
+            and not (is_paused or mode_paused) and bg_allowed
             and any(p.get("waiting_reason") == "Waiting for preprocessing model or resources" for p in projects)
             and (global_diagnostic == "Background preprocessing is waiting for worker or model resources."
                  or global_diagnostic == "Waiting for preprocessing model or resources")):
         global_diagnostic = "Registered preprocessing CPU route unavailable. Check configured model files and isolated port."
+    if route_error == "basalt_mini_request_unsupported" and enabled and not (is_paused or mode_paused):
+        global_diagnostic += " Configured MiniCPM supports plain text only; structured preprocessing synthesis is disabled."
     status_counts: dict[str, int] = {}
     for project in projects:
         status = project["status"]

@@ -66,7 +66,7 @@ def test_cuda_route_does_not_load_cpu_candidate_when_fallback_is_disabled() -> N
     assert loaded == [0]
 
 
-def test_reranker_cuda_prediction_failure_falls_back_to_cpu() -> None:
+def test_reranker_cuda_prediction_failure_falls_back_to_cpu(synthetic_torch_distribution) -> None:
     """Exercise prediction fallback with an explicit synthetic dispatch grant."""
     rr = Reranker({"models": {"reranker_device": "cuda", "reranker_backend": "torch"}})
     

@@ -17,7 +17,7 @@ from collections import OrderedDict
 from concurrent.futures import ProcessPoolExecutor, TimeoutError
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -520,7 +520,7 @@ def parse_treesitter(
 
 def _parse_treesitter_internal(text: str, language: str, *, source_key: str | None = None,
                                include_business_guards: bool = False, full_business: bool = False,
-                               module_links_only: bool = False) -> dict[str, Any]:
+                               module_links_only: bool = False, include_test_code: bool = False) -> dict[str, Any]:
     """Internal synchronous parser execution."""
     if not text or not text.strip():
         return {"result": ([], [], []), "status": "empty", "parser": "tree_sitter", "syntax_error_count": 0}
@@ -589,7 +589,7 @@ def _parse_treesitter_internal(text: str, language: str, *, source_key: str | No
                 error_count_truncated = True
 
         if module_links_only:
-            if has_syntax_errors or key not in ("javascript", "typescript", "tsx", "csharp", "rust", "go"):
+            if has_syntax_errors or key not in ("javascript", "typescript", "tsx", "csharp", "rust", "go", "php"):
                 return {"status": "syntax_error" if has_syntax_errors else "unavailable", "module_links": None}
             try:
                 if key == "go":
@@ -604,6 +604,10 @@ def _parse_treesitter_internal(text: str, language: str, *, source_key: str | No
                     from .source_business_csharp_modules import extract_csharp_calls
 
                     links = extract_csharp_calls(root, source_bytes)
+                elif key == "php":
+                    from .source_business_php_modules import extract_php_static_references
+
+                    links = extract_php_static_references(root, source_bytes)
                 else:
                     from .source_business_js_modules import extract_module_calls
 
@@ -650,18 +654,25 @@ def _parse_treesitter_internal(text: str, language: str, *, source_key: str | No
                 node_limit = 1000000 if full_business else 10000
                 if full_business and root.descendant_count >= node_limit:
                     raise ValueError("business traversal limit")
+                skip_scope = (None if include_test_code else
+                              _explicit_test_scope_filter(root, source_bytes, key, node_limit))
                 if key in ("javascript", "typescript", "tsx", "csharp", "java"):
-                    guards = _extract_entry_guards(root, source_bytes, limit=observation_limit if full_business else 4, node_limit=node_limit)
-                extra_guards = _extract_failure_guards(root, source_bytes, key, limit=observation_limit, node_limit=node_limit)
-                existing_quotes = {item["quote"] for item in guards}
-                guards.extend(item for item in extra_guards if item["quote"] not in existing_quotes)
-                decisions = _extract_return_decisions(root, source_bytes, limit=observation_limit, node_limit=node_limit)
-                transitions = _extract_state_transitions(root, source_bytes, limit=observation_limit if full_business else 4, node_limit=node_limit)
+                    guards = _extract_entry_guards(root, source_bytes, limit=observation_limit if full_business else 4, node_limit=node_limit, skip_scope=skip_scope)
+                extra_guards = _extract_failure_guards(root, source_bytes, key, limit=observation_limit, node_limit=node_limit, skip_scope=skip_scope)
+                # Literal text alone can repeat in different methods. Only
+                # suppress the same cited location already observed as an entry guard.
+                existing_quotes = {(item["line_start"], item["quote"]) for item in guards}
+                guards.extend(item for item in extra_guards
+                              if (item["line_start"], item["quote"]) not in existing_quotes)
+                decisions = _extract_return_decisions(root, source_bytes, limit=observation_limit, node_limit=node_limit, skip_scope=skip_scope)
+                transitions = _extract_state_transitions(root, source_bytes, limit=observation_limit if full_business else 4, node_limit=node_limit, skip_scope=skip_scope)
                 sequences = _extract_call_sequences(root, source_bytes, key, limit=observation_limit, node_limit=node_limit)
-                if key in ("javascript", "typescript", "tsx"):
+                if key in ("javascript", "typescript", "tsx", "php", "csharp"):
                     from .source_business_parsed_flows import extract_conditional_return_flows
 
-                    conditional_flows = extract_conditional_return_flows(root, source_bytes, limit=observation_limit, node_limit=node_limit)
+                    conditional_flows = extract_conditional_return_flows(
+                        root, source_bytes, limit=observation_limit, node_limit=node_limit,
+                        language=key, skip_scope=skip_scope)
                 business_status = ("limited" if full_business and any(
                     len(items) >= observation_limit for items in (guards, extra_guards, decisions, transitions, sequences, conditional_flows)
                 ) else "ok")
@@ -708,7 +719,7 @@ def _worker_available(language: str) -> bool:
 
 def _worker_parse(text: str, language: str, source_key: str | None = None,
                   include_business_guards: bool = False, full_business: bool = False,
-                  module_links_only: bool = False) -> dict[str, Any]:
+                  module_links_only: bool = False, include_test_code: bool = False) -> dict[str, Any]:
     """Entrypoint executed in isolated worker subprocess."""
     global _IN_WORKER, _INIT_ATTEMPTED
     if not _IN_WORKER:
@@ -719,7 +730,7 @@ def _worker_parse(text: str, language: str, source_key: str | None = None,
         if module_links_only:
             return _parse_treesitter_internal(text, language, source_key=source_key, module_links_only=True)
         if include_business_guards:
-            return _parse_treesitter_internal(text, language, source_key=source_key, include_business_guards=True, full_business=full_business)
+            return _parse_treesitter_internal(text, language, source_key=source_key, include_business_guards=True, full_business=full_business, include_test_code=include_test_code)
         return (_parse_treesitter_internal(text, language, source_key=source_key)
                 if source_key is not None else _parse_treesitter_internal(text, language))
     except Exception as exc:
@@ -736,7 +747,7 @@ def _worker_module_links(items: list[tuple[str, str]]) -> list[dict[str, Any]]:
     return [_worker_parse(text, language, module_links_only=True) if text.strip() else
             {"status": "ok", "module_links": ({"package": "", "imports": [], "functions": []} if language == "go" else
                                              {"modules": [], "imports": [], "functions": []} if language == "rust" else
-                                             {"types": [], "callers": []} if language == "csharp" else
+                                             {"types": [], "callers": []} if language in {"csharp", "php"} else
                                               {"imports": [], "exports": [], "callers": []})}
             for text, language in items]
 
@@ -885,7 +896,8 @@ def parse_module_links_batch(items: list[tuple[str, str]], *, timeout: float) ->
 
 
 def parse_treesitter_with_status(text: str, language: str, *, source_key: str | None = None,
-                                 include_business_guards: bool = False, full_business: bool = False) -> dict[str, Any]:
+                                 include_business_guards: bool = False, full_business: bool = False,
+                                 include_test_code: bool = False) -> dict[str, Any]:
     """Return extracted syntax data and an explicit, bounded parser outcome."""
     if not isinstance(text, str) or not text.strip():
         return {"result": ([], [], []), "status": "empty", "parser": "tree_sitter", "syntax_error_count": 0}
@@ -923,8 +935,12 @@ def parse_treesitter_with_status(text: str, language: str, *, source_key: str | 
                 return disabled
             pool = _get_worker_pool()
             if include_business_guards:
-                future = (pool.submit(_worker_parse, text, language, source_key, True, True) if full_business
-                          else pool.submit(_worker_parse, text, language, source_key, True))
+                if include_test_code:
+                    future = pool.submit(_worker_parse, text, language, source_key, True, full_business,
+                                         False, True)
+                else:
+                    future = (pool.submit(_worker_parse, text, language, source_key, True, True) if full_business
+                              else pool.submit(_worker_parse, text, language, source_key, True))
             else:
                 future = (pool.submit(_worker_parse, text, language, source_key)
                           if source_key is not None else pool.submit(_worker_parse, text, language))
@@ -976,7 +992,8 @@ def parse_treesitter_with_status(text: str, language: str, *, source_key: str | 
 
     if include_business_guards:
         return _parse_treesitter_internal(text, language, source_key=source_key,
-                                         include_business_guards=True, full_business=full_business)
+                                         include_business_guards=True, full_business=full_business,
+                                         include_test_code=include_test_code)
     return (_parse_treesitter_internal(text, language, source_key=source_key)
             if source_key is not None else _parse_treesitter_internal(text, language))
 
@@ -985,6 +1002,93 @@ def _node_text(node: Any, source_bytes: bytes) -> str:
     if node is None:
         return ""
     return source_bytes[node.start_byte:node.end_byte].decode("utf-8", errors="replace").strip()
+
+
+def _literal_decision_label(node: Any, source_bytes: bytes, *, rust: bool) -> tuple[str, bytes] | None:
+    raw = source_bytes[node.start_byte:node.end_byte]
+    if node.type in {"integer", "integer_literal"} and re.fullmatch(rb"(?:0|[1-9][0-9]{0,8})", raw):
+        return "integer", raw
+    if rust and node.type == "boolean_literal" and raw in {b"true", b"false"}:
+        return "boolean", raw
+    if (node.type in ({"string_literal"} if rust else {"string", "encapsed_string"})
+            and len(raw) >= 2 and raw[:1] == raw[-1:] and raw[:1] in {b"'", b'"'}
+            and b"\\" not in raw[1:-1] and all(child.type == "string_content" for child in node.named_children)):
+        value = raw[1:-1]
+        # PHP switch uses loose comparison. Do not invent disjoint branches
+        # for numeric-looking string labels or mixed literal categories.
+        if not rust and re.fullmatch(rb"\s*[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\s*", value):
+            return None
+        return "string", value
+    return None
+
+
+def _qualified_attached_decision(node: Any, source_bytes: bytes, *, rust: bool) -> bool:
+    """Qualify only the exact existing PHP/Rust decision fragment for publication."""
+    block = node.child_by_field_name("body")
+    subject = node.child_by_field_name("value" if rust else "condition")
+    expected_block = "match_block" if rust else "switch_block"
+    if block is None or block.type != expected_block or subject is None:
+        return False
+
+    def php_reference(value: Any, depth: int = 0) -> bool:
+        if depth > 8:
+            return False
+        if value.type == "parenthesized_expression" and len(value.named_children) == 1:
+            return php_reference(value.named_children[0], depth + 1)
+        if value.type == "variable_name":
+            return len(value.named_children) == 1 and value.named_children[0].type == "name"
+        if value.type == "member_access_expression":
+            receiver, name = value.child_by_field_name("object"), value.child_by_field_name("name")
+            return (receiver is not None and name is not None and name.type == "name"
+                    and source_bytes[receiver.end_byte:name.start_byte].strip() == b"->"
+                    and php_reference(receiver, depth + 1))
+        return False
+
+    if (subject.type != "identifier" if rust else not php_reference(subject)):
+        return False
+    arms = [child for child in block.named_children if child.type not in {"comment", "line_comment", "block_comment"}]
+    if not arms:
+        return False
+    keys: set[tuple[str, bytes]] = set()
+    defaults = 0
+    for index, arm in enumerate(arms):
+        if rust:
+            if arm.type != "match_arm":
+                return False
+            pattern, returned = arm.child_by_field_name("pattern"), arm.child_by_field_name("value")
+            if pattern is None or returned is None or pattern.child_by_field_name("condition") is not None:
+                return False
+            value = source_bytes[returned.start_byte:returned.end_byte]
+            # The prior graph may display arbitrary Result expressions. Only
+            # literal/unit results qualify here, never a call or guarded pattern.
+            if (not 0 < len(value.decode("utf-8")) <= 120 or not (
+                    _literal_decision_label(returned, source_bytes, rust=True) is not None
+                    or (returned.type == "unit_expression" and value == b"()")
+                    or (returned.type == "float_literal" and not returned.named_children))):
+                return False
+            if source_bytes[pattern.start_byte:pattern.end_byte] == b"_":
+                if index != len(arms) - 1:
+                    return False
+                defaults += 1
+                continue
+            if len(pattern.named_children) != 1:
+                return False
+            label = pattern.named_children[0]
+        else:
+            # PHP switch graph already passed the direct literal return gate.
+            if arm.type == "default_statement":
+                defaults += 1
+                continue
+            if arm.type != "case_statement":
+                return False
+            label = arm.child_by_field_name("value")
+            if label is None:
+                return False
+        key = _literal_decision_label(label, source_bytes, rust=rust)
+        if key is None or key in keys:
+            return False
+        keys.add(key)
+    return defaults <= 1 and bool(keys) and len({kind for kind, _ in keys}) == 1
 
 
 def _switch_return_observations(statement: Any, name: Any, source_bytes: bytes) -> list[dict[str, Any]]:
@@ -1003,17 +1107,44 @@ def _switch_return_observations(statement: Any, name: Any, source_bytes: bytes) 
         return []
     results: list[dict[str, Any]] = []
     flow_complete = True
+    comment_types = {"comment", "line_comment", "block_comment"}
+    label_types = {"switch_label", "case_switch_label", "default_switch_label", "case_label", "default_label"}
+
+    def direct_literal_return(children: list[Any]) -> bool:
+        if len(children) != 1 or children[0].type != "return_statement":
+            return False
+        values = [child for child in children[0].named_children if child.type not in comment_types]
+        if len(values) != 1:
+            return False
+        value = values[0]
+        for _ in range(8):
+            if value.type not in {"expression_list", "parenthesized_expression"}:
+                break
+            if len(value.named_children) != 1:
+                return False
+            value = value.named_children[0]
+        if value.type in {"true", "false", "null", "null_literal", "boolean", "boolean_literal", "nil",
+                          "number", "number_literal", "integer", "integer_literal", "decimal_integer_literal",
+                          "hex_integer_literal", "octal_integer_literal", "binary_integer_literal", "int_literal",
+                          "float", "float_literal", "real_literal", "decimal_floating_point_literal",
+                          "hex_floating_point_literal"}:
+            return not value.named_children
+        return (value.type in {"string", "string_literal", "encapsed_string", "interpreted_string_literal",
+                               "raw_string_literal", "character_literal", "char_literal"}
+                and all(child.type in {"string_content", "string_fragment", "string_literal_content",
+                                       "interpreted_string_literal_content", "raw_string_literal_content",
+                                       "character_literal_content", "escape_sequence"}
+                        for child in value.named_children))
+
     case_types = {"switch_case", "switch_default", "switch_section", "switch_block_statement_group",
                   "expression_case", "default_case", "case_statement", "default_statement"}
     for arm in (child for child in block.named_children if child.type in case_types):
         before_arm = len(results)
-        label_count = sum(
-            child.type in {"switch_label", "case_switch_label", "default_switch_label", "case_label", "default_label"}
-            for child in arm.named_children
-        )
+        label_count = sum(child.type in label_types for child in arm.named_children)
         if label_count > 1:
             flow_complete = False
         quote = _node_text(arm, source_bytes)
+        label_node = None
         if re.match(r"^default\s*:", quote):
             pattern = "default"
         else:
@@ -1032,6 +1163,20 @@ def _switch_return_observations(statement: Any, name: Any, source_bytes: bytes) 
             if not re.match(r"^case\s+" + re.escape(pattern) + r"\s*:", quote):
                 flow_complete = False
                 continue
+        statements = []
+        for child in arm.named_children:
+            if child == label_node or child.type in label_types | comment_types:
+                continue
+            if child.type == "statement_list":
+                statements.extend(grandchild for grandchild in child.named_children
+                                  if grandchild.type not in comment_types)
+            else:
+                statements.append(child)
+        # A visible return somewhere in a case is still a literal source
+        # observation. It is not a complete branch if another statement could
+        # execute first, change control flow, or make the return unreachable.
+        if not direct_literal_return(statements):
+            flow_complete = False
         children = list(arm.named_children)
         children.extend(grandchild for child in arm.named_children if child.type == "statement_list"
                         for grandchild in child.named_children)
@@ -1067,6 +1212,10 @@ def _switch_return_observations(statement: Any, name: Any, source_bytes: bytes) 
             if 4 <= len(quote) <= 500:
                 results[0]["process_flow"] = {"entry": "check", "steps": steps, "transitions": transitions}
                 results[0]["process_quote"] = quote
+                if _qualified_attached_decision(statement, source_bytes, rust=False):
+                    results[0].update(process_publication_qualified=True,
+                                      process_line_start=statement.start_point[0] + 1,
+                                      process_start_byte=statement.start_byte)
     return results
 
 
@@ -1213,7 +1362,92 @@ def _extract_call_sequences(root: Any, source_bytes: bytes, language: str, *, li
     return results
 
 
-def _extract_return_decisions(root: Any, source_bytes: bytes, *, limit: int = 16, node_limit: int = 10000) -> list[dict[str, Any]]:
+def _explicit_test_scope_filter(root: Any, source_bytes: bytes, language: str,
+                                node_limit: int) -> Callable[[Any], bool] | None:
+    """Recognize explicit test-only syntax, not names or runtime type resolution."""
+    if language == "rust":
+        def rust_test_scope(node: Any) -> bool:
+            if node.type not in {"mod_item", "function_item"}:
+                return False
+            attached = node.prev_named_sibling
+            # Rust attributes are siblings of their item. Stop at any prior
+            # declaration/expression rather than borrowing another item's marker.
+            for _ in range(32):
+                if attached is None:
+                    break
+                if attached.type == "attribute_item":
+                    marker = source_bytes[attached.start_byte:attached.end_byte]
+                    if re.fullmatch(rb"#\[\s*cfg\s*\(\s*test\s*\)\s*\]", marker):
+                        return True
+                    if node.type == "function_item" and re.fullmatch(rb"#\[\s*test\s*\]", marker):
+                        return True
+                elif attached.type not in {"line_comment", "block_comment", "comment"}:
+                    break
+                attached = attached.prev_named_sibling
+            return False
+        return rust_test_scope
+    if language != "csharp":
+        return None
+
+    markers = {b"Fact", b"FactAttribute", b"Theory", b"TheoryAttribute"}
+    # Bare [Fact]/[Theory] require an explicit unaliased file import; a
+    # project-wide using or a custom attribute is not inferred from the name.
+    imports_xunit = any(child.type == "using_directive" and re.fullmatch(
+        rb"(?:global\s+)?using\s+Xunit\s*;", source_bytes[child.start_byte:child.end_byte])
+        for child in root.named_children)
+    ambiguous = False
+    pending = [root]
+    visited = 0
+    # Same-file aliases/types can shadow Xunit and its short attribute names.
+    # Only declaration scopes are relevant, so skip executable bodies. If the
+    # bounded inventory is incomplete, do not use unqualified marker names.
+    scopes = {"compilation_unit", "namespace_declaration", "file_scoped_namespace_declaration",
+              "declaration_list", "class_declaration", "struct_declaration", "record_declaration",
+              "interface_declaration", "enum_declaration", "delegate_declaration"}
+    while pending and visited < node_limit:
+        node = pending.pop()
+        visited += 1
+        if node.type.startswith("preproc_"):
+            # Conditional declaration scopes are not resolved here.
+            ambiguous = True
+            break
+        if node.type in scopes or node.type == "using_directive":
+            name = node.child_by_field_name("name")
+            if name is not None and source_bytes[name.start_byte:name.end_byte] in markers | {b"Xunit"}:
+                ambiguous = True
+                break
+        if node.type in scopes:
+            pending.extend(reversed(node.named_children))
+    complete_unshadowed = not ambiguous and not pending
+
+    def csharp_test_scope(node: Any) -> bool:
+        if node.type != "method_declaration":
+            return False
+        for attributes in node.named_children:
+            if attributes.type != "attribute_list":
+                continue
+            if any(child.type == "attribute_target_specifier" and
+                   re.sub(rb"\s+", b"", source_bytes[child.start_byte:child.end_byte]) != b"method:"
+                   for child in attributes.named_children):
+                continue
+            for attribute in attributes.named_children:
+                if attribute.type != "attribute":
+                    continue
+                name = attribute.child_by_field_name("name")
+                if name is None:
+                    continue
+                marker = re.sub(rb"\s+", b"", source_bytes[name.start_byte:name.end_byte])
+                if marker.startswith(b"global::Xunit.") and marker[len(b"global::Xunit."):] in markers:
+                    return True
+                if complete_unshadowed and ((marker.startswith(b"Xunit.") and marker[len(b"Xunit."):] in markers)
+                            or (imports_xunit and marker in markers)):
+                    return True
+        return False
+    return csharp_test_scope
+
+
+def _extract_return_decisions(root: Any, source_bytes: bytes, *, limit: int = 16, node_limit: int = 10000,
+                              skip_scope: Callable[[Any], bool] | None = None) -> list[dict[str, Any]]:
     """Observe direct comparison, logical and arithmetic return expressions."""
     results: list[dict[str, Any]] = []
     pending = [root]
@@ -1225,6 +1459,8 @@ def _extract_return_decisions(root: Any, source_bytes: bytes, *, limit: int = 16
     while pending and visited < node_limit and len(results) < limit:
         node = pending.pop()
         visited += 1
+        if skip_scope is not None and skip_scope(node):
+            continue
         pending.extend(reversed(node.named_children))
         if node.type not in functions:
             continue
@@ -1252,6 +1488,12 @@ def _extract_return_decisions(root: Any, source_bytes: bytes, *, limit: int = 16
                 block = expression.child_by_field_name("body") if expression.type == "match_expression" else None
                 if block is not None and block.type == "match_block":
                     function = _node_text(name, source_bytes)
+                    # Bind every arm to this exact enclosing returned match,
+                    # independently of whether a complete process is supported.
+                    group_quote = (_node_text(statement, source_bytes)
+                                   if statement.end_byte - statement.start_byte <= 2000 else "")
+                    if not 4 <= len(group_quote) <= 500:
+                        group_quote = None
                     for arm in block.named_children[:64]:
                         if arm.type not in {"match_conditional_expression", "match_default_expression"}:
                             continue
@@ -1267,7 +1509,9 @@ def _extract_return_decisions(root: Any, source_bytes: bytes, *, limit: int = 16
                             results.append({"field": "business_rules", "source_kind": "parsed_match_decision",
                                 "line_start": arm.start_point[0] + 1,
                                 "value": f"In {function}, a match arm for {label} returns {returned}. Verify its domain meaning.",
-                                "quote": quote})
+                                "quote": quote, "decision_group_quote": group_quote,
+                                "decision_group_line_start": statement.start_point[0] + 1,
+                                "decision_group_start_byte": statement.start_byte})
                             if len(results) >= limit:
                                 return results
                     continue
@@ -1341,6 +1585,10 @@ def _extract_return_decisions(root: Any, source_bytes: bytes, *, limit: int = 16
                         "entry": "check", "steps": steps, "transitions": transitions,
                     }
                     match_rows[0]["process_quote"] = whole_quote
+                    if _qualified_attached_decision(match, source_bytes, rust=True):
+                        match_rows[0].update(process_publication_qualified=True,
+                                             process_line_start=match.start_point[0] + 1,
+                                             process_start_byte=match.start_byte)
                 results.extend(match_rows[:limit - len(results)])
                 continue
             if (statement.type == "expression_statement" and len(statement.named_children) == 1
@@ -1395,7 +1643,8 @@ def _extract_return_decisions(root: Any, source_bytes: bytes, *, limit: int = 16
     return results
 
 
-def _extract_state_transitions(root: Any, source_bytes: bytes, *, limit: int = 4, node_limit: int = 10000) -> list[dict[str, Any]]:
+def _extract_state_transitions(root: Any, source_bytes: bytes, *, limit: int = 4, node_limit: int = 10000,
+                          skip_scope: Callable[[Any], bool] | None = None) -> list[dict[str, Any]]:
     """Observe direct conditional state assignments without inferring execution."""
     results: list[dict[str, Any]] = []
     pending = [root]
@@ -1518,6 +1767,8 @@ def _extract_state_transitions(root: Any, source_bytes: bytes, *, limit: int = 4
     while pending and visited < node_limit and len(results) < limit:
         node = pending.pop()
         visited += 1
+        if skip_scope is not None and skip_scope(node):
+            continue
         pending.extend(reversed(node.named_children))
         if node.type not in {"if_statement", "if_expression"}:
             continue
@@ -1583,7 +1834,8 @@ def _extract_state_transitions(root: Any, source_bytes: bytes, *, limit: int = 4
     return results
 
 
-def _extract_failure_guards(root: Any, source_bytes: bytes, language: str, *, limit: int = 16, node_limit: int = 10000) -> list[dict[str, Any]]:
+def _extract_failure_guards(root: Any, source_bytes: bytes, language: str, *, limit: int = 16, node_limit: int = 10000,
+                          skip_scope: Callable[[Any], bool] | None = None) -> list[dict[str, Any]]:
     """Observe direct function guards with explicit failure exits when reached."""
     def children(node: Any) -> list[Any]:
         return [child for child in node.named_children if child.type not in {"comment", "line_comment", "block_comment"}]
@@ -1592,12 +1844,49 @@ def _extract_failure_guards(root: Any, source_bytes: bytes, language: str, *, li
         items = children(node)
         return items[0] if node.type == wrapper and len(items) == 1 else node
 
-    evidence: list[dict[str, Any]] = []
+    def simple_call(statement):
+        # A separate, deliberately narrow observation for audit/log calls
+        # preceding a direct exit. Do not infer the call's effect or success;
+        # reject nested calls, assignment/conditional expressions, closures,
+        # macros, and any unmodeled syntax inside the call.
+        if statement.type != "expression_statement":
+            return False
+        call = unwrap(statement, "expression_statement")
+        if call.type not in {
+            "call_expression", "function_call_expression", "invocation_expression",
+            "method_invocation", "member_call_expression", "scoped_call_expression",
+        }:
+            return False
+        simple_parts = {
+            "identifier", "name", "variable_name", "qualified_name", "namespace_name",
+            "qualified_identifier", "scoped_identifier", "field_identifier",
+            "this", "self", "super", "member_access_expression", "member_expression",
+            "selector_expression", "field_expression", "reference_expression",
+            "arguments", "argument_list", "argument",
+            "string", "string_literal", "string_content", "string_fragment",
+            "string_literal_content", "interpreted_string_literal", "interpreted_string_literal_content",
+            "escape_sequence", "integer", "integer_literal", "int_literal", "float", "float_literal",
+            "number", "real_literal", "boolean", "boolean_literal", "true", "false",
+            "null", "null_literal", "nil",
+        }
+        pending_parts = list(call.named_children)
+        visited_parts = 0
+        while pending_parts and visited_parts < 64:
+            part = pending_parts.pop()
+            visited_parts += 1
+            if part.type not in simple_parts:
+                return False
+            pending_parts.extend(part.named_children)
+        return not pending_parts
+
+    evidence = []
     pending = [root]
     visited = 0
     while pending and visited < node_limit and len(evidence) < limit:
         node = pending.pop()
         visited += 1
+        if skip_scope is not None and skip_scope(node):
+            continue
         if node.type in {"function_declaration", "method_declaration", "function_item", "function_definition",
                          "method_definition", "arrow_function", "function_expression", "constructor_declaration"}:
             name = node.child_by_field_name("name")
@@ -1626,9 +1915,15 @@ def _extract_failure_guards(root: Any, source_bytes: bytes, language: str, *, li
                     exits = children(consequence) if consequence.type in {
                         "block", "compound_statement", "statement_block", "statement_list",
                     } else [consequence]
-                    if len(exits) != 1:
+                    # Preserve the existing single-terminal observation. A
+                    # multi-statement branch is admitted only for up to three
+                    # simple call statements before that same terminal.
+                    if not 1 <= len(exits) <= 4 or (
+                        len(exits) > 1 and (guard.end_byte - guard.start_byte > 2000
+                                            or not all(simple_call(item) for item in exits[:-1]))
+                    ):
                         continue
-                    terminal = unwrap(exits[0], "expression_statement")
+                    terminal = unwrap(exits[-1], "expression_statement")
                     outcome = _node_text(terminal, source_bytes).strip().rstrip(";").strip()
                     if language == "rust":
                         failure = bool(re.match(r"^(?:return\s+Err\s*\(|(?:panic|unreachable)!\s*\()", outcome))
@@ -1653,8 +1948,14 @@ def _extract_failure_guards(root: Any, source_bytes: bytes, language: str, *, li
                     expression = _node_text(condition, source_bytes)
                     quote = _node_text(guard, source_bytes)
                     if 0 < len(function) <= 100 and 0 < len(expression) <= 180 and 4 <= len(quote) <= 500:
-                        evidence.append({"field": "business_rules", "value":
-                            f"In {function}, when reached, condition {expression}: {outcome[:90]}. Verify its domain meaning.",
+                        value = (
+                            f"In {function}, when reached, condition {expression}: {outcome[:90]}. Verify its domain meaning."
+                            if len(exits) == 1 else
+                            f"In {function}, condition {expression}: the branch contains "
+                            f"{len(exits) - 1} preceding call {'statement' if len(exits) == 2 else 'statements'} "
+                            f"followed by {outcome[:90]}. Verify its domain meaning."
+                        )
+                        evidence.append({"field": "business_rules", "value": value,
                             "line_start": guard.start_point[0] + 1, "quote": quote})
                         if len(evidence) >= limit:
                             break
@@ -1662,7 +1963,8 @@ def _extract_failure_guards(root: Any, source_bytes: bytes, language: str, *, li
     return evidence
 
 
-def _extract_entry_guards(root: Any, source_bytes: bytes, *, limit: int = 4, node_limit: int = 10000) -> list[dict[str, Any]]:
+def _extract_entry_guards(root: Any, source_bytes: bytes, *, limit: int = 4, node_limit: int = 10000,
+                          skip_scope: Callable[[Any], bool] | None = None) -> list[dict[str, Any]]:
     """Collect explicit entry guards inside the supervised parser worker."""
     evidence: list[dict[str, Any]] = []
     pending = [root]
@@ -1670,6 +1972,8 @@ def _extract_entry_guards(root: Any, source_bytes: bytes, *, limit: int = 4, nod
     while pending and visited < node_limit and len(evidence) < limit:
         node = pending.pop()
         visited += 1
+        if skip_scope is not None and skip_scope(node):
+            continue
         if node.type in {"function_declaration", "method_definition", "arrow_function", "function_expression",
                          "method_declaration", "constructor_declaration"}:
             name = node.child_by_field_name("name")

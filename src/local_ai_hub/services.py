@@ -36,7 +36,7 @@ from collections.abc import Sequence
 from concurrent.futures import wait as wait
 from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from . import __version__
 from .artifacts import ArtifactStore
@@ -1068,7 +1068,7 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
                 route["resident_execution_role"] = resident_execution_role
         return route
 
-    def _fallback_models(self, requested: str) -> list[str]:
+    def _fallback_models(self, requested: str, *, candidate_allowed: Callable[[str], bool] | None = None) -> list[str]:
         cfg = self.config.get("resilience", {})
         limit = configured_model_fallback_limit(self.config)
         if limit == 0:
@@ -1096,7 +1096,8 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
         for candidate in candidates:
             if (isinstance(candidate, str) and candidate and candidate == candidate.strip()
                     and candidate != requested and candidate not in out and "\x00" not in candidate
-                    and not is_retired_model_on_host(candidate)):
+                    and not is_retired_model_on_host(candidate)
+                    and (candidate_allowed is None or candidate_allowed(candidate))):
                 out.append(candidate)
         return out[:limit]
 

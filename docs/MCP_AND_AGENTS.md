@@ -318,6 +318,25 @@ when they contain private project data.
   evidence and missing claim citations and records the source hashes.
 - `prepare` accepts the extracted candidate and emits a source-only packet.
   Give this packet to the label reviewer without the candidate predictions.
+- `preflight-pair` is an explicit read-only check for a matched business page
+  synthesis comparison, not model qualification. Run
+  `python -m local_ai_hub.business_logic_acceptance preflight-pair < pair.json`.
+  The stdin envelope contains a source-only `manifest` (schema
+  `hub.business_synthesis.paired_qualification_source_manifest.v1`, exact
+  `source_manifest_revision`, `source_packet_sha256`, `blind_packet`,
+  and cases with `case_id`, `group`, `language`, `source_files`,
+  `source_sha256`), `inventories` keyed by case ID (actual canonical evidence
+  batches, not labels), explicit `config_snapshot`, `mode_snapshot` with
+  `mode`, `revision`, `degraded`, and `budget` with `max_calls`,
+  `max_input_tokens`, `max_output_tokens`, `timeout_seconds`. Optional
+  `citation_retry_round: 2` checks the existing minimum-size retry recipe
+  instead of the default initial batch. The JSON input is bounded to 32 MiB.
+  Exit 3 means unverified, including `input_ready: true` with
+  `business_synthesis_live_adapter_unsupported`; exit 2 means invalid input.
+  Missing inventory IDs, stale evidence, or a batch that does not fit both
+  configured routes are reported without model calls, raw prompt/source
+  output, hardware or config auto-discovery, artifact storage or activation.
+  A declared mode and static fit do not establish live admission or quality.
 - `digest` computes the canonical JSON SHA-256 of any input document.
   The reviewed gold envelope contains `reviewed`, `reviewer_id`,
   `packet_sha256`, and cases with `case_id` and `claims` containing `id`

@@ -5,7 +5,6 @@ import os
 import re
 import stat
 import threading
-from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -27,7 +26,7 @@ _E5_TOKENIZER_HASHES = {
 
 # Exact source checkpoint and SentenceTransformers metadata from the verified
 # public revision. Tokenizer-only callers keep the much smaller contract above.
-_E5_SOURCE_FILES: dict[str, tuple[int, str]] = {
+_E5_SOURCE_FILES = {
     "model.safetensors": (470641600, "1a55775f53449dac10a2bcbc312469fac40b96d53198c407081a831f81c98477"),
     "modules.json": (387, "c6e29747481e8b5dd2b58401966aeac910de39092f90cda9a704b1545f902b04"),
     "1_Pooling/config.json": (200, "987f7a67a38fa564c849bb5d277c52ab9088a84368fc0be31a354125aebb12a0"),
@@ -101,7 +100,7 @@ def e5_cuda_precision_contract(config: dict[str, Any]) -> str | None:
     marker = models.get("embedding_precision_contract")
     if marker is None:
         return None
-    if (not isinstance(marker, str) or marker != _E5_CUDA_PRECISION or models.get("embedding") != _E5_MODEL
+    if (marker != _E5_CUDA_PRECISION or models.get("embedding") != _E5_MODEL
             or models.get("embedding_revision") != _E5_REVISION
             or models.get("embedding_digest") != _E5_SOURCE_FILES["model.safetensors"][1]
             or models.get("embedding_backend") != "sentence-transformers"
@@ -140,14 +139,14 @@ def local_e5_weight_bytes() -> int | None:
         return None
 
 
-def verified_local_e5_snapshot(*, check: Callable[[], None] | None = None) -> VerifiedE5Snapshot:
+def verified_local_e5_snapshot(*, check=None) -> VerifiedE5Snapshot:
     """Verify exact installed E5 once per identity in the long-lived Hub."""
     from .model_file_identity import MODEL_VERIFICATION_CACHE, model_file_stat_identity
 
     root, repository = _local_e5_snapshot_path()
     key = ("e5-source", str(root), _E5_MODEL, _E5_REVISION, tuple(sorted(_E5_SOURCE_FILES.items())))
 
-    def observe() -> tuple[tuple[str, tuple[Path, tuple[int, int, int, int]], tuple[int, ...]], ...]:
+    def observe():
         _check_e5_source_layout(root, repository)
         observations = []
         for name, (size, _) in sorted(_E5_SOURCE_FILES.items()):
@@ -159,14 +158,11 @@ def verified_local_e5_snapshot(*, check: Callable[[], None] | None = None) -> Ve
             observations.append((name, (resolved, before), model_file_stat_identity(resolved)))
         return tuple(observations)
 
-    verified = MODEL_VERIFICATION_CACHE.verify(key, observe=observe,
+    return MODEL_VERIFICATION_CACHE.verify(key, observe=observe,
         verify=lambda: _verify_local_e5_snapshot(root, repository, check=check))
-    if not isinstance(verified, VerifiedE5Snapshot):
-        raise ValueError("Invalid E5 verification result")
-    return verified
 
 
-def _verify_local_e5_snapshot(root: Path, repository: Path, *, check: Callable[[], None] | None = None) -> VerifiedE5Snapshot:
+def _verify_local_e5_snapshot(root: Path, repository: Path, *, check=None) -> VerifiedE5Snapshot:
     from .model_file_identity import ModelFileChangeTimeUnavailable, model_file_stat_identity
 
     _check_e5_source_layout(root, repository)

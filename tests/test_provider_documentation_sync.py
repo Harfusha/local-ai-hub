@@ -184,7 +184,10 @@ def test_setup_generate_only_uses_portable_source_instructions(tmp_path, monkeyp
     monkeypatch.setattr(setup, "sync_packaged_defaults", lambda *_args: None)
     monkeypatch.setattr(setup, "_verified_portable_source_root", lambda: None)
     monkeypatch.setattr(setup, "write_all_generated", lambda *args, **kwargs: calls.append(kwargs) or {})
-    monkeypatch.setattr(setup, "generate_provider_plugin_skills", lambda: None)
+    canonical = {"plugins/cursor/local-ai-hub/capability-generation.json": b"canonical"}
+    updates = {"plugins/cursor/local-ai-hub/skills/plan-led-work/SKILL.md": (b"old", b"new")}
+    monkeypatch.setattr(setup, "_portable_source_publication", lambda _root, _baseline: (canonical, updates))
+    monkeypatch.setattr(setup, "generate_provider_plugin_skills", lambda: pytest.fail("must not rewrite published markers"))
     monkeypatch.setattr(setup, "sync_generated_prompt_policies", lambda *_args: None)
     args = SimpleNamespace(
         generate_only=True, skip_agent_config=True, skip_companion_skills=True,
@@ -197,6 +200,8 @@ def test_setup_generate_only_uses_portable_source_instructions(tmp_path, monkeyp
     assert calls == [{
         "portable_root": None,
         "include_profiled_plugin_assets": False,
+        "portable_source_assets": canonical,
+        "portable_source_updates": updates,
     }]
 
 

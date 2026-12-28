@@ -1189,13 +1189,14 @@ class ContextCompiler:
         query = " ".join(part.strip() for part in request.focus if part.strip())[:2000]
         if not query:
             query = "project architecture, conventions, tests and verification policy for repository changes"
+        knowledge_budget = min(512, request.token_budget // 4)
         try:
             from .repo_knowledge import build_knowledge_context
 
             result = build_knowledge_context(
                 request.root,
                 query,
-                token_budget=min(512, request.token_budget // 4),
+                token_budget=knowledge_budget,
                 changed_paths=changed_paths,
             )
         except Exception as exc:
@@ -1204,11 +1205,32 @@ class ContextCompiler:
                 error=type(exc).__name__,
             ))
             return None
-        content = result.get("text") if isinstance(result, dict) else None
-        if not isinstance(content, str) or not content.strip():
-            if isinstance(result, dict) and result.get("needs_revalidation"):
+        if not isinstance(result, dict):
+            return None
+        content = result.get("text")
+        content = content if isinstance(content, str) and content.strip() else ""
+        stale_count = result.get("review_marked_stale_count", 0)
+        stale_records = result.get("review_marked_stale_records", [])
+        stale_details = {}
+        if type(stale_count) is int and stale_count > 0 and isinstance(stale_records, list):
+            stale_details = {"review_marked_stale_count": stale_count,
+                             "review_marked_stale_records": stale_records}
+            warnings.append(self._warning(
+                "git_change_review_marked_knowledge_stale",
+                "Review-marked business declarations were observed stale and omitted; revalidate against current source.",
+                **stale_details,
+            ))
+            names = ", ".join(f"{row['kind']}/{row['id']}" for row in stale_records[:2])
+            notice = (f"[PROJECT KNOWLEDGE REVALIDATION] {stale_count} review-marked business declaration(s) "
+                      f"observed stale and omitted{': ' + names if names else ''}. Revalidate against current source.")
+            combined = notice + ("\n\n" + content if content else "")
+            if _estimate_tokens(combined) <= knowledge_budget:
+                content = combined
+        if not content:
+            if result.get("needs_revalidation") and not stale_details:
                 warnings.append(self._warning(
-                    "git_change_knowledge_revalidation", "Project knowledge changed during retrieval",
+                    "git_change_knowledge_revalidation", "Project knowledge is incomplete or needs revalidation",
+                    status=result.get("status", "unknown"),
                 ))
             return None
         snapshot_id = str(snapshot.provenance.get("snapshot_fingerprint") or snapshot.element_id)
@@ -1228,6 +1250,7 @@ class ContextCompiler:
                 "changed_paths_complete": snapshot.provenance.get("changed_paths_complete") is True,
                 "status": result.get("status", "unknown"),
                 "needs_revalidation": result.get("needs_revalidation") is True,
+                **stale_details,
             },
         )
 
@@ -1238,6 +1261,8 @@ class ContextCompiler:
         candidates: list[tuple[int, ContextElement]] = []
         warnings: list[dict[str, Any]] = []
         pinned_goal: ContextElement | None = None
+        allowed_kinds = ({str(kind).strip().lower() for kind in request.include_kinds if str(kind).strip()}
+                         if request.include_kinds else None)
         effective_revision = request.repo_revision or request.repository_revision
         changed_paths, changed_paths_truncated = self._normalise_changed_paths(
             request.changed_paths,
@@ -1349,15 +1374,18 @@ class ContextCompiler:
                 error=type(exc).__name__,
             ))
         candidates.extend(self._load_preloads(request, warnings, canonical_project_memory))
-        try:
-            business_interpretations = _canonical_project_business_interpretations(request, 10)
-        except Exception as exc:
-            business_interpretations = []
-            warnings.append(self._warning(
-                "business_interpretation_unavailable", "canonical business interpretations unavailable",
-                error=type(exc).__name__,
-            ))
-        candidates.extend((40, item) for item in business_interpretations)
+        if allowed_kinds is None or allowed_kinds.intersection(
+            {"business_observation", "business_process", "business_rule"}
+        ):
+            try:
+                business_interpretations = _canonical_project_business_interpretations(request, 10)
+            except Exception as exc:
+                business_interpretations = []
+                warnings.append(self._warning(
+                    "business_interpretation_unavailable", "canonical business interpretations unavailable",
+                    error=type(exc).__name__,
+                ))
+            candidates.extend((40, item) for item in business_interpretations)
         if changed_paths_truncated and request.include_diagnostics:
             diagnostic_content = (
                 "[CONTEXT DIAGNOSTICS] changed_paths_truncated=true "
@@ -1901,8 +1929,7 @@ class ContextCompiler:
                         type(exc).__name__,
                     )
 
-        if request.include_kinds:
-            allowed_kinds = {str(kind).strip().lower() for kind in request.include_kinds if str(kind).strip()}
+        if allowed_kinds is not None:
             candidates = [(prio, el) for prio, el in candidates if el.source_kind.lower() in allowed_kinds]
             if pinned_goal is not None and pinned_goal.source_kind.lower() not in allowed_kinds:
                 pinned_goal = None

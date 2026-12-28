@@ -5,6 +5,8 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+from local_ai_hub.basalt_profiles import MINICPM_MODEL, MINICPM_PROFILE
+from local_ai_hub.basalt_routes import configured_basalt_routes
 from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.preprocess_cards import _compact_source_lines, _expand_compact_file_card
 from local_ai_hub.repo_tools import RepositoryTools
@@ -59,7 +61,7 @@ def test_optional_flow_validates_structure_without_upgrading_provenance():
 
 @pytest.mark.parametrize("valid,warm", [(True, "disabled"), (False, "disabled"), (True, "cold"),
                                         (True, "ready"), (False, "ready"), (True, "race"), (True, "context"), (False, "context_unproven"),
-                                        (False, "unknown"), (True, "cpu")])
+                                        (False, "unknown"), (True, "cpu"), (True, "mini")])
 def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_path, monkeypatch, valid, warm):
     root, state = tmp_path / "project", tmp_path / "state"
     root.mkdir()
@@ -71,13 +73,23 @@ def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_
         "enabled": True, "model": model, "cascade_enabled": False, "compact_semantic": True,
         "disable_llm_card_synthesis": False, "prefer_deterministic_cards": True,
     }}
-    alias = "basalt:fixture"
+    alias = MINICPM_MODEL if warm == "mini" else "basalt:fixture"
     if warm != "disabled":
         cfg["preprocessing"]["warm_basalt_model"] = alias
         cfg["basalt"] = {"enabled": warm != "cpu", "models": {alias: {"pack": "fixture.basalt",
                          "alias": "fixture", "executable": "fixture.exe", "python": "fixture.py"}}}
+    if warm == "mini":
+        cfg["basalt"]["models"][alias].update(native_profile=MINICPM_PROFILE, cuda_dll_dir="fixture-cuda",
+                                                     identity_proof="fixture-proof.json")
+        assert alias in configured_basalt_routes(cfg)
+        from test_generation_execution_policy import _service
+        from test_minicpm_predispatch import _configure_mini
+        mini_service, mini_runtime, mini_scheduler = _service(tmp_path / "mini-service")
+        _configure_mini(mini_service, mini_runtime)
+        mini_scheduler.resident_basalt_context_hint = lambda _model: 32768
     requests = []
     warm_requests = []
+    mini_rejections = []
     def generate_many(tasks, **_kwargs):
         requests.extend(tasks)
         return [{"success": True, "model": model, "data": {
@@ -104,6 +116,12 @@ def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_
             ticket.complete(input_tokens=packed + 51, output_tokens=32, confirmed=True)
             assert budget.snapshot()["usage"]["input_tokens"] == packed + 51
         warm_requests.append({"prompt": prompt, "system": system, "schema": kwargs["format"]})
+        if warm == "mini":
+            rejected = mini_service._generate(logical, prompt, system, max_tokens, temperature, **kwargs)
+            mini_rejections.append(rejected)
+            assert rejected["error_code"] == "basalt_mini_request_unsupported", rejected
+            assert rejected["request_not_sent"] is True and not mini_runtime.calls and not mini_scheduler.calls
+            return rejected
         if warm == "race":
             return {"success": False, "error_code": "resident_basalt_unavailable", "operation_not_started": True,
                     "request_not_sent": True, "terminal": True, "retryable": False}
@@ -115,8 +133,12 @@ def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_
         return {"success": True, "model": alias, "text": json.dumps({
             "purpose": PURPOSE if valid else {**PURPOSE, "end_line": 99}, "business_rules": [RULE]})}
     services = SimpleNamespace(_battery_context_budget_factor=lambda: 1.0, _generate=generate_warm)
+    hint_calls = []
+    def resident_hint(model):
+        hint_calls.append(model)
+        return 32768 if warm in {"ready", "race", "unknown", "context", "context_unproven", "mini"} else None
     scheduler = SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False,
-                                resident_basalt_context_hint=lambda _model: 32768 if warm in {"ready", "race", "unknown", "context", "context_unproven"} else None)
+                                resident_basalt_context_hint=resident_hint)
     rag = SimpleNamespace(workspace_id=lambda _root: "workspace")
     baseline = {"purpose": "Python source", "symbols": ["can_book"], "dependencies": [],
                 "side_effects": [], "risks": [], "tests": [], "keywords": ["capacity"]}
@@ -131,8 +153,15 @@ def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_
             con.execute("INSERT INTO file_refs(root,path,content_hash,size,generation,card_key,updated_at) VALUES(?,?,?,?,?,?,?)",
                         (resolved, "slot.py", hashlib.sha256(raw).hexdigest(), len(raw), 1, None, 0))
         prep._step_file_card({"root": resolved, "phase": "file_card_enrichment"})
+        if warm == "mini":
+            with closing(prep._connect()) as con:
+                observed = con.execute("SELECT status,last_error FROM file_card_enrichment").fetchone()
+            assert len(requests) == 1, (dict(observed), mini_rejections, hint_calls)
         assert len(requests) == (0 if warm in {"ready", "unknown", "context_unproven"} else 1)
         assert len(warm_requests) == (1 if warm in {"ready", "race", "unknown", "context", "context_unproven"} else 0)
+        if warm == "mini":
+            assert alias not in hint_calls
+            assert not mini_runtime.calls and not mini_scheduler.calls
         request = (warm_requests or requests)[0]
         assert set(request["schema"]["properties"]) == {"purpose", "business_rules", "process_flow"}
         assert "2:     return used < limit" in request["prompt"]

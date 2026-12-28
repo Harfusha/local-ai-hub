@@ -132,8 +132,16 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
         + "\n[preprocessing]\nenabled = false\n[security]\nallowed_roots = ["
         + json.dumps(str(root)) + "]\n[hardware]\nprofile = \"high\"\n"
         + "[features]\nbounded_local_work = true\nrag = false\nreranker = false\n[work_orchestrator]\nenabled = true\n"
+        # The synthetic backend below explicitly owns this configured text
+        # role. Cloud/no-GPU auto-detection must not supply a real model.
+        + "[models]\nfast_code = \"local:model\"\n"
         + "[prewarm]\nenabled = false\n", encoding="utf-8",
     )
+    from local_ai_hub import hardware
+    monkeypatch.setattr(hardware, "detect_hardware", lambda *a, **k: {
+        "platform": "linux", "arch": "x86_64", "profile": "high", "cpu": {"name": "fixture"},
+        "ram": {"total_gb": 32}, "gpus": [{"vendor": "nvidia", "name": "fixture", "vram_mb": 16384}], "npus": [],
+    })
     app = LocalAIApp(str(config))
     monkeypatch.setattr(http_server, "APP", app)
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
@@ -183,11 +191,9 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
                 assert any(m.get("role") == "tool" and "a.txt" in m.get("content", "") for m in payload["messages"])
                 return {"message": {"role": "assistant", "content": "inspection FACT-FROM-TOOL"}}
 
-        execution = SimpleNamespace(cache_scope=lambda: {"num_ctx": 16384})
+        from local_ai_hub.model_policy import ModelExecutionPolicy
         monkeypatch.setattr(app.services, "runtime", Runtime())
-        monkeypatch.setattr(app.services, "model_policy", SimpleNamespace(
-            profile=lambda *a, **k: execution,
-            apply_payload=lambda model, payload, **kwargs: (payload, execution)))
+        monkeypatch.setattr(app.services, "model_policy", ModelExecutionPolicy(app.config))
         monkeypatch.setattr(app.services, "scheduler", SimpleNamespace(submit=lambda model, execute, **kwargs: execute()))
         agent = ToolAwareLocalAgent(app.config, app.services, app.preprocessor, SimpleNamespace(workspace_id=lambda value: "test"))
         # Runtime availability and tool capabilities are supplied directly;

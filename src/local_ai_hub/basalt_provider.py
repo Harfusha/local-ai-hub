@@ -16,7 +16,7 @@ from .basalt_runtime import BasaltConfig, BasaltRuntime, native_image_metadata
 from .basalt_identity import observe_basalt_identity, valid_basalt_artifact_proof
 from .basalt_profiles import MINICPM_PROFILE, experimental_mini, mini_route_valid, valid_prefill_chunk
 from .basalt_routes import configured_basalt_routes
-from .basalt_transport import PROVIDER, build_chat_payload, native_chat_request_id, parse_chat_stream
+from .basalt_transport import PROVIDER, build_chat_payload, native_chat_request_id, native_tool_result_names, parse_chat_stream
 from .hardware import detect_hardware
 
 
@@ -139,17 +139,26 @@ class BasaltProvider:
             return None
         return proof if valid_basalt_artifact_proof(self.route.native, proof) else None
 
-    def native_admission_valid(self) -> bool:
+    @staticmethod
+    def _native_proof_required(route: BasaltRoute) -> bool:
+        from .basalt_distribution import STQ3_REFERENCE
+        return (route.logical_model == STQ3_REFERENCE["logical_model"]
+                or route.native.native_profile == MINICPM_PROFILE or route.identity_proof is not None)
+
+    @classmethod
+    def _verified_native_proof_allowed(cls, route: BasaltRoute, proof: dict[str, Any] | None) -> bool:
         from .basalt_distribution import STQ3_REFERENCE, WINDOWS_X64_V011
 
-        if self.route.logical_model == STQ3_REFERENCE["logical_model"]:
-            proof = self._identity_proof()
+        if route.logical_model == STQ3_REFERENCE["logical_model"]:
             return (proof is not None and proof.get("runtime_version") == WINDOWS_X64_V011["version"]
                     and proof.get("pack", {}).get("sha256") == STQ3_REFERENCE["sha256"]
                     and proof.get("engine", {}).get("sha256") == WINDOWS_X64_V011["engine_sha256"])
-        if self.route.native.native_profile == MINICPM_PROFILE or self.route.identity_proof is not None:
-            return self._identity_proof() is not None
-        return True
+        return not cls._native_proof_required(route) or proof is not None
+
+    def native_admission_valid(self) -> bool:
+        route = self.route
+        proof = self._identity_proof() if self._native_proof_required(route) else None
+        return self.route is route and self._verified_native_proof_allowed(route, proof)
 
     def model_digest(self, model: str) -> str | None:
         if not self.supports(model):
@@ -174,27 +183,27 @@ class BasaltProvider:
             "ram_reserve_mib": c.ram_reserve_mib, "vram_reserve_mib": c.vram_reserve_mib}, proof)
 
     def execution_identity(self, model: str, payload: Any = None) -> dict[str, Any] | None:
-        if not self.supports(model) or self.runtime.ready is None:
-            return None
-        proof = self._read_identity_proof()
-        binding = self._loaded_proof_binding
-        if (proof is None or binding is None or binding[0] is not self.runtime.ready
-                or binding[1] != self._proof_identity(proof)):
-            return None
-        # The authoritative observation below verifies the receipt and renderer
-        # after fresh inventory; do not repeat that filesystem scan beforehand.
-        # A stale native readiness object alone is not a new qualified execution.
-        if proof is None or self.inventory().get("complete") is not True:
+        route, runtime, binding = self.route, self.runtime, self._loaded_proof_binding
+        ready = runtime.ready
+        if route.logical_model != model or ready is None or binding is None or binding[0] is not ready:
             return None
         if isinstance(payload, dict):
             options = payload.get("options", {})
             context = options.get("num_ctx") if isinstance(options, dict) else None
-            if context is not None and (type(context) is not int or not 1 <= context <= self.route.native.context):
+            if context is not None and (type(context) is not int or not 1 <= context <= route.native.context):
                 return None
-        identity = observe_basalt_identity(self.route, self.runtime.ready, proof)
-        if identity:
-            identity["endpoint_url"] = self.runtime.base_url
-        return identity
+        # The same fresh, stat-verified inventory observation supplies the
+        # identity. A second proof read/renderer walk cannot strengthen it and
+        # could accidentally use a different worker's readiness object.
+        snapshot, identity = self._inventory_observation()
+        if (snapshot.get("complete") is not True or identity is None
+                or self.route is not route or self.runtime is not runtime or runtime.ready is not ready
+                or self._loaded_proof_binding is not binding):
+            return None
+        try:
+            return identity if runtime.base_url == identity.get("endpoint_url") else None
+        except RuntimeError:
+            return None
 
     def prepare(self, model: str, *, deadline: float, should_stop: Callable[[], bool] | None,
                 admit: Callable[[], dict[str, Any]]) -> None:
@@ -222,56 +231,96 @@ class BasaltProvider:
             (ready, self._proof_identity(before)) if after is not None and before == after else None
         )
 
-    @resident_relevance_stage("provider_inventory")
     def inventory(self, *, deadline: float | None = None,
                   should_stop: Callable[[], bool] | None = None) -> dict[str, Any]:
-        ready = self.runtime.ready
+        # Keep the public inventory DTO unchanged; full verified identity is
+        # request-local and never serialized here.
+        return self._inventory_observation(deadline=deadline, should_stop=should_stop)[0]
+
+    @resident_relevance_stage("provider_inventory")
+    def _inventory_observation(self, *, deadline: float | None = None,
+                               should_stop: Callable[[], bool] | None = None,
+                               verify_identity: bool = True
+                               ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        route, runtime, binding = self.route, self.runtime, self._loaded_proof_binding
+        ready = runtime.ready
+        process = getattr(runtime, "_process", None)
+
+        def unavailable(message: str = "Basalt live model inventory unavailable"):
+            return {"complete": False, "models": [], "error": message}, None
+
         if ready is None:
             # Native cleanup can fail after clearing readiness, retaining the
             # owned process handle. Never advertise that unknown state as empty.
-            process = getattr(self.runtime, "_process", None)
             if process is not None and process.poll() is None:
-                return {"complete": False, "models": [], "error": "Basalt owned process not confirmed stopped"}
-            return {"complete": True, "models": []}
+                return unavailable("Basalt owned process not confirmed stopped")
+            if (self.runtime is not runtime or runtime.ready is not ready or self.route is not route
+                    or self._loaded_proof_binding is not binding
+                    or getattr(runtime, "_process", None) is not process):
+                return unavailable("Basalt resident identity changed")
+            return {"complete": True, "models": []}, None
         try:
+            endpoint = runtime.base_url
+            capture = getattr(runtime, "_stream_owner", None)
+            same_owner = getattr(runtime, "_same_stream_owner", None)
+            owner = capture() if callable(capture) else None
+
+            def changed() -> bool:
+                return (self.route is not route or self.runtime is not runtime or runtime.ready is not ready
+                        or self._loaded_proof_binding is not binding or runtime.base_url != endpoint
+                        or getattr(runtime, "_process", None) is not process
+                        or (callable(same_owner) and (owner is None or not same_owner(owner))))
+
             relevance = current_resident_relevance_deadline()
             if relevance is not None:
                 deadline = min(deadline if deadline is not None else float("inf"), relevance.deadline)
+
+            def stopped() -> bool:
+                return (deadline is not None and time.monotonic() >= deadline
+                        or bool(should_stop and should_stop()))
+
             if deadline is not None:
-                def stopped() -> bool:
-                    return time.monotonic() >= deadline or bool(should_stop and should_stop())
                 if stopped():
                     raise TimeoutError("Basalt inventory deadline expired or cancelled")
-                health = self.runtime.request_json("/health", timeout=min(2, max(0.0, deadline - time.monotonic())),
+                health = runtime.request_json("/health", timeout=min(2, max(0.0, deadline - time.monotonic())),
                                                    should_stop=stopped)
                 if stopped():
                     raise TimeoutError("Basalt inventory deadline expired or cancelled")
             else:
-                health = self.runtime.request_json("/health", timeout=2)
+                health = runtime.request_json("/health", timeout=2)
+            if changed():
+                return unavailable("Basalt resident identity changed")
             if health.get("loaded") is not True:
-                return {"complete": False, "models": [], "error": "Basalt live model inventory unavailable"}
+                return unavailable()
             if health.get("model") != ready.alias:
-                return {"complete": False, "models": [], "error": "Basalt resident identity changed"}
-            if self.route.allow_images and not native_image_metadata(health, getattr(ready, "model", None)):
-                return {"complete": False, "models": [], "error": "Basalt native image capability changed"}
+                return unavailable("Basalt resident identity changed")
+            if route.allow_images and not native_image_metadata(health, getattr(ready, "model", None)):
+                return unavailable("Basalt native image capability changed")
+            # Verify the bound receipt once, *after* observing a current owned
+            # worker. Reading it before health and then again is redundant and
+            # cannot establish one generation's identity.
+            proof = self._read_identity_proof() if verify_identity and binding is not None and binding[0] is ready else None
+            identity = None
+            bound_digest = None
+            if proof is not None and binding is not None and binding[1] == self._proof_identity(proof):
+                observed = observe_basalt_identity(route, ready, proof)
+                digest = observed.get("model_digest") if observed else None
+                if isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+                    bound_digest = digest
+                    identity = {**observed, "endpoint_url": endpoint}
+            if changed():
+                return unavailable("Basalt resident identity changed")
+            if deadline is not None and stopped():
+                return unavailable()
         except Exception:
-            return {"complete": False, "models": [], "error": "Basalt live model inventory unavailable"}
+            return unavailable()
         # Native planner figures remain estimates, not measured allocations.
-        # Do not advertise physical residency values as facts.
-        binding = self._loaded_proof_binding
-        proof = self._read_identity_proof() if binding is not None and binding[0] is ready else None
-        bound_digest = None
-        if proof is not None and binding is not None and binding[1] == self._proof_identity(proof):
-            identity = observe_basalt_identity(self.route, ready, proof)
-            digest = identity.get("model_digest") if identity else None
-            if isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
-                bound_digest = digest
-        return {"complete": True, "models": [{"name": self.route.logical_model,
-                "model": self.route.logical_model, "served_model": ready.alias, "backend": PROVIDER,
+        return {"complete": True, "models": [{"name": route.logical_model,
+                "model": route.logical_model, "served_model": ready.alias, "backend": PROVIDER,
                 "digest": bound_digest, "identity_verified": bound_digest is not None,
-                "endpoint_url": self.runtime.base_url, "endpoint_id": self.runtime.base_url,
+                "endpoint_url": endpoint, "endpoint_id": endpoint,
                 "status": "loaded", "context_length": ready.context, "placement_observed": False,
-                "placement_source": "basalt_native_plan", "native_plan": ready.plan}]}
+                "placement_source": "basalt_native_plan", "native_plan": ready.plan}]}, identity
 
     def _native_images_ready(self) -> bool:
         ready = self.runtime.ready
@@ -280,20 +329,32 @@ class BasaltProvider:
 
     def model_capability_metadata(self, model: str) -> dict[str, Any] | None:
         """Ollama-shaped metadata; configured image permission is not qualification."""
-        if not self.supports(model):
-            return None
-        if not self.native_admission_valid():
-            return {"model": model, "capabilities": [], "capabilities_complete": False, "_lah_provider": PROVIDER}
-        if not self.route.allow_images:
+        result, _reason = self._capability_metadata_observation(model)
+        return result
+
+    def _capability_metadata_observation(self, model: str) -> tuple[dict[str, Any] | None, str | None]:
+        """One current artifact observation shared by the direct and routed metadata views."""
+        route, runtime = self.route, self.runtime
+        if model != route.logical_model:
+            return None, None
+        unavailable = {"model": model, "capabilities": [], "capabilities_complete": False,
+                       "_lah_provider": PROVIDER}
+        ready = runtime.ready if route.allow_images else None
+        if (not self.native_admission_valid() or self.route is not route or self.runtime is not runtime):
+            return unavailable, "basalt_native_identity_unverified"
+        if not route.allow_images:
             return {"model": model, "capabilities": ["completion"], "capabilities_complete": True,
-                    "details": {"architecture": {"input_modalities": ["text"]}}, "_lah_provider": PROVIDER}
-        ready = self.runtime.ready
-        if ready is None or not self._native_images_ready():
+                    "details": {"architecture": {"input_modalities": ["text"]}}, "_lah_provider": PROVIDER}, None
+        if (ready is None or runtime.ready is not ready
+                or not native_image_metadata(getattr(ready, "health", None), getattr(ready, "model", None))):
             # VisionService permits an unknown preflight to reach scheduler
             # admission. Native startup/transport still enforce actual metadata.
-            return {"model": model, "capabilities": [], "capabilities_complete": False, "_lah_provider": PROVIDER}
-        return {"model": model, "capabilities": ["completion", "vision"], "capabilities_complete": True,
-                "details": {"architecture": ready.model["architecture"]}, "_lah_provider": PROVIDER}
+            return unavailable, None
+        result = {"model": model, "capabilities": ["completion", "vision"], "capabilities_complete": True,
+                  "details": {"architecture": ready.model["architecture"]}, "_lah_provider": PROVIDER}
+        if self.route is not route or self.runtime is not runtime or runtime.ready is not ready:
+            return unavailable, None
+        return result, None
 
     def unload(self, model: str, endpoint: str) -> bool:
         if not self.supports(model):
@@ -307,36 +368,73 @@ class BasaltProvider:
 
     @resident_relevance_stage("provider_request")
     def request_stream(self, endpoint: str, payload: dict[str, Any], *, deadline: float,
-                       should_stop: Callable[[], bool] | None = None, on_chunk: Callable[..., Any] | None = None,
-                       on_thinking: Callable[..., Any] | None = None, on_dispatch: Callable[..., Any] | None = None,
-                       effort: str | None = None) -> dict[str, Any]:
-        if not self.supports(str(payload.get("model", ""))) or self.runtime.ready is None:
+                       should_stop: Callable[[], bool] | None = None, on_chunk=None,
+                       on_thinking=None, on_dispatch=None, effort: str | None = None,
+                       _selected_authority: Callable[[], bool] | None = None) -> dict[str, Any]:
+        route, runtime, binding = self.route, self.runtime, self._loaded_proof_binding
+        ready = runtime.ready
+        if route.logical_model != str(payload.get("model", "")) or ready is None:
             return _native_request_failure({"error": "Basalt model is not scheduler-resident", "_lah_provider": PROVIDER}, sent=False)
-        binding = self._loaded_proof_binding
-        proof = self._read_identity_proof() if binding is not None else None
-        # Unpinned ordinary routes may run with unknown identity. A configured
-        # proof must remain bound to this worker; resident-only admission
-        # separately requires a verified inventory identity.
-        if ((self.route.identity_proof is not None or binding is not None)
-                and (binding is None or binding[0] is not self.runtime.ready or proof is None
-                     or binding[1] != self._proof_identity(proof))):
+        try:
+            capture = getattr(runtime, "_stream_owner", None)
+            same_owner = getattr(runtime, "_same_stream_owner", None)
+            owner = capture() if callable(capture) else None
+            process = getattr(runtime, "_process", None)
+            native_cfg = getattr(runtime, "config", None)
+            endpoint_url = getattr(runtime, "base_url", None)
+        except (AttributeError, RuntimeError, TypeError, ValueError):
             return _native_request_failure({"error": "Basalt resident identity changed",
                 "error_code": "model_identity_changed", "_lah_provider": PROVIDER}, sent=False)
-        if not self.native_admission_valid():
+
+        def authority_current() -> bool:
+            try:
+                return (self.route is route and self.runtime is runtime and runtime.ready is ready
+                        and self._loaded_proof_binding is binding
+                        and getattr(runtime, "_process", None) is process
+                        and getattr(runtime, "config", None) is native_cfg
+                        and getattr(runtime, "base_url", None) == endpoint_url
+                        and (not callable(same_owner) or (owner is not None and same_owner(owner)))
+                        and (_selected_authority is None or _selected_authority()))
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                return False
+
+        def changed_identity() -> dict[str, Any]:
+            return _native_request_failure({"error": "Basalt resident identity changed",
+                "error_code": "model_identity_changed", "_lah_provider": PROVIDER}, sent=False)
+
+        # The exact pre-proof worker remains the authority through transport
+        # send. Exclusive occupancy alone grants no proof or load permission.
+        if not authority_current():
+            return changed_identity()
+        proof = self._read_identity_proof() if binding is not None else None
+        if ((route.identity_proof is not None or binding is not None)
+                and (binding is None or binding[0] is not ready or proof is None
+                     or binding[1] != self._proof_identity(proof))):
+            return changed_identity()
+        if not authority_current():
+            return changed_identity()
+        verified = (proof if self._native_proof_required(route) and proof is not None
+                    and valid_basalt_artifact_proof(route.native, proof) else None)
+        if not authority_current():
+            return changed_identity()
+        if not self._verified_native_proof_allowed(route, verified):
             return _native_request_failure({"error": "Basalt native identity proof invalid", "_lah_provider": PROVIDER}, sent=False)
         try:
-            body = build_chat_payload(endpoint, payload, self.route.native.alias,
-                                      context=self.route.native.context, effort=effort,
-                                      allow_tools=self.route.allow_tools, allow_images=self._native_images_ready(),
-                                      native_profile=self.route.native.native_profile)
+            body = build_chat_payload(endpoint, payload, route.native.alias,
+                                      context=route.native.context, effort=effort,
+                                      allow_tools=route.allow_tools, allow_images=bool(route.allow_images and native_image_metadata(
+                                          getattr(ready, "health", None), getattr(ready, "model", None))),
+                                      native_profile=route.native.native_profile)
+            allowed_tool_names = native_tool_result_names(
+                endpoint, body, allow_tools=route.allow_tools and route.native.native_profile == "stable")
         except ValueError as exc:
             return _native_request_failure({"error": str(exc), "_lah_provider": PROVIDER}, sent=False)
+        if not authority_current():
+            return changed_identity()
         sent = False
-        capture = getattr(self.runtime, "_stream_owner", None)
-        owner = capture() if callable(capture) else None
 
         def failure(result: dict[str, Any]) -> dict[str, Any]:
-            snapshot = getattr(self.runtime, "guard_failure_diagnostic", None)
+            snapshot = getattr(runtime, "guard_failure_diagnostic", None)
             guard = snapshot(owner) if owner is not None and callable(snapshot) else None
             return _native_request_failure(result, sent=sent, guard=guard)
 
@@ -346,19 +444,18 @@ class BasaltProvider:
             if on_dispatch:
                 on_dispatch(started)
         try:
-            with self.runtime.open_stream("/v1/chat/completions", body, deadline=deadline,
-                                          should_stop=should_stop, on_dispatch=dispatch) as response:
+            with runtime.open_stream("/v1/chat/completions", body, deadline=deadline,
+                                          should_stop=should_stop, on_dispatch=dispatch,
+                                          expected_owner=owner, authority_guard=authority_current) as response:
                 request_id = native_chat_request_id(response)
-                make_control = getattr(self.runtime, "answer_now_for", None)
+                make_control = getattr(runtime, "answer_now_for", None)
                 answer_now = (make_control(response, request_id, deadline=deadline, should_stop=should_stop)
-                              if request_id and callable(make_control) and self.route.native.native_profile != MINICPM_PROFILE else None)
-                result = parse_chat_stream(response, model=self.route.logical_model, endpoint=endpoint,
-                                         alias=self.route.native.alias, on_chunk=on_chunk,
+                              if request_id and callable(make_control) and route.native.native_profile != MINICPM_PROFILE else None)
+                result = parse_chat_stream(response, model=route.logical_model, endpoint=endpoint,
+                                         alias=route.native.alias, on_chunk=on_chunk,
                                          on_thinking=on_thinking, should_stop=should_stop,
-                                         request_id=request_id, answer_now=answer_now)
-                if (self.route.native.native_profile == MINICPM_PROFILE and
-                        isinstance(result.get("message"), dict) and result["message"].get("tool_calls")):
-                    return failure({"error": "Experimental MiniCPM returned an unqualified tool call", "_lah_provider": PROVIDER})
+                                         request_id=request_id, answer_now=answer_now,
+                                         allowed_tool_names=allowed_tool_names)
                 return failure(result) if "error" in result or result.get("success") is False else result
         except HTTPError as exc:
             # Never include the native message/body/URL: it can contain prompt data.
@@ -371,6 +468,9 @@ class BasaltProvider:
                             "error_code": f"basalt_http_{status}" if status is not None else "basalt_http_error",
                             "backend_status_code": status, "_lah_provider": PROVIDER})
         except Exception as exc:
+            if not sent and (not authority_current() or (isinstance(exc, RuntimeError) and str(exc) == "Basalt route identity changed")):
+                return failure({"error": "Basalt resident identity changed",
+                                "error_code": "model_identity_changed", "_lah_provider": PROVIDER})
             return failure({"error": f"Basalt native stream failed: {type(exc).__name__}", "_lah_provider": PROVIDER})
 
 
@@ -431,9 +531,18 @@ class BasaltProviderRouter:
     def supports(self, model: str) -> bool:
         return model in self._providers
 
-    @resident_relevance_stage("router_inventory")
     def inventory(self, *, deadline: float | None = None,
                   should_stop: Callable[[], bool] | None = None) -> dict[str, Any]:
+        return self._inventory_snapshot(deadline=deadline, should_stop=should_stop)
+
+    def resident_role_inventory(self, model: str) -> dict[str, Any]:
+        """One read-only verified inventory with a final selected-owner fence."""
+        return self._inventory_snapshot(authority_model=model)
+
+    @resident_relevance_stage("router_inventory")
+    def _inventory_snapshot(self, *, deadline: float | None = None,
+                            should_stop: Callable[[], bool] | None = None,
+                            authority_model: str | None = None, verify_identity: bool = True) -> dict[str, Any]:
         relevance = current_resident_relevance_deadline()
         if relevance is not None:
             deadline = min(deadline if deadline is not None else float("inf"), relevance.deadline)
@@ -451,10 +560,48 @@ class BasaltProviderRouter:
         try:
             if (deadline is not None and time.monotonic() >= deadline) or (should_stop and should_stop()):
                 return {"complete": False, "models": [], "error": "Basalt inventory deadline expired"}
-            rows: list[dict[str, Any]] = []
-            for provider in self._providers.values():
+            authority_current: Callable[[], bool] | None = None
+            providers = self._providers.values()
+            if authority_model is not None:
+                selected = self.provider_for_model(authority_model)
+                if selected is None:
+                    return {"complete": False, "models": [], "error": "Basalt inventory identity mismatch"}
+                # Finish the other owned-process observations before the one
+                # selected artifact proof, not another potentially slow probe
+                # after it. The original authority is still fenced below.
+                providers = tuple(provider for provider in providers if provider is not selected) + (selected,)
+                runtime = selected.runtime
+                route, ready, binding = selected.route, runtime.ready, selected._loaded_proof_binding
+                process = getattr(runtime, "_process", None)
+                capture = getattr(runtime, "_stream_owner", None)
+                same_owner = getattr(runtime, "_same_stream_owner", None)
                 try:
-                    snapshot = provider.inventory() if deadline is None else provider.inventory(deadline=deadline, should_stop=should_stop)
+                    endpoint = runtime.base_url if ready is not None else None
+                    owner = capture() if ready is not None and callable(capture) else None
+                except (AttributeError, RuntimeError, TypeError, ValueError):
+                    return {"complete": False, "models": [], "error": "Basalt resident identity changed"}
+
+                def check_authority_current() -> bool:
+                    try:
+                        return (self.provider_for_model(authority_model) is selected and selected.runtime is runtime
+                                and selected.route is route and runtime.ready is ready
+                                and selected._loaded_proof_binding is binding
+                                and getattr(runtime, "_process", None) is process
+                                and (ready is None or (runtime.base_url == endpoint
+                                     and (not callable(same_owner) or (owner is not None and same_owner(owner))))))
+                    except (AttributeError, RuntimeError, TypeError, ValueError):
+                        return False
+
+                authority_current = check_authority_current
+
+            rows: list[dict[str, Any]] = []
+            for provider in providers:
+                try:
+                    if verify_identity:
+                        snapshot = provider.inventory() if deadline is None else provider.inventory(deadline=deadline, should_stop=should_stop)
+                    else:
+                        snapshot, _ = provider._inventory_observation(
+                            deadline=deadline, should_stop=should_stop, verify_identity=False)
                     if snapshot.get("complete") is not True or not isinstance(snapshot.get("models"), list):
                         if snapshot.get("error") in {"Basalt resident identity changed", "Basalt native image capability changed"}:
                             return {"complete": False, "models": [], "error": snapshot["error"]}
@@ -469,6 +616,8 @@ class BasaltProviderRouter:
                     return {"complete": False, "models": [], "error": "Basalt owned inventory incomplete"}
             if len(rows) > 1:
                 return {"complete": False, "models": [], "error": "Basalt exclusive residency violated"}
+            if authority_current is not None and not authority_current():
+                return {"complete": False, "models": [], "error": "Basalt resident identity changed"}
             return {"complete": True, "models": rows}
         finally:
             self._lock.release()
@@ -533,22 +682,69 @@ class BasaltProviderRouter:
     def request_stream(self, endpoint: str, payload: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
         model = payload.get("model")
         provider = self.provider_for_model(model) if isinstance(model, str) else None
-        if provider is None or not isinstance(model, str) or not self.ready_for_model(model):
-            return _native_request_failure({"error": "Basalt model is not scheduler-resident", "_lah_provider": PROVIDER}, sent=False)
-        return provider.request_stream(endpoint, payload, **kwargs)
+        not_resident = {"error": "Basalt model is not scheduler-resident", "_lah_provider": PROVIDER}
+        changed = {"error": "Basalt resident identity changed", "error_code": "model_identity_changed",
+                   "_lah_provider": PROVIDER}
+        if provider is None or getattr(provider, "runtime", None) is None:
+            return _native_request_failure(not_resident, sent=False)
+        route, runtime, binding = provider.route, provider.runtime, provider._loaded_proof_binding
+        ready = runtime.ready
+        if ready is None:
+            return _native_request_failure(not_resident, sent=False)
+        try:
+            process = getattr(runtime, "_process", None)
+            capture = getattr(runtime, "_stream_owner", None)
+            same_owner = getattr(runtime, "_same_stream_owner", None)
+            owner = capture() if callable(capture) else None
+            native_cfg = getattr(runtime, "config", None)
+            endpoint_url = getattr(runtime, "base_url", None)
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return _native_request_failure(changed, sent=False)
+
+        def selected_authority() -> bool:
+            try:
+                return (self.provider_for_model(model) is provider and provider.route is route
+                        and provider.runtime is runtime and runtime.ready is ready
+                        and provider._loaded_proof_binding is binding
+                        and getattr(runtime, "_process", None) is process
+                        and getattr(runtime, "config", None) is native_cfg
+                        and getattr(runtime, "base_url", None) == endpoint_url
+                        and (not callable(same_owner) or (owner is not None and same_owner(owner))))
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                return False
+
+        snapshot = self._inventory_snapshot(authority_model=model, verify_identity=False)
+        if not selected_authority():
+            return _native_request_failure(changed, sent=False)
+        if (snapshot.get("complete") is not True or len(snapshot["models"]) != 1
+                or snapshot["models"][0].get("name") != model):
+            return _native_request_failure(not_resident, sent=False)
+        return provider.request_stream(endpoint, payload, _selected_authority=selected_authority, **kwargs)
 
     def model_capability_metadata(self, model: str) -> dict[str, Any] | None:
         provider = self.provider_for_model(model)
         if provider is None:
             return None
+        route = provider.route
+
+        def current() -> bool:
+            return self.provider_for_model(model) is provider and provider.route is route
+
+        def unavailable(reason: str) -> dict[str, Any]:
+            return {"model": model, "capabilities": [], "capabilities_complete": False,
+                    "_lah_provider": PROVIDER, "unavailable_reason": reason}
+
         blocker = self.preparation_blocker(model)
+        if not current():
+            return unavailable("basalt_native_identity_unverified")
         if blocker:
-            return {"model": model, "capabilities": [], "capabilities_complete": False,
-                    "_lah_provider": PROVIDER, "unavailable_reason": blocker}
-        if not provider.native_admission_valid():
-            return {"model": model, "capabilities": [], "capabilities_complete": False,
-                    "_lah_provider": PROVIDER, "unavailable_reason": "basalt_native_identity_unverified"}
-        return provider.model_capability_metadata(model)
+            return unavailable(blocker)
+        # Provider already performs the exact artifact check. Doing it here as
+        # well repeats the whole renderer observation without a stronger fence.
+        result, reason = provider._capability_metadata_observation(model)
+        if not current():
+            return unavailable("basalt_native_identity_unverified")
+        return unavailable(reason) if reason else result
 
     def model_digest(self, model: str) -> str | None:
         provider = self.provider_for_model(model)
@@ -560,7 +756,10 @@ class BasaltProviderRouter:
 
     def execution_identity(self, model: str, payload: Any = None) -> dict[str, Any] | None:
         provider = self.provider_for_model(model)
-        return provider.execution_identity(model, payload) if provider else None
+        if provider is None:
+            return None
+        identity = provider.execution_identity(model, payload)
+        return identity if self.provider_for_model(model) is provider else None
 
     def listing(self) -> list[dict[str, Any]]:
         """Provisioned file metadata only; not a residency or quality proof."""

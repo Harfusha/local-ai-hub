@@ -76,6 +76,54 @@ def test_preprocess_q4_receipt_does_not_require_quantization_in_model_tag():
     assert _qualification_reason(qualification) is None
 
 
+def _file_card_qualification_variant(**changes):
+    import hashlib
+
+    from local_ai_hub.preprocess_contract import FILE_CARD_OUTPUT_SCHEMA_ID, FILE_CARD_PROMPT_VERSION, FILE_CARD_SYSTEM
+
+    contract = hashlib.sha256(FILE_CARD_SYSTEM.encode("utf-8")).hexdigest()
+    qualification = {**receipt(), "task_kind": "preprocess", "purpose": "file_card",
+                     "domain": "code", "modality": "text", "output_schema_id": FILE_CARD_OUTPUT_SCHEMA_ID,
+                     "prompt_contract_id": FILE_CARD_PROMPT_VERSION, "prompt_contract": contract, **changes}
+    installed = {**model(), "prompt_contract": contract}
+    measurement = {**perf(), "prompt_contract": contract,
+                   **{key: qualification[key] for key in ("task_kind", "purpose", "language",
+                                                         "output_schema_id", "receipt_id")}}
+    return qualification, installed, measurement
+
+
+def test_exact_file_card_scope_still_qualifies_configured_route():
+    qualification, installed, measurement = _file_card_qualification_variant()
+    manifest = resolve(models=[installed], receipts=[qualification], measurements=[measurement])
+    cell = manifest["tasks"]["preprocess"]
+    assert cell["state"] == "green"
+    route = select_task_route(manifest, "preprocess", purpose="file_card", domain="code", language="en",
+                              input_tokens=100, output_tokens=64, variant=installed["model"])
+    assert route is not None
+    assert route["model"] == installed["model"]
+    assert route["output_schema_id"] == qualification["output_schema_id"]
+    assert route["prompt_contract_id"] == qualification["prompt_contract_id"]
+    assert select_task_route(manifest, "preprocess", purpose="project_business_logic", domain="code",
+                             language="en", input_tokens=100, output_tokens=64, variant=installed["model"]) is None
+
+
+@pytest.mark.parametrize("changes",[
+    {"purpose":"project_business_logic"}, {"purpose":"project_card"}, {"purpose":"module_card"},
+    {"purpose":"refiner_card"}, {"purpose":"draft_card"}, {"domain":"general"},
+    {"modality":"vision"}, {"modality":"audio"},
+])
+def test_preprocess_file_card_receipt_cannot_be_relabeled_as_another_scope(changes):
+    qualification, installed, measurement = _file_card_qualification_variant(**changes)
+    assert _qualification_reason(qualification) == "preprocess_scope_mismatch"
+    manifest = resolve(models=[installed], receipts=[qualification], measurements=[measurement])
+    cell = manifest["tasks"]["preprocess"]
+    assert cell["state"] != "green" and not cell["routes"]
+    assert {"receipt_id":qualification["receipt_id"],"reason":"preprocess_scope_mismatch"} in cell["diagnostics"]
+    assert select_task_route(manifest, "preprocess", purpose=qualification["purpose"],
+        domain=qualification["domain"], modality=qualification["modality"], language="en",
+        input_tokens=100, output_tokens=64, variant=installed["model"], image_count=1, audio_seconds=1) is None
+
+
 def reranker_config():
     return {"_hardware": {**HOST, "profile": "cpu"},
             "features": {"tasks": True, "local_reranking": True},

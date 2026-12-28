@@ -32,8 +32,16 @@ def test_preprocessing_route_status_only_exposes_known_reason(tmp_path: Path) ->
     pre.background_gpu = SimpleNamespace(preprocessing_route_error=lambda: "private backend detail")
     assert pre.status()["preprocessing_route_error"] is None
     pre._status_cache.clear()
+    pre.background_gpu.preprocessing_route_error = lambda: {"private": "untyped backend detail"}
+    assert pre.status()["preprocessing_route_error"] is None
+    pre._status_cache.clear()
     pre.background_gpu.preprocessing_route_error = lambda: "registered_preprocessing_cpu_route_unavailable"
     assert pre.status()["preprocessing_route_error"] == "registered_preprocessing_cpu_route_unavailable"
+    pre._status_cache.clear()
+    pre.background_gpu.preprocessing_route_error = lambda: "basalt_mini_request_unsupported"
+    status = pre.status()
+    assert status["preprocessing_route_error"] == "basalt_mini_request_unsupported"
+    assert "structured preprocessing synthesis is disabled" in status["global_diagnostic"]
 
 
 def test_waiting_model_route_reports_recovery_guidance(tmp_path: Path, monkeypatch) -> None:
@@ -119,7 +127,10 @@ def _status_preprocessor(tmp_path: Path, project_count: int = 70) -> tuple[Proje
             );
             CREATE TABLE source_index(root TEXT, path TEXT);
             CREATE TABLE module_cards(root TEXT, module TEXT);
-            CREATE TABLE project_cards(root TEXT);
+            CREATE TABLE project_cards(
+                root TEXT PRIMARY KEY, revision_hash TEXT NOT NULL,
+                card_json TEXT NOT NULL, updated_at REAL NOT NULL
+            );
             CREATE TABLE external_index_state(
                 root TEXT, backend TEXT, status TEXT, error TEXT, updated_at REAL
             );
@@ -158,7 +169,8 @@ def _status_preprocessor(tmp_path: Path, project_count: int = 70) -> tuple[Proje
             if index:
                 con.execute("INSERT INTO source_index VALUES(?, ?)", (root, "one.py"))
                 con.execute("INSERT INTO module_cards VALUES(?, ?)", (root, "module"))
-                con.execute("INSERT INTO project_cards VALUES(?)", (root,))
+                con.execute("INSERT INTO project_cards(root,revision_hash,card_json,updated_at) VALUES(?,?,?,?)",
+                            (root, "fixture-revision", "{}", now))
             con.execute(
                 "INSERT INTO external_index_state VALUES(?, ?, ?, ?, ?)",
                 (root, "serena", "unavailable" if index == 0 else "ready", "", now),

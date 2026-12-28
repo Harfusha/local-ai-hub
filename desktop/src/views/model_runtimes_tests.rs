@@ -77,13 +77,13 @@ fn labels(output: &egui::FullOutput) -> String {
 
 #[test]
 fn runtime_signals_preserve_disabled_unknown_failed_stale_and_degraded_states() {
-    assert_eq!(source_signal(None, "embeddings"), Signal::NotLoaded);
+    assert_eq!(source_signal(None, "embeddings", true), Signal::NotLoaded);
     for data in [
         json!({}),
         json!({"embeddings": {}}),
         json!({"embeddings": []}),
     ] {
-        assert_eq!(source_signal(Some(&data), "embeddings"), Signal::Unknown);
+        assert_eq!(source_signal(Some(&data), "embeddings", true), Signal::Unknown);
     }
     for (data, expected) in [
         (
@@ -115,9 +115,74 @@ fn runtime_signals_preserve_disabled_unknown_failed_stale_and_degraded_states() 
             Signal::Unavailable,
         ),
         (json!({"snapshot_warming":true}), Signal::Warming),
+        (json!({"hub_online":false,"embeddings":{"enabled":true,"loaded":true}}), Signal::Stale),
+        (json!({"embeddings":{"enabled":true,"loaded":true,"stale":true}}), Signal::Stale),
+        (json!({"outcome_unknown":true,"embeddings":{"enabled":true,"loaded":true}}), Signal::Unavailable),
+        (json!({"snapshot_cached":true,"status_age_ms":1000,"hub_online":true,
+                "embeddings":{"enabled":true,"loaded":true}}), Signal::Loaded),
     ] {
-        assert_eq!(source_signal(Some(&data), "embeddings"), expected);
+        assert_eq!(source_signal(Some(&data), "embeddings", true), expected);
     }
+    let retained = fixture();
+    assert_eq!(source_signal(Some(&retained), "embeddings", false), Signal::Stale);
+    assert_eq!(source_signal(Some(&retained), "learning", false), Signal::Stale);
+    assert_eq!(source_signal(Some(&json!({"snapshot_warming":true})), "embeddings", false), Signal::Stale);
+}
+
+#[test]
+fn offline_retained_runtime_cards_never_present_old_devices_or_policy_as_current() {
+    use crate::settings::Locale;
+    for locale in [Locale::English, Locale::Czech] {
+        let tr = |key| translations::text(locale,key);
+        for service_offline in [true,false] {
+            let mut snapshot = fixture();
+            snapshot["embeddings"]["effective_max_seq_length"] = json!(384);
+            snapshot["vram_balancer"]["speculative_inference"]["runtime_active"] = json!(true);
+            if !service_offline {
+                snapshot["hub_online"] = json!(false);
+            }
+            let mut app = app("Search runtimes",snapshot);
+            app.locale=locale;
+            app.service=Some(!service_offline);
+            let text=labels(&render(&mut app,900.0));
+            assert!(text.contains(tr("Last reported values · refresh when the Hub is available.")));
+            assert!(!text.contains(tr("Reported loaded")));
+            assert!(text.contains(&format!("{}: CPU",tr("Last reported"))));
+            assert!(text.contains(&format!("{}: sentence_transformers",tr("Last reported"))));
+            assert!(text.contains(&format!("{}: 384 {}",tr("Last reported"),tr("tokens"))));
+            assert!(text.contains("NPU"), "configured device is still visible");
+            let gpu=labels(&render_tab(&mut app,900.0,2));
+            assert!(gpu.contains(tr("A current GPU memory measurement is unavailable.")));
+            assert!(!gpu.contains(tr("measured GPU memory use")));
+            assert!(gpu.contains(&format!("{}: 32768 tokens",tr("Last reported"))));
+            assert!(gpu.contains(&format!("{}: {}",tr("Last reported"),tr("Yes"))));
+            assert!(app.operations.is_empty());
+        }
+    }
+}
+
+#[test]
+fn current_conservative_memory_policy_and_recent_cache_are_not_discarded() {
+    let mut snapshot=fixture();
+    snapshot["snapshot_cached"]=json!(true);
+    snapshot["status_age_ms"]=json!(1000);
+    let mut current=app("Search runtimes",snapshot.clone());
+    current.service=Some(true);
+    let gpu=labels(&render_tab(&mut current,900.0,2));
+    assert!(gpu.contains("25.0% measured GPU memory use"));
+    assert!(!gpu.contains("Last reported: 32768 tokens"));
+    snapshot["vram_balancer"]["available"]=json!(false);
+    snapshot["vram_balancer"]["telemetry_stale"]=json!(true);
+    snapshot["vram_balancer"]["dynamic_context_tokens"]=json!(0);
+    snapshot["vram_balancer"]["throttle_background"]=json!(true);
+    snapshot["vram_balancer"]["speculative_inference"]["runtime_active"]=Value::Null;
+    let mut fallback=app("Search runtimes",snapshot);
+    fallback.service=Some(true);
+    let gpu=labels(&render_tab(&mut fallback,900.0,2));
+    assert!(gpu.contains("A current GPU memory measurement is unavailable."));
+    assert!(gpu.contains("0 tokens"));
+    assert!(!gpu.contains("Last reported: 0 tokens"));
+    assert!(gpu.contains("Not reported"), "unknown actual speculation must not turn into a false No");
 }
 
 #[test]

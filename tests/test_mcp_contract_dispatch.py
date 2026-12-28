@@ -617,11 +617,12 @@ def test_mcp_client_forwards_config_and_keeps_autostart_lazy(monkeypatch) -> Non
     calls = {}
 
     class FakeHubClient:
-        def __init__(self, *, config_path, auto_start):
+        def __init__(self, *, config_path, auto_start, _loaded_config=None):
             self.requests = []
             calls.update(
                 config_path=config_path,
                 auto_start=auto_start,
+                loaded_config=_loaded_config,
                 requests=self.requests,
             )
 
@@ -637,8 +638,17 @@ def test_mcp_client_forwards_config_and_keeps_autostart_lazy(monkeypatch) -> Non
     assert calls == {
         "config_path": "C:/config/hub.toml",
         "auto_start": True,
+        "loaded_config": None,
         "requests": [],
     }
+
+    loaded_config = {"server": {"port": 12345}}
+    preloaded = mcp_server._build_mcp_client("C:/config/hub.toml", loaded_config=loaded_config)
+    assert isinstance(preloaded._client, FakeHubClient)
+    assert calls["loaded_config"] is loaded_config
+    assert calls["config_path"] == "C:/config/hub.toml"
+    assert calls["auto_start"] is True
+    assert calls["requests"] == []
 
 
 def test_protocol_accounting_uses_shared_mcp_client_as_light_telemetry(monkeypatch) -> None:

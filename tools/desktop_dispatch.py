@@ -13,12 +13,95 @@ from pathlib import Path
 from typing import Any
 
 
+def _cached_business_progress(value: Any) -> dict[str, Any] | None:
+    """Admit only the tiny typed cached receipt, never arbitrary project-card content."""
+    if value is None:
+        return None
+    invalid = "Invalid cached business progress receipt."
+    states = {"recorded", "partial", "no_project_card", "invalid_card", "card_too_large", "not_reported", "unavailable"}
+    if (not isinstance(value, dict) or value.get("scope") != "selected_project_cached_card_metadata"
+            or value.get("source_freshness_checked") is not False
+            or not isinstance(value.get("state"), str) or value["state"] not in states):
+        raise RuntimeError(invalid)
+    timestamp = value.get("card_updated_at")
+    if timestamp is not None and not (
+        (type(timestamp) is int and 0 < timestamp < (1 << 63))
+        or (type(timestamp) is float and math.isfinite(timestamp) and timestamp > 0)
+    ):
+        raise RuntimeError(invalid)
+    pending = value.get("synthesis_pending")
+    if pending is not None and type(pending) is not bool:
+        raise RuntimeError(invalid)
+    receipt = {key: value.get(key) for key in ("scope", "state", "card_updated_at",
+                                               "source_freshness_checked", "synthesis_pending")}
+    for section, counts, flags, enums in (
+        ("source_scan", ("scanned_files", "skipped_files", "limited_files", "current_file_observations_processed"), (),
+         {"status": {"pending", "complete", "partial", "authorization_unavailable", "publication_unavailable", "unknown"},
+          "last_failure_code": {"not_authorized", "not_shared", "uninitialized", "changed",
+                                "source_unavailable", "source_changed", "source_read_error", "writer_unavailable",
+                                "analysis_limited", "unexpected_publication_outcome"}}),
+        ("page_scan", ("processed_files", "generated_pages", "failed_pages", "truncated_files", "uncited_evidence"), (),
+         {"status": {"pending", "complete", "partial", "disabled"}}),
+        ("coverage", ("source_files", "files_with_current_cards", "files_with_business_evidence"),
+         ("truncated", "complete", "source_check_limit_reached"), {}),
+    ):
+        source = value.get(section)
+        if source is None:
+            receipt[section] = None
+            continue
+        if not isinstance(source, dict):
+            raise RuntimeError(invalid)
+        selected = {}
+        for key in (*counts, *flags, *enums):
+            if key not in source:
+                continue
+            field = source[key]
+            if key in counts:
+                valid = type(field) is int and 0 <= field < (1 << 63)
+            elif key in flags:
+                valid = type(field) is bool
+            else:
+                valid = isinstance(field, str) and field in enums[key]
+            if not valid:
+                raise RuntimeError(invalid)
+            selected[key] = field
+        receipt[section] = selected or None
+    coverage = receipt["coverage"] or {}
+    if "source_files" in coverage and any(
+        coverage.get(key, 0) > coverage["source_files"]
+        for key in ("files_with_current_cards", "files_with_business_evidence")
+    ):
+        raise RuntimeError(invalid)
+    if value["state"] not in {"recorded", "partial"} and any(
+        receipt[key] is not None for key in ("source_scan", "page_scan", "coverage", "synthesis_pending")
+    ):
+        raise RuntimeError(invalid)
+    return receipt
+
+
 def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) -> Any:
     """No caller-supplied route, executable, shell, or arbitrary action payload."""
     op = request.get("op")
     args = request.get("args", {})
     if not isinstance(args, dict):
         raise ValueError("args must be an object")
+
+    if op == "preprocess_business_progress":
+        from tools.desktop_dispatch_observability import checked_get
+        from urllib.parse import urlencode
+
+        if set(args) != {"root"} or not isinstance(args["root"], str) or not Path(args["root"]).is_absolute():
+            raise ValueError("Select one explicit project root.")
+        root = bridge.explicit_root(args["root"])
+        result = checked_get(control, "/api/preprocess/status?" + urlencode({"root": root}))
+        rows = result.get("projects")
+        if (result.get("snapshot_stale") is True or not isinstance(rows, list) or len(rows) != 1
+                or not isinstance(rows[0], dict) or rows[0].get("root") != root):
+            raise RuntimeError("Preprocessing response does not match the requested project scope.")
+        progress = _cached_business_progress(rows[0].get("business_logic_progress"))
+        # Do not forward the general project-status row or mistake an older
+        # runtime's missing field for an empty or completed business scan.
+        return {"success": True, "root": root, "business_logic_progress": progress}
 
     if op == "preprocess_vector_coverage":
         if set(args) != {"root"}:

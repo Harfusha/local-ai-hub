@@ -26,6 +26,112 @@ def _bounded_affected_tests_response(result: Any) -> Any:
             projected.pop("suggested_command", None)
     return projected
 
+
+GIT_STATUS_SCOPE_PROTECTED_KEYS = (
+    "clean", "is_git", "status_complete", "truncated", "modified_count",
+    "staged_count", "untracked_count", "conflict_count", "rename_count",
+    "deleted_count", "unmerged_count", "changed_paths_count", "files_count",
+)
+
+
+def _scope_git_status(raw_status: dict[str, Any], path: str) -> dict[str, Any]:
+    """Project one already-read Git status, including conflicts and rename endpoints."""
+    clean_p = path.strip().replace("\\", "/").rstrip("/")
+
+    def matches(item: str) -> bool:
+        item_path = item.replace("\\", "/").rstrip("/")
+        return (item_path == clean_p or item_path.startswith(clean_p + "/")
+                or clean_p.startswith(item_path + "/"))
+
+    result = dict(raw_status)
+    source_complete = (raw_status.get("success") is True
+                       and raw_status.get("truncated") is not True
+                       and raw_status.get("status_complete") is not False)
+    scope_complete = source_complete
+    path_fields = ("changed_paths", "modified", "untracked", "staged", "deleted",
+                   "unmerged", "files", "conflicts")
+    for key in path_fields:
+        count_key = "conflict_count" if key == "conflicts" else f"{key}_count"
+        if key in raw_status:
+            original = raw_status[key]
+            if not isinstance(original, list):
+                result.pop(key, None)
+                result.pop(count_key, None)
+                scope_complete = False
+                continue
+            valid = [item for item in original
+                     if isinstance(item, str) and item and "\0" not in item]
+            if len(valid) != len(original):
+                scope_complete = False
+            result[key] = [item for item in valid if matches(item)]
+            if count_key in raw_status:
+                count = raw_status[count_key]
+                if (source_complete and len(valid) == len(original)
+                        and type(count) is int and count == len(original)):
+                    result[count_key] = len(result[key])
+                else:
+                    result.pop(count_key, None)
+                    scope_complete = False
+        elif count_key in raw_status:
+            count = raw_status[count_key]
+            if type(count) is not int or count != 0:
+                result.pop(count_key, None)
+                scope_complete = False
+
+    # Porcelain records a rename's old path only in this two-endpoint
+    # list. A copy does not itself modify its source path.
+    if "renames" in raw_status:
+        original = raw_status["renames"]
+        if not isinstance(original, list):
+            result.pop("renames", None)
+            result.pop("rename_count", None)
+            scope_complete = False
+        else:
+            renames = []
+            valid_count = 0
+            for row in original:
+                if (not isinstance(row, dict) or row.get("kind") not in ("rename", "copy")
+                        or any(not isinstance(row.get(key), str) or not row[key] or "\0" in row[key]
+                               for key in ("from", "to"))):
+                    scope_complete = False
+                    continue
+                valid_count += 1
+                if matches(row["to"]) or (row["kind"] == "rename" and matches(row["from"])):
+                    renames.append({key: row[key] for key in ("from", "to", "kind")})
+            result["renames"] = renames
+            count = raw_status.get("rename_count", len(original))
+            if source_complete and valid_count == len(original) and type(count) is int and count == len(original):
+                result["rename_count"] = len(renames)
+            else:
+                result.pop("rename_count", None)
+                scope_complete = False
+    elif "rename_count" in raw_status:
+        count = raw_status["rename_count"]
+        if type(count) is not int or count != 0:
+            result.pop("rename_count", None)
+            scope_complete = False
+
+    # The canonical complete Git response always includes these inventories;
+    # if one disappears, an empty scoped prefix cannot establish a clean tree.
+    if raw_status.get("is_git") is True and raw_status.get("status_complete") is True:
+        if not all(key in raw_status for key in ("modified", "staged", "untracked", "conflicts", "renames")):
+            scope_complete = False
+    any_changes = any(result.get(key) for key in (*path_fields, "renames"))
+    if raw_status.get("is_git") is False:
+        # A confirmed non-repository is not a clean Git worktree.
+        result.pop("clean", None)
+        if any_changes:
+            scope_complete = False
+    elif any_changes or scope_complete:
+        result["clean"] = not any_changes
+    else:
+        result.pop("clean", None)
+    if not scope_complete:
+        result["truncated"] = True
+        if "status_complete" in result:
+            result["status_complete"] = False
+    return result
+
 def _local_ai_repo_impl(
     action: RepoAction,
     root: str = ".",
@@ -856,56 +962,7 @@ def _local_ai_repo_impl(
     if action == "git_status":
         raw_status = services_module.CLIENT.get(f"/api/git/status?root={services_module.quote(root)}")
         if path and isinstance(raw_status, dict):
-            clean_p = path.strip().replace("\\", "/").rstrip("/")
-            def _filter_p(items: services_module.Any) -> services_module.Any:
-                if isinstance(items, list):
-                    filtered = []
-                    for item in items:
-                        if not isinstance(item, str):
-                            continue
-                        item_path = item.replace("\\", "/").rstrip("/")
-                        if (
-                            item_path == clean_p
-                            or item_path.startswith(clean_p + "/")
-                            or clean_p.startswith(item_path + "/")
-                        ):
-                            filtered.append(item)
-                    return filtered
-                return items
-            filtered_status = dict(raw_status)
-            scope_complete = raw_status.get("success") is True and raw_status.get("truncated") is not True
-            for k in ("changed_paths", "modified", "untracked", "staged", "deleted", "unmerged", "files"):
-                if k in filtered_status:
-                    original = filtered_status[k]
-                    if not isinstance(original, list):
-                        filtered_status.pop(k, None)
-                        filtered_status.pop(f"{k}_count", None)
-                        scope_complete = False
-                        continue
-                    if any(not isinstance(item, str) for item in original):
-                        scope_complete = False
-                    filtered_status[k] = _filter_p(filtered_status[k])
-                    count_key = f"{k}_count"
-                    if isinstance(original, list) and count_key in raw_status:
-                        count = raw_status[count_key]
-                        if type(count) is int and count == len(original) and scope_complete:
-                            filtered_status[count_key] = len(filtered_status[k])
-                        else:
-                            filtered_status.pop(count_key, None)
-                            scope_complete = False
-                elif f"{k}_count" in raw_status:
-                    count_key = f"{k}_count"
-                    if type(raw_status[count_key]) is not int or raw_status[count_key] != 0:
-                        filtered_status.pop(count_key, None)
-                        scope_complete = False
-            any_changes = any(filtered_status.get(k) for k in ("changed_paths", "modified", "untracked", "staged", "deleted", "unmerged", "files"))
-            if any_changes or scope_complete:
-                filtered_status["clean"] = not any_changes
-            else:
-                filtered_status.pop("clean", None)
-            if not scope_complete:
-                filtered_status["truncated"] = True
-            return services_module._compact(filtered_status, "status")
+            return services_module._compact(_scope_git_status(raw_status, path), "status")
         return services_module._compact(raw_status, "status")
     if action == "repo_state":
         return services_module._compact(_post("/api/repo/state", {"root": root}, timeout=services_module._timeout("quick")), "status")
@@ -1110,10 +1167,25 @@ def _local_ai_repo_impl(
             "root": root, "path": path, "old_code": target_code, "new_code": replacement_code,
         }, timeout=services_module._timeout("quick")), "repository result")
     if action == "find_files":
+        from .mcp_response_budget import FILE_PAGE_FIELDS, invalid_file_page, valid_file_page
+        from .process_utils import canonical_path
+
         file_pat = pattern or "*"
-        return services_module._compact(_post("/api/repo/find_files", {
+        result = _post("/api/repo/find_files", {
             "root": root, "pattern": file_pat, "limit": limit or 100, "offset": offset or 0,
-        }, timeout=services_module._timeout("quick")), "repository result")
+        }, timeout=services_module._timeout("quick"))
+        if isinstance(result, dict) and result.get("success") is True:
+            if (not valid_file_page(result) or canonical_path(result["root"]) != canonical_path(root)
+                    or result["pattern"] != (file_pat.strip() or "*")
+                    or result["limit"] != (limit or 100) or result["offset"] != (offset or 0)):
+                return invalid_file_page()
+            page = {key: result[key] for key in FILE_PAGE_FIELDS}
+            if isinstance(result.get("request_id"), str):
+                page["request_id"] = result["request_id"]
+            # Preserve the actual backend page. The outer MCP wire fitter
+            # owns the response quota and can advance only a whole-path prefix.
+            return services_module._normalize_deterministic(services_module.account_projection(result, page))
+        return services_module._compact(result, "repository result")
     if action == "call_graph":
         target_sym = query or ""
         if not target_sym:

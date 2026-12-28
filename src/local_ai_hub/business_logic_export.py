@@ -244,6 +244,111 @@ def _source_observation_pages(root: str, row: Any) -> Iterator[dict[str, Any]]:
             yield page
 
 
+def _read_project_overview(
+    con: sqlite3.Connection, root: str,
+) -> tuple[str, dict[str, Any] | None, dict[str, Any]]:
+    """Read the same bounded project-wide draft that Knowledge exposes."""
+    try:
+        row = con.execute(
+            """SELECT length(CAST(card_json AS BLOB)),
+                      CASE WHEN length(CAST(card_json AS BLOB)) <= 1048576
+                           THEN json_valid(card_json) END,
+                      CASE WHEN length(CAST(card_json AS BLOB)) <= 1048576
+                           AND json_valid(card_json)
+                           THEN json_extract(card_json, '$.business_logic') END
+               FROM project_cards WHERE root=?""", (root,),
+        ).fetchone()
+    except sqlite3.Error:
+        return "store_unavailable", None, {}
+    if row is None:
+        return "no_project_card", None, {}
+    if row[0] is None or row[0] > 1048576:
+        return "card_too_large", None, {}
+    if row[1] != 1:
+        return "invalid_card", None, {}
+    try:
+        saved = json.loads(row[2]) if row[2] else None
+    except (ValueError, TypeError, RecursionError):
+        return "invalid_draft", None, {}
+    if not isinstance(saved, dict) or saved.get("epistemic_class") != "llm_draft":
+        return "no_draft", None, {}
+    coverage = saved.get("coverage")
+    recorded = dict(coverage) if isinstance(coverage, dict) else {}
+    try:
+        draft = _refresh_project_business_logic_freshness(root, saved)
+    except (OSError, ValueError, TypeError, RecursionError):
+        return "source_unavailable", None, recorded
+    if draft is None:
+        return "no_current_evidence", None, recorded
+    return "available", draft, recorded
+
+
+def _render_project_overview(con: sqlite3.Connection, root: str) -> Iterator[str]:
+    """Keep the bounded project draft distinct from the per-file coverage."""
+    status, draft, recorded = _read_project_overview(con, root)
+    yield '<a id="business-project-draft"></a>\n\n## Project-wide cited draft\n\n'
+    if draft is None:
+        messages = {
+            "store_unavailable": "Project draft storage is unavailable.",
+            "no_project_card": "No project-wide synthesis is stored yet.",
+            "card_too_large": "Project card exceeds the bounded export read limit.",
+            "invalid_card": "Project card is invalid.",
+            "invalid_draft": "Stored project draft is invalid.",
+            "no_draft": "No admitted project-wide generated draft is stored.",
+            "source_unavailable": "Project-wide source verification is unavailable.",
+            "no_current_evidence": "No current project-wide cited evidence is available.",
+        }
+        yield messages[status] + "\n\n"
+    else:
+        labels = {
+            "generated_draft": "Generated draft — review required.",
+            "partial_evidence": "Partial cited draft — review required.",
+            "evidence_only": "Evidence only — no generated claims.",
+            "source_candidates": "Source observations only — review required.",
+            "stale_evidence": "Stale evidence — no current generated claims.",
+        }
+        draft_status = draft.get("status")
+        yield (labels.get(draft_status, "Draft generation status is unknown.")
+               if isinstance(draft_status, str) else "Draft generation status is unknown.") + "\n\n"
+        if draft.get("freshness") == "matching_sources":
+            yield "The stored draft's checked sources match. Business meaning still requires review.\n\n"
+        else:
+            yield ("Some stored draft evidence is stale or unavailable. Only current, supported "
+                   "claims and observations are shown.\n\n")
+        evidence = [
+            item for item in draft.get("evidence", [])
+            if isinstance(item, dict) and item.get("freshness") == "matching_source"
+            and isinstance(item.get("source"), dict)
+            and isinstance(item["source"].get("path"), str)
+        ]
+        paths = {item["source"]["path"] for item in evidence}
+        yield (f"- Current matching excerpts in the bounded project draft: {len(evidence)}\n"
+               f"- Source files with matching excerpts in that draft: {len(paths)}\n")
+        stale = draft.get("stale_evidence_count")
+        if draft.get("freshness") != "matching_sources" and type(stale) is int and stale >= 0:
+            yield f"- Stale or unavailable stored excerpts: {stale}\n"
+        yield "\n"
+        rendered = iter(_render_draft("Project-wide cited draft", draft))
+        if next(rendered, None) is not None:
+            yield from rendered
+        else:
+            yield "No current cited project-wide claims or observations are available.\n\n"
+    if recorded:
+        fields = (
+            ("source_files", "source files"),
+            ("files_with_current_cards", "then-current file cards"),
+            ("files_with_business_evidence", "files with selected business evidence"),
+            ("included_count", "included evidence excerpts"),
+        )
+        values = [f"{recorded[key]} {label}" for key, label in fields
+                  if type(recorded.get(key)) is int and recorded[key] >= 0]
+        if values:
+            yield ("Recorded generation window (historical, not a current inventory): "
+                   + "; ".join(values) + ".\n\n")
+        if recorded.get("truncated") is True:
+            yield "The recorded generation window was truncated.\n\n"
+
+
 def iter_business_logic_report(con: sqlite3.Connection, root: str) -> Iterator[str]:
     """Stream one registered project's current draft from a read-only index snapshot."""
     if con.execute("SELECT 1 FROM projects WHERE root=?", (root,)).fetchone() is None:
@@ -252,6 +357,7 @@ def iter_business_logic_report(con: sqlite3.Connection, root: str) -> Iterator[s
     yield ("This report contains unverified drafts and source observations. Citations are relative "
            "to the project root. Coverage is partial and does not prove runtime behavior. "
            "Use the [project index](#business-index) to browse by category.\n\n")
+    yield from _render_project_overview(con, root)
     total = with_evidence = with_cached = rendered = 0
     sections: dict[str, list[tuple[str, str]]] = {
         "Summary": [], "Rules": [], "Processes": [], "Entities": [], "Relationships": [],
@@ -315,8 +421,9 @@ def iter_business_logic_report(con: sqlite3.Connection, root: str) -> Iterator[s
            "The draft section uses a bounded evidence window. The source appendix follows.\n")
 
     yield '<a id="business-index"></a>\n\n## Project index\n\n'
+    yield "- [Project-wide draft and evidence](#business-project-draft)\n\n"
     if not any(sections.values()):
-        yield "No current cited draft sections are available.\n\n"
+        yield "No current cited per-file draft sections are available.\n\n"
     for section, entries in sections.items():
         if entries:
             yield f"### {section}\n\n"
@@ -398,11 +505,16 @@ def iter_business_logic_report(con: sqlite3.Connection, root: str) -> Iterator[s
 
     from .business_logic_rust_graph import project_rust_graph
     from .business_logic_go_graph import project_go_graph
+    from .business_logic_php_graph import project_php_graph
 
     for title, scan in (("JavaScript and TypeScript", project_js_graph), ("C#", project_csharp_graph),
-                        ("Rust", project_rust_graph), ("Go", project_go_graph)):
+                        ("Rust", project_rust_graph), ("Go", project_go_graph), ("PHP", project_php_graph)):
         graph = scan(con, root, deadline=time.monotonic() + 15.0)
-        yield f"\n## Cross-file {title} calls\n\n"
+        if title == "PHP":
+            yield "\n## Cross-file PHP static references\n\n"
+            yield "Explicit source references only; runtime/autoload and business meaning are not verified.\n\n"
+        else:
+            yield f"\n## Cross-file {title} calls\n\n"
         if graph["status"] != "available":
             yield f"Call evidence unavailable ({_text(graph['status'])}).\n"
             continue

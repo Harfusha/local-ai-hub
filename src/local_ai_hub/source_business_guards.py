@@ -104,7 +104,7 @@ def source_business_rule_evidence(source: Path, expected_digest: str, *, strict:
                                                     include_test_code=include_test_code, limit=observation_limit))
     else:
         observations = _parsed_business_observations(source, expected_digest, strict=strict,
-                                                      full=observation_limit is None)
+                                                      full=observation_limit is None, include_test_code=include_test_code)
         guards = observations.get("business_guards", [])
         guard_quotes = {(item.get("line_start"), item.get("quote")) for item in guards if isinstance(item, dict)}
         items = (guards + [item for item in observations.get("business_decisions", []) if (item.get("line_start"), item.get("quote")) not in guard_quotes]
@@ -118,7 +118,7 @@ def source_business_rule_evidence(source: Path, expected_digest: str, *, strict:
 
 
 def _parsed_business_observations(source: Path, expected_digest: str, *, strict: bool = False,
-                                  full: bool = False) -> _BusinessObservations:
+                                  full: bool = False, include_test_code: bool = False) -> _BusinessObservations:
     language = BUSINESS_LANGUAGES.get(source.suffix.lower())
     if language is None:
         return {}
@@ -135,7 +135,13 @@ def _parsed_business_observations(source: Path, expected_digest: str, *, strict:
             raise _BusinessParserUnavailable from None
         return {}
     try:
-        return (_cached_full_business_observations(text, language) if full
+        # Explicit test evidence and production candidates must not share a
+        # cached receipt. Other parsed languages retain their existing policy.
+        include_test_code = include_test_code and language in {"rust", "csharp"}
+        if full:
+            return (_cached_full_business_observations(text, language, True) if include_test_code
+                    else _cached_full_business_observations(text, language))
+        return (_cached_parsed_business_observations(text, language, True) if include_test_code
                 else _cached_parsed_business_observations(text, language))
     except _BusinessParserUnavailable:
         if strict:
@@ -156,20 +162,22 @@ class _BusinessParserUnavailable(Exception):
 
 
 @lru_cache(maxsize=64)
-def _cached_parsed_business_observations(text: str, language: str) -> _BusinessObservations:
-    return _parse_business_observations(text, language)
+def _cached_parsed_business_observations(text: str, language: str, include_test_code: bool = False) -> _BusinessObservations:
+    return _parse_business_observations(text, language, include_test_code=include_test_code)
 
 
 @lru_cache(maxsize=2)
-def _cached_full_business_observations(text: str, language: str) -> _BusinessObservations:
-    return _parse_business_observations(text, language, full=True)
+def _cached_full_business_observations(text: str, language: str, include_test_code: bool = False) -> _BusinessObservations:
+    return _parse_business_observations(text, language, full=True, include_test_code=include_test_code)
 
 
-def _parse_business_observations(text: str, language: str, full: bool = False) -> _BusinessObservations:
+def _parse_business_observations(text: str, language: str, full: bool = False, *,
+                                 include_test_code: bool = False) -> _BusinessObservations:
     from .treesitter_parser import parse_treesitter_with_status
 
-    result = (parse_treesitter_with_status(text, language, include_business_guards=True, full_business=True)
-              if full else parse_treesitter_with_status(text, language, include_business_guards=True))
+    flags = {"include_test_code": True} if include_test_code else {}
+    result = (parse_treesitter_with_status(text, language, include_business_guards=True, full_business=True, **flags)
+              if full else parse_treesitter_with_status(text, language, include_business_guards=True, **flags))
     if result.get("status") != "ok" or result.get("business_status") != "ok":
         # Failed or unavailable parsers must remain retryable after recovery.
         reason = result.get("fallback_reason") or result.get("business_status") or result.get("status")
@@ -841,6 +849,69 @@ def python_state_transition_evidence(source: Path, expected_digest: str, *,
     except (RecursionError, ValueError):
         return []
     return evidence
+
+
+def source_attached_decision_processes(source: Path, expected_digest: str, *,
+                                       observations: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Project qualified existing decision graphs as observed fragments, not runtime completion."""
+    if source.suffix.lower() not in {".php", ".rs"}:
+        return []
+    from .repo_knowledge_graph import validate_process_flow
+    from .repo_plan.schema_validation import RepoPlanError
+
+    rows = (observations if observations is not None else source_business_rule_evidence(source, expected_digest))
+    result = []
+    seen: set[tuple[str, int, int]] = set()
+    for row in rows:
+        kind = row.get("source_kind")
+        if kind != ("parsed_switch_decision" if source.suffix.lower() == ".php" else "parsed_match_decision"):
+            continue
+        quote, line, offset = row.get("process_quote"), row.get("process_line_start"), row.get("process_start_byte")
+        flow = row.get("process_flow")
+        if (row.get("process_publication_qualified") is not True or not isinstance(quote, str)
+                or not 4 <= len(quote) <= 500 or type(line) is not int or line < 1
+                or type(offset) is not int or offset < 0 or not isinstance(flow, dict)):
+            continue
+        identity = (quote, line, offset)
+        if identity in seen:
+            continue
+        try:
+            validate_process_flow(flow)
+        except RepoPlanError:
+            continue
+        entry = flow["entry"]
+        by_id = {step["id"]: step for step in flow["steps"]}
+        edges = flow["transitions"]
+        targets = {edge["to"] for edge in edges}
+        if (by_id[entry]["kind"] != "decision" or "fragment_end" in by_id
+                or any(edge["from"] != entry or not edge["condition"] for edge in edges)
+                or targets != set(by_id) - {entry} or len(edges) != len(targets)
+                or len({edge["condition"] for edge in edges}) != len(edges)):
+            continue
+        leaves = [step for step in flow["steps"] if step["id"] != entry and step["kind"] == "action"]
+        terminals = [step for step in flow["steps"] if step["id"] != entry and step["kind"] == "terminal"]
+        prefix = "Return " if kind == "parsed_switch_decision" else "Result "
+        if (not leaves or len(leaves) + len(terminals) != len(targets) or len(terminals) > 1
+                or any(not step["title"].startswith(prefix) for step in leaves)
+                or any(step["id"] != "unmatched" or step["title"] != ("No case matches" if kind == "parsed_switch_decision" else "No arm matches")
+                       or not any(edge["to"] == step["id"] and edge["condition"] == "otherwise" for edge in edges)
+                       for step in terminals)):
+            continue
+        # Preserve every existing branch and label. A result/return leaf ends
+        # this observed graph fragment only; no function/workflow exit is claimed.
+        normalized = {"entry": entry,
+                      "steps": [dict(step) for step in flow["steps"]] + [{"id": "fragment_end", "title": "End of observed decision fragment", "kind": "terminal"}],
+                      "transitions": [dict(edge) for edge in edges] + [
+                          {"from": step["id"], "to": "fragment_end", "condition": ""} for step in leaves]}
+        try:
+            validate_process_flow(normalized)
+        except RepoPlanError:
+            continue
+        seen.add(identity)
+        result.append({"process_flow": normalized, "attached_decision": True, "source_kind": kind,
+                       "process_start_byte": offset,
+                       "evidence": [{"field": "process_flow", "quote": quote, "line_start": line}]})
+    return result
 
 
 def source_state_transition_processes(source: Path, expected_digest: str, *,

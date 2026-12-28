@@ -47,6 +47,10 @@ _RUST_GRAPH = re.compile(
     r"(?:business logic rust calls|Rust volání obchodní logiky|Rust volani obchodni logiky)"
     r"(?: page ([0-9]{1,8}) ([a-f0-9]{64}))?", re.IGNORECASE,
 )
+_PHP_GRAPH = re.compile(
+    r"(?:business logic php calls|PHP volání obchodní logiky|PHP volani obchodni logiky)"
+    r"(?: page ([0-9]{1,8}) ([a-f0-9]{64}))?", re.IGNORECASE,
+)
 _GO_GRAPH = re.compile(
     r"(?:business logic go calls|Go volání obchodní logiky|Go volani obchodni logiky)"
     r"(?: page ([0-9]{1,8}) ([a-f0-9]{64}))?", re.IGNORECASE,
@@ -56,6 +60,8 @@ _GO_GRAPH = re.compile(
 def business_logic_command(query: str) -> tuple[str, object] | None:
     """Return the same command identity for English and Czech requests."""
     query = query.strip()
+    if match := _PHP_GRAPH.fullmatch(query):
+        return "php_graph", (int(match.group(1) or 0), (match.group(2) or "").lower() or None)
     if match := _GO_GRAPH.fullmatch(query):
         return "go_graph", (int(match.group(1) or 0), (match.group(2) or "").lower() or None)
     if match := _RUST_GRAPH.fullmatch(query):

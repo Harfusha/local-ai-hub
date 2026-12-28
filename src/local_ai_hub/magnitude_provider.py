@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 import os
 import threading
 import time
-from typing import Any
+from typing import Any, Iterator
 
 from .basalt_capacity import NativeCapacityGrant, current_native_capacity_grant
 from .magnitude_candidate import inspect_magnitude_candidate
@@ -82,6 +84,32 @@ class MagnitudeRoute:
         return cls(model, model_path, revision.lower(), sha.lower(), path("executable"),
                    path("installation"), model_store, path("cache_root"), port, context, cap, reserve,
                    host_reserve_bytes=host_reserve)
+
+
+@dataclass(frozen=True)
+class MagnitudeJobBinding:
+    """One physical service generation created under one scheduler grant."""
+
+    route: MagnitudeRoute
+    grant: NativeCapacityGrant
+    service: MagnitudeOwnedService
+
+
+_CURRENT_MAGNITUDE_JOB: ContextVar[tuple[Any, MagnitudeJobBinding] | None] = ContextVar(
+    "current_magnitude_job_binding", default=None)
+
+
+def current_magnitude_job_binding() -> tuple[Any, MagnitudeJobBinding] | None:
+    return _CURRENT_MAGNITUDE_JOB.get()
+
+
+@contextmanager
+def scoped_magnitude_job_binding(binding: tuple[Any, MagnitudeJobBinding] | None) -> Iterator[None]:
+    token = _CURRENT_MAGNITUDE_JOB.set(binding)
+    try:
+        yield
+    finally:
+        _CURRENT_MAGNITUDE_JOB.reset(token)
 
 
 class MagnitudeProvider:
@@ -210,19 +238,31 @@ class MagnitudeProvider:
             raise PermissionError("Magnitude requires an exact live scheduler grant")
         return grant
 
-    def preflight(self, model: str, *, deadline: float, should_stop: Any, post_unload_admission: Any) -> None:
-        """Verify the candidate and grant before evicting any resident models."""
+    def preflight(self, model: str, *, deadline: float, should_stop: Any,
+                  post_unload_admission: Any) -> NativeCapacityGrant:
+        """Verify and return this exact candidate grant before evicting resident models."""
         with self._lock:
             grant = self._require_grant(model, post_unload_admission)
             self.verify_candidate(deadline=deadline, should_stop=should_stop)
             if not grant.valid() or time.monotonic() >= deadline or (should_stop and should_stop()):
                 raise InterruptedError("Magnitude admission expired during candidate inspection")
+            return grant
 
-    def prepare(self, model: str, *, deadline: float, should_stop: Any, post_unload_admission: Any) -> None:
+    def preflight_grant_current(self, model: str, route: MagnitudeRoute, grant: NativeCapacityGrant) -> bool:
+        """Recheck the same preflight authority, never substitute a new grant."""
+        with self._lock:
+            return (self.route is route and self.supports(model)
+                    and current_native_capacity_grant(model) is grant and grant.valid())
+
+    def prepare(self, model: str, *, deadline: float, should_stop: Any, post_unload_admission: Any,
+                preflight_grant: NativeCapacityGrant | None = None,
+                preflight_route: MagnitudeRoute | None = None) -> None:
         with self._lock:
             if self.service is not None:
                 raise PermissionError("Magnitude service already owned by another job")
             grant = self._require_grant(model, post_unload_admission)
+            if preflight_grant is not None and (grant is not preflight_grant or self.route is not preflight_route):
+                raise PermissionError("Magnitude preflight owner changed before preparation")
             decision = post_unload_admission()
             if not isinstance(decision, dict) or decision.get("state") != "admitted":
                 raise PermissionError("Magnitude post-unload admission rejected")
@@ -264,6 +304,14 @@ class MagnitudeProvider:
 
     def request(self, endpoint: str, payload: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
         with self._lock:
+            binding = current_magnitude_job_binding()
+            if binding is not None:
+                expected_provider, expected = binding
+                if (self is not expected_provider or self.route is not expected.route
+                        or self.service is not expected.service or self.grant is not expected.grant):
+                    return {"success": False, "error": "Magnitude scheduler owner changed before dispatch",
+                            "error_code": "magnitude_job_owner_changed", "request_not_sent": True,
+                            "operation_not_started": True, "terminal": True, "retryable": False}
             if (not self.supports(str(payload.get("model", ""))) or self.service is None
                     or self.native_id is None or self.instance is None or self.grant is None
                     or not self.grant.valid()):
@@ -360,6 +408,26 @@ class MagnitudeProvider:
             except (OSError, RuntimeError, TimeoutError):
                 return False
             return self.service is None
+
+    def capture_job_cleanup(self, route: MagnitudeRoute, grant: NativeCapacityGrant) -> tuple[bool, MagnitudeJobBinding | None]:
+        """After preparation, distinguish a proven empty provider from its exact owned service."""
+        with self._lock:
+            if self.route is not route:
+                return False, None
+            if self.service is None and self.grant is None and self.instance is None and self.native_id is None:
+                return True, None
+            if self.service is not None and self.grant is grant:
+                return True, MagnitudeJobBinding(route, grant, self.service)
+            return False, None
+
+    def close_job_cleanup(self, binding: MagnitudeJobBinding) -> bool:
+        """Never close a replacement service or grant, even for the same logical model."""
+        with self._lock:
+            if (self.route is not binding.route or self.grant is not binding.grant
+                    or self.service is not binding.service):
+                return False
+            self.close()
+            return self.service is None and self.grant is None
 
     def close(self, *, timeout: float = 10.0) -> None:
         with self._lock:

@@ -35,8 +35,7 @@ def local_ai_work(
     if action == "submit" and mode != "bounded":
         return {"success": False, "unsupported": True, "terminal": True, "retryable": False, "error": "local_ai_work submit requires mode='bounded'"}
     if isinstance(action, str) and action in {"submit", "continue"} and not services_module.FEATURES.operation_enabled("local_ai_work", action):
-        return {"success": False, "unsupported": True, "terminal": True, "retryable": False,
-                "error_code": "bounded_work_disabled", "error": "bounded local work is disabled in configuration"}
+        return services_module.FEATURES.bounded_work_admission_error(action)
     valid_actions = tuple(services_module.WorkAction.__args__)
     if not isinstance(action, str) or action not in valid_actions:
         action_label = action if isinstance(action, str) else f"<{type(action).__name__}>"

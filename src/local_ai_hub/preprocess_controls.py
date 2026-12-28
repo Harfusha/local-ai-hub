@@ -64,6 +64,13 @@ class PreprocessRoleGraph:
         return tuple(phases)
 
 
+def structured_synthesis_disabled(preprocessor: Any) -> bool:
+    """Effective structured policy without changing the configured model."""
+    from .basalt_profiles import experimental_mini
+    return bool(preprocessor.cfg.get("disable_llm_card_synthesis", False)
+                or experimental_mini(preprocessor._configured_preprocessing_model()))
+
+
 class PreprocessControlsMixin:
     CPU_INDEX_PHASES = frozenset({"inventory", "hash", "code_index", "deterministic", "lexical"})
     CPU_INDEX_MEMORY_BYTES = 512 * 1024**2
@@ -105,14 +112,15 @@ class PreprocessControlsMixin:
         hierarchical_semantic_enabled = prep_cfg.get("hierarchical_semantic_enabled") is True
         fallback_enabled = resilience.get("model_fallback_enabled", True) is True
 
+        from .basalt_profiles import experimental_mini
         draft_model = None
         refiner_model = None
         if cascade_enabled:
             d = str(prep_cfg.get("draft_model") or "").strip()
-            if d and d != primary:
+            if d and d != primary and not experimental_mini(d):
                 draft_model = d
             r = str(prep_cfg.get("refiner_model") or "").strip()
-            if r and r != primary:
+            if r and r != primary and not experimental_mini(r):
                 refiner_model = r
 
         fallback_models: list[str] = []
@@ -147,12 +155,19 @@ class PreprocessControlsMixin:
         warm_model = self.cfg.get("warm_basalt_model", "")
         if not isinstance(warm_model, str) or not warm_model or not self.cfg.get("compact_semantic", False):
             return ""
+        from .basalt_profiles import experimental_mini
+        # This lane always requests a structured file card. The exact
+        # experimental MiniCPM native route only accepts plain text; do not
+        # probe its residency or suppress the dedicated preprocessing model.
+        if experimental_mini(warm_model):
+            return ""
         from .model_fallback_policy import configured_model_fallback_limit
         from .basalt_routes import configured_basalt_model_ids
         graph = self._role_graph()
         max_fallbacks = configured_model_fallback_limit(self.config)
         effective_draft = graph.draft_model in graph.fallback_models[:max_fallbacks]
-        if (not graph.primary_model or graph.hierarchical or effective_draft or warm_model == graph.primary_model
+        if (not graph.primary_model or experimental_mini(graph.primary_model) or graph.hierarchical
+                or effective_draft or warm_model == graph.primary_model
                 or warm_model not in configured_basalt_model_ids(self.config, distinct_only=True)):
             return ""
         return warm_model
@@ -181,7 +196,7 @@ class PreprocessControlsMixin:
             ).fetchone() is not None
 
     def _file_card_enrichment_enabled(self) -> bool:
-        if bool(self.cfg.get("disable_llm_card_synthesis", False)):
+        if structured_synthesis_disabled(self):
             return False
         model = self._configured_preprocessing_model()
         if not model:

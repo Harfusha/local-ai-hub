@@ -101,10 +101,11 @@ class _DisconnectCancellation:
         try:
             message = json.loads(body)
         except RecursionError:
-            # Excessively nested JSON must not escape the transport guard.
+            # The bounded byte size does not bound JSON nesting. This parser
+            # has not established a request ID or a valid message to replay.
             await JSONResponse({
                 "jsonrpc": "2.0", "id": None,
-                "error": {"code": -32700, "message": "JSON nesting limit exceeded"},
+                "error": {"code": -32700, "message": "JSON request exceeds supported nesting"},
             }, status_code=400)(scope, receive, send)
             return
         except (ValueError, UnicodeError):

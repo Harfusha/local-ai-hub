@@ -213,11 +213,21 @@ class HTTPAdminMixin:
             return False
         # Accounting is best-effort telemetry and needs no mutation journal claim.
         self._telemetry_finished = True
+        from .operation_contracts import mcp_accounting_labels
         accepted = rejected = 0
         rejection_reasons: dict[str, int] = {}
         for event in payload.get("events", []):
             try:
                 scoped_event = dict(event) if isinstance(event, dict) else event
+                if isinstance(scoped_event, dict) and scoped_event.get("tool") != "local_ai_telemetry":
+                    # Reject retired self-accounting at the recorder as before;
+                    # otherwise never forward arbitrary client labels to sinks.
+                    tool, action = mcp_accounting_labels(
+                        scoped_event.get("tool"), scoped_event.get("operation", scoped_event.get("action")),
+                        recorded_labels=True,
+                    )
+                    scoped_event["tool"], scoped_event["operation"] = tool, action
+                    scoped_event.pop("action", None)
                 recorded = app.telemetry.record_tool_accounting(scoped_event)
                 if recorded is False:
                     rejected += 1

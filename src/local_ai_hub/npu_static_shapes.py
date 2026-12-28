@@ -1,6 +1,7 @@
 """Opt-in single-resident static sequence buckets for OpenVINO NPU retrieval."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 SHORT_SEQUENCE = 128
@@ -15,12 +16,19 @@ def sequence_buckets_enabled(config: dict[str, Any], backend: str, device: str, 
                 and isinstance(ov.get("cache_dir"), str) and ov["cache_dir"].strip())
 
 
-def exact_token_max(model: Any, inputs: list[Any]) -> int | None:
-    """Use the actual tokenizer and semantic pair/prefix, never a truncating estimate."""
+@dataclass(frozen=True, slots=True)
+class ExactTokenInventory:
+    total: int
+    maximum: int
+    last: int
+
+
+def exact_token_inventory(model: Any, inputs: list[Any]) -> ExactTokenInventory | None:
+    """One exact tokenizer pass, or no receipt when any element is unknown."""
     encode = getattr(getattr(model, "tokenizer", None), "encode", None)
     if not callable(encode) or not inputs:
         return None
-    lengths = []
+    total = maximum = last = 0
     for item in inputs:
         parts = item if isinstance(item, (list, tuple)) else (item,)
         if not parts or len(parts) > 2:
@@ -32,9 +40,16 @@ def exact_token_max(model: Any, inputs: list[Any]) -> int | None:
             return None
         if not isinstance(tokens, (list, tuple)) or not tokens:
             return None
-        lengths.append(len(tokens))
-    return max(lengths)
+        last = len(tokens)
+        total += last
+        maximum = max(maximum, last)
+    return ExactTokenInventory(total, maximum, last)
 
+
+def exact_token_max(model: Any, inputs: list[Any]) -> int | None:
+    """Use the actual tokenizer and semantic pair/prefix, never a truncating estimate."""
+    inventory = exact_token_inventory(model, inputs)
+    return inventory.maximum if inventory is not None else None
 
 class NpuStaticShape:
     """Mutate one owned Optimum IR and own at most one compiled request.

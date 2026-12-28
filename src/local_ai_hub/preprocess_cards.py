@@ -8,6 +8,7 @@ from .cache import _completed_cache_result
 from .features import feature_allowed
 from .preprocess_card_store import ENRICHABLE_DETERMINISTIC_MODELS, file_card_outcome_uncertain
 from .preprocess_contract import FILE_CARD_SYSTEM, COMPACT_FILE_CARD_SYSTEM, compact_file_card_schema
+from .preprocess_controls import structured_synthesis_disabled
 from .telemetry_attempts import inference_attempt_callback
 from .execution_admission import generation_boundary, measured_usage, model_input_tokens
 from .model_policy import preprocessing_generation_route, resource_device_for_model
@@ -17,6 +18,7 @@ from .source_business_scenarios import SCENARIO_SUFFIXES
 
 PROJECT_PROMPT_VERSION = 40
 BUSINESS_SOURCE_SCAN_VERSION = 41
+_MAX_BUSINESS_CITATIONS = 12
 
 
 def _warm_card_unstarted(result: dict[str, Any]) -> bool:
@@ -172,10 +174,18 @@ def _decision_process_flow_omitted(
             continue
         process_quote = guard.get("process_quote")
         decision_quote = guard.get("quote")
+        group_line = guard.get("decision_group_line_start")
+        group_quote = guard.get("decision_group_quote")
+        group_offset = guard.get("decision_group_start_byte")
         covered = False
         for item in process_evidence:
             process_source_quote = item.get("quote")
             flow = item.get("flow")
+            if type(group_line) is int and (not isinstance(group_quote, str)
+                    or process_source_quote != group_quote or item.get("line_start") != group_line
+                    or type(group_offset) is not int or item.get("decision_group_start_byte") != group_offset):
+                # An identical arm in another returned match is not coverage.
+                continue
             if (item.get("source_kind") != source_kind or not isinstance(process_source_quote, str)
                     or not isinstance(flow, dict)
                     or not ((isinstance(process_quote, str) and process_source_quote == process_quote)
@@ -189,6 +199,9 @@ def _decision_process_flow_omitted(
                 if candidate.get("source_kind") == source_kind
                 and isinstance(candidate.get("quote"), str)
                 and candidate["quote"] in process_source_quote
+                and (type(group_line) is not int or (candidate.get("decision_group_line_start") == group_line
+                     and candidate.get("decision_group_quote") == group_quote
+                     and candidate.get("decision_group_start_byte") == group_offset))
             ]
             if source_decisions and len(transitions) >= len(source_decisions):
                 covered = True
@@ -416,7 +429,10 @@ def _project_business_logic_evidence(
                 flow = fragment["process_flow"]
                 process_evidence.append({"field": "process_flow", "value": describe_call_sequence(flow),
                     "quote": fragment["evidence"][0]["quote"], "line_start": fragment["evidence"][0]["line_start"],
-                    "flow": flow, "source_kind": "python_call_sequence" if path.lower().endswith(".py") else "parsed_call_sequence"})
+                    "flow": flow, "source_kind": ("python_call_sequence" if path.lower().endswith(".py") else
+                        "parsed_match_decision" if fragment.get("source_kind") == "parsed_match_decision" else "parsed_call_sequence"),
+                    **({"decision_group_start_byte": fragment["decision_group_start_byte"]}
+                       if type(fragment.get("decision_group_start_byte")) is int else {})})
             python_sequence_quotes = {
                 (process.get("line_start"), process["quote"]) for process in process_evidence
                 if process.get("source_kind") == "python_call_sequence"
@@ -717,7 +733,7 @@ def _include_verified_source_links(
     sources = {item["id"]: item["source"] for item in graph.get("evidence", [])
                if isinstance(item, dict) and isinstance(item.get("source"), dict)}
     groups = []
-    group_budget = min(limit, 16, max(12 if kind in {"csharp", "rust"} else 4, limit // 3))
+    group_budget = min(limit, 16, max(12 if kind in {"csharp", "rust", "php"} else 4, limit // 3))
     seen_groups: set[str] = set()
     for relation in graph.get("relationships", []):
         refs = relation.get("evidence_ids", [])
@@ -739,6 +755,8 @@ def _include_verified_source_links(
                           "retrieval_hint": f"direct_{kind}_link", "source_relation_id": group_id,
                           "source_relation": {"source_entity": relation.get("source_entity"),
                                               "target_entity": relation.get("target_entity")}})
+        if len(group) > _MAX_BUSINESS_CITATIONS:
+            result["coverage"].update(citation_group_limit_reached=True, truncated=True)
         if group and len(groups) + len(group) <= group_budget:
             groups.extend(group)
             seen_groups.add(group_id)
@@ -805,15 +823,23 @@ def _business_evidence_groups(evidence: list[dict[str, Any]]):
 def _project_generation_prompt(profile: Any, repo_map: Any, modules: list[Any],
                                inventory: dict[str, Any], limit: int = 40000) -> tuple[str, set[str]]:
     """Keep the prompt valid JSON and reserve space for cited source evidence."""
+    groups = list(_business_evidence_groups(inventory["evidence"]))
+    coverage = dict(inventory["coverage"])
+    if any(len(group) > _MAX_BUSINESS_CITATIONS for group in groups):
+        coverage.update(citation_group_limit_reached=True, truncated=True)
     payload: dict[str, Any] = {"profile": {}, "repo_map": {}, "modules": [],
                                "business_logic_evidence": [],
-                               "business_logic_coverage": inventory["coverage"]}
+                               "business_logic_coverage": coverage}
 
     def fits() -> bool:
         return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":"))) <= limit
 
     ids: set[str] = set()
-    for group in _business_evidence_groups(inventory["evidence"]):
+    for group in groups:
+        if len(group) > _MAX_BUSINESS_CITATIONS:
+            # A larger group cannot be cited completely within the validator\'s bound.
+            # Retain it in the source inventory, not as impossible prompt input.
+            continue
         # Short request-local citations are mapped back to source identities
         # during validation. Models need not reproduce long hashes.
         start = len(payload["business_logic_evidence"])
@@ -836,6 +862,18 @@ def _project_generation_prompt(profile: Any, repo_map: Any, modules: list[Any],
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")), ids
 
 
+def _business_page_system(citation_retry_round: int) -> str:
+    """The exact production system text shared by page generation and preflight."""
+    system = ("Return business_logic only. Write concise rules, processes, entities, relationships, and a short summary. "
+              "Use the exact titles of listed entities for relationships. Cite evidence for each claim. "
+              "Use the supplied evidence IDs (E1, E2) for every claim. "
+              "Describe source observations as unverified drafts. Do not invent runtime behavior.")
+    if citation_retry_round > 0:
+        system += (" For each remaining supported excerpt prefer an individually cited rule, process or entity over a summary-only claim. "
+                   "Combine citations only when they support the same claim; leave unsupported excerpts uncited.")
+    return system
+
+
 def _fit_project_business_prompt(profile: Any, repo_map: Any, modules: list[Any], inventory: dict[str, Any],
                                  schema_for_count: Any, policy: Any, model: str, system: str,
                                  output_tokens: int) -> tuple[str, set[str], Any] | None:
@@ -852,7 +890,9 @@ def _fit_project_business_prompt(profile: Any, repo_map: Any, modules: list[Any]
             prompt, ids = _project_generation_prompt(*nav, {**inventory, "evidence": evidence})
             if not ids:
                 continue
-            schema = schema_for_count(len(ids))
+            largest_group = max((len(group) for group in _business_evidence_groups(evidence)
+                                 if all(item["id"] in ids for item in group)), default=1)
+            schema = schema_for_count(len(ids), largest_group)
             schema_tokens = estimate_tokens(json.dumps(schema, ensure_ascii=False, separators=(",", ":")))
             if estimate_tokens(prompt) + system_tokens + schema_tokens <= budget:
                 return prompt, ids, schema
@@ -861,7 +901,7 @@ def _fit_project_business_prompt(profile: Any, repo_map: Any, modules: list[Any]
         ordinary = [i for i, item in enumerate(evidence)
                     if item.get("retrieval_hint") not in {"shared_identifier", "direct_python_link", "direct_sql_link",
                                                           "direct_javascript_link", "direct_csharp_link", "direct_rust_link",
-                                                          "direct_go_link"}]
+                                                          "direct_go_link", "direct_php_link"}]
         largest = max(ordinary or range(len(evidence)),
                       key=lambda i: len(json.dumps(evidence[i], ensure_ascii=False, separators=(",", ":"))))
         group = evidence[largest].get("source_relation_id")
@@ -870,6 +910,20 @@ def _fit_project_business_prompt(profile: Any, repo_map: Any, modules: list[Any]
         else:
             evidence.pop(largest)
     return None
+
+
+def _background_worker_state(worker: Any, model: str) -> tuple[bool, bool, bool, bool]:
+    """One current worker readiness observation; it can recover a native route."""
+    if worker is None:
+        return False, False, False, False
+    enabled = bool(getattr(worker, "enabled", True))
+    ready = bool(getattr(worker, "ready", lambda: enabled)())
+    # ready() may have adopted the exact missing native route synchronously.
+    enabled = bool(getattr(worker, "enabled", enabled))
+    cpu_enabled = bool(getattr(worker, "cpu_fallback_enabled", False))
+    pending_reader = getattr(worker, "native_gpu_artifact_pending", None)
+    pending = callable(pending_reader) and pending_reader(model) is True
+    return enabled, cpu_enabled, ready, pending
 
 
 def _background_prompt_policy(preprocessor: Any, model: str) -> Any:
@@ -881,14 +935,17 @@ def _background_prompt_policy(preprocessor: Any, model: str) -> Any:
     return ModelExecutionPolicy(preprocessor.config)
 
 
-def _project_business_generation_schema(project_schema: dict[str, Any], evidence_count: int) -> dict[str, Any]:
+def _project_business_generation_schema(project_schema: dict[str, Any], evidence_count: int,
+                                        largest_group: int = 1) -> dict[str, Any]:
     """Keep the background response small and emit claims before the summary."""
     business = project_schema["properties"]["business_logic"]
     fields = business["properties"]
     if type(evidence_count) is not int or not 1 <= evidence_count <= 64:
         raise ValueError("project generation requires 1 to 64 supplied evidence items")
+    if type(largest_group) is not int or not 1 <= largest_group <= min(_MAX_BUSINESS_CITATIONS, evidence_count):
+        raise ValueError("invalid complete citation group size")
     aliases = [f"E{index}" for index in range(1, evidence_count + 1)]
-    citations = {"type": "array", "minItems": 1, "maxItems": min(3, len(aliases)),
+    citations = {"type": "array", "minItems": 1, "maxItems": min(max(3, largest_group), len(aliases)),
                  "items": {"type": "string", "enum": aliases}}
 
     def claim_group(field: str, limit: int) -> dict[str, Any]:
@@ -984,7 +1041,7 @@ def _validated_project_business_logic(
         return bool(sources and claim_words.intersection(words(" ".join(sources))))
 
     def valid_ids(value: Any) -> list[str]:
-        if not isinstance(value, list) or not 1 <= len(value) <= 12:
+        if not isinstance(value, list) or not 1 <= len(value) <= _MAX_BUSINESS_CITATIONS:
             return []
         ids = list(dict.fromkeys(aliases.get(item, item) for item in value if isinstance(item, str)))
         if len(ids) != len(value) or any(item not in evidence_by_id for item in ids):
@@ -1114,6 +1171,131 @@ def _record_business_logic_validation_diagnostics(progress: dict[str, Any], draf
         progress["validation_rejected_claims"] = min(999999, previous + rejected)
 
 
+def _business_logic_cited_ids(draft: dict[str, Any]) -> set[str]:
+    cited = set(draft.get("summary_evidence_ids", []))
+    for group in ("rules", "processes", "entities", "relationships"):
+        for claim in draft.get(group, []):
+            cited.update(claim.get("evidence_ids", []))
+    return cited
+
+
+def _business_route_alias(value: Any) -> str | None:
+    """Expose a bounded route alias, not a model artifact identity."""
+    if (not isinstance(value, str) or not value or value.strip() != value
+            or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+        return None
+    try:
+        return value if len(value.encode("utf-8")) + value.count('"') + value.count("\\") <= 128 else None
+    except UnicodeEncodeError:
+        return None
+
+
+_BUSINESS_RECEIPT_COUNTERS = ("confirmed_responses", "supplied_evidence_occurrences",
+                              "validated_claim_occurrences", "newly_retained_citations")
+
+
+def _valid_business_receipt_counter(value: Any) -> bool:
+    return type(value) is int and 0 <= value <= 65535
+
+
+def _valid_business_synthesis_receipt(value: Any) -> bool:
+    if (not isinstance(value, dict) or set(value) != {
+            "version", "prompt_version", "prior_attribution_unknown", "attribution_incomplete",
+            "unattributed_responses", "routes", "generation_coverage", *_BUSINESS_RECEIPT_COUNTERS}
+            or type(value.get("version")) is not int or value["version"] != 1
+            or type(value.get("prompt_version")) is not int or value["prompt_version"] != PROJECT_PROMPT_VERSION
+            or type(value.get("prior_attribution_unknown")) is not bool
+            or type(value.get("attribution_incomplete")) is not bool
+            or not all(_valid_business_receipt_counter(value.get(key)) for key in
+                       (*_BUSINESS_RECEIPT_COUNTERS, "unattributed_responses"))):
+        return False
+    rows = value.get("routes")
+    if (not isinstance(rows, list) or len(rows) > 4 or not all(
+        isinstance(row, dict) and set(row) == {"requested_model", "execution_model", *_BUSINESS_RECEIPT_COUNTERS}
+        and all(row.get(key) is None or _business_route_alias(row[key]) == row[key]
+                for key in ("requested_model", "execution_model"))
+        and all(_valid_business_receipt_counter(row.get(key)) for key in _BUSINESS_RECEIPT_COUNTERS)
+        for row in rows
+    )):
+        return False
+    if (len({(row["requested_model"], row["execution_model"]) for row in rows}) != len(rows)
+            or any(sum(row[key] for row in rows) > value[key] for key in _BUSINESS_RECEIPT_COUNTERS)
+            or value["unattributed_responses"] > value["confirmed_responses"]):
+        return False
+    coverage = value.get("generation_coverage")
+    return (isinstance(coverage, dict) and set(coverage) == {
+        "inventory_evidence_count", "retained_cited_evidence_count", "uncited_evidence_count"}
+        and all(type(count) is int and 0 <= count <= 64 for count in coverage.values())
+        and coverage["retained_cited_evidence_count"] + coverage["uncited_evidence_count"] == coverage["inventory_evidence_count"]
+        and value["newly_retained_citations"] <= coverage["retained_cited_evidence_count"])
+
+def _business_generation_completed(result: dict[str, Any]) -> bool:
+    """Only a confirmed, complete response can contribute model draft claims."""
+    return (result.get("success") is True and _completed_cache_result(result)
+            and not file_card_outcome_uncertain(result)
+            and ("_business_response_complete" not in result or result["_business_response_complete"] is True)
+            and not (isinstance(result.get("prompt_budget"), dict)
+                     and result["prompt_budget"].get("truncated") is True))
+
+
+def _record_business_synthesis_receipt(
+    draft: dict[str, Any], requested_model: str, result: dict[str, Any],
+    supplied_ids: set[str], validated: dict[str, Any], cited_before: set[str],
+    cited_after: set[str], *, resumed: bool = False,
+) -> None:
+    """Summarize confirmed generation-time attribution without recording prompts."""
+    if not _business_generation_completed(result):
+        return
+    receipt = draft.get("synthesis_receipt")
+    if not _valid_business_synthesis_receipt(receipt):
+        receipt = {"version": 1, "prompt_version": PROJECT_PROMPT_VERSION,
+                   "prior_attribution_unknown": resumed or receipt is not None,
+                   "attribution_incomplete": resumed or receipt is not None,
+                   "unattributed_responses": 0, "routes": [],
+                   **dict.fromkeys(_BUSINESS_RECEIPT_COUNTERS, 0)}
+        draft["synthesis_receipt"] = receipt
+    requested = _business_route_alias(requested_model)
+    selected = _business_route_alias(result.get("_business_execution_model", result.get("model")))
+    counts = {
+        "confirmed_responses": 1,
+        "supplied_evidence_occurrences": len(supplied_ids),
+        "validated_claim_occurrences": int(bool(validated.get("summary"))) + sum(
+            len(validated[group]) for group in ("rules", "processes", "entities", "relationships")
+            if isinstance(validated.get(group), list)
+        ),
+        "newly_retained_citations": len((cited_after - cited_before).intersection(supplied_ids)),
+    }
+
+    def increment(target: dict[str, Any], key: str, amount: int) -> None:
+        total = target[key] + amount
+        if total > 65535:
+            receipt["attribution_incomplete"] = True
+        target[key] = min(65535, total)
+
+    for key, amount in counts.items():
+        increment(receipt, key, amount)
+    route = next((row for row in receipt["routes"]
+                  if row.get("requested_model") == requested and row.get("execution_model") == selected), None)
+    if route is None and len(receipt["routes"]) < 4:
+        route = {"requested_model": requested, "execution_model": selected,
+                 **dict.fromkeys(_BUSINESS_RECEIPT_COUNTERS, 0)}
+        receipt["routes"].append(route)
+    if requested is None or selected is None or route is None:
+        receipt["attribution_incomplete"] = True
+        increment(receipt, "unattributed_responses", 1)
+    if route is not None:
+        for key, amount in counts.items():
+            increment(route, key, amount)
+    # This describes the retained model-cited source coverage at generation,
+    # before deterministic fallbacks or read-time freshness filtering.
+    inventory_ids = {item["id"] for item in draft.get("evidence", [])
+                     if isinstance(item, dict) and isinstance(item.get("id"), str)}
+    cited_count = len(cited_after.intersection(inventory_ids))
+    receipt["generation_coverage"] = {"inventory_evidence_count": len(inventory_ids),
+                                      "retained_cited_evidence_count": cited_count,
+                                      "uncited_evidence_count": len(inventory_ids) - cited_count}
+
+
 def _finalize_project_business_logic_page(
     draft: dict[str, Any], evidence: list[dict[str, Any]], *, failed: int,
     stop_reason: str | None, max_citation_retries: int = 2,
@@ -1121,11 +1303,9 @@ def _finalize_project_business_logic_page(
     """Keep exhausted citation coverage visible as partial, never generated-complete."""
     draft.pop("_processed_ids", None)
     draft["failed_evidence_count"] = failed
-    cited = set(draft.get("summary_evidence_ids", []))
     for group in ("rules", "processes", "entities", "relationships"):
         draft.setdefault(group, [])
-        for item in draft[group]:
-            cited.update(item["evidence_ids"])
+    cited = _business_logic_cited_ids(draft)
     draft["uncited_evidence_count"] = sum(item["id"] not in cited for item in evidence)
 
     if failed:
@@ -1144,7 +1324,8 @@ def _finalize_project_business_logic_page(
             draft["_processed_ids"] = sorted(cited)
         else:
             draft["synthesis_error"] = "citation_coverage_incomplete"
-            draft["synthesis_stop_reason"] = "citation_retry_limit"
+            draft["synthesis_stop_reason"] = ("citation_no_progress" if stop_reason == "citation_no_progress"
+                                              else "citation_retry_limit")
             has_claims = bool(draft.get("summary") or any(
                 draft.get(group) for group in ("rules", "processes", "entities", "relationships")
             ))
@@ -1224,7 +1405,7 @@ def _source_business_logic_candidates(inventory: dict[str, Any], *, per_kind_lim
         if (isinstance(item, dict) and isinstance(item.get("source_relation_id"), str)
                 and item.get("retrieval_hint") in {
                     "direct_python_link", "direct_javascript_link", "direct_csharp_link",
-                    "direct_rust_link", "direct_go_link",
+                    "direct_rust_link", "direct_go_link", "direct_php_link",
                 }):
             direct_groups.setdefault(item["source_relation_id"], []).append(item)
     entity_limit = 16 if per_kind_limit is None else per_kind_limit
@@ -1481,7 +1662,10 @@ class PreprocessCardsMixin:
     ) -> dict[str, Any]:
         from . import preprocess as services_module
         from .request_budget import ExecutionBudget, current_execution_budget, execution_budget_scope
+        from .basalt_profiles import experimental_mini, mini_plain_predispatch_rejection
 
+        if experimental_mini(model):
+            return mini_plain_predispatch_rejection("Experimental MiniCPM admits only plain text, not structured preprocessing")
         if current_execution_budget() is None:
             # Scheduled module/project work has no interactive request budget.
             # Reserve one bounded call using its actual output contract, as file
@@ -1544,17 +1728,12 @@ class PreprocessCardsMixin:
         # Local AI production path: a dedicated Ollama server owns the small background
         # model only after the foreground GPU has been idle long enough. Embeddings
         # and reranking never enter this path.
-        if self.background_gpu is not None:
-            worker_enabled = bool(getattr(self.background_gpu, "enabled", True))
-            cpu_enabled = bool(getattr(self.background_gpu, "cpu_fallback_enabled", False))
-            worker_ready = bool(getattr(self.background_gpu, "ready", lambda: worker_enabled)())
-        else:
-            worker_enabled = cpu_enabled = worker_ready = False
+        worker_enabled, cpu_enabled, worker_ready, native_pending = _background_worker_state(self.background_gpu, model)
         worker_model = getattr(self.background_gpu, "model", model) if self.background_gpu is not None else model
         supports_model = getattr(self.background_gpu, "supports_preprocessing_model", None)
         dedicated_model = model == worker_model or (callable(supports_model) and supports_model(model) is True)
         if (not resident_basalt_only and self.background_gpu is not None and dedicated_model
-                and (worker_enabled or cpu_enabled or worker_ready or active_cpu_fallback)):
+                and (worker_enabled or cpu_enabled or worker_ready or active_cpu_fallback or native_pending)):
             # A configured CPU-only lane is still the owner during cooldown;
             # do not accidentally dispatch its work on the foreground runtime.
             if cpu_enabled and not worker_enabled and not worker_ready:
@@ -1562,6 +1741,11 @@ class PreprocessCardsMixin:
                         "operation_not_started": True, "request_not_sent": True, "retryable": True,
                         "error_code": "background_capacity_deferred",
                         "error": "Waiting for preprocessing CPU model or resources"}
+            if native_pending and not worker_ready:
+                return {"success": False, "preempted": True, "idle_wait": True,
+                        "operation_not_started": True, "request_not_sent": True, "retryable": True,
+                        "error_code": "background_capacity_deferred",
+                        "error": "Waiting for registered native preprocessing model artifacts"}
             try:
                 result = self.background_gpu.generate(
                     prompt=prompt, system=system, schema=schema, max_tokens=int(max_tokens), source=source,
@@ -1654,6 +1838,11 @@ class PreprocessCardsMixin:
                 }
             return {
                 "success": True, "model": result.get("model", model), "data": data,
+                # Preserve actual returned route identity separately from the legacy
+                # requested-model fallback; no model artifact attestation.
+                **({"_business_execution_model": result.get("model"),
+                    "_business_response_complete": _completed_cache_result(result)} if source in {
+                    "preprocess:project", "preprocess:project_business_page"} else {}),
                 "prompt_budget": result.get("prompt_budget"),
                 "fallback_used": bool(result.get("fallback_used", False)),
             }
@@ -1760,6 +1949,9 @@ class PreprocessCardsMixin:
                 return {"success": False, "model": model, **failure,
                         **({"_lah_backend_completed": True} if response.get("done") is True else {})}
             return {"success": True, "model": model, "data": data,
+                    **({"_business_execution_model": model,
+                        "_business_response_complete": response.get("done") is True and _completed_cache_result(response)}
+                       if source in {"preprocess:project", "preprocess:project_business_page"} else {}),
                     "prompt_budget": {"estimated_tokens": prepared.estimated_tokens,
                                       "original_estimated_tokens": prepared.original_tokens,
                                       "truncated": prepared.truncated},
@@ -2208,11 +2400,11 @@ class PreprocessCardsMixin:
         if warm_only and not warm_available:
             return progressed
         if self.background_gpu is not None and not warm_available:
-            worker_enabled = bool(getattr(self.background_gpu, "enabled", True))
-            cpu_enabled = bool(getattr(self.background_gpu, "cpu_fallback_enabled", False))
-            worker_ready = bool(getattr(self.background_gpu, "ready", lambda: worker_enabled)())
+            worker_enabled, cpu_enabled, worker_ready, native_pending = _background_worker_state(
+                self.background_gpu, background_model,
+            )
             use_background_gpu = worker_ready
-            if not worker_ready and (worker_enabled or cpu_enabled):
+            if not worker_ready and (worker_enabled or cpu_enabled or native_pending):
                 return progressed
         claimed_tasks: list[dict[str, services_module.Any]] = []
         claimed_meta: list[tuple[services_module.sqlite3.Row, str, services_module._FileCardClaim, dict[str, services_module.Any] | None]] = []
@@ -2834,7 +3026,7 @@ class PreprocessCardsMixin:
         pending_meta: list[tuple[str, str]] = []
         progressed = False
 
-        synthesis_disabled = bool(self.cfg.get("disable_llm_card_synthesis", False) or not background_model)
+        synthesis_disabled = structured_synthesis_disabled(self) or not background_model
         bg_ready = bool(not synthesis_disabled and self.background_gpu and self.background_gpu.ready())
         for module, revision, cards in needed[:batch_size]:
             compact_cards = [{"path": x["path"], "card": x["card"]} for x in cards[:card_limit]]
@@ -2957,7 +3149,7 @@ class PreprocessCardsMixin:
         root = str(row["root"])
         scan = card["business_logic_page_scan"]
         after = str(scan.get("after_path") or "")
-        disabled = bool(self.cfg.get("disable_llm_card_synthesis", False))
+        disabled = structured_synthesis_disabled(self)
         with self._db_lock, services_module.closing(self._connect()) as con:
             rows = [] if disabled else con.execute(
                 """SELECT f.path,f.content_hash,f.card_key,c.card_json,c.model
@@ -2967,6 +3159,7 @@ class PreprocessCardsMixin:
         selected = None
         inventory = None
         stop_reason = None
+        citation_no_progress = False
         skipped = 0
         for item in rows:
             candidate = _project_business_logic_evidence(
@@ -2996,13 +3189,10 @@ class PreprocessCardsMixin:
                         draft = prior
                         # Revisit only uncited evidence on a later scan. Bound retries
                         # even when the model consistently omits the same sources.
-                        if (prior.get("synthesis_stop_reason") != "backend_outcome_unknown"
+                        if (not prior.get("synthesis_stop_reason")
                                 and prior.get("uncited_evidence_count")
                                 and int(prior.get("citation_retry_round") or 0) < 2):
-                            cited = set(prior.get("summary_evidence_ids", []))
-                            for group in ("rules", "processes", "entities", "relationships"):
-                                for claim in prior.get(group, []):
-                                    cited.update(claim.get("evidence_ids", []))
+                            cited = _business_logic_cited_ids(prior)
                             draft["status"] = "in_progress"
                             draft["citation_retry_round"] = int(prior.get("citation_retry_round") or 0) + 1
                             draft["_processed_ids"] = sorted(cited)
@@ -3012,6 +3202,7 @@ class PreprocessCardsMixin:
                 except (ValueError, TypeError, AttributeError):
                     pass
             if draft is None or draft.get("status") == "in_progress":
+                resumed_draft = draft is not None
                 if draft is None:
                     draft = {**inventory, "status": "in_progress", "generation_method": "project_page_synthesis",
                          "summary": "", "summary_evidence_ids": [], "rules": [], "processes": [], "entities": [], "relationships": []}
@@ -3021,16 +3212,17 @@ class PreprocessCardsMixin:
                 if remaining:
                     if self._gpu_yield():
                         return False
-                    batch = remaining[:16]
+                    citation_retry_round = int(draft.get("citation_retry_round") or 0)
+                    # Confirmed semantic misses retry only uncited excerpts.
+                    # Divide the existing bounded rounds into smaller prompts;
+                    # do not change the configured model or call budget.
+                    batch = remaining[:(16 if citation_retry_round <= 0 else 8 if citation_retry_round == 1 else 4)]
                     model = self._configured_preprocessing_model()
-                    system = ("Return business_logic only. Write concise rules, processes, entities, relationships, and a short summary. "
-                              "Use the exact titles of listed entities for relationships. Cite evidence for each claim. "
-                              "Use the supplied evidence IDs (E1, E2) for every claim. "
-                              "Describe source observations as unverified drafts. Do not invent runtime behavior.")
+                    system = _business_page_system(citation_retry_round)
                     output_tokens = int(self.cfg.get("project_business_logic_output_tokens", 1400))
                     fitted = _fit_project_business_prompt(
                         {}, {}, [], {**inventory, "evidence": batch},
-                        lambda n: _project_business_generation_schema(services_module.PROJECT_SCHEMA, n),
+                        lambda n, group: _project_business_generation_schema(services_module.PROJECT_SCHEMA, n, group),
                         _background_prompt_policy(self, model), model, system, output_tokens,
                     )
                     prompt, supplied, schema = fitted if fitted else ("", set(), None)
@@ -3048,7 +3240,14 @@ class PreprocessCardsMixin:
                             result = {**result, "success": False}
                         elif result.get("preempted"):
                             return False
-                        elif result.get("output_truncated") is True or result.get("stop_reason") == "length":
+                        elif result.get("success") and not _business_generation_completed(result):
+                            # Do not retry a response already reporting incomplete output.
+                            result = {**result, "success": False, "terminal": True, "retryable": False,
+                                      "error_code": result.get("error_code") or "backend_output_incomplete"}
+                        elif (result.get("cancelled") or result.get("incomplete")
+                              or result.get("output_truncated") is True or result.get("stop_reason") == "length"
+                              or (isinstance(result.get("prompt_budget"), dict)
+                                  and result["prompt_budget"].get("truncated") is True)):
                             result = {**result, "success": False}
                         if result.get("success") is not True:
                             delay = self._file_card_deferral_delay(result)
@@ -3065,7 +3264,8 @@ class PreprocessCardsMixin:
                                            else "backend_generation_failed")
                             draft["generation_failure_code"] = _business_logic_failure_code(result)
                         subset = [item for item in batch if item["id"] in supplied]
-                        data = self._generated_card_data(result) if result.get("success") else {}
+                        cited_before = _business_logic_cited_ids(draft)
+                        data = self._generated_card_data(result) if result.get("success") is True else {}
                         validated = _validated_project_business_logic(
                             data.get("business_logic") if isinstance(data, dict) else None,
                             {**inventory, "evidence": subset},
@@ -3083,7 +3283,11 @@ class PreprocessCardsMixin:
                             if any(type(count) is int and count > 0 for count in rejection_counts.values()):
                                 draft["validation_failure_code"] = "claim_validation_rejected"
                         if validated.get("status") != "generated_draft":
-                            failed += len(subset)
+                            # A completed response with no supported claims is a
+                            # citation miss, not transport failure. It can use the
+                            # two existing uncited-evidence retry rounds.
+                            if result.get("success") is not True:
+                                failed += len(subset)
                             if isinstance(rejection_counts, dict):
                                 draft["validation_failure_code"] = (
                                     "no_supported_claims" if any(
@@ -3101,17 +3305,38 @@ class PreprocessCardsMixin:
                             for group in ("rules", "processes", "entities", "relationships"):
                                 draft.setdefault(group, [])
                                 _merge_business_logic_claims(draft[group], validated[group])
+                        if result.get("success") is True:
+                            cited_after = _business_logic_cited_ids(draft)
+                            _record_business_synthesis_receipt(
+                                draft, model, result, supplied, validated, cited_before, cited_after,
+                                resumed=resumed_draft,
+                            )
                         processed.update(supplied)
                         remaining = [item for item in remaining if item["id"] not in processed]
                         if stop_reason:
                             failed += len(remaining)
                             remaining = []
+                        elif not failed and result.get("success") is True:
+                            cited = cited_after
+                            if not (cited - cited_before).intersection(supplied):
+                                # No new retained citation: try the next size,
+                                # never repeat an unproductive minimum batch.
+                                if citation_retry_round < 2:
+                                    draft["citation_retry_round"] = citation_retry_round + 1
+                                    processed = cited
+                                    remaining = [item for item in inventory["evidence"] if item["id"] not in cited]
+                                else:
+                                    # Finish just this page, not the project
+                                    # scan. Its uncited source evidence survives.
+                                    citation_no_progress = True
+                                    remaining = []
                 draft["failed_evidence_count"] = failed
                 if remaining:
                     draft["_processed_ids"] = sorted(processed)
                 else:
                     draft = _finalize_project_business_logic_page(
-                        draft, inventory["evidence"], failed=failed, stop_reason=stop_reason,
+                        draft, inventory["evidence"], failed=failed,
+                        stop_reason="citation_no_progress" if citation_no_progress else stop_reason,
                     )
 
         selected_identity = tuple(selected) if selected is not None else None
@@ -3144,20 +3369,42 @@ class PreprocessCardsMixin:
                     return False
                 con.execute("DELETE FROM project_business_logic_pages WHERE root=? AND path=? AND input_digest<>?",
                             (root, selected["path"], digest))
+                # A verified cached page is already the current search snapshot.
+                # Replacing identical bytes would churn terms and invalidate cursors.
                 con.execute(
-                    """INSERT OR REPLACE INTO project_business_logic_pages
-                       (root,path,input_digest,draft_json,updated_at) VALUES(?,?,?,?,?)""",
+                    """INSERT INTO project_business_logic_pages
+                       (root,path,input_digest,draft_json,updated_at) VALUES(?,?,?,?,?)
+                       ON CONFLICT(root,path,input_digest) DO UPDATE SET
+                       draft_json=excluded.draft_json,updated_at=excluded.updated_at
+                       WHERE project_business_logic_pages.draft_json IS NOT excluded.draft_json""",
                     (root, selected["path"], digest, services_module.json_dumps(draft, ensure_ascii=False),
                      services_module.time.time()),
                 )
                 if draft.get("status") == "in_progress":
                     return True
-                con.execute("DELETE FROM project_business_logic_terms WHERE root=? AND path=?", (root, selected["path"]))
-                if draft.get("status") in {"generated_draft", "partial_evidence"}:
+                desired_terms = (
+                    {(term, digest) for term in _business_logic_draft_terms(str(selected["path"]), draft)}
+                    if draft.get("status") in {"generated_draft", "partial_evidence"} else set()
+                )
+                current_terms = {(item["term"], item["input_digest"]) for item in con.execute(
+                    "SELECT term,input_digest FROM project_business_logic_terms WHERE root=? AND path=?",
+                    (root, selected["path"]),
+                )}
+                removed = current_terms - desired_terms
+                added = desired_terms - current_terms
+                if removed == current_terms and removed:
+                    # Changed input digest invalidates the entire prior term set.
+                    con.execute("DELETE FROM project_business_logic_terms WHERE root=? AND path=?",
+                                (root, selected["path"]))
+                elif removed:
                     con.executemany(
-                        """INSERT INTO project_business_logic_terms(root,term,path,input_digest) VALUES(?,?,?,?)""",
-                        ((root, term, selected["path"], digest)
-                         for term in _business_logic_draft_terms(str(selected["path"]), draft)),
+                        "DELETE FROM project_business_logic_terms WHERE root=? AND path=? AND term=? AND input_digest=?",
+                        ((root, selected["path"], term, input_digest) for term, input_digest in sorted(removed)),
+                    )
+                if added:
+                    con.executemany(
+                        "INSERT INTO project_business_logic_terms(root,term,path,input_digest) VALUES(?,?,?,?)",
+                        ((root, term, selected["path"], input_digest) for term, input_digest in sorted(added)),
                     )
             updated = dict(card)
             progress = dict(scan)
@@ -3292,12 +3539,13 @@ class PreprocessCardsMixin:
         from .business_logic_csharp_graph import project_csharp_graph
         from .business_logic_rust_graph import project_rust_graph
         from .business_logic_go_graph import project_go_graph
+        from .business_logic_php_graph import project_php_graph
 
         inventory = _project_business_logic_evidence(root, rows, total_files=total_files, max_evidence=limit)
         kinds = [("python", ".py", project_python_graph), ("sql", ".sql", project_sql_graph),
                  ("javascript", (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"), project_js_graph),
                  ("csharp", ".cs", project_csharp_graph), ("rust", ".rs", project_rust_graph),
-                 ("go", ".go", project_go_graph)]
+                 ("go", ".go", project_go_graph), ("php", ".php", project_php_graph)]
         if limit < 3:
             return inventory
         paths = [str(row["path"]).lower() for row in rows]
@@ -3305,7 +3553,7 @@ class PreprocessCardsMixin:
         for kind, suffix, scan in kinds:
             if not any(path.endswith(suffix) for path in paths):
                 continue
-            deadline = services_module.time.monotonic() + (15.0 if kind in {"javascript", "csharp", "rust", "go"} else 5.0)
+            deadline = services_module.time.monotonic() + (15.0 if kind in {"javascript", "csharp", "rust", "go", "php"} else 5.0)
             try:
                 with services_module.closing(self._read_connection(deadline=deadline)) as con:
                     graph = scan(con, root, deadline=deadline)
@@ -3317,7 +3565,7 @@ class PreprocessCardsMixin:
     def _step_project(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module
         root = str(row["root"])
-        synthesis_disabled = bool(self.cfg.get("disable_llm_card_synthesis", False) or not self._configured_preprocessing_model())
+        synthesis_disabled = structured_synthesis_disabled(self) or not self._configured_preprocessing_model()
         with self._db_lock, services_module.closing(self._connect()) as con:
             existing = con.execute("SELECT revision_hash,card_json FROM project_cards WHERE root=?", (root,)).fetchone()
         if existing and row.get("phase") == "project":
@@ -3457,8 +3705,8 @@ class PreprocessCardsMixin:
                 output_tokens += int(self.cfg.get("project_business_logic_output_tokens", 1400))
             fitted = None
             if supplied_ids:
-                def schema_for_count(n: int) -> Any:
-                    business_schema = _project_business_generation_schema(services_module.PROJECT_SCHEMA, n)
+                def schema_for_count(n: int, largest_group: int) -> Any:
+                    business_schema = _project_business_generation_schema(services_module.PROJECT_SCHEMA, n, largest_group)
                     if business_only:
                         return business_schema
                     # Supplied citations mean this is a combined request, not
@@ -3498,7 +3746,10 @@ class PreprocessCardsMixin:
                     "Project generation output was truncated",
                     error_code="backend_output_truncated",
                 )
-            if not generated.get("success"):
+            if generated.get("success") and not _business_generation_completed(generated):
+                generated = {**generated, "success": False, "terminal": True, "retryable": False,
+                             "error_code": generated.get("error_code") or "backend_output_incomplete"}
+            if generated.get("success") is not True:
                 delay = self._file_card_deferral_delay(generated)
                 if delay is not None:
                     raise services_module._RetryablePreprocessingError(
@@ -3549,6 +3800,10 @@ class PreprocessCardsMixin:
                         generated_project_data.get("business_logic"), supplied_inventory,
                     )
                     business_logic = {**validated, "evidence": business_logic["evidence"]}
+                    _record_business_synthesis_receipt(
+                        business_logic, bg_model, generated, supplied_ids, validated, set(),
+                        _business_logic_cited_ids(validated),
+                    )
             with self._stats_lock:
                 self._stats["project_generations"] += 1
         business_logic = _source_business_logic_candidates(business_logic)

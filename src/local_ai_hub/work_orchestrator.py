@@ -302,8 +302,7 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
         if not self.enabled:
             return {"success": False, "unsupported": True, "error": "work orchestrator disabled"}
         if not self._features.operation_enabled("local_ai_work", "submit"):
-            return {"success": False, "unsupported": True, "error_code": "bounded_work_disabled", "status_code": 403,
-                    "error": "bounded local work is disabled in configuration", "terminal": True, "retryable": False}
+            return self._features.bounded_work_admission_error("submit")
         raw_root = str(payload.get("root", "")).strip()
         if not raw_root or not is_rooted_path(raw_root):
             return {"success": False, "error": "root must be an explicit absolute repository directory", "terminal": True}
@@ -818,8 +817,7 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
 
     def continue_work(self, work_id: str, answer: str) -> dict[str, Any]:
         if not self._features.operation_enabled("local_ai_work", "continue"):
-            return {"success": False, "unsupported": True, "work_id": work_id, "error_code": "bounded_work_disabled",
-                    "status_code": 403, "error": "bounded local work is disabled in configuration", "terminal": True, "retryable": False}
+            return {**self._features.bounded_work_admission_error("continue"), "work_id": work_id}
         row = self._row(work_id)
         if not row:
             return {"success": False, "error": "work order not found", "work_id": work_id}

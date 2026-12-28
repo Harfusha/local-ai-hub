@@ -208,6 +208,128 @@ fn missing_folder_count_label(locale: crate::settings::Locale, count: usize) -> 
 #[path = "project_progress.rs"]
 mod project_progress;
 
+fn business_progress_state_key(value: &Value) -> Option<&'static str> {
+    if value["scope"] != "selected_project_cached_card_metadata"
+        || value["source_freshness_checked"].as_bool() != Some(false) {
+        return None;
+    }
+    Some(match value["state"].as_str()? {
+        "recorded" => "Stored business metadata available",
+        "partial" => "Stored business metadata partial",
+        "no_project_card" => "No stored project card",
+        "invalid_card" => "Stored project card invalid",
+        "card_too_large" => "Stored project card exceeds safe read limit",
+        "not_reported" => "Cached business progress not reported",
+        "unavailable" => "Cached business progress unavailable",
+        _ => return None,
+    })
+}
+
+fn business_progress_scan_key(value: &Value) -> &'static str {
+    match value.as_str() {
+        Some("pending") => "Pending",
+        Some("complete") => "Complete",
+        Some("partial") => "Partial",
+        Some("disabled") => "Disabled",
+        Some("authorization_unavailable") => "Source authorization unavailable",
+        Some("publication_unavailable") => "Source publication unavailable",
+        Some("unknown") => "Unknown",
+        _ => "Not reported",
+    }
+}
+
+fn business_progress_failure_key(value: &Value) -> Option<&'static str> {
+    Some(match value.as_str()? {
+        "not_authorized" => "Source authorization unavailable",
+        "not_shared" => "Source is not shared",
+        "uninitialized" => "Source analysis not initialized",
+        "changed" | "source_changed" => "Source changed during analysis",
+        "source_unavailable" => "Source unavailable",
+        "source_read_error" => "Source read failed",
+        "writer_unavailable" => "Source analysis writer unavailable",
+        "analysis_limited" => "Source analysis limit reached",
+        "unexpected_publication_outcome" => "Source publication outcome unconfirmed",
+        _ => return None,
+    })
+}
+
+fn business_progress_count(locale: crate::settings::Locale, value: &Value) -> String {
+    value.as_u64().map(|count| count.to_string())
+        .unwrap_or_else(|| translations::text(locale, "Not reported").into())
+}
+
+fn business_progress_flag(locale: crate::settings::Locale, value: &Value) -> &'static str {
+    translations::text(locale, match value.as_bool() {
+        Some(true) => "Yes",
+        Some(false) => "No",
+        None => "Not reported",
+    })
+}
+
+fn project_business_progress_lines(locale: crate::settings::Locale, progress: Option<&Value>,
+    now: Option<f64>) -> Vec<String> {
+    let unavailable = || vec![translations::text(locale, "Cached business progress unavailable").into()];
+    let Some(progress) = progress else { return unavailable() };
+    if progress.is_null() {
+        return vec![translations::text(locale, "Cached business progress not reported").into()];
+    }
+    let Some(state) = business_progress_state_key(progress) else { return unavailable() };
+    let mut lines = vec![translations::text(locale, state).to_owned()];
+    let updated = records::localized_relative_time(locale, "updated_at", &progress["card_updated_at"], now)
+        .unwrap_or_else(|| translations::text(locale, "Not reported").into());
+    lines.push(format!("{}: {updated}", translations::text(locale, "Stored project-card update")));
+    if !matches!(progress["state"].as_str(), Some("recorded" | "partial")) {
+        return lines;
+    }
+    for (heading, section, fields) in [
+        ("Business source scan", "source_scan", &[
+            ("Source paths scanned", "scanned_files"),
+            ("Source files skipped", "skipped_files"),
+            ("Source files limited", "limited_files"),
+            ("Current-file observations processed", "current_file_observations_processed"),
+        ][..]),
+        ("Business page scan", "page_scan", &[
+            ("Files processed", "processed_files"),
+            ("Pages generated", "generated_pages"),
+            ("Pages failed", "failed_pages"),
+            ("Files truncated", "truncated_files"),
+            ("Uncited evidence", "uncited_evidence"),
+        ][..]),
+    ] {
+        let section = &progress[section];
+        lines.push(format!("{}: {}", translations::text(locale, heading),
+            translations::text(locale, business_progress_scan_key(&section["status"]))));
+        if section.is_object() {
+            lines.push(fields.iter().map(|(label, key)| format!("{}: {}",
+                translations::text(locale, *label), business_progress_count(locale, &section[*key])))
+                .collect::<Vec<_>>().join(" · "));
+        }
+    }
+    if let Some(failure) = business_progress_failure_key(&progress["source_scan"]["last_failure_code"]) {
+        lines.push(format!("{}: {}", translations::text(locale, "Last recorded source failure"),
+            translations::text(locale, failure)));
+    }
+    let coverage = &progress["coverage"];
+    lines.push(format!("{}: {}", translations::text(locale, "Stored coverage marked complete"),
+        business_progress_flag(locale, &coverage["complete"])));
+    if coverage.is_object() {
+        lines.push([
+            ("Recorded source files", "source_files"),
+            ("Files with recorded current cards", "files_with_current_cards"),
+            ("Files with business evidence", "files_with_business_evidence"),
+        ].iter().map(|(label, key)| format!("{}: {}", translations::text(locale, *label),
+            business_progress_count(locale, &coverage[*key]))).collect::<Vec<_>>().join(" · "));
+        lines.push([
+            ("Stored coverage truncated", "truncated"),
+            ("Stored source check limit reached", "source_check_limit_reached"),
+        ].iter().map(|(label, key)| format!("{}: {}", translations::text(locale, *label),
+            business_progress_flag(locale, &coverage[*key]))).collect::<Vec<_>>().join(" · "));
+    }
+    lines.push(format!("{}: {}", translations::text(locale, "Model synthesis marked pending"),
+        business_progress_flag(locale, &progress["synthesis_pending"])));
+    lines
+}
+
 fn stored_vector_counts(measurement: &Value) -> Option<(u64, u64)> {
     if measurement["state"] != "measured" {
         return None;
@@ -1451,7 +1573,11 @@ impl Desktop {
                 let locale = self.locale;
                 let is_current = root == self.repo;
                 let preview = previews.get(root.as_str()).map(String::as_str).unwrap_or(&root);
-                let identity = |ui: &mut egui::Ui| {
+                let mut visible_progress = PreprocessingProgressVisible {
+                    overall: progress.is_some(),
+                    ..Default::default()
+                };
+                let mut identity = |ui: &mut egui::Ui| {
                     if let Some(recorded) = &recorded_status {
                         ui.small(recorded.as_str());
                     }
@@ -1487,6 +1613,7 @@ impl Desktop {
                         } else if progress.is_some() {
                             let (phase_label, _) = preprocessing_phase_display(locale, phase);
                             ui.small(phase_label);
+                            visible_progress.phase = true;
                         } else if let Some(reason) = waiting_summary {
                             let response = ui.add(egui::Label::new(egui::RichText::new(reason).size(12.0)
                                 .color(theme::muted(ui))).wrap());
@@ -1710,10 +1837,13 @@ impl Desktop {
                                     } else if state == "running" {
                                         let (label, _) =
                                             preprocessing_phase_display(locale, phase);
-                                        let detail = phase_files(project)
+                                        let count = phase_files(project);
+                                        let detail = count.as_ref()
                                             .map(|count| format!("{label} · {count}"))
                                             .unwrap_or(label);
                                         ui.label(detail);
+                                        visible_progress.phase = true;
+                                        visible_progress.phase_files = count.is_some();
                                     }
                                 },
                             );
@@ -1768,6 +1898,7 @@ impl Desktop {
                                     ))
                                     .strong(),
                                 );
+                                visible_progress.phase = true;
                                 if let Some(detail) = detail {
                                     phase_response.on_hover_text(detail);
                                 }
@@ -1777,7 +1908,9 @@ impl Desktop {
                                 }
                             } else if state == "running" {
                                 let (label, _) = preprocessing_phase_display(locale, phase);
+                                visible_progress.phase = true;
                                 if let Some(count) = phase_files(project) {
+                                    visible_progress.phase_files = true;
                                     ui.small(format!("{label} · {count}"));
                                 } else if project["phase"].as_str().is_some() {
                                     ui.small(label);
@@ -1846,6 +1979,13 @@ impl Desktop {
                 if ui.data_mut(|d| d.get_temp::<bool>(full_root_id).unwrap_or(false)) {
                     ui.small(&root).on_hover_text(&root);
                 }
+                let live_progress = project_live_preprocessing_summary(
+                    project, locale, status_stale, visible_progress,
+                );
+                if let Some(summary) = &live_progress {
+                    ui.add_space(2.0);
+                    ui.add(egui::Label::new(egui::RichText::new(summary.as_str()).size(12.0)).wrap());
+                }
                 if !status_stale {
                     if let Some(inventory) = inventory.filter(|_| !same_inventory) {
                         let unavailable = translations::text(locale, "Recorded inventory unavailable");
@@ -1889,8 +2029,8 @@ impl Desktop {
                     if let Some(summary) = project_card_failure_summary(project, self.locale) {
                         ui.small(summary);
                     }
-                    if let Some((label, detail)) = current_detail.filter(|(label, detail)| {
-                        *label != "Waiting" && !(state == "running" && label.is_empty() && repeats_phase_count(project, detail))
+                    if let Some((label, detail)) = current_detail.filter(|(label, _)| {
+                        *label != "Waiting" && !(live_progress.is_some() && label.is_empty())
                     }) {
                         let text = if label == "Last indexing error" {
                             project_index_error_explanation(self.locale, detail)
@@ -1925,11 +2065,10 @@ impl Desktop {
                 egui::CollapsingHeader::new(translations::text(locale, "Preprocessing details"))
                     .id_salt(("preprocessing-details", &root))
                     .default_open(root == self.repo)
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 7.0;
-                        ui.add_space(3.0);
-                        self.project_preprocessing_details(ui, ctx, project, &root, progress_stale);
-                    });
+                    .show(ui, |ui| self.project_preprocessing_details(
+                        ui, ctx, project, &root, status_stale, live_progress.is_some() && !status_stale,
+                    ));
+                ui.add_space(2.0);
         });
     }
 
@@ -1940,6 +2079,7 @@ impl Desktop {
         project: &Value,
         root: &str,
         status_stale: bool,
+        live_summary_visible: bool,
     ) {
         if status_stale {
             ui.colored_label(
@@ -1947,14 +2087,80 @@ impl Desktop {
                 translations::text(self.locale, "Indexing status stale"),
             );
         }
-        project_progress::show(ui, self.locale, project, status_stale);
+        ui.add(
+            egui::Label::new(format!(
+                "{}: {root}",
+                translations::text(self.locale, "Project root")
+            ))
+            .wrap(),
+        );
+        if live_summary_visible {
+            // The producer's free-form detail can repeat the visible phase
+            // and counts, but may also carry diagnostic context.
+            if let Some(("", detail)) = records::project_current_detail(project) {
+                ui.add(egui::Label::new(format!(
+                    "{}: {detail}", translations::text(self.locale, "Reported phase detail"),
+                )).wrap());
+            }
+        } else {
+            if let Some(phase) = project["phase"].as_str() {
+                let (label, _) = preprocessing_phase_display(self.locale, phase);
+                if let Some(count) = (!status_stale).then(|| phase_files(project)).flatten() {
+                    ui.label(format!("{label} · {count}"));
+                } else {
+                    ui.label(label);
+                }
+            }
+            if !status_stale {
+                if let Some(position) = preprocessing_phase_position(project, self.locale) {
+                    ui.small(position);
+                }
+                if let Some(step) = preprocessing_step_detail(project, self.locale, false) {
+                    ui.add(egui::Label::new(step).wrap());
+                }
+            }
+        }
+        for (label, key) in [
+            ("Files", "files"),
+            ("File summaries", "file_cards"),
+            ("Hashed files", "hashed_files"),
+            ("Files in document search (RAG)", "rag_indexed_files"),
+            ("Files with indexed code symbols", "code_index_files"),
+            ("Search chunks", "rag_chunks"),
+            ("Speed", "speed_str"),
+            ("Time remaining", "eta_str"),
+            ("Progress age (seconds)", "progress_age_seconds"),
+            ("Last completed (timestamp)", "last_complete_at"),
+        ] {
+            if live_summary_visible && matches!(key, "speed_str" | "eta_str") {
+                continue;
+            }
+            let value = if project[key].is_null()
+                || (status_stale && matches!(key, "speed_str" | "eta_str" | "progress_age_seconds")) {
+                translations::text(self.locale, "Not reported").into()
+            } else {
+                records::display(&project[key])
+            };
+            ui.add(
+                egui::Label::new(format!(
+                    "{}: {value}",
+                    translations::text(self.locale, label)
+                ))
+                .wrap(),
+            );
+        }
+        ui.separator();
         let locale = self.locale;
         let note = translations::text(locale, "Counts describe stored workspace chunks, not live retrieval.");
-        ui.separator();
+        let vector_request = request("preprocess_vector_coverage", json!({"root":root}));
+        let (vector_key, _) = request_operation_key(&vector_request);
+        let vector_pending = self.operation_conflicts_in_scope(&vector_key, false, root);
+        let vector_available = !status_stale && !project_is_missing(project);
         ui.horizontal_wrapped(|ui| {
-            if ui.button(translations::text(locale, "Measure stored vectors")).on_hover_text(note).clicked() {
-                self.submit(ctx, "Measure stored vectors".into(),
-                    request("preprocess_vector_coverage", json!({"root":root})));
+            if ui.add_enabled(vector_available && !vector_pending,
+                egui::Button::new(translations::text(locale, "Measure stored vectors")))
+                .on_hover_text(note).clicked() {
+                self.submit(ctx, translations::text(locale, "Measure stored vectors").into(), vector_request);
             }
             if let Some(branch) = project["branch"].as_str().filter(|v| !v.is_empty()) {
                 ui.small(format!("{}: {branch}", translations::text(locale, "Branch")));
@@ -1963,22 +2169,77 @@ impl Desktop {
                 theme::badge(ui, translations::text(locale, "Worktree"), theme::series_color(ui, 2));
             }
         });
-        if let Some(measurement) = self.project_vector_coverage.get(root) {
-            if let Some((vectors, empty)) = stored_vector_counts(measurement) {
-                ui.strong(translations::text(locale, "Last workspace measurement"));
-                let parts = [
-                    (translations::text(locale, "With vectors"), vectors, theme::accent(ui)),
-                    (translations::text(locale, "Empty vectors"), empty, theme::series_color(ui, 1)),
-                ];
-                if vectors == 0 && empty == 0 {
-                    ui.small(format!("{}: 0  ·  {}: 0", parts[0].0, parts[1].0));
-                } else {
-                    theme::distribution(ui, &parts, false);
-                }
-                ui.small(note);
+        if !vector_available {
+            ui.small(translations::text(locale, "Reload the project inventory before measuring stored vectors."));
+        }
+        if vector_pending {
+            ui.small(translations::text(locale, "Measuring stored vector coverage…"));
+        }
+        if let Some(receipt) = self.project_vector_coverage.get(root)
+            .filter(|receipt| receipt.scope_id == self.scope_id) {
+            let mut fence = json!({});
+            self.fence_project_registry_read("Projects", receipt.request_id, &mut fence);
+            if fence["registry_invalidated"] == true {
+                ui.small(translations::text(locale, "Project registration changed. Measure stored vectors again."));
             } else {
-                ui.small(translations::text(locale, "Stored vector coverage unknown"));
+                let latest_known = stored_vector_counts(&receipt.measurement).is_some();
+                if !vector_pending && !latest_known {
+                    ui.small(translations::text(locale, "Stored vector coverage unknown"));
+                }
+                let historical = receipt.last_verified.as_ref().and_then(|(read_id, value)| {
+                    let mut fence = json!({});
+                    self.fence_project_registry_read("Projects", *read_id, &mut fence);
+                    (fence["registry_invalidated"] != true).then_some(value)
+                });
+                if let Some((vectors, empty)) = historical.and_then(stored_vector_counts) {
+                    let previous_only = vector_pending || !latest_known || !vector_available;
+                    ui.strong(translations::text(locale, if previous_only {
+                        "Previous verified workspace measurement"
+                    } else { "Last workspace measurement" }));
+                    let parts = [
+                        (translations::text(locale, "With vectors"), vectors, theme::accent(ui)),
+                        (translations::text(locale, "Empty vectors"), empty, theme::series_color(ui, 2)),
+                    ];
+                    if vectors == 0 && empty == 0 {
+                        ui.small(format!("{}: 0  ·  {}: 0", parts[0].0, parts[1].0));
+                    } else {
+                        theme::distribution(ui, &parts, false);
+                    }
+                    ui.small(note);
+                }
             }
+        }
+        ui.separator();
+        ui.strong(translations::text(locale, "Cached business logic progress"));
+        ui.small(translations::text(locale, "Stored project-card metadata only. Current source freshness was not checked."));
+        let business_request = request("preprocess_business_progress", json!({"root":root}));
+        let (business_key, _) = request_operation_key(&business_request);
+        let business_pending = self.operation_conflicts_in_scope(&business_key, false, root);
+        let business_available = !status_stale && !project_is_missing(project);
+        if ui.add_enabled(business_available && !business_pending,
+            egui::Button::new(translations::text(locale, "Read cached business progress"))).clicked() {
+            self.submit(ctx, "Read cached business progress".into(), business_request);
+        }
+        let receipt = self.project_business_progress.get(root)
+            .filter(|(scope, view, _, _)| *scope == self.scope_id && *view == self.view_id);
+        if !business_available {
+            ui.small(translations::text(locale, "Reload the project inventory before reading cached business progress."));
+        } else if business_pending {
+            ui.small(translations::text(locale, "Reading cached business progress…"));
+        } else if let Some((_, _, read_id, progress)) = receipt {
+            let mut fence = json!({});
+            self.fence_project_registry_read("Projects", *read_id, &mut fence);
+            if fence["registry_invalidated"] == true {
+                ui.small(translations::text(locale, "Project registration changed. Read cached business progress again."));
+            } else {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .ok().map(|duration| duration.as_secs_f64());
+                for line in project_business_progress_lines(locale, progress.as_ref(), now) {
+                    ui.add(egui::Label::new(line).wrap());
+                }
+            }
+        } else {
+            ui.small(translations::text(locale, "Cached business progress not loaded."));
         }
         let directory = translations::text(locale, "Repository directory");
         egui::CollapsingHeader::new(directory)
@@ -2591,7 +2852,9 @@ fn preprocessing_phase_position(project: &Value, locale: crate::settings::Locale
         .replace("{step}", &index.to_string()).replace("{total}", &total.to_string()))
 }
 
-fn preprocessing_step_detail(project: &Value, locale: crate::settings::Locale) -> Option<String> {
+fn preprocessing_step_detail(
+    project: &Value, locale: crate::settings::Locale, hide_matching_phase: bool,
+) -> Option<String> {
     let activity = project.get("step_activity")?;
     let state = activity["state"].as_str()?;
     let label = match state {
@@ -2602,7 +2865,8 @@ fn preprocessing_step_detail(project: &Value, locale: crate::settings::Locale) -
     };
     let mut parts = vec![translations::text(locale, label).to_owned()];
     if matches!(state, "executing" | "reserved") {
-        if let Some(phase) = activity["phase"].as_str().filter(|value| !value.trim().is_empty()) {
+        if let Some(phase) = activity["phase"].as_str().filter(|value| !value.trim().is_empty())
+            .filter(|value| !hide_matching_phase || project["phase"].as_str() != Some(*value)) {
             let (phase_label, _) = preprocessing_phase_display(locale, phase);
             let key = if state == "executing" { "Observed step entry: {phase}" } else { "Reserved phase: {phase}" };
             parts.push(translations::text(locale, key).replace("{phase}", &phase_label));
@@ -2612,6 +2876,79 @@ fn preprocessing_step_detail(project: &Value, locale: crate::settings::Locale) -
             parts.push(translations::text(locale, key).replace("{seconds}", &format!("{age:.1}")));
         }
     }
+    Some(parts.join(" · "))
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct PreprocessingProgressVisible {
+    overall: bool,
+    phase: bool,
+    phase_files: bool,
+}
+
+fn preprocessing_phase_metric(
+    project: &Value, key: &str, locale: crate::settings::Locale,
+) -> String {
+    let value = project[key].as_str().map(str::trim).unwrap_or_default();
+    let label = match value {
+        "" | "—" | "idle" | "ready" => Some("Not reported"),
+        "batch in progress" => Some("Batch in progress"),
+        "measuring…" => Some("Measuring…"),
+        "finalizing" => Some("Finalizing"),
+        "next phase" => Some("Next phase"),
+        "next checkpoint" => Some("Next checkpoint"),
+        _ => None,
+    };
+    label.map(|label| translations::text(locale, label).to_owned())
+        .unwrap_or_else(|| value.to_owned())
+}
+
+/// Show only the current, already-loaded preprocessing observation. The
+/// phase estimate is not an ETA for the whole project or a model-ready claim.
+pub(super) fn project_live_preprocessing_summary(
+    project: &Value, locale: crate::settings::Locale, stale: bool,
+    visible: PreprocessingProgressVisible,
+) -> Option<String> {
+    if records::project_state(project) != "running" {
+        return None;
+    }
+    if stale {
+        return Some(translations::text(locale, "Live progress unavailable (stale or cached)").to_owned());
+    }
+    let unknown = translations::text(locale, "Not reported");
+    let mut parts = Vec::new();
+    if !visible.overall {
+        let percent = if project["phase_progress_measured"].as_bool() == Some(true) {
+            project["overall_progress_pct"].as_f64()
+                .filter(|value| value.is_finite() && (0.0..=100.0).contains(value))
+        } else {
+            None
+        };
+        let value = percent.map(|value| format!("{}%", value.floor() as u32))
+            .unwrap_or_else(|| unknown.to_owned());
+        parts.push(format!("{}: {value}", translations::text(locale, "Overall progress")));
+    }
+    if !visible.phase {
+        let phase = project["phase"].as_str().filter(|value| !value.trim().is_empty())
+            .map(|phase| {
+                let (label, detail) = preprocessing_phase_display(locale, phase);
+                detail.unwrap_or(label)
+            })
+            .unwrap_or_else(|| translations::text(locale, "Phase not reported").to_owned());
+        parts.push(format!("{}: {phase}", translations::text(locale, "Current phase")));
+    }
+    parts.push(preprocessing_phase_position(project, locale).unwrap_or_else(||
+        translations::text(locale, "Configured step not reported").to_owned()));
+    if !visible.phase_files {
+        let files = phase_files(project).unwrap_or_else(|| unknown.to_owned());
+        parts.push(format!("{}: {files}", translations::text(locale, "Phase files")));
+    }
+    let speed = preprocessing_phase_metric(project, "speed_str", locale);
+    let eta = preprocessing_phase_metric(project, "eta_str", locale);
+    parts.push(format!("{}: {speed}", translations::text(locale, "Phase speed")));
+    parts.push(format!("{}: {eta}", translations::text(locale, "Phase time remaining")));
+    parts.push(preprocessing_step_detail(project, locale, true).unwrap_or_else(||
+        translations::text(locale, "Worker activity unknown").to_owned()));
     Some(parts.join(" · "))
 }
 
@@ -2797,22 +3134,137 @@ mod project_context_tests {
     }
 
     #[test]
+    fn cached_business_progress_labels_separate_unknown_partial_zero_and_disabled() {
+        use crate::settings::Locale;
+        let progress = json!({"scope":"selected_project_cached_card_metadata","state":"partial",
+            "source_freshness_checked":false,"source_scan":{"status":"partial","scanned_files":0,
+                "current_file_observations_processed":16,"last_failure_code":"source_read_error"},
+            "page_scan":{"status":"disabled"},"coverage":{"complete":false,"source_files":17,
+                "files_with_current_cards":4},"synthesis_pending":true});
+        for (locale, zero, unknown, offset, partial, disabled, missing, failure) in [
+            (Locale::English, "Source paths scanned: 0", "Source files skipped: Not reported",
+                "Current-file observations processed: 16", "Stored business metadata partial",
+                "Business page scan:", "Cached business progress not reported", "Source read failed"),
+            (Locale::Czech, "Prohledané zdrojové cesty: 0", "Přeskočené zdrojové soubory: Neuvedeno",
+                "Zpracované poznatky aktuálního souboru: 16", "Uložená metadata logiky projektu jsou částečná",
+                "Analýza stránek logiky projektu:", "Průběh logiky projektu v uložených datech nebyl uveden", "Čtení zdroje selhalo"),
+        ] {
+            let lines = project_business_progress_lines(locale, Some(&progress), None).join("\n");
+            for label in [zero, unknown, offset, partial, disabled, failure] {
+                assert!(lines.contains(label), "{label}: {lines}");
+            }
+            assert!(!lines.contains("Pages generated: 0"));
+            assert_eq!(project_business_progress_lines(locale, Some(&Value::Null), None), vec![missing.to_owned()]);
+            let mut foreign = progress.clone();
+            foreign["scope"] = json!("all_projects");
+            assert_eq!(project_business_progress_lines(locale, Some(&foreign), None),
+                project_business_progress_lines(locale, None, None));
+            let mut malformed = progress.clone();
+            malformed["source_scan"]["scanned_files"] = json!("0");
+            assert!(!project_business_progress_lines(locale, Some(&malformed), None).join("\n").contains(zero));
+        }
+    }
+
+    #[test]
     fn preprocessing_details_position_and_observed_worker_are_not_model_readiness() {
         let locale = crate::settings::Locale::English;
         let mut row = json!({"phase_index":3,"total_phases":12,
             "step_activity":{"state":"executing","phase":"hash","age_seconds":2.5}});
         assert_eq!(preprocessing_phase_position(&row,locale).as_deref(),Some("Configured step 3/12"));
-        assert_eq!(preprocessing_step_detail(&row,locale).as_deref(),
+        assert_eq!(preprocessing_step_detail(&row,locale,false).as_deref(),
             Some("Worker executing admitted step · Observed step entry: File hashing · Observed step age: 2.5 s"));
         row["phase_index"]=json!(13);
         assert!(preprocessing_phase_position(&row,locale).is_none());
         row["step_activity"]["state"]=json!("reserved");
         row["step_activity"]["age_seconds"]=json!(-1);
-        assert_eq!(preprocessing_step_detail(&row,locale).as_deref(),
+        assert_eq!(preprocessing_step_detail(&row,locale,false).as_deref(),
             Some("Worker slot reserved · Reserved phase: File hashing"));
         row["step_activity"]["state"]=json!("unknown");
-        assert_eq!(preprocessing_step_detail(&row,locale).as_deref(),Some("Worker activity unknown"));
-        assert!(preprocessing_step_detail(&json!({}),locale).is_none());
+        assert_eq!(preprocessing_step_detail(&row,locale,false).as_deref(),Some("Worker activity unknown"));
+        assert!(preprocessing_step_detail(&json!({}),locale,false).is_none());
+    }
+
+    #[test]
+    fn live_preprocessing_projection_respects_visible_fields_and_receipt_freshness() {
+        use crate::settings::Locale;
+        let mut row = json!({
+            "status":"running", "root_available":true, "phase":"hash",
+            "phase_index":3, "total_phases":12, "phase_progress_measured":true,
+            "overall_progress_pct":42.8,
+            "phase_progress_counts":{"basis":"hashed","unit":"files","scope":"registered_files","completed":24,"total":120},
+            "speed_str":"20.0 files/s", "eta_str":"~5s",
+            "step_activity":{"state":"executing","phase":"hash","age_seconds":2.5}
+        });
+        let english = project_live_preprocessing_summary(&row, Locale::English, false, Default::default()).unwrap();
+        for part in ["Overall progress: 42%", "Current phase: File hashing", "Configured step 3/12",
+            "Phase files: 24/120", "Phase speed: 20.0 files/s", "Phase time remaining: ~5s",
+            "Worker executing admitted step", "Observed step age: 2.5 s"] {
+            assert!(english.contains(part), "{part}: {english}");
+        }
+        assert!(!english.contains("Observed step entry:"), "same phase must not be repeated");
+        let czech = project_live_preprocessing_summary(&row, Locale::Czech, false, Default::default()).unwrap();
+        for part in ["Celkový postup: 42%", "Aktuální fáze: Hašování souborů",
+            "Krok preprocessingu 3/12", "Soubory ve fázi: 24/120",
+            "Rychlost fáze: 20.0 files/s", "Zbývající čas fáze: ~5s"] {
+            assert!(czech.contains(part), "{part}: {czech}");
+        }
+        let already_visible = PreprocessingProgressVisible {overall:true, phase:true, phase_files:true};
+        let compact = project_live_preprocessing_summary(&row, Locale::English, false, already_visible).unwrap();
+        for duplicate in ["Overall progress", "Current phase", "Phase files", "24/120", "File hashing"] {
+            assert!(!compact.contains(duplicate), "{duplicate}: {compact}");
+        }
+        assert!(compact.contains("Configured step 3/12") && compact.contains("Phase time remaining: ~5s"));
+        row["step_activity"]["phase"] = json!("rag");
+        let different = project_live_preprocessing_summary(&row, Locale::English, false, already_visible).unwrap();
+        assert!(different.contains("Observed step entry: RAG indexing"), "{different}");
+        let stale = project_live_preprocessing_summary(&row, Locale::English, true, Default::default()).unwrap();
+        assert_eq!(stale, "Live progress unavailable (stale or cached)");
+        row["phase_progress_measured"] = json!(false);
+        row["phase_index"] = json!(0);
+        row["speed_str"] = json!("batch in progress");
+        row["eta_str"] = json!("—");
+        let unknown = project_live_preprocessing_summary(&row, Locale::Czech, false, Default::default()).unwrap();
+        assert!(unknown.contains("Celkový postup: Neuvedeno"));
+        assert!(unknown.contains("Krok předzpracování neuveden"));
+        assert!(unknown.contains("Soubory ve fázi: Neuvedeno"));
+        assert!(unknown.contains("Rychlost fáze: Dávka se zpracovává"));
+        assert!(unknown.contains("Zbývající čas fáze: Neuvedeno"));
+        row["waiting"] = json!(true);
+        assert!(project_live_preprocessing_summary(&row, Locale::English, false, Default::default()).is_none());
+    }
+
+    #[test]
+    fn nonselected_project_progress_is_visible_without_opening_preprocessing_details() {
+        use crate::settings::Locale;
+        for (locale, step, eta) in [
+            (Locale::English, "Configured step 3/12", "Phase time remaining: ~5s"),
+            (Locale::Czech, "Krok preprocessingu 3/12", "Zbývající čas fáze: ~5s"),
+        ] {
+            for size in [egui::vec2(440.0, 900.0), egui::vec2(1200.0, 900.0)] {
+                let mut app = fixture();
+                app.locale = locale;
+                app.snapshot.as_mut().unwrap()["projects"][0] = json!({
+                    "project":"Shared", "root":"/repo/alpha/shared", "status":"running",
+                    "phase":"hash", "phase_index":3, "total_phases":12,
+                    "phase_progress_measured":true, "overall_progress_pct":42.8,
+                    "phase_progress_counts":{"basis":"hashed","unit":"files","scope":"registered_files","completed":24,"total":120},
+                    "speed_str":"20.0 files/s", "eta_str":"~5s",
+                    "active_detail":"Hashing content: 24/120 files (20%)",
+                    "step_activity":{"state":"executing","phase":"hash","age_seconds":2.5}
+                });
+                let ctx = egui::Context::default();
+                theme::install(&ctx);
+                ctx.enable_accesskit();
+                let output = frame(&mut app, &ctx, size, false, vec![]);
+                let tree = output.platform_output.accesskit_update.unwrap();
+                let labels:Vec<_> = tree.nodes.iter().filter_map(|(_,node)| node.label().or_else(||node.value())).collect();
+                for part in [step, eta, "24/120", "20.0 files/s"] {
+                    assert_eq!(labels.iter().filter(|label| label.contains(part)).count(), 1, "{part}: {labels:?}");
+                }
+                assert!(labels.iter().any(|label| label.contains(translations::text(locale, "Preprocessing details"))));
+                assert!(app.operations.is_empty());
+            }
+        }
     }
 
     #[test]

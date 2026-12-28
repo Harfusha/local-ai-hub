@@ -2,6 +2,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Plans", "Plány"),
     ("Plan board", "Přehled plánů"),
     ("Trace content", "Obsah stopy"),
+    ("Read cached business progress", "Načíst uložený průběh logiky projektu"),
     ("Trace detail", "Detail stopy"),
     ("Vision captures", "Záznamy Vision"),
     ("Vision review", "Kontrola Vision"),

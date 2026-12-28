@@ -8,17 +8,7 @@ import logging
 import math
 import re
 import time
-from typing import TYPE_CHECKING, Any, Mapping
-
-if TYPE_CHECKING:
-    import socket
-    import threading
-
-    from .basalt_provider import BasaltProviderRouter
-    from .magnitude_provider import MagnitudeProvider
-    from .llama_cpp import LlamaCppRouter
-    from .llama_cpp_runtime import LlamaCppManagedRuntime
-    from .model_policy import ModelExecutionPolicy
+from typing import Any, Mapping
 
 from .llama_cpp import _stop_requested
 from .inference_route import required_inference_device
@@ -72,42 +62,6 @@ class ModelPreparationAdmissionRejected(RuntimeError):
 
 
 class OllamaModelsMixin:
-    # Host contract supplied by OllamaRuntime. These declarations describe
-    # the mixin boundary without creating runtime methods or attributes.
-    if TYPE_CHECKING:
-        config: dict[str, Any]
-        base_url: str
-        timeout: float
-        llama_cpp: LlamaCppRouter
-        llama_cpp_managed: LlamaCppManagedRuntime
-        basalt: BasaltProviderRouter | None
-        model_policy: ModelExecutionPolicy
-        _meta_cache: dict[str, Any]
-        _mixed_provider_lock: threading.RLock
-        _mixed_fallback_model: str | None
-        _mixed_fallback_guard: socket.socket | None
-
-        def request(self, endpoint: str, payload: dict[str, Any] | None = None,
-                    timeout: float | None = None, *, should_stop: Any | None = None,
-                    deadline: float | None = None, on_request_attempt: Any | None = None,
-                    task_strategy: str | None = None, single_attempt: bool = False) -> dict[str, Any]: ...
-        def _request_stream_tracked(self, endpoint: str, payload: dict[str, Any] | None,
-                                    on_chunk: Any, timeout: float | None = None, *, on_thinking: Any = None,
-                                    should_stop: Any = None, deadline: float | None = None,
-                                    single_attempt: bool = False, force_ollama: bool = False,
-                                    on_request_attempt: Any = None, task_strategy: str | None = None) -> dict[str, Any]: ...
-        def _invalidate_loaded_cache(self) -> None: ...
-        def _is_embedding_model(self, model: str) -> bool: ...
-        def _matching_ollama_residents(self, rows: Any, model: str, context: int,
-                                       *, require_digest: bool = False) -> list[dict[str, Any]]: ...
-        def _has_verified_ollama_resident(self, rows: Any, model: str, context: int) -> bool: ...
-        def _reserve_mixed_cuda_endpoint(self) -> socket.socket | None: ...
-        def _confirm_mixed_fallback_unloaded(self, model: str, *, should_stop: Any | None,
-                                             deadline: float | None) -> bool: ...
-        def ensure_running(self, *, should_stop: Any = None, deadline: float | None = None) -> bool: ...
-        def loaded_model_details(self, *, should_stop: Any | None = None, deadline: float | None = None,
-                                 force_refresh: bool = False) -> list[dict[str, Any]]: ...
-
     def moe_replan_reserve_mib(self, model: str) -> int | None:
         return self.llama_cpp.moe_replan_reserve_mib(model)
 
@@ -143,15 +97,14 @@ class OllamaModelsMixin:
                                           deadline=limit, task_strategy=task_strategy)
 
             owner = router._owned_exclusive_inventory_route(selected[1]) if selected is not None else None
-            if selected is None or managed is None or managed.current_device() != "CUDA0" or not owner:
+            if selected is None or managed.current_device() != "CUDA0" or not owner:
                 return keep_existing()
             snapshot = router.loaded_model_inventory(should_stop=should_stop, deadline=limit, force_refresh=True)
             rows = snapshot.get("models") if isinstance(snapshot, dict) and snapshot.get("complete") is True else None
             from .llama_cpp import measured_cuda_resident_bytes
             row = next((r for r in rows if isinstance(r, dict) and r.get("name") == model
                         and r.get("endpoint_url") == selected[1] and r.get("status") == "loaded"), None) if isinstance(rows, list) else None
-            context = selected[0].get("context_length")
-            if row is None or type(context) is not int or not measured_cuda_resident_bytes(row, context):
+            if row is None or not measured_cuda_resident_bytes(row, selected[0].get("context_length")):
                 return keep_existing()
             expected_digest = router.model_digest(model, force_refresh=True)
             if (not isinstance(expected_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_digest)
@@ -235,8 +188,7 @@ class OllamaModelsMixin:
                            if isinstance(observed, dict) and observed.get("complete") is True
                            and isinstance(observed.get("models"), list) else [])
                 if (len(matches) != 1 or matches[0].get("digest") != expected_digest
-                        or type(selected[0].get("context_length")) is not int
-                        or not measured_cuda_resident_bytes(matches[0], selected[0]["context_length"])):
+                        or not measured_cuda_resident_bytes(matches[0], selected[0].get("context_length"))):
                     raise RuntimeError("native MoE refit residency unconfirmed")
             finally:
                 managed._moe_ram_cache_cap_mib = previous_cap
@@ -295,7 +247,7 @@ class OllamaModelsMixin:
                     or snapshot.get("backend_available") is not True or not isinstance(snapshot.get("models"), list)):
                 raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "cpu_runtime_inventory_unavailable",
                                                           "operation_not_started": not started})
-            return list(snapshot["models"])
+            return snapshot["models"]
 
         tags = self.request("/api/tags", timeout=max(0.001, min(2.0, limit - time.monotonic())),
                             should_stop=should_stop, deadline=limit)
@@ -398,7 +350,7 @@ class OllamaModelsMixin:
                          "provider_settings_hash", "cpu_threads")
 
         def matches(identity: Any) -> bool:
-            return (isinstance(options, Mapping) and isinstance(identity, Mapping)
+            return (isinstance(identity, Mapping)
                 and all(identity.get(key) == admission.get(key) for key in identity_keys)
                 and type(identity.get("max_context_tokens")) is int
                 and options["num_ctx"] <= identity["max_context_tokens"]
@@ -451,7 +403,9 @@ class OllamaModelsMixin:
         snapshot = self.loaded_model_inventory(should_stop=should_stop, deadline=deadline, force_refresh=True, include_llama=False)
         if not isinstance(snapshot, dict) or snapshot.get("complete") is not True or not isinstance(snapshot.get("models"), list):
             raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "ollama_fallback_inventory_incomplete"})
-        profile = self.model_policy.profile(model, task_strategy=task_strategy)
+        profile = self.model_policy.profile(model, **(
+            {"task_strategy": task_strategy} if task_strategy is not None else {}
+        ))
         evicted: list[str] = []
         keep_current = False
         matching = self._matching_ollama_residents(snapshot["models"], model, profile.num_ctx, require_digest=True)
@@ -535,38 +489,10 @@ class OllamaModelsMixin:
             raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "model_retired_on_host",
                                                        "operation_not_started": True, "retryable": False})
         magnitude = getattr(self, "magnitude", None)
-        if magnitude is not None and magnitude.supports(model):
-            if cpu_only or execution_admission is not None or required_inference_device() is not None:
-                raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "magnitude_gpu_only",
-                                                           "operation_not_started": True})
-            limit = min(deadline if deadline is not None else float("inf"),
-                        time.monotonic() + float(self.config.get("llama_cpp", {}).get("model_load_timeout_seconds", 90)))
-            try:
-                magnitude.preflight(model, deadline=limit, should_stop=should_stop,
-                                    post_unload_admission=post_unload_admission)
-            except Exception as exc:
-                failure = type(exc).__name__
-                safe_failure = failure if failure.isascii() and failure.isidentifier() and len(failure) <= 64 else "Other"
-                raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": f"magnitude_preflight_failed_{safe_failure}",
-                    "failure_type": safe_failure, "operation_not_started": True}) from exc
-            evicted: list[str] = []
-            snapshot = self.loaded_model_inventory(should_stop=should_stop, deadline=limit, force_refresh=True)
-            if snapshot.get("complete") is not True or not isinstance(snapshot.get("models"), list):
-                raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "inventory_incomplete"})
-            for row in snapshot["models"]:
-                if not unload_others or not self.unload_inventory_model(row, should_stop=should_stop, deadline=limit):
-                    raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "other_model_resident"}, evicted)
-                evicted.append(str(row.get("name") or row.get("model") or ""))
-            verified = self.loaded_model_inventory(should_stop=should_stop, deadline=limit, force_refresh=True)
-            if verified.get("complete") is not True or verified.get("models") != []:
-                raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "unload_unconfirmed"}, evicted)
-            try:
-                magnitude.prepare(model, deadline=limit, should_stop=should_stop,
-                                  post_unload_admission=post_unload_admission)
-            except Exception as exc:
-                raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "magnitude_preparation_failed",
-                    "failure_type": type(exc).__name__}, evicted) from exc
-            return evicted
+        magnitude_target = magnitude is not None and magnitude.supports(model)
+        if magnitude_target and (cpu_only or execution_admission is not None or required_inference_device() is not None):
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "magnitude_gpu_only",
+                                                       "operation_not_started": True, "retryable": False})
         basalt = getattr(self, "basalt", None)
         basalt_target = basalt is not None and basalt.supports(model)
         from .basalt_profiles import experimental_mini
@@ -592,7 +518,7 @@ class OllamaModelsMixin:
         if execution_admission is not None:
             return self._prepare_cpu_model(model, execution_admission, should_stop=should_stop, deadline=deadline)
         mixed = managed_cuda_admission(self.config.get("llama_cpp"))
-        if mixed or basalt is not None:
+        if mixed or basalt is not None or magnitude is not None:
             limit = time.monotonic() + max(0.05, float(self.config.get("llama_cpp", {}).get("model_load_timeout_seconds", 90)))
             if deadline is not None:
                 limit = min(limit, float(deadline))
@@ -610,6 +536,12 @@ class OllamaModelsMixin:
                             "model preparation deadline expired during provider admission"
                         )
                     acquired = self._mixed_provider_lock.acquire(timeout=min(0.1, remaining))
+                if magnitude_target:
+                    return self._prepare_magnitude_model(model, unload_others=unload_others,
+                        post_unload_admission=post_unload_admission, should_stop=should_stop, deadline=limit)
+                if magnitude is not None and magnitude.service is not None:
+                    raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "magnitude_other_model_resident",
+                                                               "operation_not_started": True})
                 return self._prepare_model_with_basalt(model, unload_others=unload_others, post_unload_admission=post_unload_admission,
                                                 should_stop=should_stop, deadline=limit, cpu_only=cpu_only,
                                                 task_strategy=task_strategy)
@@ -619,6 +551,105 @@ class OllamaModelsMixin:
         return self._prepare_model_with_basalt(model, unload_others=unload_others, post_unload_admission=post_unload_admission,
                                         should_stop=should_stop, deadline=deadline, cpu_only=cpu_only,
                                         task_strategy=task_strategy)
+
+    def _magnitude_inventory_rows(self) -> list[dict[str, Any]]:
+        magnitude = getattr(self, "magnitude", None)
+        if magnitude is None:
+            return []
+        snapshot = magnitude.inventory()
+        rows = snapshot.get("models") if isinstance(snapshot, dict) else None
+        if (not isinstance(snapshot, dict) or snapshot.get("complete") is not True
+                or not isinstance(rows, list) or len(rows) > 1):
+            raise RuntimeError("Magnitude resident inventory incomplete")
+        for row in rows:
+            if (not isinstance(row, dict) or row.get("backend") != "magnitude"
+                    or not isinstance(row.get("name"), str) or not magnitude.supports(row["name"])
+                    or row.get("model") != row["name"] or row.get("status") != "loaded"
+                    or not isinstance(row.get("endpoint_id"), str) or not row["endpoint_id"]
+                    or row.get("digest") != magnitude.route.sha256):
+                raise RuntimeError("Magnitude resident identity unverified")
+        return rows
+
+    def _prepare_magnitude_model(self, model: str, *, unload_others: bool,
+                                  post_unload_admission: Any | None, should_stop: Any | None,
+                                  deadline: float) -> list[str]:
+        magnitude = getattr(self, "magnitude", None)
+        evicted: list[str] = []
+
+        def reject(reason: str, **extra: Any) -> None:
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": reason,
+                                                       "operation_not_started": True, **extra}, evicted)
+
+        def check() -> None:
+            if _stop_requested(should_stop):
+                raise ModelPreparationCancelled("Magnitude preparation cancelled", operation_not_started=True)
+            if time.monotonic() >= deadline:
+                raise ModelPreparationNotStarted("Magnitude preparation deadline expired")
+
+        check()
+        if magnitude is None or not magnitude.supports(model) or not callable(post_unload_admission):
+            reject("magnitude_preflight_failed_PermissionError", failure_type="PermissionError")
+        if magnitude.service is not None:
+            reject("magnitude_service_already_owned")
+        route = magnitude.route
+        try:
+            grant = magnitude.preflight(model, deadline=deadline, should_stop=should_stop,
+                                         post_unload_admission=post_unload_admission)
+        except Exception as exc:
+            failure = type(exc).__name__
+            safe_failure = failure if failure.isascii() and failure.isidentifier() and len(failure) <= 64 else "Other"
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": f"magnitude_preflight_failed_{safe_failure}",
+                "failure_type": safe_failure, "operation_not_started": True}, evicted) from exc
+        check()
+        snapshot = self.loaded_model_inventory(should_stop=should_stop, deadline=deadline, force_refresh=True)
+        check()
+        if not isinstance(snapshot, dict) or snapshot.get("complete") is not True or not isinstance(snapshot.get("models"), list):
+            reject("inventory_incomplete")
+        for row in snapshot["models"]:
+            check()
+            # Inventory may take time after preflight. Never physically evict
+            # an ordinary resident when the native planning owner has drifted.
+            if (getattr(self, "magnitude", None) is not magnitude
+                    or not magnitude.preflight_grant_current(model, route, grant)):
+                reject("magnitude_capacity_owner_changed")
+            if (not isinstance(row, dict) or row.get("backend") == "magnitude" or not unload_others
+                    or not self.unload_inventory_model(row, should_stop=should_stop, deadline=deadline)):
+                reject("other_model_resident")
+            evicted.append(str(row.get("name") or row.get("model") or ""))
+        check()
+        verified = self.loaded_model_inventory(should_stop=should_stop, deadline=deadline, force_refresh=True)
+        check()
+        if not isinstance(verified, dict) or verified.get("complete") is not True or verified.get("models") != []:
+            reject("unload_unconfirmed")
+        if (getattr(self, "magnitude", None) is not magnitude
+                or not magnitude.preflight_grant_current(model, route, grant)):
+            reject("magnitude_capacity_owner_changed")
+        admitted = False
+
+        def admit() -> dict[str, Any]:
+            nonlocal admitted
+            check()
+            if admitted:
+                reject("magnitude_duplicate_admission")
+            decision = post_unload_admission()
+            if not isinstance(decision, dict) or decision.get("state") != "admitted":
+                reject("magnitude_post_unload_admission_rejected")
+            admitted = True
+            return decision
+
+        try:
+            magnitude.prepare(model, deadline=deadline, should_stop=should_stop, post_unload_admission=admit,
+                              preflight_grant=grant, preflight_route=route)
+            self._invalidate_loaded_cache()
+            loaded = self._magnitude_inventory_rows()
+            if not admitted or len(loaded) != 1 or loaded[0]["name"] != model:
+                raise RuntimeError("Magnitude residency unverified")
+        except ModelPreparationAdmissionRejected:
+            raise
+        except Exception as exc:
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "magnitude_preparation_failed",
+                "failure_type": type(exc).__name__, "operation_not_started": not admitted}, evicted) from exc
+        return evicted
 
     def _basalt_inventory_rows(self, *, deadline: float | None = None,
                                should_stop: Any | None = None) -> list[dict[str, Any]]:
@@ -651,7 +682,7 @@ class OllamaModelsMixin:
                                    should_stop: Any | None, deadline: float | None, cpu_only: bool,
                                    task_strategy: str | None = None) -> list[str]:
         basalt = getattr(self, "basalt", None)
-        common: dict[str, Any] = dict(unload_others=unload_others, post_unload_admission=post_unload_admission,
+        common = dict(unload_others=unload_others, post_unload_admission=post_unload_admission,
                       should_stop=should_stop, deadline=deadline, cpu_only=cpu_only, task_strategy=task_strategy)
         if basalt is None or cpu_only:
             return self._prepare_model_impl(model, **common)
@@ -771,8 +802,6 @@ class OllamaModelsMixin:
             if admitted:
                 reject("basalt_duplicate_admission")
             try:
-                if not callable(post_unload_admission):
-                    raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "basalt_post_unload_admission_required"}, evicted)
                 decision = post_unload_admission()
             except Exception as exc:
                 raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "post_unload_admission_failed",
@@ -923,10 +952,10 @@ class OllamaModelsMixin:
                 if fallback is not None:
                     return fallback
                 raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "mixed_inventory_incomplete"})
-            assert selected is not None
             configured_context = selected[0].get("context_length")
+            profile_kwargs = {"task_strategy": task_strategy} if task_strategy is not None else {}
             if (not isinstance(configured_context, int) or isinstance(configured_context, bool)
-                    or configured_context < self.model_policy.profile(model, task_strategy=task_strategy).num_ctx):
+                    or configured_context < self.model_policy.profile(model, **profile_kwargs).num_ctx):
                 raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "mixed_cuda_context_insufficient"})
             evicted: list[str] = []
 
@@ -970,10 +999,10 @@ class OllamaModelsMixin:
             if self.llama_cpp.ensure_model(model, timeout=max(0.05, prepare_deadline - time.monotonic()),
                                            should_stop=stopped, deadline=prepare_deadline):
                 check_active()
-                cuda_inventory = self.loaded_model_inventory(should_stop=stopped, deadline=prepare_deadline, force_refresh=True)
-                if (isinstance(cuda_inventory, dict) and cuda_inventory.get("complete") is True
-                        and isinstance(cuda_inventory.get("models"), list) and len(cuda_inventory["models"]) == 1
-                        and is_selected_cuda(cuda_inventory["models"][0]) and cuda_inventory["models"][0].get("status") == "loaded"):
+                loaded = self.loaded_model_inventory(should_stop=stopped, deadline=prepare_deadline, force_refresh=True)
+                if (isinstance(loaded, dict) and loaded.get("complete") is True
+                        and isinstance(loaded.get("models"), list) and len(loaded["models"]) == 1
+                        and is_selected_cuda(loaded["models"][0]) and loaded["models"][0].get("status") == "loaded"):
                     return evicted
                 raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "mixed_cuda_residency_unverified"}, evicted)
             check_active()
@@ -1019,13 +1048,14 @@ class OllamaModelsMixin:
             raise RuntimeError("Ollama is not available")
         check_active()
 
-        profile = self.model_policy.profile(model, background=cpu_only,
-                                            resource_device="cpu" if cpu_only else None,
-                                            task_strategy=task_strategy)
+        profile_kwargs = {"background": True, "resource_device": "cpu"} if cpu_only else {}
+        if task_strategy is not None:
+            profile_kwargs["task_strategy"] = task_strategy
+        profile = self.model_policy.profile(model, **profile_kwargs)
         self._invalidate_loaded_cache()
         details = self.loaded_model_details(should_stop=stopped, deadline=prepare_deadline)
         check_active()
-        evicted = []
+        evicted: list[str] = []
         if self._is_embedding_model(model):
             current = next((row for row in details if str(row.get("name", "")) == model), None)
         else:
@@ -1121,10 +1151,10 @@ class OllamaModelsMixin:
             error = str(result.get("error", "model load failed"))
             if error.startswith("HTTP 404:"):
                 try:
-                    error_payload = json.loads(error.partition(":")[2].strip())
+                    payload = json.loads(error.partition(":")[2].strip())
                 except (json.JSONDecodeError, TypeError, UnicodeError):
-                    error_payload = None
-                detail = error_payload.get("error") if isinstance(error_payload, dict) else None
+                    payload = None
+                detail = payload.get("error") if isinstance(payload, dict) else None
                 if isinstance(detail, str) and re.search(
                     r"\bmodel\b.*\bnot found\b", detail, re.IGNORECASE | re.DOTALL,
                 ):
@@ -1134,11 +1164,11 @@ class OllamaModelsMixin:
         details = self.loaded_model_details(should_stop=stopped, deadline=prepare_deadline)
         check_active()
         if self._is_embedding_model(model):
-            final_loaded = next((row for row in details if str(row.get("name", "")) == model), None)
+            loaded = next((row for row in details if str(row.get("name", "")) == model), None)
         else:
             matches = self._matching_ollama_residents(details, model, profile.num_ctx)
-            final_loaded = matches[0] if matches else None
-        require_model_residency(final_loaded)
+            loaded = matches[0] if matches else None
+        require_model_residency(loaded)
         return evicted
 
     def supports_post_unload_admission(self, model: str) -> bool:
@@ -1147,7 +1177,7 @@ class OllamaModelsMixin:
             magnitude = getattr(self, "magnitude", None)
             if magnitude is not None and magnitude.supports(model):
                 return True
-            if (basalt := getattr(self, "basalt", None)) is not None and basalt.supports(model):
+            if getattr(self, "basalt", None) is not None and self.basalt.supports(model):
                 return True
             llama = self.config.get("llama_cpp", {})
             if managed_cuda_admission(llama) and model in managed_model_names(llama):
@@ -1162,7 +1192,7 @@ class OllamaModelsMixin:
         magnitude = getattr(self, "magnitude", None)
         if magnitude is not None and magnitude.supports(model):
             return True
-        if (basalt := getattr(self, "basalt", None)) is not None and basalt.supports(model):
+        if getattr(self, "basalt", None) is not None and self.basalt.supports(model):
             return True
         llama = self.config.get("llama_cpp", {})
         return bool(managed_cuda_admission(llama)
@@ -1177,9 +1207,9 @@ class OllamaModelsMixin:
     ) -> bool:
         magnitude = getattr(self, "magnitude", None)
         if magnitude is not None and magnitude.supports(model):
-            # Only the owning scheduler job may stop its leased service.
+            # Name-only unload has no retained owner proof.
             return magnitude.service is None
-        if (basalt := getattr(self, "basalt", None)) is not None and basalt.supports(model):
+        if getattr(self, "basalt", None) is not None and self.basalt.supports(model):
             try:
                 rows = self._basalt_inventory_rows()
                 return not rows or self.unload_inventory_model(rows[0], should_stop=should_stop, deadline=deadline)
@@ -1217,6 +1247,7 @@ class OllamaModelsMixin:
         force_refresh: bool = True,
         include_llama: bool = True,
         include_basalt: bool = True,
+        include_magnitude: bool | None = None,
         single_attempt: bool = False,
     ) -> dict[str, Any]:
         """Read fresh, endpoint-identified inventory without empty-on-error fallback."""
@@ -1279,8 +1310,8 @@ class OllamaModelsMixin:
         llama_models = llama_settings.get("models", {}) if isinstance(llama_settings, dict) else {}
         llama_mode = str(llama_settings.get("mode", "auto")).strip().lower() if isinstance(llama_settings, dict) else "off"
         if include_llama and llama_mode in {"auto", "on"} and isinstance(llama_models, dict) and llama_models:
-            llama_endpoint_status: dict[str, str] = {}
-            llama_endpoint_rows: list[dict[str, Any]] = []
+            endpoint_status: dict[str, str] = {}
+            endpoint_rows: list[dict[str, Any]] = []
             try:
                 snapshot = self.llama_cpp.loaded_model_inventory(
                     should_stop=should_stop, deadline=deadline, force_refresh=force_refresh,
@@ -1290,7 +1321,7 @@ class OllamaModelsMixin:
                 raw_endpoints = snapshot.get("endpoints")
                 if not isinstance(raw_endpoints, dict) or any(value != "complete" for value in raw_endpoints.values()):
                     raise RuntimeError("llama.cpp endpoint inventory incomplete")
-                llama_endpoint_status = {str(key): str(value) for key, value in raw_endpoints.items()}
+                endpoint_status = {str(key): str(value) for key, value in raw_endpoints.items()}
                 for index, row in enumerate(snapshot["models"]):
                     if not isinstance(row, dict):
                         raise ValueError(f"llama.cpp model row {index} is not an object")
@@ -1299,18 +1330,18 @@ class OllamaModelsMixin:
                         "",
                     )
                     endpoint_id = str(row.get("endpoint_url", "")).strip()
-                    if not name or not endpoint_id or llama_endpoint_status.get(endpoint_id) != "complete":
+                    if not name or not endpoint_id or endpoint_status.get(endpoint_id) != "complete":
                         raise ValueError(f"llama.cpp model row {index} has incomplete identity")
-                    llama_endpoint_rows.append({**row, "name": name, "model": str(row.get("model") or name), "backend": str(row.get("backend") or "llama.cpp-sycl"), "endpoint_id": endpoint_id})
-                rows.extend(llama_endpoint_rows)
+                    endpoint_rows.append({**row, "name": name, "model": str(row.get("model") or name), "backend": str(row.get("backend") or "llama.cpp-sycl"), "endpoint_id": endpoint_id})
+                rows.extend(endpoint_rows)
             except Exception as exc:
                 errors["llama.cpp"] = "cancelled" if _stop_requested(should_stop) else str(exc) or type(exc).__name__
-                if not llama_endpoint_status:
-                    llama_endpoint_status = {"llama.cpp": "unknown"}
+                if not endpoint_status:
+                    endpoint_status = {"llama.cpp": "unknown"}
             backends["llama_cpp"] = {
-                "complete": not any(value != "complete" for value in llama_endpoint_status.values()) and "llama.cpp" not in errors,
-                "endpoints": llama_endpoint_status,
-                "models": llama_endpoint_rows,
+                "complete": not any(value != "complete" for value in endpoint_status.values()) and "llama.cpp" not in errors,
+                "endpoints": endpoint_status,
+                "models": endpoint_rows,
             }
 
         if include_basalt and getattr(self, "basalt", None) is not None:
@@ -1326,12 +1357,19 @@ class OllamaModelsMixin:
                                     else "Basalt inventory identity unverified")
                 backends["basalt"] = {"complete": False, "models": [], "endpoints": {"basalt": "unknown"}}
 
-        magnitude = getattr(self, "magnitude", None)
-        if magnitude is not None:
-            snapshot = magnitude.inventory()
-            rows.extend(snapshot["models"])
-            backends["magnitude"] = {"complete": snapshot["complete"], "models": snapshot["models"],
-                                     "endpoints": {"magnitude": "complete" if snapshot["complete"] else "unknown"}}
+        # Existing callers excluding native providers via include_basalt=False
+        # need only Ollama inventory (not a same-name Magnitude model).
+        if (include_basalt if include_magnitude is None else include_magnitude) and getattr(self, "magnitude", None) is not None:
+            try:
+                if _stop_requested(should_stop) or (deadline is not None and time.monotonic() >= deadline):
+                    raise RuntimeError("Magnitude inventory cancelled or expired")
+                native_rows = self._magnitude_inventory_rows()
+                rows.extend(native_rows)
+                backends["magnitude"] = {"complete": True, "models": native_rows,
+                    "endpoints": {row["endpoint_id"]: "complete" for row in native_rows} or {"magnitude": "complete"}}
+            except Exception:
+                errors["magnitude"] = "Magnitude resident inventory incomplete or identity unverified"
+                backends["magnitude"] = {"complete": False, "models": [], "endpoints": {"magnitude": "unknown"}}
 
         return {
             "complete": all(item["complete"] for item in backends.values()),
@@ -1355,10 +1393,16 @@ class OllamaModelsMixin:
             return False
         backend = str(row.get("backend", ""))
         if backend == "magnitude":
-            magnitude: MagnitudeProvider | None = getattr(self, "magnitude", None)
+            magnitude = getattr(self, "magnitude", None)
             if magnitude is None or not magnitude.supports(name):
                 return False
-            return magnitude.unload(row, deadline=deadline, should_stop=should_stop)
+            try:
+                result = magnitude.unload(row, deadline=deadline, should_stop=should_stop)
+                if result:
+                    self._invalidate_loaded_cache()
+                return bool(result)
+            except (OSError, RuntimeError, TimeoutError, ValueError):
+                return False
         if backend == "basalt-cuda":
             basalt = getattr(self, "basalt", None)
             endpoint = row.get("endpoint_id")
@@ -1387,21 +1431,25 @@ class OllamaModelsMixin:
                 # Inventory from another server must never unload a local model
                 # with the same name. Internal name-only requests target base_url.
                 return False
+            exact_unload: tuple[str, str] | None = None
             if "endpoint_id" in row or "endpoint_url" in row or "digest" in row:
                 digest = row.get("digest")
                 if not isinstance(digest, str) or not digest.strip():
                     return False
-                fresh_inventory = self.loaded_model_inventory(should_stop=should_stop, deadline=deadline,
+                fresh = self.loaded_model_inventory(should_stop=should_stop, deadline=deadline,
                                                    force_refresh=True, include_llama=False, include_basalt=False)
-                matches = [item for item in fresh_inventory.get("models", []) if isinstance(item, dict)
+                matches = [item for item in fresh.get("models", []) if isinstance(item, dict)
                            and ollama_model_identity(str(item.get("name") or "")) == ollama_model_identity(name)]
-                if (fresh_inventory.get("complete") is not True or len(matches) != 1
+                if (fresh.get("complete") is not True or len(matches) != 1
+                        or matches[0].get("backend") != "ollama"
                         or matches[0].get("endpoint_id") != endpoint or matches[0].get("digest") != digest):
                     return False
+                exact_unload = (endpoint, digest)
             response = self._request_stream_tracked(
                 "/api/generate", {"model": name, "prompt": "", "keep_alive": 0, "options": {"num_predict": 0}}, None,
                 timeout=None if deadline is None else max(0.0, deadline - time.monotonic()),
                 should_stop=should_stop, deadline=deadline, force_ollama=True,
+                **({"exact_unload": exact_unload} if exact_unload is not None else {}),
             )
             ok = isinstance(response, dict) and "error" not in response and response.get("done_reason") == "unload"
             if ok:
@@ -1497,7 +1545,9 @@ class OllamaModelsMixin:
         # convenience probe cannot distinguish an empty inventory from failure.
         llama_active = include_llama and llama_configured
 
-        backend_names = (["ollama"] if ollama_enabled else []) + (["llama_cpp"] if llama_active else []) + (["basalt"] if getattr(self, "basalt", None) is not None else [])
+        backend_names = ((["ollama"] if ollama_enabled else []) + (["llama_cpp"] if llama_active else [])
+                         + (["basalt"] if getattr(self, "basalt", None) is not None else [])
+                         + (["magnitude"] if getattr(self, "magnitude", None) is not None else []))
         if not backend_names:
             reason = "no configured llama.cpp models" if not llama_configured else "backend unavailable"
             return {
@@ -1510,6 +1560,16 @@ class OllamaModelsMixin:
         last_llama_endpoint_status: dict[str, str] = {}
         last_llama_urls: dict[str, str] = {}
         last_basalt_urls: dict[str, str] = {}
+        last_magnitude_endpoints: dict[str, str] = {}
+
+        def read_magnitude_inventory() -> tuple[list[dict[str, Any]], dict[str, str]]:
+            rows = self._magnitude_inventory_rows()
+            if rows:
+                last_magnitude_endpoints.clear()
+                last_magnitude_endpoints.update({row["endpoint_id"]: "complete" for row in rows})
+            elif not last_magnitude_endpoints:
+                last_magnitude_endpoints["owned-magnitude"] = "complete"
+            return rows, dict(last_magnitude_endpoints)
 
         def read_basalt_inventory() -> tuple[list[dict[str, Any]], dict[str, str]]:
             rows = self._basalt_inventory_rows()
@@ -1536,7 +1596,6 @@ class OllamaModelsMixin:
                     for cfg in llama_models.values()
                     if isinstance(cfg, dict) and cfg.get("url")
                 }
-                endpoints: dict[str, Any]
                 if "endpoints" not in snapshot:
                     endpoints = {
                         str(row["endpoint_url"]): "complete"
@@ -1544,12 +1603,10 @@ class OllamaModelsMixin:
                         if isinstance(row, dict) and row.get("endpoint_url")
                     } or dict(configured_endpoints)
                 else:
-                    raw_endpoints = snapshot.get("endpoints")
-                    if not isinstance(raw_endpoints, dict):
+                    endpoints = snapshot.get("endpoints")
+                    if not isinstance(endpoints, dict):
                         raise RuntimeError("llama.cpp endpoint receipts unavailable")
-                    endpoints = raw_endpoints
 
-                endpoint_status: dict[str, Any]
                 if "endpoint_status" not in snapshot:
                     endpoint_status = {
                         str(model_name): "complete" for model_name in llama_models
@@ -1559,10 +1616,9 @@ class OllamaModelsMixin:
                         if isinstance(row, dict) and (row.get("name") or row.get("model"))
                     } or dict(endpoints)
                 else:
-                    raw_endpoint_status = snapshot.get("endpoint_status")
-                    if not isinstance(raw_endpoint_status, dict):
+                    endpoint_status = snapshot.get("endpoint_status")
+                    if not isinstance(endpoint_status, dict):
                         raise RuntimeError("llama.cpp endpoint status unavailable")
-                    endpoint_status = raw_endpoint_status
 
                 if isinstance(endpoint_status, dict) and endpoint_status:
                     last_llama_endpoint_status.clear()
@@ -1601,7 +1657,7 @@ class OllamaModelsMixin:
                     if (
                         not isinstance(row, dict)
                         or not isinstance(row.get("name") or row.get("model"), str)
-                        or not str(row.get("name") or row.get("model") or "").strip()
+                        or not (row.get("name") or row.get("model")).strip()
                         or row.get("endpoint_url") not in endpoints
                     ):
                         raise RuntimeError(f"llama.cpp inventory row {index} is incomplete")
@@ -1629,6 +1685,8 @@ class OllamaModelsMixin:
                     backend_inventory_status[backend] = {"ollama": "complete"}
                 elif backend == "basalt":
                     rows, backend_inventory_status[backend] = read_basalt_inventory()
+                elif backend == "magnitude":
+                    rows, backend_inventory_status[backend] = read_magnitude_inventory()
                 else:
                     rows, backend_inventory_status[backend] = read_llama_inventory()
                 if _stop_requested(should_stop):
@@ -1646,7 +1704,8 @@ class OllamaModelsMixin:
                 }
                 backend_inventory_status[backend] = (
                     dict(last_llama_endpoint_status) or configured_llama_status or {"llama.cpp": "unknown"}
-                    if backend == "llama_cpp" else ({"owned-basalt": "unknown"} if backend == "basalt" else {"ollama": "unknown"})
+                    if backend == "llama_cpp" else ({"owned-basalt": "unknown"} if backend == "basalt" else
+                        {"owned-magnitude": "unknown"} if backend == "magnitude" else {"ollama": "unknown"})
                 )
 
         loaded_by_backend: dict[str, list[str]] = {name: [] for name in backend_names}
@@ -1675,7 +1734,8 @@ class OllamaModelsMixin:
                     if backend == "ollama":
                         backend_inventory_status[backend] = {"ollama": "unknown"}
                     continue
-                endpoint_url = ollama_endpoint if backend == "ollama" else str(row.get("endpoint_url", "")).strip()
+                endpoint_url = (ollama_endpoint if backend == "ollama" else
+                                str(row.get("endpoint_id" if backend == "magnitude" else "endpoint_url", "")).strip())
                 if not endpoint_url:
                     failed_by_backend[backend][f"model_row_{row_index}"] = "loaded llama.cpp row has no endpoint identity"
                     backend_inventory_ok[backend] = False
@@ -1713,6 +1773,13 @@ class OllamaModelsMixin:
                     elif backend == "basalt":
                         ok = self.unload_inventory_model({"name": model, "backend": "basalt-cuda", "endpoint_id": endpoint_url},
                                                          should_stop=should_stop, deadline=unload_deadline)
+                    elif backend == "magnitude":
+                        # Keep the complete initial owner receipt, including its
+                        # digest. The provider verifies it again before close.
+                        matches = [row for row in loaded_rows_by_backend[backend]
+                                   if row.get("name") == model and row.get("endpoint_id") == endpoint_url]
+                        ok = len(matches) == 1 and self.unload_inventory_model(matches[0],
+                            should_stop=should_stop, deadline=unload_deadline)
                     else:
                         ok = self.llama_cpp.unload_model(
                             model, endpoint_url=endpoint_url,
@@ -1745,11 +1812,15 @@ class OllamaModelsMixin:
                         if not isinstance(response, dict) or "error" in response or not isinstance(response.get("models"), list):
                             raise RuntimeError("post-unload /api/ps unavailable")
                         rows = response["models"]
-                        endpoint_rows: dict[str, list[str]] = {ollama_endpoint: []}
+                        endpoint_rows = {ollama_endpoint: []}
                     elif backend == "basalt":
                         rows, post_endpoint_status = read_basalt_inventory()
                         backend_inventory_status[backend] = post_endpoint_status
                         endpoint_rows = {url: [] for url in last_basalt_urls}
+                    elif backend == "magnitude":
+                        rows, post_endpoint_status = read_magnitude_inventory()
+                        backend_inventory_status[backend] = post_endpoint_status
+                        endpoint_rows = {identity: [] for identity in last_magnitude_endpoints}
                     else:
                         rows, post_endpoint_status = read_llama_inventory()
                         backend_inventory_status[backend] = post_endpoint_status
@@ -1764,7 +1835,8 @@ class OllamaModelsMixin:
                         )
                         if not name:
                             raise ValueError(f"post-unload model row {row_index} has no usable name or model")
-                        endpoint_url = ollama_endpoint if backend == "ollama" else str(row.get("endpoint_url", "")).strip()
+                        endpoint_url = (ollama_endpoint if backend == "ollama" else
+                                str(row.get("endpoint_id" if backend == "magnitude" else "endpoint_url", "")).strip())
                         if not endpoint_url or endpoint_url not in endpoint_rows:
                             raise ValueError(f"post-unload model row {row_index} has unknown endpoint identity")
                         endpoint_rows[endpoint_url].append(name)
@@ -1784,6 +1856,9 @@ class OllamaModelsMixin:
                     elif backend == "basalt":
                         last_basalt_urls = {url: "unknown" for url in (last_basalt_urls or {"owned-basalt": "unknown"})}
                         backend_inventory_status[backend] = dict(last_basalt_urls)
+                    elif backend == "magnitude":
+                        last_magnitude_endpoints = {identity: "unknown" for identity in (last_magnitude_endpoints or {"owned-magnitude": "unknown"})}
+                        backend_inventory_status[backend] = dict(last_magnitude_endpoints)
                     reason = "unload cancelled during verification" if _stop_requested(should_stop) else str(exc) if isinstance(exc, (RuntimeError, ValueError, TimeoutError)) else f"post-unload verification failed: {type(exc).__name__}"
                     verification_errors.append(f"{backend}: {reason}")
 
@@ -1816,7 +1891,8 @@ class OllamaModelsMixin:
         for backend in backend_names:
             endpoints = (
                 {ollama_endpoint: backend_inventory_status.get(backend, {}).get("ollama", "unknown")}
-                if backend == "ollama" else ((last_basalt_urls or {"owned-basalt": "unknown"}) if backend == "basalt" else (last_llama_urls or {"llama.cpp": "unknown"}))
+                if backend == "ollama" else ((last_basalt_urls or {"owned-basalt": "unknown"}) if backend == "basalt" else
+                    (last_magnitude_endpoints or {"owned-magnitude": "unknown"}) if backend == "magnitude" else (last_llama_urls or {"llama.cpp": "unknown"}))
             )
             for endpoint_id, endpoint_state in endpoints.items():
                 receipt_key = f"{backend}:{endpoint_id}"

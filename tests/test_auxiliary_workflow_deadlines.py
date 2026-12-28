@@ -73,7 +73,8 @@ def test_embedding_entry_accepts_more_than_eight_batches(tmp_path, monkeypatch):
     })
     calls = []
 
-    def encode_owned(texts, *, query, priority):
+    def encode_owned(texts, *, query, priority, cache_preflight=None):
+        assert cache_preflight is None
         for text in texts:
             with auxiliary_call(model="test-model", kind="embedding", input_tokens=1):
                 calls.append(text)
@@ -253,6 +254,11 @@ def test_rerank_first_subscriber_cancel_does_not_cancel_shared_work(tmp_path, mo
         assert not worker_cancel.is_set()
         return {"success": True, "results": [{"index": 0, "score": 1.0}]}
 
+    # Synthetic already-loaded CPU model owner; the actual shared
+    # orchestration still binds this identity before scheduling the callback.
+    model._model = object()
+    model.active_backend, model.active_device = "torch", "cpu"
+    model._runtime_fingerprint_value = "e" * 64
     monkeypatch.setattr(model, "_ensure_model", lambda **kwargs: True)
     monkeypatch.setattr(model, "_rerank_uncached", lambda *args, **kwargs: None)
     monkeypatch.setattr(model, "_rerank_without_admission", owned)
@@ -388,7 +394,12 @@ def test_background_embedding_yields_busy_gpu_without_waiting():
     gate = CooperativePriorityGate()
     model._embedding_gpu_gate = gate
     calls = []
-    model._encode_owned_impl = lambda *args: calls.append(args) or {"success": True}
+    def encode_owned_impl(*args, cache_preflight=None):
+        assert cache_preflight is None
+        calls.append(args)
+        return {"success": True}
+
+    model._encode_owned_impl = encode_owned_impl
     assert gate.try_acquire(priority=3)
     try:
         result = model._encode_gpu_admitted(["text"], False, 0, None)

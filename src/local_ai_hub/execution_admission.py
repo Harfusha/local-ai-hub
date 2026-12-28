@@ -17,7 +17,7 @@ from .monotonic_deadline import DeadlineExceededError
 _TRANSPORT_POLICY: ContextVar[tuple[Mapping[str, Any], str, Mapping[str, Any]] | None] = ContextVar(
     "qualified_transport_policy", default=None,
 )
-_QUALIFICATION_TRANSPORT: ContextVar[tuple[str, str | None, str, str] | None] = ContextVar(
+_QUALIFICATION_TRANSPORT: ContextVar[tuple[str, str | None, str, str, Callable[[Any], bool] | None] | None] = ContextVar(
     "explicit_qualification_transport", default=None,
 )
 
@@ -30,7 +30,8 @@ def _qualification_payload_identity(payload: Mapping[str, Any]) -> str:
 
 @contextmanager
 def qualification_boundary(config: Mapping[str, Any], *, endpoint: str,
-                           payload: Mapping[str, Any], provider: str | None = None) -> Iterator[None]:
+                           payload: Mapping[str, Any], provider: str | None = None,
+                           provider_authority: Callable[[Any], bool] | None = None) -> Iterator[None]:
     """Allow one reserved payload from an explicit offline evaluation owner.
 
     A client flag cannot establish this context. Another provider, model,
@@ -44,7 +45,7 @@ def qualification_boundary(config: Mapping[str, Any], *, endpoint: str,
     budget.check("explicit qualification")
     if budget.snapshot()["usage"]["physical_calls"] < 1:
         raise ValueError("explicit qualification requires a physical reservation")
-    token = _QUALIFICATION_TRANSPORT.set((endpoint, provider, _qualification_payload_identity(payload), budget.budget_id))
+    token = _QUALIFICATION_TRANSPORT.set((endpoint, provider, _qualification_payload_identity(payload), budget.budget_id, provider_authority))
     try:
         yield
     finally:
@@ -73,6 +74,9 @@ def explicit_evaluation_request(
     on_request_attempt: Any = None,
     context_budget_factor: float = 1.0,
     vram_free_mb: int | None = None,
+    native_benchmark_context: int | None = None,
+    native_benchmark_provider: str | None = None,
+    native_benchmark_authority: Callable[[Any], bool] | None = None,
 ) -> dict[str, Any]:
     """Execute one opted-in benchmark attempt under its existing request ledger.
 
@@ -94,7 +98,18 @@ def explicit_evaluation_request(
             model, dict(payload), role="benchmark", task_strategy="generic", input_tokens=model_input_tokens(payload),
             output_tokens=output, preserve_explicit_think=True,
             context_budget_factor=context_budget_factor,
-            vram_free_mb=vram_free_mb, resource_device=resource_device_for_model(runtime, model))
+            vram_free_mb=vram_free_mb, resource_device=resource_device_for_model(runtime, model),
+            **({"resident_context_tokens": native_benchmark_context,
+                "native_benchmark_context": native_benchmark_context} if native_benchmark_context is not None else {}))
+        if native_benchmark_context is not None and (
+            native_benchmark_provider not in {"magnitude", "basalt-cuda"}
+            or not callable(native_benchmark_authority) or not native_benchmark_authority(runtime)
+            or payload["options"].get("num_ctx") != native_benchmark_context
+            or applied["options"].get("num_ctx") != native_benchmark_context
+        ):
+            return {"success": False, "error": "Exact native benchmark context exceeds the active policy",
+                    "error_code": "benchmark_context_unavailable", "terminal": True, "retryable": False,
+                    "operation_not_started": True, "request_not_sent": True}
         if model_input_tokens(applied) > profile.prompt_budget_tokens:
             return capability_rejection("The complete evaluation input exceeds the active context.")
         ticket = budget.reserve(model, model_input_tokens(applied), output)
@@ -107,7 +122,8 @@ def explicit_evaluation_request(
     from .client import CURRENT_REQUEST_CANCEL_EVENT
     from .async_jobs import current_job_should_stop
     cancel = CURRENT_REQUEST_CANCEL_EVENT.get()
-    with qualification_boundary(getattr(runtime, "config", {}), endpoint="/api/generate", payload=applied):
+    with qualification_boundary(getattr(runtime, "config", {}), endpoint="/api/generate", payload=applied,
+                                provider=native_benchmark_provider, provider_authority=native_benchmark_authority):
         request_kwargs = {
             "timeout": budget.deadline.remaining_seconds,
             "deadline": budget.deadline.deadline,
@@ -275,15 +291,17 @@ def admit_transport(runtime: Any, endpoint: str, payload: Mapping[str, Any], *,
     evaluation = _QUALIFICATION_TRANSPORT.get()
     budget = current_execution_budget()
     if evaluation is not None and budget is not None:
-        expected_endpoint, expected_provider, expected_payload, expected_budget = evaluation
+        expected_endpoint, expected_provider, expected_payload, expected_budget, provider_authority = evaluation
         if (endpoint == expected_endpoint and _qualification_payload_identity(payload) == expected_payload
                 and budget.budget_id == expected_budget):
             budget.check("explicit qualification transport")
+            if provider_authority is not None and not provider_authority(runtime):
+                return capability_rejection("The admitted native benchmark owner changed before dispatch.")
             if expected_provider is None:
                 # The runtime selects its actual configured backend inside this
                 # adapter. Pin that first physical identity, then require it for
                 # every later admission under the same evaluation scope.
-                _QUALIFICATION_TRANSPORT.set((endpoint, provider, expected_payload, expected_budget))
+                _QUALIFICATION_TRANSPORT.set((endpoint, provider, expected_payload, expected_budget, provider_authority))
                 return None
             if provider == expected_provider:
                 return None

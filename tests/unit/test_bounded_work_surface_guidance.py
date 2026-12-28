@@ -27,7 +27,7 @@ def test_work_guidance_matches_exposed_actions(profile, configured):
     fs = FeatureSet(cfg)
     work = generate_mcp_tool_schemas(cfg)["local_ai_work"]
     actions = set(work["parameters"]["properties"]["action"]["enum"])
-    allows_submit = configured
+    allows_submit = configured and profile in {"balanced", "medium", "high", "max"}
     assert actions == set(fs.supported_work_actions())
     assert ("submit" in actions) is allows_submit
     assert ("continue" in actions) is allows_submit

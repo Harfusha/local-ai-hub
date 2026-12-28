@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import stat
 from itertools import islice
@@ -163,6 +164,10 @@ def observe_hash_manifest(directory: str | Path, hashes: Mapping[str, str]) -> t
     return tuple(observations)
 
 
+def _hash_manifest_cache_key(root: Path, hashes: Mapping[str, str], identity: tuple[str, ...]) -> tuple:
+    return ("hash-manifest", str(root), identity, tuple(sorted(hashes.items())))
+
+
 def verified_hash_manifest_receipt(directory: str | Path, hashes: Mapping[str, str], *,
                                    identity: tuple[str, ...] = ()) -> tuple[dict[str, str], tuple[tuple[str, str, tuple[int, ...]], ...] | None]:
     """Actual verified hashes and the exact observation bound to their proof.
@@ -178,7 +183,7 @@ def verified_hash_manifest_receipt(directory: str | Path, hashes: Mapping[str, s
     root = Path(directory).resolve(strict=True)
     if not root.is_dir():
         raise NotADirectoryError("trained model snapshot is not a directory")
-    key = ("hash-manifest", str(root), identity, tuple(sorted(expected.items())))
+    key = _hash_manifest_cache_key(root, expected, identity)
     result, metadata = MODEL_VERIFICATION_CACHE.verify_with_observation(
         key, observe=lambda: observe_hash_manifest(root, expected),
         verify=lambda: verify_hash_manifest(root, expected))
@@ -238,15 +243,62 @@ def laya_checkpoint_configuration(config: Mapping[str, object]) -> tuple[str | N
     return None, ("checkpoint_path", "revision", "expected_sha256")
 
 
-def _observe_local_laya_hashes(directory: Path, *, hf_cache: bool = False) -> dict[str, str]:
+def _seed_local_laya_discovery(root: Path, hashes: Mapping[str, str], identity: tuple[str, ...],
+                               observations: tuple) -> None:
+    """Reuse only discovery bytes bound to the exact strong load observation."""
+    from .model_file_identity import MODEL_VERIFICATION_CACHE
+
+    def current():
+        metadata = observe_hash_manifest(root, hashes)
+        if metadata != observations:
+            raise ValueError("Laya checkpoint changed during local discovery")
+        return metadata
+
+    try:
+        MODEL_VERIFICATION_CACHE.verify_with_observation(
+            _hash_manifest_cache_key(root, hashes, identity), observe=current,
+            verify=lambda: dict(hashes), require_reliable_observation=True,
+        )
+    except (OSError, RuntimeError, ValueError):
+        # Discovery still supplies the original observed digest contract.
+        # The physical loader performs its independent verification when a
+        # strong current identity could not bind those bytes to the cache.
+        pass
+
+
+def _observe_local_laya_hashes(directory: Path, *, hf_cache: bool = False,
+                               cache_identity: tuple[str, ...] | None = None) -> dict[str, str]:
     """Identify an operator-selected local snapshot for the worker handoff."""
     root = directory.resolve(strict=True)
     required = {"rl_agent_config.json", "model.safetensors", "tokenizer/tokenizer.json"}
     optional = {"encoder/config.json", "tokenizer/tokenizer_config.json"}
     observed: dict[str, str] = {}
+    # Only the complete explicitly unpinned local selection can prime the
+    # later load. Preserve independent verification for a partial inventory,
+    # an HF selection, or any unavailable/changeable source observation.
+    observations: list[tuple] | None = None
+    if cache_identity is not None and not hf_cache:
+        from .model_file_identity import model_file_stat_identity
+
+        try:
+            if all((root / relative).is_file() for relative in optional):
+                observations = []
+        except OSError:
+            pass
+
+    def same_descriptor(source, identity: tuple) -> bool:
+        try:
+            info = os.fstat(source.fileno())
+            return stat.S_ISREG(info.st_mode) and (
+                info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+            ) == identity[:5]
+        except (OSError, ValueError):
+            return False
+
     for relative in sorted(required | optional):
         path = root / relative
         if relative in optional and not path.exists():
+            observations = None
             continue
         if not path.is_file():
             raise FileNotFoundError("installed Laya checkpoint is incomplete")
@@ -258,13 +310,31 @@ def _observe_local_laya_hashes(directory: Path, *, hf_cache: bool = False) -> di
         )
         if not resolved.is_relative_to(root) and not in_cache:
             raise ValueError("local Laya checkpoint contains an external file link")
+        before = None
+        if observations is not None:
+            try:
+                before = model_file_stat_identity(resolved)
+            except (OSError, RuntimeError, ValueError):
+                observations = None
         digest = hashlib.sha256()
+        bytes_read = 0
         with path.open("rb") as source:
+            if observations is not None and (before is None or not same_descriptor(source, before)):
+                observations = None
             for chunk in iter(lambda: source.read(1024 * 1024), b""):
                 digest.update(chunk)
+                if observations is not None:
+                    bytes_read += len(chunk)
+            if observations is not None:
+                if before is None or bytes_read != before[2] or not same_descriptor(source, before):
+                    observations = None
+                else:
+                    observations.append((relative, str(resolved), before))
         observed[relative] = digest.hexdigest()
     if not required.issubset(observed):
         raise FileNotFoundError("installed Laya checkpoint is incomplete")
+    if observations is not None and cache_identity is not None and set(observed) == required | optional:
+        _seed_local_laya_discovery(root, observed, cache_identity, tuple(observations))
     return observed
 
 
@@ -384,14 +454,13 @@ def resolve_laya_checkpoint(
         raise RuntimeError(f"Laya checkpoint fields are missing or invalid: {', '.join(missing)}")
     if source == "local":
         path = Path(cast(str, runtime_cfg["checkpoint_path"]))
+        revision = cast(str, runtime_cfg.get("revision") or path.name)
         hashes = cast(dict[str, str], runtime_cfg.get("expected_sha256", {}))
         if not hashes:
-            hashes = _observe_local_laya_hashes(path)
-        return (
-            str(path),
-            cast(str, runtime_cfg.get("revision") or path.name),
-            hashes,
-        )
+            hashes = _observe_local_laya_hashes(
+                path, cache_identity=("Harfusha/local-ai-hub-laya-run-expanded", revision),
+            )
+        return str(path), revision, hashes
 
     repo_id = cast(str, runtime_cfg["hf_repo_id"])
     hf_revision = cast(str, runtime_cfg.get("hf_revision", ""))

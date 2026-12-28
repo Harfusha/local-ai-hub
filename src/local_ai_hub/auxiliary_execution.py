@@ -381,6 +381,11 @@ def auxiliary_tokens(payload: Any) -> int:
     return estimate_tokens(canonical_json(payload))
 
 
+def reject_auxiliary_model_input_too_long() -> None:
+    """Retain the same typed rejection for exact adapter token inventories."""
+    _reject_auxiliary("The final auxiliary input would be truncated by its tokenizer or model.", "invalid_auxiliary_input")
+
+
 def auxiliary_model_tokens(model: Any, inputs: list[Any], *, max_length: int | None = None) -> int:
     """Count with the loaded tokenizer; use a byte upper bound when isolated.
 
@@ -404,7 +409,7 @@ truncating input using an optimistic character/token estimate.
         if tokens is None:
             tokens = sum(len(str(part).encode("utf-8")) for part in parts) + 32
         if max_length is not None and tokens > max_length:
-            _reject_auxiliary("The final auxiliary input would be truncated by its tokenizer or model.", "invalid_auxiliary_input")
+            reject_auxiliary_model_input_too_long()
         total += tokens
     return total
 

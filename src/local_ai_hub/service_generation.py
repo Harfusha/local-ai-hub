@@ -331,6 +331,22 @@ class ServiceGenerationMixin:
                 return {"success": False, "error_code": "model_retired", "operation_not_started": True,
                         "request_not_sent": True, "terminal": True, "retryable": False}
         from .basalt_profiles import experimental_mini, mini_plain_request_error, mini_plain_predispatch_rejection
+        from .magnitude_transport import predispatch_rejection as magnitude_predispatch_rejection
+
+        def magnitude_generation_error(candidate: str, payload: dict[str, Any] | None = None) -> dict[str, Any] | None:
+            return magnitude_predispatch_rejection(getattr(self, "runtime", None), candidate, "/api/generate",
+                payload if payload is not None else {"model": candidate, "raw": raw_mode, "format": format})
+
+        def generation_fallback_models(requested: str) -> list[str]:
+            if getattr(getattr(self, "runtime", None), "magnitude", None) is None:
+                return self._fallback_models(requested)
+            # A known unsupported dialect is not an attempted fallback. Keep
+            # the explicit mapping order and configured attempt limit, applied
+            # to candidates that can actually express this request.
+            return self._fallback_models(requested, candidate_allowed=lambda candidate: magnitude_generation_error(candidate) is None)
+
+        if magnitude_error := magnitude_generation_error(model):
+            return {**magnitude_error, "model": model, "requested_model": model, "_cacheable": False}
         # Reject a selected native text-only dialect before preparing/cache-keying
         # the request. Explicit model identity is never silently replaced.
         def mini_generation_error(candidate: str) -> str | None:
@@ -367,7 +383,7 @@ class ServiceGenerationMixin:
                 from .basalt_routes import is_basalt_model_id
                 reserved_routes = configured_basalt_model_ids(self.config)
                 authorized_initial_fallbacks = tuple(
-                    candidate for candidate in self._fallback_models(model)
+                    candidate for candidate in generation_fallback_models(model)
                     if candidate in configured and candidate in declared
                     and candidate not in reserved_routes and not is_basalt_model_id(candidate)
                 ) if isinstance(declared, list) and declared else ()
@@ -436,24 +452,6 @@ class ServiceGenerationMixin:
         role = source.rsplit(":", 1)[-1].lower()
         if source == "second-opinion":
             role = "second-opinion"
-        balancer = getattr(self, "vram_balancer", None)
-        resource_status = balancer.status() if balancer is not None else {}
-        if (
-            balancer is not None
-            and resource_status.get("telemetry_error") == "sample_pending"
-            and advisory_text_generation(source, effective_route)
-        ):
-            # Coalesce with the running probe before scheduler admission can
-            # reject the first foreground request. Never use stale capacity.
-            wait = min(1.5, max(0.0, request_deadline - time.monotonic()))
-            if wait > 0 and not cancel_event.is_set():
-                resource_status = balancer.status(force=True, max_wait_seconds=wait)
-        vram_free = (
-            resource_status.get("vram_available_mb")
-            if resource_status.get("available", "vram_available_mb" in resource_status)
-            else None
-        )
-        context_budget_factor = 0.5 if resource_status.get("battery_saver") is True else 1.0
         route_strategy = effective_route.get("task_strategy")
         task_strategy = self.model_policy.resolve_task_strategy(
             model, role=role,
@@ -475,10 +473,23 @@ class ServiceGenerationMixin:
                 from .basalt_routes import configured_basalt_routes
                 mini_route = configured_basalt_routes(self.config).get(candidate)
                 mini_route_observed = True
-            # The configured native profile validates supported contexts and
-            # physical limits. Task type and strategy are not model qualifications.
             if not mini_route:
                 return "Experimental MiniCPM requires a configured native text route"
+            # Keep the operator's exact advisory destination independent of
+            # task strategy. An automatic substitution or fallback cannot
+            # inherit another route's advisory ownership or a direct opt-in.
+            owned_advisory = (candidate == model and effective_route.get("model") == candidate
+                              and advisory_text_generation(source, effective_route)
+                              and not any(effective_route.get(key) for key in (
+                                  "fast_plain_text_model", "resident_optimization", "laya_model_route",
+                                  "advisory_execution_role", "original_model",
+                              )))
+            if owned_advisory:
+                return None
+            if (background_generation or task_strategy != "fast"
+                    or effective_route.get("complexity") != "fast"
+                    or mini_route.get("context_tokens") not in (32768, 65536)):
+                return "Automatic experimental MiniCPM requires a qualified Fast plain-text route at 32K or 64K"
             return None
 
         def mini_fast_think_off(candidate: str) -> bool:
@@ -488,6 +499,25 @@ class ServiceGenerationMixin:
             mini_initial_rejection = automatic_mini_error(model)
         if mini_initial_rejection is not None and not mini_initial_fallback_candidates():
             return mini_plain_predispatch_rejection(mini_initial_rejection)
+
+        balancer = getattr(self, "vram_balancer", None)
+        resource_status = balancer.status() if balancer is not None else {}
+        if (
+            balancer is not None
+            and resource_status.get("telemetry_error") == "sample_pending"
+            and advisory_text_generation(source, effective_route)
+        ):
+            # Coalesce with the running probe before scheduler admission can
+            # reject the first foreground request. Never use stale capacity.
+            wait = min(1.5, max(0.0, request_deadline - time.monotonic()))
+            if wait > 0 and not cancel_event.is_set():
+                resource_status = balancer.status(force=True, max_wait_seconds=wait)
+        vram_free = (
+            resource_status.get("vram_available_mb")
+            if resource_status.get("available", "vram_available_mb" in resource_status)
+            else None
+        )
+        context_budget_factor = 0.5 if resource_status.get("battery_saver") is True else 1.0
 
         # Qualify the exact candidate once per foreground generation. This is
         # placement/receipt evidence, not residency or scheduler permission.
@@ -535,6 +565,7 @@ class ServiceGenerationMixin:
                 total_limit = min(total_limit, int(saving.get("max_local_input_tokens", 56000)))
             return total_limit - fixed_tokens
 
+        minimum_request_prompt_tokens = 64
         fixed_input_tokens = estimate_tokens(system)
         if format is not None:
             fixed_input_tokens += estimate_tokens(json_dumps(format, ensure_ascii=False))
@@ -549,7 +580,12 @@ class ServiceGenerationMixin:
                 **ordinary_context_options(model),
             )
             available = max(0, hint.prompt_budget_tokens + 256 - fixed_input_tokens)
-            prompt_share = min(estimate_tokens(prompt), max(0, available - 256))
+            # Leave the same minimum prompt allowance enforced by candidate
+            # preparation and admission, even for a shorter actual prompt.
+            # Otherwise a generous implicit output consumes that allowance and
+            # a fitting short task is rejected before dispatch.
+            prompt_share = min(max(minimum_request_prompt_tokens, estimate_tokens(prompt)),
+                               max(0, available - 256))
             max_tokens = min(max_tokens, max(256, available - prompt_share))
         def prepare_candidate(candidate: str, resource_options: Mapping[str, Any] | None = None) -> tuple[Any, dict[str, Any], Any]:
             candidate_prompt, candidate_system = candidate_text(candidate)
@@ -564,7 +600,7 @@ class ServiceGenerationMixin:
                 **ordinary_context_options(candidate),
             )
             candidate_limit = candidate_prompt_limit(candidate, hint, candidate_fixed_tokens)
-            if candidate_limit < 64:
+            if candidate_limit < minimum_request_prompt_tokens:
                 raise ValueError("context cannot fit the system prompt, output schema and request prompt")
             candidate_prepared = fit_text(candidate_prompt, candidate_limit)
             candidate_payload, candidate_profile = self.model_policy.apply_payload(
@@ -605,6 +641,8 @@ class ServiceGenerationMixin:
                     initial_failure = {"success": False, "error_code": "context_budget_exceeded",
                                        "error": "The complete input does not fit the active context; narrow the evidence.",
                                        "operation_not_started": True, "request_not_sent": True, "terminal": True, "retryable": False}
+        if initial_failure is None:
+            initial_failure = magnitude_generation_error(model, base_payload)
         if initial_failure is not None:
             for candidate in mini_initial_fallback_candidates():
                 if cancel_event.is_set() or time.monotonic() >= request_deadline:
@@ -613,7 +651,7 @@ class ServiceGenerationMixin:
                     candidate_prepared, candidate_payload, candidate_profile = prepare_candidate(candidate)
                 except ValueError:
                     continue
-                if candidate_prepared.truncated:
+                if candidate_prepared.truncated or magnitude_generation_error(candidate, candidate_payload) is not None:
                     continue
                 preflight_fallback_candidate = candidate
                 prepared, base_payload, execution_profile = candidate_prepared, candidate_payload, candidate_profile
@@ -836,7 +874,7 @@ class ServiceGenerationMixin:
             else:
                 candidates = [requested_model]
                 if allow_model_fallback and not sharing_active and not explicit_model:
-                    candidates.extend(self._fallback_models(requested_model))
+                    candidates.extend(generation_fallback_models(requested_model))
             errors: list[str] = [initial_error] if initial_error else []
             attempt_failures: list[dict[str, Any]] = []
             circuit_open_error = False
@@ -868,6 +906,11 @@ class ServiceGenerationMixin:
                     timeout_error = True
                     errors.append("model request deadline exceeded before next attempt")
                     break
+                if magnitude_error := magnitude_generation_error(candidate):
+                    if index == 0:
+                        return {**magnitude_error, "model": candidate, "requested_model": requested_model, "_cacheable": False}
+                    errors.append(f"{candidate}: {magnitude_error['error']}")
+                    continue
                 if index > 0 and experimental_mini(candidate):
                     mini_error = mini_generation_error(candidate)
                     # An explicitly mapped fallback is not permission to use an
@@ -892,7 +935,7 @@ class ServiceGenerationMixin:
                     **ordinary_context_options(candidate),
                 )
                 candidate_prompt_budget = candidate_prompt_limit(candidate, candidate_hint, attempt_fixed_tokens)
-                if candidate_prompt_budget < 64 or estimate_tokens(attempt_prompt) > candidate_prompt_budget:
+                if candidate_prompt_budget < minimum_request_prompt_tokens or estimate_tokens(attempt_prompt) > candidate_prompt_budget:
                     # A different configured fallback may fit. No backend attempt,
                     # circuit probe or model-call slot has been consumed here.
                     context_rejected = True
@@ -932,7 +975,7 @@ class ServiceGenerationMixin:
                     # than the originally requested model. Re-fit locally instead of
                     # relying on implicit server truncation or turning an outage into OOM.
                     candidate_prompt_budget = candidate_prompt_limit(candidate_model, candidate_hint, attempt_fixed_tokens)
-                    if candidate_prompt_budget < 64:
+                    if candidate_prompt_budget < minimum_request_prompt_tokens:
                         return {
                             "success": False, "model": candidate_model,
                             "error": "context cannot fit the system prompt, output schema and request prompt",
@@ -1468,6 +1511,16 @@ class ServiceGenerationMixin:
                     if probe_generation is not None:
                         self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
                     return result
+                if (result.get("error_code") == "magnitude_request_unsupported"
+                        and result.get("operation_not_started") is True and result.get("request_not_sent") is True
+                        and not any(result.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response",
+                            "request_sent", "generation_dispatched", "partial", "incomplete", "cancelled", "preempted", "timed_out", "_lah_backend_completed"))):
+                    # Capability refusal is not a backend health failure, and
+                    # must not silently replay a possibly changed dialect.
+                    if probe_generation is not None:
+                        self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
+                    record_attempt_failures(recovered=False)
+                    return {**result, "model": candidate, "requested_model": requested_model, "_cacheable": False}
                 interrupted = unresolved_result(result, candidate)
                 if interrupted is not None:
                     if result.get("cancelled") is True or result.get("preempted") is True:
@@ -1810,7 +1863,7 @@ class ServiceGenerationMixin:
                     and (not raw.get("operation_not_started") or raw.get("_lah_model_load_failed") is True
                          or _model_capacity_rejection_before_dispatch(raw))
                     and allow_model_fallback and not explicit_model
-                    and self._fallback_models(requested_model)
+                    and generation_fallback_models(requested_model)
                     and not any(raw.get(key) for key in (
                         "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out",
                         "preempted", "cancel_requested", "_lah_partial_response",

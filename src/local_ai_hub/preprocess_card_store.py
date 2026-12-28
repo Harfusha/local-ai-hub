@@ -813,6 +813,8 @@ class PreprocessCardStoreMixin:
         if not payloads_required:
             groups = group_rows(rows)
 
+        from .preprocess_controls import structured_synthesis_disabled
+        synthesis_disabled = structured_synthesis_disabled(self)
         needed: list[tuple[str, str, list[dict[str, Any]]]] = []
         for module, group in sorted(groups.items()):
             cards = []
@@ -830,7 +832,7 @@ class PreprocessCardStoreMixin:
                 "analyzer": services_module.PREPROCESS_ANALYZER_VERSION,
                 "files": [(row["path"], row["content_hash"]) for row in group],
                 "cards": [x["card"] for x in cards[:card_limit]],
-                "synthesis_disabled": bool(self.cfg.get("disable_llm_card_synthesis", False)),
+                "synthesis_disabled": synthesis_disabled,
             })
             if existing.get(module) != revision:
                 needed.append((module, revision, cards))

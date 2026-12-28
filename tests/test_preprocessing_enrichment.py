@@ -1498,7 +1498,7 @@ def test_business_prompt_respects_background_context_without_cutting_evidence():
 
     policy = SimpleNamespace(profile=lambda *args, **kwargs: SimpleNamespace(prompt_budget_tokens=600))
     evidence = [{"id": f"id{i}", "source": {"quote": "order shipment " * 35}} for i in range(8)]
-    schema_for_count = lambda n: {"citations": [f"E{i}" for i in range(1, n + 1)]}
+    schema_for_count = lambda n, _largest_group: {"citations": [f"E{i}" for i in range(1, n + 1)]}
     fitted = _fit_project_business_prompt({}, {}, [], {"evidence": evidence, "coverage": {}},
                                          schema_for_count, policy, "model", "system", 100)
     assert fitted is not None
@@ -2335,11 +2335,17 @@ def test_project_card_generates_source_cited_business_logic_draft(tmp_path, monk
         assert prep._step_project(project_row)
         assert prep._step_project(project_row)
         assert len(page_calls) == 4
-        assert len(page_calls[2]) == 15 and len(page_calls[3]) == 14
+        assert len(page_calls[0]) == 16 and len(page_calls[1]) == 1
+        assert len(page_calls[2]) == 8 and len(page_calls[3]) == 7
         assert many_rules[0] not in page_calls[2] and many_rules[16] not in page_calls[2]
-        many_page = prep.project_business_logic_source_page(key, 0)["business_logic"]
+        for _ in range(12):
+            many_page = prep.project_business_logic_source_page(key, 0)["business_logic"]
+            if many_page["status"] != "source_candidates":
+                break
+            assert prep._step_project(project_row)
+        final_call_count = len(page_calls)
         assert many_page["status"] == "partial_evidence"
-        assert many_page["uncited_evidence_count"] == 13
+        assert many_page["uncited_evidence_count"] == 9
         assert many_page["synthesis_error"] == "citation_coverage_incomplete"
         assert many_page["synthesis_stop_reason"] == "citation_retry_limit"
         assert many_page["citation_retry_round"] == 2 and len(many_page["rules"]) == 1
@@ -2352,7 +2358,7 @@ def test_project_card_generates_source_cited_business_logic_draft(tmp_path, monk
             return prep.project_business_logic_source_page(key, 0)["business_logic"]
 
         resume_page_scan()
-        assert len(page_calls) == 4
+        assert len(page_calls) == final_call_count
         with closing(prep._connect()) as con, con:
             con.execute("DELETE FROM project_business_logic_pages WHERE root=?", (key,))
             stored = json.loads(con.execute("SELECT card_json FROM project_cards WHERE root=?", (key,)).fetchone()[0])

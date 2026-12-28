@@ -180,6 +180,8 @@ def test_put_many_does_not_return_unpersisted_evidence_ids(tmp_path, caplog):
         def executemany(*_args, **_kwargs):
             raise sqlite3.OperationalError(f"private storage path: {tmp_path}")
 
+        execute = executemany
+
         @staticmethod
         def close():
             return None

@@ -280,7 +280,7 @@ def local_ai_task(
         # Missing or unreadable mode state must fail closed for agent work.
         mode_snapshot = None
 
-    deterministic_actions = {"status", "wait", "result", "cancel", "evaluation_report", "route", "compress"}
+    deterministic_actions = {"status", "wait", "result", "cancel", "evaluation_report", "route", "compress", "prompt_eval"}
     job_control = action in {"status", "wait", "result", "cancel"}
     mode_rejection = services_module.operational_mode_gate_error(
         mode_snapshot,

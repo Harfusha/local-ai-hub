@@ -40,7 +40,19 @@ def test_request_budget_bounds_cold_reranker_load(tmp_path, monkeypatch):
         assert finished.wait(5)
 
 
-def test_reranker_discards_late_result_and_holds_gpu_lease_until_work_finishes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stop_kind,physical_outcome,owned", [
+    ("deadline", "returned", False),
+    ("cancel", "returned", False),
+    ("deadline", "returned", True),
+    ("cancel", "returned", True),
+    ("deadline", "unknown", True),
+    ("cancel", "unknown", True),
+    ("deadline", "first_return_then_unknown", True),
+    ("cancel", "first_return_then_unknown", True),
+])
+def test_reranker_discards_late_result_and_holds_gpu_lease_until_work_finishes(
+    tmp_path, monkeypatch, synthetic_torch_distribution, stop_kind, physical_outcome, owned,
+):
     # This scenario checks the exclusive reservation record, not a capacity lease.
     monkeypatch.setattr("local_ai_hub.opencode_priority.opencode_has_priority", lambda: False)
     reranker = OfflineEvaluationReranker({
@@ -53,16 +65,44 @@ def test_reranker_discards_late_result_and_holds_gpu_lease_until_work_finishes(t
     monkeypatch.setattr(gpu_reservation_module, "conservative_gpu_capacity_budget_bytes", lambda: 2 * 1024**3)
     monkeypatch.setattr(reranker, "_ensure_model", lambda **_kwargs: True)
     started, finish, work_finished = threading.Event(), threading.Event(), threading.Event()
+    cleanup, retaining = threading.Event(), threading.Event()
+    retained, released = [], []
+    original_retain = reranker._retain_gpu_until_drained
+    original_release = reranker._release_gpu_reservation
+
+    def retain(reservation, event):
+        retained.append(reservation)
+        original_retain(reservation, event)
+        retaining.set()
+
+    def release(reservation):
+        released.append(reservation)
+        return original_release(reservation)
+
+    monkeypatch.setattr(reranker, "_retain_gpu_until_drained", retain)
+    monkeypatch.setattr(reranker, "_release_gpu_reservation", release)
 
     class Model:
+        calls = 0
+
         def predict(self, pairs, **_kwargs):
+            self.calls += 1
+            if physical_outcome == "first_return_then_unknown" and self.calls == 1:
+                return [1.0] * len(pairs)
             started.set()
             assert finish.wait(3)
             work_finished.set()
+            if physical_outcome != "returned":
+                raise TimeoutError("synthetic transport cleanup unconfirmed")
             return [1.0] * len(pairs)
 
-    reranker._model = Model()
+    model = Model()
+    if owned:
+        model.owned_process = True
+        model.cleanup_event = cleanup
+    reranker._model = model
     deadline_expired = threading.Event()
+    cancelled = threading.Event()
     deadline = time.perf_counter() + 60.0
 
     class ControlledTime:
@@ -80,7 +120,11 @@ def test_reranker_discards_late_result_and_holds_gpu_lease_until_work_finishes(t
 
     def run_rerank():
         try:
-            result.append(reranker.rerank("query", ["document"], deadline=deadline))
+            result.append(reranker.rerank(
+                "query", (["doc1", "doc2", "doc3"] if physical_outcome == "first_return_then_unknown"
+                          else ["document"]), deadline=deadline,
+                **({"cancel_event": cancelled} if stop_kind == "cancel" else {}),
+            ))
         finally:
             request_finished.set()
 
@@ -91,13 +135,24 @@ def test_reranker_discards_late_result_and_holds_gpu_lease_until_work_finishes(t
         assert not finish.is_set()
         record = store.read()
         assert record is not None and record["state"] == "active"
-        deadline_expired.set()
+        identity = (record["token_digest"], record["generation"])
+        if stop_kind == "deadline":
+            deadline_expired.set()
+        else:
+            cancelled.set()
         assert request_finished.wait(3)
-        assert clock.perf_counter() >= deadline
-        assert result[0]["error_code"] == "deadline_exceeded"
+        if stop_kind == "deadline":
+            assert clock.perf_counter() >= deadline
+            assert result[0]["error_code"] == "deadline_exceeded"
+        else:
+            assert result[0]["cancelled"]
+        assert result[0]["outcome_unknown"] and result[0]["cleanup_unconfirmed"]
+        assert not result[0]["retryable"] and result[0]["results"] == []
         assert not finish.is_set()
         record = store.read()
         assert record is not None and record["state"] == "active"
+        assert (record["token_digest"], record["generation"]) == identity
+        assert not released and not retained
     finally:
         deadline_expired.set()
         finish.set()
@@ -106,10 +161,24 @@ def test_reranker_discards_late_result_and_holds_gpu_lease_until_work_finishes(t
 
     assert not request_thread.is_alive()
     assert work_finished.wait(3)
-    wait_until = time.perf_counter() + 3
-    while store.read() is not None and time.perf_counter() < wait_until:
-        time.sleep(0.01)
-    assert store.read() is None
+    try:
+        assert model.calls == (2 if physical_outcome == "first_return_then_unknown" else 1)
+        if physical_outcome != "returned":
+            assert retaining.wait(3)
+            record = store.read()
+            assert record is not None and record["state"] == "active"
+            assert (record["token_digest"], record["generation"]) == identity
+            assert retained == [identity] and not released
+            cleanup.set()
+        wait_until = time.perf_counter() + 3
+        while store.read() is not None and time.perf_counter() < wait_until:
+            time.sleep(0.01)
+        assert store.read() is None
+        assert released == [identity]
+        if physical_outcome == "returned":
+            assert not retained and not cleanup.is_set()
+    finally:
+        cleanup.set()
 
 
 def test_reranker_waits_past_short_gate_poll_until_actual_deadline(tmp_path, monkeypatch):

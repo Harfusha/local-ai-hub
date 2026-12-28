@@ -17,6 +17,20 @@ from .file_locks import exclusive_file_update, replace_with_windows_retry
 GENERATOR_CONTRACT_VERSION = 2
 GENERATION_MANIFEST = "generated/capability-generation.json"
 
+PORTABLE_PROVIDER_MANIFESTS = {
+    "antigravity": "plugin.json",
+    "claude": ".claude-plugin/plugin.json",
+    "codex": "plugin.json",
+    "copilot": "plugin.json",
+    "cursor": ".cursor-plugin/plugin.json",
+    "devin": "plugin.json",
+    "gemini": "gemini-extension.json",
+}
+PORTABLE_PROVIDER_SOURCE_COPIES = (
+    "skills/local-ai-orchestrator/agents/openai.yaml",
+    "skills/plan-led-work/SKILL.md",
+)
+
 
 def _encoded(value: Any) -> bytes:
     return (json.dumps(value, sort_keys=True, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
@@ -164,6 +178,7 @@ def publish_generation(
     portable_root: Path | None = None,
     portable_assets: Mapping[str, bytes] | None = None,
     recover_owned_generated_conflicts: bool = False,
+    portable_source_updates: Mapping[str, tuple[bytes | None, bytes]] | None = None,
 ) -> dict[str, Any]:
     """Validate everything first, replace managed files, activate manifest last.
 
@@ -175,6 +190,30 @@ def publish_generation(
     if root.is_symlink():
         raise ValueError("managed generation root cannot be a symbolic link")
     prepared = dict(assets)
+    # Portable source copies and release manifest versions are written in
+    # the same rollback transaction, but are not generated ownership. A
+    # subsequent installed profile must never retire these static files.
+    source_mode = portable_source_updates is not None
+    source_updates = dict(portable_source_updates or {})
+    allowed_copies = {
+        f"plugins/{provider}/local-ai-hub/{name}"
+        for provider in PORTABLE_PROVIDER_MANIFESTS for name in PORTABLE_PROVIDER_SOURCE_COPIES
+    }
+    allowed_manifests = {
+        f"plugins/{provider}/local-ai-hub/{name}"
+        for provider, name in PORTABLE_PROVIDER_MANIFESTS.items()
+    }
+    for name, pair in source_updates.items():
+        if (name in prepared or name not in allowed_copies | allowed_manifests
+                or not isinstance(pair, tuple) or len(pair) != 2
+                or (pair[0] is not None and not isinstance(pair[0], bytes))
+                or (pair[0] is None and name in allowed_manifests)
+                or not isinstance(pair[1], bytes) or len(pair[1]) > 1024 * 1024
+                or (pair[0] is not None and len(pair[0]) > 1024 * 1024)):
+            raise ValueError(f"invalid portable source update: {name}")
+        _regular_target(root, name)
+        if name in allowed_manifests:
+            json.loads(pair[1])
     if GENERATION_MANIFEST in prepared:
         raise ValueError("generation manifest is owned by the publisher")
     portable_root = Path(portable_root).absolute() if portable_root is not None else None
@@ -253,9 +292,27 @@ def publish_generation(
             if (path.exists() and not matches_expected_or_portable(
                     name, path.read_bytes(), None, previous_files[name])):
                 raise ValueError(f"managed generation conflict: {name}")
+        if source_updates.keys() & previous_files.keys():
+            raise ValueError("portable source updates cannot replace previously owned generated files")
         prepared[GENERATION_MANIFEST] = _encoded(manifest)
-        targets = {name: _regular_target(root, name) for name in (*prepared, *retired)}
-        before = {name: path.read_bytes() if path.exists() else None for name, path in targets.items()}
+        targets = {name: _regular_target(root, name) for name in (*prepared, *retired, *source_updates)}
+        before = {name: targets[name].read_bytes() if targets[name].exists() else None
+                  for name in (*prepared, *retired)}
+        for name, (preimage, _) in source_updates.items():
+            path = _regular_target(root, name)
+            if preimage is None:
+                if path.exists():
+                    raise ValueError(f"portable source update preimage changed: {name}")
+                before[name] = None
+                continue
+            if not path.is_file() or path.stat().st_size != len(preimage):
+                raise ValueError(f"portable source update preimage changed: {name}")
+            with path.open("rb") as stream:
+                current = stream.read(len(preimage) + 1)
+            if current != preimage:
+                raise ValueError(f"portable source update preimage changed: {name}")
+            _regular_target(root, name)
+            before[name] = current
         if recovered:
             # Only exact conflicting files from the prior owned generation are
             # retained. A fresh directory avoids replacing any recovery evidence.
@@ -271,7 +328,13 @@ def publish_generation(
             _replace_bytes(recovery / "previous-generation.json", before[GENERATION_MANIFEST] or b"{}")
         changed: list[str] = []
         try:
-            for name in sorted(prepared):
+            for name, (_, content) in sorted(source_updates.items()):
+                if before[name] != content:
+                    _replace_bytes(_regular_target(root, name), content)
+                    changed.append(name)
+            order = (sorted(prepared, key=lambda name: (name.startswith("plugins/") and
+                     name.endswith("/capability-generation.json"), name)) if source_mode else sorted(prepared))
+            for name in order:
                 if name == GENERATION_MANIFEST:
                     continue
                 if before[name] != prepared[name]:

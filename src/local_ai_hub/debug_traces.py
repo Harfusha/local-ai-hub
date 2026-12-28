@@ -131,6 +131,93 @@ def redact_trace_export(value: Any) -> Any:
     return value
 
 
+_BUSINESS_LOGIC_DIRECT_TRACE_ACTIONS = {"/api/context/pack", "/api/generate_tests"}
+_BUSINESS_LOGIC_NESTED_TRACE_ACTIONS = {"/api/solve/repo", "/api/delegate/repo"}
+_BUSINESS_LOGIC_TRACE_STATUSES = {
+    "available", "budget_limited", "search_incomplete", "no_match", "unavailable",
+    "store_unavailable", "invalid_query", "search_changed", "search_scan_budget_exceeded",
+    "not_requested", "reviewed_duplicates_only",
+}
+_BUSINESS_LOGIC_SCAN_STATUSES = {
+    "pending", "complete", "partial", "disabled", "authorization_unavailable", "publication_unavailable",
+}
+_BUSINESS_LOGIC_CLAIM_ORIGINS = ("source_candidate", "generated_draft")
+_BUSINESS_LOGIC_DECLARATION_STATUSES = {
+    "available", "partial", "uninitialized", "skipped", "unavailable",
+    "budget_omitted", "publication_pending_or_changed", "changed_during_read",
+}
+
+
+def _business_logic_trace_receipt(kind: str, action: str, response: Any) -> dict[str, Any] | None:
+    """Retain bounded response metadata, never claims, snippets, paths or identities."""
+    if kind != "api_request" or not isinstance(response, dict):
+        return None
+    if action in _BUSINESS_LOGIC_DIRECT_TRACE_ACTIONS:
+        metadata = response.get("business_logic_context")
+    elif action in _BUSINESS_LOGIC_NESTED_TRACE_ACTIONS:
+        context = response.get("repo_context")
+        metadata = context.get("business_logic_context") if isinstance(context, dict) else None
+    else:
+        return None
+    if not isinstance(metadata, dict):
+        return None
+    status = metadata.get("status")
+    if status in ("not_requested", "reviewed_duplicates_only") and action != "/api/generate_tests":
+        status = "unknown"
+    receipt: dict[str, Any] = {
+        "status": status if isinstance(status, str) and status in _BUSINESS_LOGIC_TRACE_STATUSES else "unknown",
+    }
+    for key in ("included_count", "omitted_count"):
+        value = metadata.get(key)
+        if type(value) is int and 0 <= value <= 8:
+            receipt[key] = value
+    for key in ("search_truncated", "coverage_complete"):
+        value = metadata.get(key)
+        if type(value) is bool:
+            receipt[key] = value
+    page_status = metadata.get("page_scan_status")
+    if isinstance(page_status, str) and page_status in _BUSINESS_LOGIC_SCAN_STATUSES:
+        receipt["page_scan_status"] = page_status
+    declaration = metadata.get("declaration_context")
+    # Only the generated-tests route publishes this separate reviewed receipt.
+    if action == "/api/generate_tests" and isinstance(declaration, dict):
+        declaration_status = declaration.get("status")
+        declaration_receipt: dict[str, Any] = {
+            "status": declaration_status if (isinstance(declaration_status, str)
+                and declaration_status in _BUSINESS_LOGIC_DECLARATION_STATUSES) else "unknown",
+        }
+        for key, maximum in (
+            ("included_count", 4), ("excluded_stale_count", 12),
+            ("declared_conflict_candidate_count", 12),
+        ):
+            value = declaration.get(key)
+            if type(value) is int and 0 <= value <= maximum:
+                declaration_receipt[key] = value
+        reviewed = declaration.get("reviewed_current_count")
+        included_count = declaration_receipt.get("included_count")
+        if type(reviewed) is int and type(included_count) is int and 0 <= reviewed <= included_count:
+            declaration_receipt["reviewed_current_count"] = reviewed
+            duplicate_count = metadata.get("reviewed_duplicate_count")
+            if type(duplicate_count) is int and 0 <= duplicate_count <= reviewed:
+                receipt["reviewed_duplicate_count"] = duplicate_count
+        if type(declaration.get("needs_revalidation")) is bool:
+            declaration_receipt["needs_revalidation"] = declaration["needs_revalidation"]
+        receipt["declaration_context"] = declaration_receipt
+    included = metadata.get("included")
+    count = receipt.get("included_count")
+    if type(count) is int and isinstance(included, list) and len(included) == count:
+        origins = dict.fromkeys(_BUSINESS_LOGIC_CLAIM_ORIGINS, 0)
+        for claim in included:
+            origin = claim.get("origin_kind") if isinstance(claim, dict) else None
+            if (not isinstance(origin, str) or origin not in origins
+                    or (claim.get("source_candidate") is True) != (origin == "source_candidate")):
+                break
+            origins[origin] += 1
+        else:
+            receipt["origin_counts"] = origins
+    return receipt
+
+
 _TRACE_DETAIL_DEFAULT_LIMIT = 100
 _TRACE_DETAIL_MAX_LIMIT = 1000
 _TRACE_DETAIL_DEFAULT_BYTES = 8 * 1024 * 1024
@@ -522,7 +609,7 @@ class DebugTraceStore:
         try:
             with closing(self._connect()) as read_con:
                 read_con.row_factory = sqlite3.Row
-                current = read_con.execute("SELECT request_json,effective_payload_json,output_text,response_json FROM traces WHERE trace_id=?", (trace_id,)).fetchone()
+                current = read_con.execute("SELECT request_json,effective_payload_json,output_text,response_json,kind,action FROM traces WHERE trace_id=?", (trace_id,)).fetchone()
                 content_meta = {
                     str(row[0]): int(row[1] or 0)
                     for row in read_con.execute(
@@ -541,11 +628,14 @@ class DebugTraceStore:
             "output": str(current[2] or ""),
             "response": str(current[3] or ""),
         }
+        business_logic_receipt = None
         for key, value in fields.items():
             if key not in allowed:
                 continue
             safe_value = _normalize_trace_content(value)
             candidate[key] = self._encode(safe_value) if key in self.JSON_FIELDS or (key == "output" and isinstance(safe_value, (dict, list))) else str(safe_value)
+            if key == "response" and len(candidate[key]) > self.CONTENT_PREVIEW_CHARS:
+                business_logic_receipt = _business_logic_trace_receipt(current["kind"], current["action"], safe_value)
         content_inputs: dict[str, tuple[str, bool]] = {}
         project_label_updated = "request" in fields or "effective_payload" in fields
         project_label = (
@@ -566,11 +656,14 @@ class DebugTraceStore:
                 stored_preview = candidate[key]
                 if len(stored_preview) > self.CONTENT_PREVIEW_CHARS:
                     if key in self.JSON_FIELDS:
-                        stored_preview = self._encode({
+                        preview = {
                             "truncated": True,
                             "preview": stored_preview[:self.CONTENT_PREVIEW_CHARS],
                             "original_chars": len(candidate[key]),
-                        })
+                        }
+                        if key == "response" and business_logic_receipt is not None:
+                            preview["business_logic_context_summary"] = business_logic_receipt
+                        stored_preview = self._encode(preview)
                     else:
                         stored_preview = stored_preview[:self.CONTENT_PREVIEW_CHARS]
                 updates.append(f"{column}=?"); values.append(stored_preview)
@@ -1095,6 +1188,17 @@ class DebugTraceStore:
                     return response
 
                 base_bytes = serialized_size(result)
+                if base_bytes > byte_limit and not full_payload:
+                    # Optional preview metadata must not turn a previously
+                    # readable detail page into an oversize response.
+                    preview = session["response"]
+                    response_meta = session_content_meta.get("response")
+                    if (isinstance(preview, dict) and preview.get("truncated") is True
+                            and "business_logic_context_summary" in preview
+                            and response_meta and response_meta[0] > self.CONTENT_PREVIEW_CHARS
+                            and preview.get("original_chars") == response_meta[0]):
+                        preview.pop("business_logic_context_summary", None)
+                        base_bytes = serialized_size(result)
                 if base_bytes > byte_limit:
                     return oversize_response(base_bytes, None)
 

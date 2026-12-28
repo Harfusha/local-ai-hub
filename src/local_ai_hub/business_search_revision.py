@@ -1,6 +1,86 @@
 """Transactional revision tracking for business-search cursors."""
 
+import json
+import re
 import sqlite3
+from collections.abc import Iterable, Mapping
+
+from .sqlite_support import sqlite_batches
+
+
+def delete_removed_business_paths(con: sqlite3.Connection, root: str, paths: Iterable[str]) -> None:
+    """Prune only caller-admitted removed paths with no current file reference.
+
+    Call within the existing file-reference writer transaction. The canonical
+    root/path indexes scope cleanup to the affected derived pages and terms.
+    """
+    for batch in sqlite_batches(sorted(set(paths))):
+        placeholders = ",".join("?" for _ in batch)
+        for table in ("project_business_logic_pages", "project_business_logic_terms"):
+            con.execute(
+                f"DELETE FROM {table} WHERE root=? AND path IN ({placeholders}) AND NOT EXISTS ("
+                f"SELECT 1 FROM file_refs WHERE file_refs.root={table}.root AND file_refs.path={table}.path)",
+                (root, *batch),
+            )
+
+def delete_superseded_business_pages(
+    con: sqlite3.Connection, root: str, changed_hashes: Mapping[str, str],
+) -> None:
+    """Retire only canonical derived pages superseded by an admitted ref digest.
+
+    Keep current, unproven, and mixed-source entries. This is a bounded writer
+    operation on changed paths, never a project-wide cache scan.
+    """
+    if not changed_hashes:
+        return
+    from .preprocess_cards import _business_logic_page_digest
+
+    def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("ambiguous derived page")
+        return result
+
+    def reject_constant(value: str) -> object:
+        raise ValueError(f"non-finite derived page field: {value}")
+
+    for batch in sqlite_batches(sorted(changed_hashes)):
+        placeholders = ",".join("?" for _ in batch)
+        rows = con.execute(
+            f"""SELECT p.path,p.input_digest,p.draft_json,f.content_hash
+                  FROM project_business_logic_pages p JOIN file_refs f
+                    ON f.root=p.root AND f.path=p.path
+                 WHERE p.root=? AND p.path IN ({placeholders})""",
+            (root, *batch),
+        )
+        obsolete = []
+        for path, digest, raw, current in rows:
+            if (current != changed_hashes[path] or not isinstance(current, str)
+                    or not re.fullmatch(r"[a-f0-9]{64}", current)):
+                continue
+            try:
+                draft = json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
+                evidence = draft.get("evidence") if isinstance(draft, dict) else None
+                if (not isinstance(evidence, list) or not 1 <= len(evidence) <= 64
+                        or draft.get("epistemic_class") != "llm_draft"):
+                    continue
+                sources = [item.get("source") if isinstance(item, dict) else None for item in evidence]
+                if not all(isinstance(source, dict) and source.get("path") == path
+                           and isinstance(source.get("content_digest"), str)
+                           and re.fullmatch(r"[a-f0-9]{64}", source["content_digest"])
+                           for source in sources):
+                    continue
+                source_digests = {source["content_digest"] for source in sources}
+                if len(source_digests) != 1 or current in source_digests:
+                    continue
+                if _business_logic_page_digest(draft) != digest:
+                    continue
+            except (TypeError, ValueError, RecursionError):
+                continue
+            obsolete.append((root, path, digest))
+        if obsolete:
+            for table in ("project_business_logic_terms", "project_business_logic_pages"):
+                con.executemany(f"DELETE FROM {table} WHERE root=? AND path=? AND input_digest=?", obsolete)
 
 
 def business_search_revisions_valid(con: sqlite3.Connection) -> bool:

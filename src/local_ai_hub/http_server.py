@@ -838,13 +838,7 @@ def _http_hardware_capability_error(
 
         feature_set = FeatureSet(dict(config or {}))
         if not feature_set.operation_enabled(*capability):
-            operation = "submission" if capability[1] == "submit" else "continuation"
-            return {
-                "success": False, "unsupported": True, "status_code": 403,
-                "error_code": "bounded_work_disabled",
-                "error": f"bounded local work {operation} is disabled in configuration",
-                "terminal": True, "retryable": False,
-            }
+            return feature_set.bounded_work_admission_error(capability[1])
         return None
     # Use the same configured capabilities as MCP. Runtime capacity is
     # checked by the scheduler for the selected model and request.

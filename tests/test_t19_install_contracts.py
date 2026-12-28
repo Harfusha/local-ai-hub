@@ -226,6 +226,8 @@ def test_setup_generated_work_surface_tracks_effective_capability_profile(tmp_pa
     defaults = tomllib.loads((ROOT / "src" / "local_ai_hub" / "defaults.toml").read_text(encoding="utf-8"))
     base = deep_merge(defaults, {})
     base["_hardware"] = {"profile": "balanced"}
+    base["models"]["fast_code"] = "fixture-text"
+    base["ollama"]["enabled"] = True  # explicit synthetic configured provider
     base["features"].update(bounded_local_work=True, work_orchestrator=True)
     base["work_orchestrator"]["enabled"] = True
 
@@ -235,7 +237,7 @@ def test_setup_generated_work_surface_tracks_effective_capability_profile(tmp_pa
                         lambda cfg: cfg.get("_execution_manifest") or load_manifest(cfg))
     profile_configs = [
         (profile, {**base, "_hardware": {"profile": profile}, "_execution_manifest": manifest})
-        for profile in ("cpu", "balanced", "medium", "high", "max")
+        for profile in ("cpu", "integrated", "low", "balanced", "medium", "high", "max")
     ]
 
     generated = {}
@@ -251,10 +253,10 @@ def test_setup_generated_work_surface_tracks_effective_capability_profile(tmp_pa
             (install_dir / "generated" / "agent-policy.md").read_text(encoding="utf-8"),
         )
 
-    for profile in ("base", "cpu", "balanced", "medium", "high", "max"):
-        # Explicit configuration and the execution manifest enable this surface
-        # on every profile. Runtime admission still checks resource limits.
-        allowed = True
+    for profile in ("base", "cpu", "integrated", "low", "balanced", "medium", "high", "max"):
+        # A configured route and quality evidence do not override the
+        # effective minimum for new bounded mutation.
+        allowed = profile in {"base", "balanced", "medium", "high", "max"}
         assert ("submit" in generated[profile][0]) == allowed
         assert generated[profile][0] == generated[profile][1]
         assert ('local_ai_work(action="submit", mode="bounded")' in generated[profile][2]) == allowed

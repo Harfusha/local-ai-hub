@@ -360,11 +360,19 @@ def test_native_gpu_preprocessing_prompt_cache_is_bounded_and_inherited_by_recov
     assert "cache-ram =" not in (cpu_runtime.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
 
     cfg["_hardware"]["gpus"] = [{"vendor": "intel", "integrated": True, "name": "Intel Arc test"}]
+    from local_ai_hub import background_gpu
+    if background_gpu.os.name != "nt":
+        assert _isolated_igpu_config(cfg, model) is None
+    # The CUDA platform fixture above does not simulate the separate Windows
+    # OS gate used by the native Intel preprocessing route.
+    monkeypatch.setattr(background_gpu, "os", SimpleNamespace(name="nt"))
     igpu = _isolated_igpu_config(cfg, model)
     assert igpu is not None
     igpu_runtime = LlamaCppManagedRuntime({**cfg, **igpu})
     igpu_runtime._write_preset(device="SYCL0", supported_options=caps, require_capabilities=True)
     assert "cache-ram = 512" in (igpu_runtime.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
+    cfg["_hardware"]["gpus"].append({"vendor": "intel", "integrated": True, "name": "Other Intel Arc test"})
+    assert _isolated_igpu_config(cfg, model) is None
 
 def test_intentional_cpu_preprocessing_status_does_not_claim_missing_igpu(tmp_path, monkeypatch):
     from local_ai_hub import background_gpu as module
@@ -450,14 +458,14 @@ def test_registered_gpu_lane_recovers_after_local_artifact_provision(tmp_path, m
     monkeypatch.setitem(MANAGED_MODEL_ASSETS, model, ("test", "revision", "candidate.gguf", 1, "0" * 64))
     directory = tmp_path / "models" / "llama.cpp"
     monkeypatch.setattr(module, "OllamaRuntime", lambda *_a, **_kw: SimpleNamespace())
-    monkeypatch.setattr(module, "_native_gpu_preprocessing_config", lambda *_: (
-        {"_preprocessing_cuda": {"name": "fixture"}, "llama_cpp": {"mode": "on"}}
-        if (directory / "candidate.gguf").exists() else None))
-    cfg = {"server": {"state_dir": str(tmp_path)}, "preprocessing": {"model": model},
+    monkeypatch.setattr(LlamaCppManagedRuntime, "_host_platform", staticmethod(lambda: ("win32", "amd64")))
+    cfg = {"server": {"state_dir": str(tmp_path)}, "preprocessing": {"model": model, "cascade_enabled": False},
+           "_hardware": {"profile": "high", "gpus": [{"vendor": "nvidia", "name": "fixture"}]},
            "ollama": {"enabled": True}, "background_gpu": {"enabled": True, "cpu_fallback_enabled": True}}
     worker = module.IdleGPUWorker(cfg, SimpleNamespace())
     try:
         assert not worker.enabled and worker._cpu_route_unavailable
+        assert worker._native_gpu_artifacts_missing
         directory.mkdir(parents=True)
         (directory / "candidate.gguf").write_bytes(b"x")
         worker._refresh_registered_cpu_route()
@@ -465,5 +473,6 @@ def test_registered_gpu_lane_recovers_after_local_artifact_provision(tmp_path, m
         assert worker.parallel == 1
         assert worker._bg_config["_preprocessing_cuda"]["name"] == "fixture"
         assert worker._bg_config["ollama"]["enabled"] is False
+        assert not worker._native_gpu_artifacts_missing
     finally:
         worker._executor.shutdown(wait=True)

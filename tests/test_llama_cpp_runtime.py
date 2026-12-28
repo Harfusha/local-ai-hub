@@ -4,6 +4,7 @@ import pytest
 
 import hashlib
 import io
+import json
 import os
 import socket
 import threading
@@ -83,17 +84,22 @@ def test_managed_asset_hash_reused_across_model_switches(tmp_path, monkeypatch):
     (True, False, 0), (False, True, 0), (True, True, 1),
 ])
 def test_provision_requires_separate_model_download_consent(tmp_path, allow_download, allow_models, expected):
-    runtime = LlamaCppManagedRuntime({"server": {"state_dir": str(tmp_path)}, "llama_cpp": {"mode": "on"}})
-    runtime.runtime_dir.mkdir(parents=True, exist_ok=True)
-    binary = runtime.runtime_dir / "llama-server.exe"
-    binary.write_bytes(b"synthetic server")
-    (runtime.runtime_dir / ".runtime-sha256").write_text(runtime.runtime_asset()[1], encoding="utf-8")
-    with patch.object(runtime, "_find_server", return_value=binary), \
-         patch.object(runtime, "_uses_global_model_file", return_value=False), \
-         patch.object(runtime, "_configured_routes", return_value=((), ())), \
-         patch.object(runtime, "_provision_catalog_models") as provision_models:
-        assert runtime.provision(allow_download=allow_download, allow_model_download=allow_models) == binary
-        assert provision_models.call_count == expected
+    # This fixture is explicitly a synthetic Windows executable. The Debian
+    # host's managed Linux distribution rejection is tested separately.
+    with patch.object(LlamaCppManagedRuntime, "_host_platform", return_value=("win32", "amd64")):
+        runtime = LlamaCppManagedRuntime({"server": {"state_dir": str(tmp_path)}, "llama_cpp": {"mode": "on"}})
+        runtime.runtime_dir.mkdir(parents=True, exist_ok=True)
+        binary = runtime.runtime_dir / "llama-server.exe"
+        binary.write_bytes(b"synthetic server")
+        (runtime.runtime_dir / ".runtime-sha256").write_text(runtime.runtime_asset()[1], encoding="utf-8")
+        with patch.object(runtime, "_find_server", return_value=binary), \
+             patch.object(runtime, "_uses_global_model_file", return_value=False), \
+             patch.object(runtime, "_configured_routes", return_value=((), ())), \
+             patch.object(runtime, "_download") as download, \
+             patch.object(runtime, "_provision_catalog_models") as provision_models:
+            assert runtime.provision(allow_download=allow_download, allow_model_download=allow_models) == binary
+            assert provision_models.call_count == expected
+            download.assert_not_called()
 
 
 def test_preprocessing_sycl_qualifies_by_name_and_rejects_ambiguity():
@@ -350,8 +356,20 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             self.assertTrue(status["selected"])
             self.assertTrue(status["online"])
             runtime.config["llama_cpp"]["fallback_to_ollama"] = False
-            with patch.object(runtime, "is_online", return_value=True):
+            runtime.config.setdefault("headless", {})["autostart_ollama"] = False
+            # Generic online status can refer to native llama.cpp. Starting or
+            # borrowing Ollama requires its own live /api/version receipt.
+            with (patch.object(runtime, "is_online", return_value=True),
+                  patch.object(runtime, "request", return_value={"error": "Ollama offline"}) as probe,
+                  patch.object(runtime, "_start_managed_server_locked") as start):
+                self.assertFalse(runtime.ensure_running())
+                self.assertEqual(probe.call_args.args[0], "/api/version")
+                start.assert_not_called()
+            with (patch.object(runtime, "request", return_value={"version": "synthetic"}) as probe,
+                  patch.object(runtime, "_start_managed_server_locked") as start):
                 self.assertTrue(runtime.ensure_running())
+                self.assertEqual(probe.call_args.args[0], "/api/version")
+                start.assert_not_called()
 
     def test_mixed_inventory_reports_only_selected_logical_model(self):
         from local_ai_hub.llama_cpp import LlamaCppRouter
@@ -829,9 +847,22 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                               "fallback_to_ollama": True, "models": {"candidate": {"url": "http://127.0.0.1:12438"}}},
             })
             runtime.llama_cpp = SimpleNamespace(request_stream=lambda *args, **kwargs: {"error": "wrong backend"})
-            with patch("local_ai_hub.ollama.urlopen", return_value=io.BytesIO(b'{"done":true,"done_reason":"unload"}\n')) as opener:
+            row = {"name": "candidate", "backend": "ollama", "digest": "a" * 64,
+                   "endpoint_id": runtime.base_url, "context_length": 8192}
+            # A name-only internal unload still requires fresh Ollama resident
+            # identity, and must not dispatch when this evidence is missing.
+            with (patch.object(runtime, "loaded_model_inventory", return_value={"complete": False, "models": []}),
+                  patch("local_ai_hub.ollama.urlopen") as opener):
+                self.assertFalse(runtime.unload_inventory_model({"name": "candidate", "backend": "ollama"}))
+                opener.assert_not_called()
+            with (patch.object(runtime, "loaded_model_inventory", return_value={"complete": True, "models": [row]}) as inventory,
+                  patch.object(runtime, "model_digest", return_value="a" * 64),
+                  patch("local_ai_hub.ollama.urlopen", return_value=io.BytesIO(b'{"done":true,"done_reason":"unload"}\n')) as opener):
                 self.assertTrue(runtime.unload_inventory_model({"name": "candidate", "backend": "ollama"}))
-            self.assertTrue(opener.called)
+                self.assertEqual(inventory.call_count, 1)
+                self.assertEqual(opener.call_count, 1)
+                self.assertEqual(opener.call_args.args[0].full_url, runtime.base_url + "/api/generate")
+                self.assertEqual(json.loads(opener.call_args.args[0].data)["keep_alive"], 0)
             runtime.config["ollama"]["enabled"] = False
             with patch("local_ai_hub.ollama.urlopen") as opener:
                 self.assertFalse(runtime.unload_inventory_model({"name": "candidate", "backend": "ollama"}))

@@ -23,6 +23,8 @@ pub(super) struct State {
     projects: BTreeMap<String, String>,
     excluded: Vec<(String, &'static str)>,
     selected: BTreeSet<String>,
+    selection_explicit: bool,
+    registry_invalid_count: Option<u64>,
     attempted: bool,
     loaded: bool,
     running: Option<Running>,
@@ -135,6 +137,7 @@ impl State {
         self.shown = 16;
         if matches!(&job, Job::Inventory) {
             self.loaded = false;
+            self.registry_invalid_count = None;
         }
         let (sender, receiver) = mpsc::channel();
         self.running = Some(Running { key, job, receiver });
@@ -144,6 +147,45 @@ impl State {
             ctx.request_repaint();
         });
     }
+    fn can_select_all(&self) -> bool {
+        (2..=MAX_ROOTS).contains(&self.projects.len())
+    }
+
+    fn select_all_shown(&mut self) {
+        if self.can_select_all() {
+            self.selected = self.projects.keys().cloned().collect();
+            // An unconfirmed registry may be compared only by explicit selection.
+            self.selection_explicit = self.registry_invalid_count.is_none();
+        }
+    }
+
+    fn adopt_inventory(&mut self, value: &Value) -> Result<(), &'static str> {
+        let (mut projects, mut excluded) = global_tasks::registered_inventory(value)?;
+        // The graph bridge accepts only explicit absolute repository roots.
+        projects.retain(|root, _| {
+            if global_tasks::catalog_root(root) {
+                true
+            } else {
+                excluded.push((root.clone(), "Missing root identity"));
+                false
+            }
+        });
+        self.registry_invalid_count = global_tasks::registered_inventory_invalid_count(value);
+        self.projects = projects;
+        self.excluded = excluded;
+        self.selected.retain(|root| self.projects.contains_key(root));
+        if !self.selection_explicit {
+            self.selected.clear();
+            // Default to all available roots only when the complete current
+            // registry was admitted and the entire selection fits the real cap.
+            if self.registry_invalid_count.is_some() {
+                self.select_all_shown();
+            }
+        }
+        self.loaded = true;
+        Ok(())
+    }
+
     fn receive(&mut self) {
         let Some(running) = self.running.as_ref() else {
             return;
@@ -160,15 +202,7 @@ impl State {
             return;
         }
         let result = result.and_then(|value| match running.job {
-            Job::Inventory => global_tasks::registered_inventory(&value)
-                .map(|(projects, excluded)| {
-                    self.projects = projects;
-                    self.excluded = excluded;
-                    self.selected
-                        .retain(|root| self.projects.contains_key(root));
-                    self.loaded = true;
-                })
-                .map_err(str::to_owned),
+            Job::Inventory => self.adopt_inventory(&value).map_err(str::to_owned),
             Job::Graph(roots) => {
                 if same_scope(&value, &roots) && self.selected.iter().eq(roots.iter()) {
                     self.graph = Some(value);
@@ -250,8 +284,8 @@ impl Desktop {
                 )
                 .on_hover_text(tr(
                     locale,
-                    "Refresh project inventory or check Hub connectivity.",
-                    "Obnoví seznam projektů nebo ověří spojení s Hubem.",
+                    "Refresh the current comparison or project inventory, or check Hub connectivity.",
+                    "Obnoví aktuální porovnání či seznam projektů nebo ověří spojení s Hubem.",
                 ));
             if refresh_button.clicked() {
                 refresh = true;
@@ -295,6 +329,7 @@ impl Desktop {
                 );
             }
         }
+        let service_online = self.service == Some(true);
         let state = &mut self.architecture;
         if let Some(error) = &state.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
@@ -302,20 +337,51 @@ impl Desktop {
         if !state.loaded {
             return;
         }
-        if state.projects.is_empty() {
-            ui.label(tr(
-                locale,
-                "No available registered roots.",
-                "Žádné dostupné registrované složky.",
-            ));
+        let registry_current = service_online && state.registry_invalid_count.is_some();
+        if registry_current {
+            if let Some(invalid) = state.registry_invalid_count.filter(|count| *count > 0) {
+                ui.small(format!("{}: {invalid}", tr(locale, "Invalid registrations excluded", "Vynechané neplatné registrace")));
+            }
+        } else {
+            ui.small(tr(locale, "Current registry coverage not confirmed.", "Úplnost aktuálního registru nebyla potvrzena."));
         }
-        ui.label(format!(
-            "{}: {}/{} (min 2)",
-            tr(locale, "Selected projects", "Vybrané projekty"),
-            state.selected.len(),
-            MAX_ROOTS
-        ));
+        if state.projects.is_empty() {
+            ui.label(if registry_current {
+                tr(locale, "No available registered roots.", "Žádné dostupné registrované složky.")
+            } else {
+                tr(locale, "No project rows loaded.", "Nebyly načteny žádné záznamy projektů.")
+            });
+        }
         let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("{}: {}", tr(locale, "Available registered roots", "Dostupné registrované složky"), state.projects.len()));
+            ui.label(format!(
+                "{}: {}/{} ({} 2)",
+                tr(locale, "Selected projects", "Vybrané projekty"),
+                state.selected.len(), MAX_ROOTS, tr(locale, "min", "min.")
+            ));
+            if ui.add_enabled(
+                idle && state.can_select_all() && (state.selected.len() != state.projects.len()
+                    || (state.selection_explicit && state.registry_invalid_count.is_some())),
+                egui::Button::new(tr(locale, "Select all shown roots", "Vybrat všechny zobrazené složky")),
+            ).clicked() {
+                changed |= state.selected.len() != state.projects.len();
+                state.select_all_shown();
+            }
+            if ui.add_enabled(idle && !state.selected.is_empty(),
+                egui::Button::new(tr(locale, "Clear selection", "Zrušit výběr"))).clicked() {
+                state.selected.clear();
+                state.selection_explicit = true;
+                changed = true;
+            }
+        });
+        if state.projects.len() > MAX_ROOTS {
+            ui.small(tr(locale, "A comparison supports at most 12 roots. Choose a subset.", "Porovnání podporuje nejvýše 12 složek. Vyberte jejich podmnožinu."));
+        } else if state.projects.len() < 2 {
+            ui.small(tr(locale, "At least two available roots are needed to compare projects.", "Pro porovnání projektů jsou potřeba nejméně dvě dostupné složky."));
+        } else if state.selected.len() == state.projects.len() && registry_current {
+            ui.small(tr(locale, "All available roots selected. Analyze to compare their recorded links.", "Vybrány všechny dostupné složky. Analýzou porovnáte jejich evidované vazby."));
+        }
         egui::CollapsingHeader::new(tr(
             locale,
             "Choose projects (paths distinguish identical names)",
@@ -337,6 +403,7 @@ impl Desktop {
                     } else {
                         state.selected.remove(root);
                     }
+                    state.selection_explicit = true;
                     changed = true;
                 }
             }
@@ -695,6 +762,128 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn registry_fixture(count: usize, invalid: u64) -> Value {
+        let projects: Vec<_> = (0..count).map(|i| {
+            let path = std::env::temp_dir().join(format!("architecture-root-{i:02}"));
+            json!({"root":path.to_string_lossy(),"project":format!("Project {i}"),
+                "root_available":true,"content_state":"indexed"})
+        }).collect();
+        json!({"success":true,"scope":"all_projects","summary_scope":"assembled",
+            "revision_scope":"authorized_registered_roots","inventory_revision":"a".repeat(64),
+            "offset":0,"next_offset":null,"registered_count":count as u64+invalid,
+            "invalid_count":invalid,"total_projects":count,"projects":projects})
+    }
+
+    #[test]
+    fn architecture_defaults_to_all_only_for_confirmed_complete_eligible_roster_within_cap() {
+        for count in [0,1,2,12,13,30] {
+            let mut state = State::default();
+            state.adopt_inventory(&registry_fixture(count,2)).unwrap();
+            assert_eq!(state.registry_invalid_count,Some(2));
+            assert_eq!(state.projects.len(),count);
+            assert_eq!(state.selected.len(),if (2..=MAX_ROOTS).contains(&count) {count} else {0});
+            assert!(!state.selection_explicit);
+            assert!(state.running.is_none());
+            let before = state.selected.clone();
+            state.select_all_shown();
+            assert_eq!(state.selected,before, "over-cap select-all cannot silently choose a subset");
+        }
+        let mut state = State::default();
+        let mut unknown = registry_fixture(3,0);
+        unknown["registered_count"] = Value::Null;
+        state.adopt_inventory(&unknown).unwrap();
+        assert_eq!(state.registry_invalid_count,None);
+        assert!(state.selected.is_empty());
+        state.select_all_shown();
+        assert_eq!(state.selected.len(),3);
+        assert!(state.selection_explicit, "unknown inventory all-shown selection must remain explicit");
+
+        let mut mixed = registry_fixture(4,2);
+        mixed["projects"][0]["root_available"] = json!(false);
+        mixed["projects"][1]["root"] = json!("relative");
+        let mut state = State::default();
+        state.adopt_inventory(&mixed).unwrap();
+        assert_eq!(state.projects.len(),2);
+        assert_eq!(state.selected.len(),2);
+        assert_eq!(state.excluded.len(),2);
+        assert!(state.selected.iter().all(|root| global_tasks::catalog_root(root)));
+    }
+
+    #[test]
+    fn architecture_refresh_preserves_manual_subset_and_deselection_then_all_can_be_restored() {
+        let mut state = State::default();
+        state.adopt_inventory(&registry_fixture(3,0)).unwrap();
+        let selected = state.selected.iter().next().unwrap().clone();
+        state.selected = [selected.clone()].into_iter().collect();
+        state.selection_explicit = true;
+        state.adopt_inventory(&registry_fixture(5,0)).unwrap();
+        assert_eq!(state.selected,[selected.clone()].into_iter().collect::<BTreeSet<_>>());
+        state.selected.clear();
+        state.adopt_inventory(&registry_fixture(4,0)).unwrap();
+        assert!(state.selected.is_empty(), "explicit empty selection is not overridden");
+        state.select_all_shown();
+        assert!(!state.selection_explicit);
+        assert_eq!(state.selected.len(),4);
+        state.adopt_inventory(&registry_fixture(6,0)).unwrap();
+        assert_eq!(state.selected.len(),6);
+        state.adopt_inventory(&registry_fixture(13,0)).unwrap();
+        assert!(state.selected.is_empty(), "never retain silent default subset over cap");
+        state.adopt_inventory(&registry_fixture(2,0)).unwrap();
+        assert_eq!(state.selected.len(),2);
+    }
+
+    #[test]
+    fn architecture_select_all_and_clear_are_visible_local_only_controls_in_both_languages() {
+        use crate::settings::Locale;
+        for locale in [Locale::English, Locale::Czech] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            theme::install(&ctx);
+            let mut app = Desktop::ready_for_test();
+            app.repo.clear();
+            app.locale = locale;
+            app.service = Some(true);
+            (app.page,app.view) = view_destination(VIEW).unwrap();
+            app.architecture.attempted = true;
+            app.architecture.adopt_inventory(&registry_fixture(3,0)).unwrap();
+            let frame = |app: &mut Desktop, events| crate::run_ui_frame(&ctx,egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1440.0,1000.0))),
+                focused:true, events, ..Default::default()
+            }, |ui| app.render_architecture(ui,&ctx)).platform_output.accesskit_update.unwrap();
+            for _ in 0..3 { frame(&mut app,vec![]); }
+            let analyze = tr(locale,"Analyze recorded links","Analyzovat evidované vazby");
+            let all = tr(locale,"Select all shown roots","Vybrat všechny zobrazené složky");
+            let clear = tr(locale,"Clear selection","Zrušit výběr");
+            let button = |tree: &egui::accesskit::TreeUpdate,label:&str| {
+                tree.nodes.iter().find(|(_,node)| node.role()==egui::accesskit::Role::Button
+                    && node.label()==Some(label)).map(|(_,node)| (node.is_disabled(), node.bounds()))
+            };
+            let tree = frame(&mut app,vec![]);
+            assert_eq!(button(&tree,analyze).map(|b|b.0),Some(false));
+            assert_eq!(button(&tree,all).map(|b|b.0),Some(true));
+            let click = |app:&mut Desktop,label:&str| {
+                let tree=frame(app,vec![]);
+                let bounds=button(&tree,label).filter(|b|!b.0).and_then(|b|b.1).expect("enabled local control");
+                let pos=egui::pos2(((bounds.x0+bounds.x1)/2.0) as f32,((bounds.y0+bounds.y1)/2.0) as f32);
+                for pressed in [true,false] { frame(app,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton {
+                    pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE,
+                }]); }
+            };
+            click(&mut app,clear);
+            assert!(app.architecture.selected.is_empty());
+            let tree=frame(&mut app,vec![]);
+            assert_eq!(button(&tree,analyze).map(|b|b.0),Some(true));
+            click(&mut app,all);
+            assert_eq!(app.architecture.selected.len(),3);
+            app.architecture.adopt_inventory(&registry_fixture(13,0)).unwrap();
+            let tree=frame(&mut app,vec![]);
+            assert_eq!(button(&tree,analyze).map(|b|b.0),Some(true));
+            assert_eq!(button(&tree,all).map(|b|b.0),Some(true));
+            assert!(app.architecture.running.is_none());
+            assert!(app.operations.is_empty(), "selection controls never dispatch a graph read");
+        }
+    }
+
     #[test]
     fn offline_refresh_click_checks_hub_connection() {
         let ctx = egui::Context::default();

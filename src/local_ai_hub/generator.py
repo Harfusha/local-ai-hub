@@ -7,7 +7,7 @@ Inspects the active configuration via FeatureSet and generates:
 """
 from __future__ import annotations
 
-from .agent_instruction_contracts import HUB_FIRST_ROUTING
+from .agent_instruction_contracts import HUB_FIRST_ROUTING, business_logic_discovery_hint
 from .json_utils import dumps as json_dumps
 
 import logging
@@ -361,6 +361,11 @@ def _common_mcp_call_examples(fs: FeatureSet) -> str:
         lines.append('- Find text: `local_ai_repo(action="search", root="<absolute-root>", query="parse_config", search_mode="lexical", limit=3)`. Omit search_mode for automatic routing; valid values lexical/rag/hybrid. Use path (one string), not paths; search uses limit, not max_results.')
     if "structural_search" in repo:
         lines.append('- Find code shape: `local_ai_repo(action="structural_search", root="<absolute-root>", query="fn:parse_config", max_results=10)`. Use a supported named pattern or literal; max_results, not limit.')
+    business_hint = business_logic_discovery_hint(repo)
+    if "knowledge_query" in repo:
+        lines.append('- Inspect project business logic: `local_ai_repo(action="knowledge_query", root="<absolute-root>", query="business logic", limit=8)`.' + business_hint)
+    elif "preprocess_business_logic_refresh" in repo:
+        lines.append('- Explicitly refresh project business logic: `local_ai_repo(action="preprocess_business_logic_refresh", root="<absolute-root>")`.' + business_hint)
     if "git_diff" in repo:
         lines.append('- Inspect one file diff: `local_ai_repo(action="git_diff", root="<absolute-root>", path="src/file.py")`. Use path, not paths.')
     if "batch_replace" in repo:
@@ -407,7 +412,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
     if "benchmark" in advertised_task_actions:
         task_action_notes.append("`benchmark` runs the configured model suite with a fixed prompt and does not accept per-input `model`, `prompt`, `timeout_seconds`, or `execution_budget`.")
     if "hardware_benchmark" in advertised_task_actions:
-        task_action_notes.append("`hardware_benchmark` accepts `model`, `prompt`, `max_tokens`, and `context_tokens` (4096–32768), with no `timeout_seconds`.")
+        task_action_notes.append("`hardware_benchmark` accepts `model`, `prompt`, `max_tokens`, and `context_tokens` (4096–32768, or exact configured/admitted fixed native 65536/131072/262144), with no `timeout_seconds`.")
     task_action_contract = "For `local_ai_task`, action inputs are strict: " + " ".join(task_action_notes) if task_action_notes else ""
     recipe_lines = "\n".join(fs.recipe_lines())
 
@@ -777,6 +782,8 @@ def generate_skill_references(cfg: dict[str, Any]) -> dict[str, str]:
         )
         check_note = f", {enabled_checks}" if enabled_checks else ""
         tool_bullets.append(f"- `local_ai_repo`: deterministic, code index/search{semantic_note}{analysis_note}" + (", preprocess" if fs.preprocessing else "") + f"{check_note}, patch validation and repository checks.")
+        if business_hint := business_logic_discovery_hint(repo_actions):
+            tool_bullets.append("- " + business_hint.strip())
     if fs.work_orchestrator:
         if "submit" in fs.supported_work_actions():
             tool_bullets.append("- `local_ai_work`: bounded task execution when enabled; the repository root is the default scope, paths may narrow it, commands are optional and broker-controlled, and the primary agent reviews the result.")
@@ -1452,7 +1459,7 @@ def generate_mcp_tool_schemas(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
         )
         schemas["local_ai_repo"] = {
             "name": "local_ai_repo",
-            "description": "Primary bounded repository worker; use deterministic/indexed evidence first, then semantic/graph as enabled." + _repo_review_guidance(repo_actions) + context_pack_guidance(preprocessing_enabled="preprocess" in repo_actions) + repo_semantic_contract + _actions_note(repo_actions),
+            "description": "Primary bounded repository worker; use deterministic/indexed evidence first, then semantic/graph as enabled." + _repo_review_guidance(repo_actions) + context_pack_guidance(preprocessing_enabled="preprocess" in repo_actions) + repo_semantic_contract + business_logic_discovery_hint(repo_actions) + _actions_note(repo_actions),
             "parameters": operation_parameters_schema("local_ai_repo", fs),
         }
 
@@ -1540,6 +1547,8 @@ def generate_antigravity_instructions(cfg: dict[str, Any] | None = None) -> str:
     ]
     if repo_actions:
         lines.append(f"- **Search code & repository facts**: Call an advertised local_ai_repo action ({'|'.join(repo_actions)}) with the project root. Avoid unconstrained directory dumping.")
+    if business_hint := business_logic_discovery_hint(fs.supported_repo_actions()):
+        lines.append("- " + business_hint.strip())
     if task_actions:
         lines.append(f"- **Optional semantic review**: Use an exposed `local_ai_task` action when requested or useful for a concrete issue; available actions ({'|'.join(task_actions)}).")
     if categorized_triggers:
@@ -1706,6 +1715,8 @@ def write_all_generated(
     recover_owned_generated_conflicts: bool = False,
     include_profiled_plugin_assets: bool = True,
     installed_codex_transport: bytes | None = None,
+    portable_source_assets: dict[str, bytes] | None = None,
+    portable_source_updates: dict[str, tuple[bytes | None, bytes]] | None = None,
 ) -> dict[str, list[str]]:
     """Render and validate a coherent generation before replacing managed files."""
     from .generated_assets import publish_generation, read_generation
@@ -1720,6 +1731,9 @@ def write_all_generated(
         raise ValueError("Selected Codex transport requires an installed profiled generation")
     if installed_codex_transport is not None and not (target_root / "plugins/codex/local-ai-hub").is_dir():
         raise ValueError("Selected Codex transport requires a Codex plugin installation")
+    if portable_source_assets is not None or portable_source_updates is not None:
+        if include_profiled_plugin_assets or installed_codex_transport is not None or portable_source_assets is None:
+            raise ValueError("Portable source publication requires an unprofiled source generation")
     portable_assets = dict(portable_assets or {})
     results: dict[str, list[str]] = {"skill": [], "instructions": [], "mcp": [], "schemas": []}
     assets: dict[str, bytes] = {}
@@ -1805,11 +1819,27 @@ def write_all_generated(
                 json_dumps(marker_basis, sort_keys=True).encode("utf-8")).hexdigest()})
             add("instructions", f"{plugin}/capability-generation.json", marker)
         add("schemas", "generated/execution-capabilities.json", json_dumps(fs.execution_manifest))
+    if portable_source_assets is not None:
+        marker_names = {f"plugins/{provider}/local-ai-hub/capability-generation.json"
+                        for provider in _PROVIDER_RUNTIME_ASSETS
+                        if (target_root / f"plugins/{provider}/local-ai-hub").is_dir()}
+        policy_names = {name for name in (
+            "plugins/antigravity/local-ai-hub/rules/AGENTS.md",
+            "plugins/codex/local-ai-hub/AGENTS.md",
+        ) if (target_root / name).is_file()}
+        if set(portable_source_assets) != marker_names | policy_names:
+            raise ValueError("Portable source publication does not match the known provider markers and policies")
+        for name, content in portable_source_assets.items():
+            assets[name] = content
+            path = str(target_root / name)
+            if path not in results["instructions"]:
+                results["instructions"].append(path)
     published = publish_generation(
         target_root, assets, capability_generation=fs.capability_generation,
         portable_root=Path(portable_root) if portable_root is not None else None,
         portable_assets=portable_assets,
         recover_owned_generated_conflicts=recover_owned_generated_conflicts,
+        **({"portable_source_updates": portable_source_updates or {}} if portable_source_assets is not None else {}),
     )
     results["generation"] = [published["generation_id"]]
     if published.get("recovery_path"):

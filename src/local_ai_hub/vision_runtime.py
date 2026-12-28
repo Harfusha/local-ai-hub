@@ -91,6 +91,57 @@ def vision_capability_error(response: Any, model: str) -> dict[str, Any] | None:
     return None
 
 
+_VISION_PHYSICAL_UNCERTAINTY = ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response",
+                                "output_truncated", "partial")
+_VISION_STOPPED = ("timed_out", "preempted", "cancelled")
+
+
+def vision_receipt_incomplete(response: Any) -> bool:
+    """An explicit incomplete receipt cannot be confirmed by valid-looking text."""
+    return isinstance(response, dict) and any(
+        key in response and response[key] is not False for key in _VISION_PHYSICAL_UNCERTAINTY + _VISION_STOPPED
+    )
+
+
+def _safe_error_code(response: dict[str, Any]) -> dict[str, str]:
+    code = response.get("error_code")
+    # Machine-readable label only; never expose arbitrary provider payloads.
+    return ({"error_code": code} if isinstance(code, str) and 0 < len(code) <= 128
+            and code.isascii() and all(c.islower() or c.isdigit() or c == "_" for c in code) else {})
+
+
+def vision_incomplete_error(response: Any, model: str, *, cancelled: bool = False) -> dict[str, Any] | None:
+    """Discard incomplete physical results, preserving safe typed status."""
+    if not vision_receipt_incomplete(response):
+        return None
+    physical = any(key in response and response[key] is not False for key in _VISION_PHYSICAL_UNCERTAINTY)
+    malformed = any(key in response and type(response[key]) is not bool
+                    for key in _VISION_PHYSICAL_UNCERTAINTY + _VISION_STOPPED)
+    # Exact scheduler-not-started receipts have their own already-admitted
+    # retry policy. Incomplete/ambiguous physical evidence overrides that claim.
+    if not physical and not malformed and response.get("operation_not_started") is True:
+        return None
+    status = {key: response[key] for key in _VISION_PHYSICAL_UNCERTAINTY + _VISION_STOPPED
+              if type(response.get(key)) is bool}
+    if cancelled:
+        status["cancelled"] = True
+    unknown = any(status.get(key) is True for key in _VISION_PHYSICAL_UNCERTAINTY[:4])
+    if malformed:
+        error = "Vision runtime returned an invalid incomplete-result receipt."
+    elif unknown:
+        error = "Vision worker cleanup or outcome is unconfirmed; no complete result is available."
+    elif status.get("output_truncated") or status.get("partial"):
+        error = "Vision runtime returned incomplete output; the result was discarded."
+    else:
+        error = "Vision execution stopped before a complete result was available."
+    model_name = str(model or "").replace("\x00", "").strip()
+    return {"success": False, "complete": False, "model": model_name, "error": error,
+            "terminal": response.get("terminal") is True and not malformed, "retryable": False,
+            **_safe_error_code(response), **status,
+            **{key: response[key] for key in ("job_id", "scheduler_job_id", "scheduler_state", "admission")
+               if key in response}}
+
+
 def vision_generation_error(response: Any, model: str) -> dict[str, Any] | None:
     model_name = str(model or "").replace("\x00", "").strip()
     if not isinstance(response, dict):
@@ -129,7 +180,10 @@ def vision_generation_error(response: Any, model: str) -> dict[str, Any] | None:
                 **{key: response[key] for key in ("error_code", "cancelled", "preempted") if key in response}}
     if response.get("error"):
         error_text = str(response.get("error", "")).lower()
-        missing_model = is_vision_model_missing_error(error_text)
+        # A typed physical HTTP failure is not proof of missing model support,
+        # even if a generic server-error body happens to mention a model.
+        missing_model = (response.get("error_code") != "provider_http_error"
+                         and is_vision_model_missing_error(error_text))
         if missing_model:
             return {
                 "success": False,
@@ -141,12 +195,26 @@ def vision_generation_error(response: Any, model: str) -> dict[str, Any] | None:
                 "error": f"Vision model '{model_name}' is unavailable. Configure an existing vision-capable local backend and models.vision; no runtime is installed automatically.",
             }
         transient = _transient(error_text)
+        reported_terminal = response.get("terminal")
+        reported_retryable = response.get("retryable")
+        # Typed provider receipts outrank text heuristics. For example, an
+        # HTTP 503 after physical inference is explicitly not auto-retryable.
+        # Preserve nonterminal/no-retry results, and resolve contradictory
+        # terminal/retryable receipts conservatively without inviting replay.
+        terminal = reported_terminal if type(reported_terminal) is bool else not transient
+        retryable = reported_retryable if type(reported_retryable) is bool else transient
+        if type(reported_terminal) is not bool and reported_retryable is True:
+            terminal = False
+        if terminal:
+            retryable = False
+        code_metadata = _safe_error_code(response)
         return {
             "success": False,
             "model": model_name,
-            "terminal": not transient,
-            "retryable": transient,
-            "error": "Vision service temporarily unavailable; retry the request." if transient else "Vision runtime returned an error; inspect the configured local backend and vision model.",
+            "terminal": terminal,
+            "retryable": retryable,
+            "error": "Vision service temporarily unavailable; retry the request." if retryable else "Vision runtime returned an error; inspect the configured local backend and vision model.",
+            **code_metadata,
         }
     if not isinstance(response.get("response", ""), str):
         return {

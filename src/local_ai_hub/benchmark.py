@@ -16,6 +16,8 @@ import time
 import tracemalloc
 from collections.abc import Callable
 from pathlib import Path
+from dataclasses import dataclass
+from copy import deepcopy
 from typing import Any, Mapping
 
 import psutil
@@ -28,7 +30,141 @@ from .request_budget import BudgetExceededError
 from .model_retirement import retired_benchmark_response as _retired_benchmark_response
 
 
+_NATIVE_BENCHMARK_CONTEXTS = frozenset({65536, 131072, 262144})
+
+
+@dataclass(frozen=True)
+class _NativeBenchmarkContext:
+    """One exact configured native route; never itself a load/admission permit."""
+
+    backend: str
+    owner: Any
+    provider: Any
+    route: Any
+    model: str
+    context: int
+    digest: str
+    declared: Mapping[str, Any]
+
+    def _generation(self, runtime: Any, config: Mapping[str, Any]) -> tuple[Any, ...] | None:
+        """Lock-free final ownership/config fence; provider still enforces physical guard."""
+        from .basalt_routes import configured_basalt_routes
+
+        try:
+            owner = getattr(runtime, "fast", runtime)
+            if owner is not self.owner or self.provider.route is not self.route:
+                return None
+            if self.backend == "magnitude":
+                if (owner.magnitude is not self.provider or config.get("magnitude") != self.declared
+                        or owner.config.get("magnitude") != self.declared):
+                    return None
+                from .basalt_capacity import NativeCapacityGrant
+                grant = self.provider.grant
+                service = self.provider.service
+                if (not isinstance(grant, NativeCapacityGrant) or grant.model != self.model
+                        or grant.context_tokens != self.context or grant.kv != self.route.kv
+                        or not 0 < grant.model_budget_bytes <= self.route.vram_cap_bytes
+                        or grant.reserve_bytes != self.route.vram_reserve_mib * 1024**2
+                        or not isinstance(self.provider.native_id, str) or not self.provider.native_id):
+                    return None
+                binding = (service, getattr(service, "guard", None), self.provider.instance, grant, self.provider.native_id)
+            else:
+                if (owner.basalt.provider_for_model(self.model) is not self.provider
+                        or configured_basalt_routes(config).get(self.model) != self.declared
+                        or configured_basalt_routes(owner.config).get(self.model) != self.declared):
+                    return None
+                binding = (self.provider.runtime, self.provider.runtime.ready, self.provider._loaded_proof_binding)
+            return binding if all(value is not None for value in binding) else None
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            return None
+
+    def authority_current(self, runtime: Any, config: Mapping[str, Any], binding: tuple[Any, ...]) -> bool:
+        current = self._generation(runtime, config)
+        return current is not None and all(a is b for a, b in zip(binding, current, strict=True))
+
+    def resident(self, runtime: Any, config: Mapping[str, Any]) -> tuple[dict[str, Any], tuple[Any, ...]] | None:
+        """Bind fresh native inventory to the same retained process generation."""
+        binding = self._generation(runtime, config)
+        if binding is None:
+            return None
+        try:
+            inventory = self.provider.inventory if self.backend == "magnitude" else self.owner.basalt.inventory
+            budget = current_deadline()
+            snapshot = (inventory(deadline=budget.deadline) if self.backend == "basalt-cuda" and budget is not None
+                        else inventory())
+            rows = snapshot.get("models")
+            if (snapshot.get("complete") is not True or not isinstance(rows, list) or len(rows) != 1
+                    or not self.authority_current(runtime, config, binding)):
+                return None
+            row = rows[0]
+            if (not isinstance(row, dict) or row.get("name") != self.model or row.get("model") != self.model
+                    or row.get("backend") != self.backend or row.get("status") != "loaded"
+                    or row.get("digest") != self.digest or row.get("context_length") != self.context
+                    or not isinstance(row.get("endpoint_id"), str) or not row["endpoint_id"]
+                    or (self.backend == "basalt-cuda" and row.get("identity_verified") is not True)):
+                return None
+            return row, binding
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            return None
+
+
+def _configured_native_benchmark_context(runtime: Any, config: Mapping[str, Any], model: str,
+                                         context: int) -> _NativeBenchmarkContext | None:
+    """Only fixed, explicitly configured native contexts with existing proof contracts."""
+    from .magnitude_provider import MagnitudeProvider, MagnitudeRoute
+    from .basalt_provider import BasaltProvider, BasaltProviderRouter, BasaltRoute
+    from .basalt_distribution import STQ3_REFERENCE
+    from .basalt_routes import configured_basalt_routes
+
+    if context not in _NATIVE_BENCHMARK_CONTEXTS:
+        return None
+    owner = getattr(runtime, "fast", runtime)
+    try:
+        magnitude = getattr(owner, "magnitude", None)
+        if isinstance(magnitude, MagnitudeProvider) and magnitude.supports(model):
+            route = magnitude.route
+            declared = config.get("magnitude")
+            if (isinstance(declared, Mapping) and declared == owner.config.get("magnitude")
+                    and route.context == context and route == MagnitudeRoute.from_config(dict(config))):
+                return _NativeBenchmarkContext("magnitude", owner, magnitude, route, model, context, route.sha256,
+                                               deepcopy(declared))
+            return None
+        router = getattr(owner, "basalt", None)
+        if not isinstance(router, BasaltProviderRouter) or model != STQ3_REFERENCE["logical_model"]:
+            return None
+        provider = router.provider_for_model(model)
+        if not isinstance(provider, BasaltProvider):
+            return None
+        route = provider.route
+        declared = configured_basalt_routes(config).get(model)
+        hardware = owner.config.get("_hardware")
+        if (declared and declared == configured_basalt_routes(owner.config).get(model)
+                and isinstance(hardware, dict)
+                and route == BasaltRoute.from_config({"basalt": declared}, detected_hardware=hardware)
+                and declared.get("context_tokens") == route.native.context == context
+                and route.native.native_profile == "stable"
+                # Use the existing exact long-context native proof; do not extend
+                # its entitlement to a different STQ3 setting or experimental Mini.
+                and provider.explicit_long_context_limit(model) == context):
+            return _NativeBenchmarkContext("basalt-cuda", owner, provider, route, model, context,
+                                           STQ3_REFERENCE["sha256"], deepcopy(declared))
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        pass
+    return None
+
+
 _T12_EVALUATOR_ID = "model_quality.evaluate_case:t12.v1"
+
+
+def _failed_context_projection(requested: Any) -> dict[str, Any]:
+    """Record only a bounded explicit requested window, never failed-run residency."""
+    # Positive signed-32-bit values are safe diagnostic integers even if the
+    # request was outside the supported native/generic window. Booleans,
+    # arbitrary strings and unbounded integers are not context receipts.
+    if type(requested) is not int or not 0 < requested <= 2**31 - 1:
+        return {}
+    return {"requested_context_tokens": requested, "context_qualified": False,
+            "context_qualification_status": "unknown"}
 
 
 def _preparation_failure_projection(value: Any) -> dict[str, Any]:
@@ -965,6 +1101,7 @@ class HardwareBenchmarkRunner:
                 result["inference_attempts"] = None
                 result["inference_attempts_status"] = "unknown"
         if result.get("success") is not True:
+            context_evidence = _failed_context_projection(context_tokens)
             record = {
                 "record_type": "hardware_attempt", "success": False, "timestamp": time.time(),
                 "model": result.get("model") if isinstance(result.get("model"), str) else model,
@@ -975,6 +1112,7 @@ class HardwareBenchmarkRunner:
                 "retryable": result.get("retryable") is True,
                 "inference_attempts": result.get("inference_attempts"),
                 "inference_attempts_status": result.get("inference_attempts_status", "unknown"),
+                **context_evidence,
             }
             if result.get("scheduler_state") in ("pending", "dispatching", "running"):
                 record["scheduler_state"] = result["scheduler_state"]
@@ -984,7 +1122,7 @@ class HardwareBenchmarkRunner:
                         and all(char.isalnum() or char in "_-" for char in value)):
                     record[key] = value
             self._persist_record(record)
-            return {**result, "attempt_recorded": True}
+            return {**result, **context_evidence, "attempt_recorded": True}
         return result
 
     def _run_attempt(
@@ -1012,13 +1150,32 @@ class HardwareBenchmarkRunner:
         if not self.runtime:
             return {"success": False, "error": "Runtime not configured for benchmark", "status_code": 503,
                     "operation_not_started": True, "terminal": True, "retryable": False}
-        if context_tokens is not None and (
+        def native_context_rejected(message: str) -> dict[str, Any]:
+            return {"success": False, "model": target_model, "error": message,
+                    "error_code": "benchmark_context_unavailable", "status_code": 400,
+                    "operation_not_started": True, "request_not_sent": True, "terminal": True, "retryable": False}
+
+        native_context: _NativeBenchmarkContext | None = None
+        if type(context_tokens) is int and context_tokens > 32768:
+            if model.strip() == target_model:
+                native_context = _configured_native_benchmark_context(self.runtime, self.config, target_model, context_tokens)
+            if native_context is not None:
+                from .model_policy import ModelExecutionPolicy
+                policy = getattr(self.runtime, "model_policy", None)
+                if (not installed_policy(self.config) or not isinstance(policy, ModelExecutionPolicy)
+                        or not callable(getattr(self.scheduler, "submit", None))
+                        or not callable(getattr(self.runtime, "request_stream", None))):
+                    return native_context_rejected("Long native benchmark requires an installed, scheduler-admitted stream route")
+                if not policy.native_benchmark_context_allowed(target_model, native_context.context):
+                    return native_context_rejected("Long native benchmark exceeds the configured execution context policy")
+        if context_tokens is not None and native_context is None and (
             type(context_tokens) is not int or not 4096 <= context_tokens <= 32768
         ):
             return {
                 "success": False,
                 "model": target_model,
                 "error": "context_tokens must be an integer between 4096 and 32768",
+                "error_code": "benchmark_context_unavailable",
                 "status_code": 400, "operation_not_started": True, "terminal": True, "retryable": False,
             }
         generation_options: dict[str, Any] = {
@@ -1043,24 +1200,32 @@ class HardwareBenchmarkRunner:
                     "operation_not_started": True, "terminal": True, "retryable": False}
         magnitude_candidate = None
         magnitude_identity = None
-        if magnitude is not None and magnitude.supports(target_model):
-            budget = current_deadline()
-            deadline = (budget.deadline if budget is not None else time.monotonic() +
-                        float(self.config.get("server", {}).get("request_timeout_seconds", 30)))
-            try:
-                magnitude_candidate = magnitude.verify_candidate(deadline=deadline)
-                if (not isinstance(magnitude_candidate, Mapping)
-                        or not isinstance(magnitude_candidate.get("model_sha256"), str)
-                        or len(magnitude_candidate["model_sha256"]) != 64
-                        or any(char not in "0123456789abcdef" for char in magnitude_candidate["model_sha256"])):
-                    raise ValueError("Invalid Magnitude candidate identity")
-            except Exception as exc:
-                return {"success": False, "model": target_model, "error": "Magnitude candidate verification failed",
-                        "failure_type": type(exc).__name__, "operation_not_started": True,
-                        "terminal": True, "retryable": False}
+        def verify_magnitude_candidate() -> dict[str, Any] | None:
+            nonlocal magnitude_candidate
+            if magnitude is not None and magnitude.supports(target_model):
+                budget = current_deadline()
+                deadline = (budget.deadline if budget is not None else time.monotonic() +
+                            float(self.config.get("server", {}).get("request_timeout_seconds", 30)))
+                try:
+                    magnitude_candidate = magnitude.verify_candidate(deadline=deadline)
+                    if (not isinstance(magnitude_candidate, Mapping)
+                            or not isinstance(magnitude_candidate.get("model_sha256"), str)
+                            or len(magnitude_candidate["model_sha256"]) != 64
+                            or any(char not in "0123456789abcdef" for char in magnitude_candidate["model_sha256"])):
+                        raise ValueError("Invalid Magnitude candidate identity")
+                except Exception as exc:
+                    return {"success": False, "model": target_model, "error": "Magnitude candidate verification failed",
+                            "failure_type": type(exc).__name__, "operation_not_started": True,
+                            "terminal": True, "retryable": False}
+            return None
+
+        if native_context is None and (verification_error := verify_magnitude_candidate()):
+            return verification_error
 
         from .model_policy import resource_device_for_model
         cpu_route = resource_device_for_model(self.runtime, target_model) == "cpu"
+        if native_context is not None and cpu_route:
+            return native_context_rejected("Long native benchmark requires its configured GPU route")
         if cpu_route:
             generation_options["num_gpu"] = 0
             if not callable(getattr(self.scheduler, "submit", None)):
@@ -1069,6 +1234,8 @@ class HardwareBenchmarkRunner:
         initial_vram = {}
         sample_vram = getattr(self.vram_balancer, "sample_vram", None)
         if context_tokens is not None and not cpu_route:
+            if native_context is not None and not callable(sample_vram):
+                return native_context_rejected("Current native VRAM context admission unavailable")
             if not callable(sample_vram):
                 return {
                     "success": False, "operation_not_started": True, "terminal": True, "retryable": False,
@@ -1078,6 +1245,8 @@ class HardwareBenchmarkRunner:
             try:
                 initial_vram = sample_vram()
             except Exception:
+                if native_context is not None:
+                    return native_context_rejected("Current native VRAM context admission unavailable")
                 return {
                     "success": False, "operation_not_started": True, "terminal": True, "retryable": False,
                     "model": target_model,
@@ -1089,6 +1258,14 @@ class HardwareBenchmarkRunner:
                 and initial_vram.get("available") is True
                 else None
             )
+            if native_context is not None and (
+                not isinstance(initial_vram, Mapping) or initial_vram.get("telemetry_stale") is not False
+                or initial_vram.get("battery_saver") is not False
+                or type(initial_vram.get("context_budget_factor")) not in (int, float)
+                or initial_vram["context_budget_factor"] != 1.0
+                or type(dynamic_context_tokens) is not int or dynamic_context_tokens < 4096
+            ):
+                return native_context_rejected("Current native VRAM context admission unavailable or reduced by resource policy")
             if (
                 isinstance(dynamic_context_tokens, bool)
                 or not isinstance(dynamic_context_tokens, int)
@@ -1099,7 +1276,11 @@ class HardwareBenchmarkRunner:
                     "model": target_model,
                     "error": "current dynamic VRAM context budget unavailable",
                 }
-            if context_tokens > dynamic_context_tokens:
+            # For an exact fixed native cache the generic token-saving base
+            # (normally 32K) cannot describe its physical capacity. The fresh
+            # non-reduced sample above and ordinary scheduler/native plan still
+            # control resource admission. The smaller generic rule is unchanged.
+            if native_context is None and context_tokens > dynamic_context_tokens:
                 return {
                     "success": False, "operation_not_started": True, "terminal": True, "retryable": False,
                     "model": target_model,
@@ -1110,6 +1291,11 @@ class HardwareBenchmarkRunner:
                 initial_vram = sample_vram()
             except Exception:
                 pass
+
+        # No expensive candidate verification for a known-invalid long-window
+        # resource sample. The existing pre-lease/cold load verification remains.
+        if native_context is not None and (verification_error := verify_magnitude_candidate()):
+            return verification_error
 
         t0: float | None = None
         generation_end: float | None = None
@@ -1240,7 +1426,17 @@ class HardwareBenchmarkRunner:
             nonlocal prompt_eval_count, prompt_eval_duration_ns
             nonlocal context_recovery
             nonlocal backend_provider, magnitude_identity
+            nonlocal loaded_model_context_tokens, loaded_model_vram_bytes, loaded_model_vram_status
+            native_resident = None
+            if native_context is not None:
+                native_resident = native_context.resident(self.runtime, self.config)
+                if native_resident is None:
+                    return native_context_rejected("Exact native benchmark context is not resident after scheduler admission")
             dispatch_started = False
+
+            def native_authority(runtime: Any) -> bool:
+                return (native_context is not None and native_resident is not None
+                        and native_context.authority_current(runtime, self.config, native_resident[1]))
 
             def incomplete_result(value: Mapping[str, Any]) -> dict[str, Any] | None:
                 flags = ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out",
@@ -1389,6 +1585,10 @@ class HardwareBenchmarkRunner:
                             on_request_attempt=record_inference_attempt if reports_http_attempts else None,
                             context_budget_factor=0.5 if battery_saver else 1.0,
                             vram_free_mb=vram_free_mb,
+                            **({"native_benchmark_context": native_context.context,
+                                "native_benchmark_provider": native_context.backend,
+                                "native_benchmark_authority": native_authority}
+                               if native_context is not None else {}),
                         )
                     else:
                         dispatch_started = True
@@ -1427,6 +1627,12 @@ class HardwareBenchmarkRunner:
                         if context_recovery is not None:
                             failure["context_recovery"] = context_recovery
                         return failure
+                    if native_context is not None and (result.get("done") is not True
+                            or backend_provider != native_context.backend or context_recovery is not None
+                            or result.get("_lah_retry_count", 0) != 0):
+                        return {"success": False, "error_code": "benchmark_context_unverified",
+                                "error": "Native benchmark did not complete on its expected fixed route",
+                                "retryable": False, "terminal": True}
                     if not response_text:
                         response_text = str(result.get("response", result.get("text", "")) or "")
                     thinking_chars = len(str(result.get("thinking", "") or ""))
@@ -1516,7 +1722,20 @@ class HardwareBenchmarkRunner:
                 magnitude_identity = after_identity
             # Observe after generation while the scheduler still owns execution.
             # Cold qualification can supply its in-stream snapshot here.
-            observe_loaded_model_vram()
+            if native_context is not None:
+                post = native_context.resident(self.runtime, self.config)
+                if (post is None or native_resident is None or post[0]["endpoint_id"] != native_resident[0]["endpoint_id"]
+                        or not all(a is b for a, b in zip(post[1], native_resident[1], strict=True))):
+                    return {"success": False, "error_code": "benchmark_context_unverified",
+                            "error": "Native benchmark owner or allocated context changed during the attempt",
+                            "retryable": False, "terminal": True}
+                loaded_model_context_tokens = native_context.context
+                row = post[0]
+                if row.get("placement_observed") is True and type(row.get("vram_bytes")) is int and row["vram_bytes"] >= 0:
+                    loaded_model_vram_bytes = row["vram_bytes"]
+                    loaded_model_vram_status = "observed_loaded_model"
+            else:
+                observe_loaded_model_vram()
             if not response_text:
                 failure = {"success": False, "error": "benchmark produced no visible output",
                            "measurement_warning": "thinking_only_output" if thinking_chars else "empty_visible_output",
@@ -1546,7 +1765,8 @@ class HardwareBenchmarkRunner:
                     target_model, source="benchmark", execute=execute_generation, priority=2,
                     wait_timeout=wait_timeout,
                     **({"cpu_context_tokens": context_tokens, "request_context_tokens": context_tokens}
-                       if cpu_route and context_tokens is not None else {}),
+                       if cpu_route and context_tokens is not None else
+                       {"request_context_tokens": native_context.context} if native_context is not None else {}),
                 )
             except Exception as exc:
                 from .scheduler import QueueFullError, SchedulerTimeoutError
@@ -1607,6 +1827,10 @@ class HardwareBenchmarkRunner:
                 preparation_failure = _preparation_failure_projection(scheduled.get("preparation_failure"))
                 if preparation_failure:
                     result["preparation_failure"] = preparation_failure
+                if native_context is not None:
+                    if type(scheduled.get("status_code")) is int:
+                        result["status_code"] = scheduled["status_code"]
+                    result.update(attempt_observation(scheduled))
                 if incomplete_schedule:
                     result["retryable"] = False
                     if (scheduled.get("cleanup_unconfirmed") or scheduled.get("in_progress") or
@@ -1686,6 +1910,9 @@ class HardwareBenchmarkRunner:
         if magnitude_identity is not None:
             model_digest = magnitude_identity["model_digest"]
             model_digest_status = "owned_magnitude_verified"
+        elif native_context is not None:
+            model_digest = native_context.digest
+            model_digest_status = "backend_reported_installed"
         elif callable(digest_provider):
             try:
                 candidate_digest = digest_provider(target_model)
@@ -1862,6 +2089,7 @@ class HardwareBenchmarkRunner:
                     "request_not_sent": latest.get("request_not_sent") is True,
                     "operation_not_started": latest.get("operation_not_started") is True,
                     "retryable": latest.get("retryable") is True,
+                    **_failed_context_projection(latest.get("requested_context_tokens")),
                 }
             ttft_ms = latest.get("ttft_ms")
             call_latency_ms = latest.get("call_latency_ms")

@@ -326,40 +326,40 @@ def test_http_binary_artifact_get_is_owner_global_and_complete(tmp_path: Path) -
         app.close()
 
 
-def test_mcp_binary_artifact_response_is_metadata_only(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_mcp_binary_artifact_response_is_metadata_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from local_ai_hub import mcp_server
 
     calls: list[tuple[str, dict[str, object]]] = []
+    store = ArtifactStore(tmp_path)
+    artifact_id = store.put_bytes(PNG, kind="vision-image", mime_type="image/png")
+    response = store.get_binary_metadata(artifact_id)
+    assert response["success"] is True
+    assert "data_base64" not in response
 
     def fake_post(path: str, payload: dict[str, object]) -> dict[str, object]:
         calls.append((path, payload))
-        return {
-            "success": True,
-            "artifact_id": "art_image",
-            "kind": "vision-image",
-            "mime_type": "image/png",
-            "encoding": "base64",
-            "size_bytes": len(PNG),
-            "checksum": "sha256:fixture-checksum",
-            "sha256": "fixture-sha256",
-            "identity": {"artifact_id": "art_image"},
-            "data_base64": base64.b64encode(PNG).decode("ascii"),
-        }
+        return response
 
-    monkeypatch.setattr(
-        mcp_server.CLIENT,
-        "post",
-        fake_post,
-    )
-
-    result = mcp_server.local_ai_artifact(action="get", artifact_id="art_image", binary=True)
+    monkeypatch.setattr(mcp_server.CLIENT, "post", fake_post)
+    result = mcp_server.local_ai_artifact(action="get", artifact_id=artifact_id, binary=True)
 
     assert result["success"] is True
     assert "data_base64" not in result
+    assert result["sha256"] == hashlib.sha256(PNG).hexdigest()
+    assert result["identity"] == response["identity"]
     assert result["binary_payload"] == "available through /api/artifact/get with binary=true"
     assert calls[0][0] == "/api/artifact/get"
     assert calls[0][1]["binary"] is True
     assert calls[0][1]["metadata_only"] is True
+
+    # An obsolete backend that ignores metadata_only must not expose bytes.
+    response = {**response, "data_base64": base64.b64encode(PNG).decode("ascii")}
+    invalid = mcp_server.local_ai_artifact(action="get", artifact_id=artifact_id, binary=True)
+    assert invalid["success"] is False
+    assert invalid["status_code"] == 502
+    assert invalid["terminal"] is True and invalid["retryable"] is False
+    assert "data_base64" not in invalid
+    assert calls[1] == calls[0]
 
 
 def test_mcp_text_artifact_request_omits_binary_metadata_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

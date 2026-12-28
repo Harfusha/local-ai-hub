@@ -582,6 +582,54 @@ def test_overview_reads_resident_model_without_replacing_light_snapshot(hub):
     }
 
 
+@pytest.mark.parametrize("period", ["process", "window"])
+def test_models_overview_reads_partial_residency_on_first_entry_without_full_status(hub, period):
+    status = {"success": True, "observability": {"active_request_count": 2}}
+    resident = {"success": True, "loaded_models_available": False,
+                "loaded_model_inventory_partial": True,
+                "loaded_model_details": [{"name": "native:35b", "backend": "basalt-cuda",
+                                          "status": "loaded", "context_length": 65536}]}
+    hub.client.get.side_effect = [status, resident]
+    assert hub.control.read("Models & search", period=period) == {
+        **status, "overview_resident_models": resident,
+    }
+    assert hub.client.get.call_args_list == [
+        call(f"/api/live/status?light=1&scope={period}", timeout=15.0, requires_heavy_work=False),
+        call("/api/models/resident", timeout=1.5, requires_heavy_work=False),
+    ]
+    hub.client.post.assert_not_called()
+    hub.client.close.assert_called_once()
+
+
+@pytest.mark.parametrize("inventory", [
+    {"loaded_model_details": []},
+    {"loaded_models": ["already-reported"]},
+    {"overview_resident_models": {"success": True, "loaded_model_details": []}},
+])
+def test_models_overview_does_not_repeat_an_already_reported_inventory(hub, inventory):
+    status = {"success": True, **inventory}
+    hub.client.get.return_value = status
+    assert hub.control.read("Models & search") == status
+    hub.client.get.assert_called_once_with("/api/live/status?light=1&scope=process",
+                                           timeout=15.0, requires_heavy_work=False)
+    hub.client.post.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", [
+    TimeoutError("resident read timed out"),
+    {"success": False, "loaded_model_details": []},
+    {"success": True, "outcome_unknown": True, "loaded_model_details": []},
+])
+def test_models_overview_keeps_activity_when_residency_is_not_confirmed(hub, failure):
+    status = {"success": True, "observability": {"active_request_count": 2}}
+    hub.client.get.side_effect = [status, failure]
+    assert hub.control.read("Models & search") == status
+    assert "overview_resident_models" not in status
+    assert hub.client.get.call_count == 2
+    hub.client.post.assert_not_called()
+    hub.client.close.assert_called_once()
+
+
 @pytest.mark.parametrize("view", ["Overview", "Runtime health"])
 @pytest.mark.parametrize("period", ["process", "window"])
 def test_valid_degraded_health_preserves_failure_and_partial_evidence(hub, view, period):

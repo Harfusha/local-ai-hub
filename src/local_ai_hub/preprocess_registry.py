@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any, Literal
 
+from .business_search_revision import delete_superseded_business_pages
 from .preprocess_code_index import code_index_progress_stats
 
 
@@ -648,8 +649,13 @@ class PreprocessRegistryMixin:
 
         now = services_module.time.time()
         def _update_db(con: sqlite3.Connection) -> None:
-            gen_row = con.execute("SELECT generation FROM projects WHERE root=?", (resolved,)).fetchone()
-            gen = int(gen_row[0]) if gen_row else 1
+            identity = con.execute(
+                """SELECT (SELECT generation FROM projects WHERE root=?),
+                          (SELECT content_hash FROM file_refs WHERE root=? AND path=?)""",
+                (resolved, resolved, clean_rel),
+            ).fetchone()
+            gen = int(identity[0]) if identity[0] is not None else 1
+            previous_hash = identity[1]
             con.execute(
                 """INSERT INTO file_refs (root, path, size, mtime_ns, content_hash, needs_hash, generation, updated_at)
                    VALUES (?, ?, ?, ?, ?, 0, ?, ?)
@@ -666,6 +672,8 @@ class PreprocessRegistryMixin:
                 (resolved, clean_rel, stat_size, stat_mtime, new_hash, gen, now,
                  defer_derived, defer_derived, defer_derived),
             )
+            if content is None and previous_hash and previous_hash != new_hash:
+                delete_superseded_business_pages(con, resolved, {clean_rel: new_hash})
             if defer_derived:
                 # New rows also need the downstream phases.
                 con.execute("UPDATE file_refs SET needs_hash=1 WHERE root=? AND path=? AND rag_hash IS NULL",

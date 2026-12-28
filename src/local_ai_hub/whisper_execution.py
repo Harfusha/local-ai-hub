@@ -6,8 +6,10 @@ import importlib.metadata
 import importlib.util
 import json
 import math
+import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -56,17 +58,72 @@ class WorkerPhaseCancellation:
         return self.expired
 
 
-def _whisper_worker_succeeded(result: Any, output: Path, maximum_bytes: int) -> bool:
-    if getattr(result, "returncode", 1) != 0:
-        return False
-    try:
-        if not output.is_file() or output.stat().st_size > maximum_bytes:
-            return False
-        payload = json.loads(output.read_text(encoding="utf-8"))
-    except (OSError, ValueError, UnicodeError):
-        return False
-    return isinstance(payload, dict) and payload.get("success") is True
+def _read_whisper_worker_result(result: Any, output: Path, maximum_bytes: int, *,
+                                chunk_count: int, allocation: int) -> dict[str, Any]:
+    """One bounded result receipt for telemetry and the transcription response."""
+    from .whisper_policy import _file_signature
 
+    def failure(code: str, message: str) -> dict[str, Any]:
+        return {"success": False, "error_code": code, "error": message,
+                "terminal": True, "retryable": False}
+
+    def failed() -> dict[str, Any]:
+        return failure("transcription_worker_failed", "Bounded Whisper worker did not produce a valid result.")
+
+    def regular(info: os.stat_result) -> bool:
+        return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not
+                (getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)))
+
+    if getattr(result, "returncode", 1) != 0:
+        return failed()
+    fd = -1
+    try:
+        before = output.lstat()
+        if not regular(before) or not 0 <= before.st_size <= maximum_bytes:
+            return failed()
+        signature = _file_signature(before)
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(output, flags)
+        opened, current = os.fstat(fd), output.lstat()
+        if (not regular(opened) or not regular(current)
+                or _file_signature(opened) != signature or _file_signature(current) != signature):
+            return failed()
+        raw = bytearray()
+        remaining = before.st_size
+        while remaining:
+            block = os.read(fd, min(64 * 1024, remaining))
+            if not block or len(block) > remaining:
+                return failed()
+            raw.extend(block)
+            remaining -= len(block)
+        # Do not consume a growing result beyond the admitted size plus EOF witness.
+        if os.read(fd, 1):
+            return failed()
+        after, latest = os.fstat(fd), output.lstat()
+        if (not regular(after) or not regular(latest)
+                or _file_signature(after) != signature or _file_signature(latest) != signature):
+            return failed()
+    except OSError:
+        return failed()
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeError, RecursionError):
+        return failure("transcription_worker_invalid", "Whisper worker returned invalid JSON.")
+    if not isinstance(payload, dict) or type(payload.get("success")) is not bool:
+        return failure("transcription_worker_invalid", "Whisper worker returned an invalid result.")
+    if payload["success"] is not True:
+        return payload
+    segments = payload.get("segments")
+    if (not isinstance(segments, list) or len(segments) != chunk_count or any(
+            not isinstance(segment, dict) or type(segment.get("eval_count")) is not int
+            or not 0 <= segment["eval_count"] <= allocation or not isinstance(segment.get("text"), str)
+            or type(segment.get("output_truncated")) is not bool
+            or not isinstance(segment.get("language", ""), (str, type(None))) for segment in segments)):
+        return failure("transcription_worker_invalid", "Whisper worker returned invalid segments.")
+    return payload
 
 def whisper_payload(language: str | None, max_tokens: int) -> dict[str, Any]:
     return {"options": {"language": language, "task": "transcribe", "temperature": 0.0,
@@ -252,8 +309,18 @@ def transcribe_bounded(services: Any, args: dict[str, Any], path: Path, model: s
                 spec_path.write_text(json.dumps(worker_spec, allow_nan=False, separators=(",", ":")), encoding="utf-8")
                 worker = Path(__file__).with_name("whisper_worker.py")
                 phase_cancel = WorkerPhaseCancellation(cancellation, output.with_suffix(".phase"))
+                worker_receipts: list[dict[str, Any]] = []
+
+                def accept_worker_result(proc: Any) -> bool:
+                    if not worker_receipts:
+                        worker_receipts.append(_read_whisper_worker_result(
+                            proc, output, len(chunks) * (allocation * 1024 + 8192),
+                            chunk_count=len(chunks), allocation=allocation,
+                        ))
+                    return worker_receipts[0]["success"] is True
+
                 try:
-                    proc = run_auxiliary_inference_attempt(
+                    run_auxiliary_inference_attempt(
                         getattr(services, "telemetry", None), action="auxiliary.transcription", model=model,
                         operation=lambda: process_utils.run_hidden(
                             [sys.executable, "-I", str(worker), str(spec_path)],
@@ -261,36 +328,21 @@ def transcribe_bounded(services: Any, args: dict[str, Any], path: Path, model: s
                             timeout=auxiliary_timeout(default=budget.deadline.remaining_seconds), check=False,
                             cancel_event=phase_cancel, cancel_grace_seconds=1.0,
                         ),
-                        success_predicate=lambda result: _whisper_worker_succeeded(
-                            result, output, len(chunks) * (allocation * 1024 + 8192),
-                        ),
+                        success_predicate=accept_worker_result,
                     )
                 except process_utils.ProcessCancelledError:
                     if phase_cancel.expired and not cancellation.is_set():
                         return {"success": False, "timed_out": True, "reason": "worker_phase_timeout",
                                 "phase": phase_cancel.phase, "terminal": True, "retryable": False}
                     raise
-                if proc.returncode or not output.is_file() or output.stat().st_size > len(chunks) * (allocation * 1024 + 8192):
-                    return {"success": False, "error_code": "transcription_worker_failed", "error": "Bounded Whisper worker did not produce a valid result.",
+                if not worker_receipts:
+                    return {"success": False, "error_code": "transcription_worker_failed",
+                            "error": "Bounded Whisper worker did not produce a valid result.",
                             "terminal": True, "retryable": False}
-                try:
-                    result = json.loads(output.read_text(encoding="utf-8"))
-                except (ValueError, UnicodeError):
-                    return {"success": False, "error_code": "transcription_worker_invalid",
-                            "error": "Whisper worker returned invalid JSON.", "terminal": True, "retryable": False}
-                if not isinstance(result, dict) or type(result.get("success")) is not bool:
-                    return {"success": False, "error_code": "transcription_worker_invalid",
-                            "error": "Whisper worker returned an invalid result.", "terminal": True, "retryable": False}
-                if result.get("success") is not True:
-                    return result
-                results = result.get("segments")
-                if (not isinstance(results, list) or len(results) != len(chunks) or any(
-                        not isinstance(segment, dict) or type(segment.get("eval_count")) is not int
-                        or not 0 <= segment["eval_count"] <= allocation or not isinstance(segment.get("text"), str)
-                        or type(segment.get("output_truncated")) is not bool
-                        or not isinstance(segment.get("language", ""), (str, type(None))) for segment in results)):
-                    return {"success": False, "error_code": "transcription_worker_invalid",
-                            "error": "Whisper worker returned invalid segments.", "terminal": True, "retryable": False}
+                worker_receipt = worker_receipts[0]
+                if worker_receipt["success"] is not True:
+                    return worker_receipt
+                results = worker_receipt["segments"]
                 truncated = False
                 for index, result in enumerate(results):
                     count = result.get("eval_count")

@@ -48,6 +48,12 @@ def _retrieval_scope(function: Callable[P, R], attach: bool) -> Callable[P, R | 
         try:
             result = function(*args, **kwargs)
             if attach and isinstance(result, dict):
+                # An already-cancelled or interrupted operation may never
+                # have emitted retrieval metadata. Do not invent a trace
+                # pointer for that empty cancellation. Preserve the shared
+                # correlation ID when this scope observed earlier events.
+                if result.get("cancelled") is True and _sequence.get() == 0:
+                    return result
                 return {**result, "retrieval_trace_id": _trace.get()}
             return result
         finally:

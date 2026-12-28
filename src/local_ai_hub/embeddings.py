@@ -27,7 +27,7 @@ from .embedding_contracts import (
     local_e5_tokenizer as _local_e5_tokenizer, verified_local_e5_snapshot,
 )
 from .priority_gate import CooperativePriorityGate
-from .npu_static_shapes import BUCKET_PROTOCOL, NpuStaticShape, exact_token_max, model_static_shape, sequence_buckets_enabled
+from .npu_static_shapes import BUCKET_PROTOCOL, NpuStaticShape, exact_token_inventory, model_static_shape, sequence_buckets_enabled
 from .accelerators import (
     automatic_embedding_candidates, onnx_model_kwargs, openvino_cache_dir,
     openvino_device_candidates, verify_pinned_onnx_device,
@@ -39,7 +39,7 @@ from .request_budget import BudgetExceededError, current_execution_budget
 from .auxiliary_execution import (
     AuxiliaryAdmissionError, admit_auxiliary, auxiliary_boundary, auxiliary_call, auxiliary_identity,
     auxiliary_model_tokens, auxiliary_preflight, auxiliary_timeout, auxiliary_tokens, check_auxiliary_budget,
-    run_auxiliary_shared,
+    reject_auxiliary_model_input_too_long, run_auxiliary_shared, auxiliary_result_is_terminal,
 )
 from .telemetry_attempts import run_auxiliary_inference_attempt
 
@@ -467,6 +467,7 @@ class EmbeddingModel:
         self.active_device: str | None = None
         self._st_candidates: list[tuple[str, str]] | None = None
         self._st_candidate_index = -1
+        self._st_candidate_receipt: tuple[str, str, int] | None = None
         self.ollama_url = str(server_cfg.get("ollama_url", "http://127.0.0.1:11434")).replace("\x00", "").rstrip("/")
         self.enabled = bool(features_cfg.get("rag", True)) and bool(self.model_name)
         raw_trust_remote_code = bool(cpu_cfg.get("embedding_trust_remote_code", False))
@@ -1292,6 +1293,7 @@ class EmbeddingModel:
                 self._fallback_reason = self._load_error if index > 0 else None
                 self._load_error = None
                 self._snapshot_pin = snapshot_pin
+                self._st_candidate_receipt = (identity, self._embedding_load_generation(identity), index)
                 # Publish only after all identity checks and provenance have completed.
                 self._model = model
             except BaseException as error:
@@ -1379,6 +1381,7 @@ class EmbeddingModel:
             self.active_device = None
             self._st_candidates = None
             self._st_candidate_index = -1
+            self._st_candidate_receipt = None
             self._loaded_model_name = self.model_name
             self._active_cache_identity = None
             self._active_embedding_dimension = None
@@ -1409,6 +1412,32 @@ class EmbeddingModel:
             if time.time() - self._load_error_time < 15.0 and self._st_candidates is not None and self._st_candidate_index >= len(self._st_candidates) - 1:
                 return False
         return self._ensure_st_model()
+
+    def _selected_st_candidate_index(self, backend: str, device: str,
+                                     identity: str, generation: str | None) -> int | None:
+        """Use only the exact successful local candidate from this loaded model.
+
+        Called under the encoder lock, never re-probing hardware for a result.
+        An explicit qualification may select a different candidate deliberately;
+        leave its existing reporting policy unchanged.
+        """
+        candidates = getattr(self, "_st_candidates", None)
+        index = getattr(self, "_st_candidate_index", -1)
+        if (getattr(self, "_model", None) is None
+                or getattr(self, "_failed_owned_load", False)
+                or getattr(self._execution_local, "qualified_candidate", None) is not None
+                or (backend, device) != (self.active_backend, self.active_device)
+                or not isinstance(candidates, list) or type(index) is not int
+                or not 0 <= index < len(candidates)
+                or candidates[index] != (backend, device)
+                or generation is None
+                or getattr(self, "_st_candidate_receipt", None) != (identity, generation, index)):
+            return None
+        # A first accelerator can still have loaded a different fallback
+        # checkpoint. Do not newly claim that route as the preferred model.
+        if index == 0 and self._loaded_model_name != self.model_name:
+            return None
+        return index
 
     def _encode_st_batch(self, batch_texts: list[str], *, query: bool, priority: int) -> tuple[list[list[float]] | None, str]:
         with self._encoder_lock:
@@ -1451,6 +1480,7 @@ class EmbeddingModel:
             model_name = self._loaded_model_name
             identity = f"{backend}:{device}:{model_name}"
             provenance = self._model_provenance(identity)
+            load_generation = self._embedding_load_generation(identity)
             execution_snapshot = {
                 "identity": identity,
                 "backend": backend,
@@ -1458,7 +1488,8 @@ class EmbeddingModel:
                 "model": model_name,
                 "revision": provenance.get("revision"),
                 "digest": provenance.get("digest"),
-                "load_generation": self._embedding_load_generation(identity),
+                "load_generation": load_generation,
+                "candidate_index": self._selected_st_candidate_index(backend, device, identity, load_generation),
             }
             if (
                 self.active_backend == "openvino"
@@ -1494,9 +1525,22 @@ class EmbeddingModel:
                 with self._cpu_gate.slot(priority, timeout=auxiliary_timeout(120.0)):
                     # The gate may wait while a model is replaced or its receipt
                     # expires. Re-read the exact payload at the physical handoff.
-                    input_tokens = self._embedding_input_tokens(batch_texts, query)
                     shape = model_static_shape(model)
-                    width = shape.plan(exact_token_max(model, [self._embedding_prompt(query) + text for text in batch_texts])) if shape is not None else None
+                    inventory = (
+                        exact_token_inventory(model, [self._embedding_prompt(query) + text for text in batch_texts])
+                        if shape is not None else None
+                    )
+                    if inventory is not None:
+                        actual_max = getattr(model, "max_seq_length", self.max_seq_length)
+                        limit = actual_max if type(actual_max) is int and actual_max > 0 else self.max_seq_length
+                        if inventory.maximum > limit:
+                            reject_auxiliary_model_input_too_long()
+                        input_tokens = inventory.total
+                    else:
+                        # Keep the existing conservative admission count when exact
+                        # shape evidence is incomplete; unknown never implies a short shape.
+                        input_tokens = self._embedding_input_tokens(batch_texts, query)
+                    width = shape.plan(inventory.maximum if inventory is not None else None) if shape is not None else None
                     self._admit_embedding_batch(batch_texts, query=query, input_tokens=input_tokens,
                                                 **({"static_sequence_length": width} if width is not None else {}))
                     with auxiliary_call(model=model_name, kind="embedding", input_tokens=input_tokens):
@@ -1527,6 +1571,22 @@ class EmbeddingModel:
             except (AuxiliaryAdmissionError, BudgetExceededError):
                 raise
             except Exception as exc:
+                if "cleanup unconfirmed" in str(exc).casefold():
+                    # An uncertain worker termination must never fall back to a
+                    # second accelerator (or CPU) and report a terminal result.
+                    # Bind the drain to the exact failed owned model while the
+                    # encoder lock still protects it, not to a later replacement.
+                    self._execution_local.gpu_cleanup_event_bound = True
+                    self._execution_local.gpu_cleanup_event = (
+                        getattr(model, "cleanup_event", None)
+                        if getattr(model, "owned_process", False) is True else None
+                    )
+                    raise AuxiliaryAdmissionError({
+                        "success": False, "error": str(exc),
+                        "error_code": "embedding_backend_failed", "terminal": True,
+                        "retryable": False, "cleanup_unconfirmed": True,
+                        "outcome_unknown": True,
+                    }) from exc
                 if current_execution_budget() is not None:
                     # Repeated device/model attempts require a new explicit
                     # bounded operation; the subscriber reserved this batch once.
@@ -1731,22 +1791,75 @@ class EmbeddingModel:
             return denied("reservation_data_invalid")
         return digest, generation
 
-    def _defer_failed_owned_load(self, reservation: tuple[str, str]) -> None:
-        """Keep the exact capacity lease until the failed worker is confirmed closed."""
+    def _defer_failed_owned_load(self, reservation: tuple[str, str], failed_owner: Any = None) -> threading.Event:
+        """Keep this lease and shared key until this exact failed worker is closed."""
+        failed_owner = self._model if failed_owner is None else failed_owner
+        drained = threading.Event()
+        try:
+            cleanup_event = getattr(failed_owner, "cleanup_event", None)
+        except Exception:
+            cleanup_event = None
+
         def drain() -> None:
             from .gpu_sharing import capacity_guard
 
-            with capacity_guard(self._gpu_reservation_store, *reservation):
+            confirmed = False
+            with capacity_guard(self._gpu_reservation_store, *reservation) as lost:
                 while True:
                     try:
-                        if self.release(timeout_seconds=0.1) or self._model is None:
-                            if self._release_embedding_gpu(reservation):
-                                return
+                        if not confirmed:
+                            # The encoder lock is reentrant and release takes
+                            # the normal encoder -> load lock order. Never use
+                            # a replacement (or absent current model) as proof.
+                            with acquire_locks((self._encoder_lock,), 0.1) as acquired:
+                                if acquired:
+                                    if self._model is failed_owner and getattr(self, "_failed_owned_load", False):
+                                        confirmed = self.release(timeout_seconds=0.1)
+                                    elif isinstance(cleanup_event, threading.Event) and cleanup_event.is_set():
+                                        confirmed = True
+                                    elif (failed_owner is not None and self._model is not failed_owner
+                                          and getattr(failed_owner, "owned_process", False) is True):
+                                        failed_owner.close()
+                                        confirmed = True
+                        if confirmed and ((lost is not None and lost.is_set())
+                                          or self._release_embedding_gpu(reservation)):
+                            drained.set()
+                            return
                     except Exception:
                         pass
                     threading.Event().wait(1.0)
 
         threading.Thread(target=drain, name="embedding-failed-load-cleanup", daemon=True).start()
+        return drained
+
+    def _retain_embedding_gpu_until_drained(self, reservation: tuple[str, str], drained: Any) -> None:
+        """Protect an uncertain local operation until its exact drain is acknowledged."""
+        store = getattr(self, "_gpu_reservation_store", None)
+        if store is None:
+            return
+        exclusive = re.fullmatch(r"[0-9a-f]{64}", reservation[0]) is not None
+
+        def drain() -> None:
+            if exclusive:
+                # Unlike durable capacity claims, exclusive reservations can
+                # otherwise expire and be reaped while a failed worker lives.
+                from .gpu_sharing import capacity_guard
+
+                with capacity_guard(store, *reservation) as lost:
+                    event = drained if isinstance(drained, threading.Event) else threading.Event()
+                    while not event.wait(1.0):
+                        if lost is not None and lost.is_set():
+                            return
+                    if lost is None or not lost.is_set():
+                        self._release_embedding_gpu(reservation)
+            elif isinstance(drained, threading.Event):
+                # Shared capacity claims have no TTL. Preserve their existing
+                # exact-event drain without introducing periodic store probes.
+                drained.wait()
+                self._release_embedding_gpu(reservation)
+
+        if exclusive or isinstance(drained, threading.Event):
+            threading.Thread(target=drain, name="embedding-gpu-drain", daemon=True).start()
 
     def _release_embedding_gpu(self, reservation: tuple[str, str]) -> bool:
         store = getattr(self, "_gpu_reservation_store", None)
@@ -2027,9 +2140,9 @@ class EmbeddingModel:
                             if gpu_gate is None:
                                 return gpu_denied()
 
+                    failed_owner = None
                     if ready is None and gpu_gate is not None:
                         reservation = None
-                        cleanup_confirmed = True
                         try:
                             with gpu_gate.slot(priority, timeout=max(0.0, float(work.deadline) - time.monotonic())):
                                 with self._encoder_lock:
@@ -2080,18 +2193,32 @@ class EmbeddingModel:
                                                 if lost is not None and lost.is_set():
                                                     return {"success": False, "error_code": "gpu_reservation_lost",
                                                             "operation_not_started": True, "retryable": True}
-                                                cleanup_confirmed = False
                                                 ready = load_model(True)
-                                                if lost is not None and lost.is_set():
-                                                    cleanup_confirmed = self.release()
-                                                    return {"success": False, "error_code": "gpu_reservation_lost",
-                                                            "operation_not_started": True, "retryable": True}
-                                                cleanup_confirmed = "cleanup unconfirmed" not in (self._load_error or "").casefold()
+                                                if getattr(self, "_failed_owned_load", False):
+                                                    failed_owner = self._model
+                                                elif lost is not None and lost.is_set():
+                                                    loaded_owner = self._model
+                                                    try:
+                                                        cleanup_confirmed = self.release()
+                                                    except Exception:
+                                                        cleanup_confirmed = False
+                                                    if not cleanup_confirmed and loaded_owner is not None:
+                                                        failed_owner = loaded_owner
+                                                        if self._model is loaded_owner:
+                                                            self._failed_owned_load = True
+                                                    else:
+                                                        return {"success": False, "error_code": "gpu_reservation_lost",
+                                                                "operation_not_started": True, "retryable": True}
                         finally:
-                            if isinstance(reservation, tuple) and cleanup_confirmed:
-                                self._release_embedding_gpu(reservation)
-                            elif isinstance(reservation, tuple) and getattr(self, "_failed_owned_load", False):
-                                self._defer_failed_owned_load(reservation)
+                            if isinstance(reservation, tuple):
+                                if failed_owner is not None:
+                                    work.retain_until(self._defer_failed_owned_load(reservation, failed_owner))
+                                else:
+                                    self._release_embedding_gpu(reservation)
+                    if failed_owner is not None:
+                        return {"success": False, "error_code": "embedding_worker_cleanup_unconfirmed",
+                                "error": "embedding worker cleanup unconfirmed", "outcome_unknown": True,
+                                "cleanup_unconfirmed": True, "terminal": False, "retryable": False}
                     if work.cancel_event.is_set():
                         return {"success": False, "cancelled": True}
                     return {"success": bool(ready), "error": None if ready else self._load_error or "embedding model disabled"}
@@ -2326,6 +2453,8 @@ class EmbeddingModel:
     ) -> dict[str, Any] | None:
         self._execution_local.snapshot = None
         self._execution_local.ollama_gpu_fenced = False
+        self._execution_local.gpu_cleanup_event_bound = False
+        self._execution_local.gpu_cleanup_event = None
         self._execution_local.gpu_admission_reason = None
         backend = getattr(self, "backend", "")
         device = getattr(self, "device", None)
@@ -2463,10 +2592,15 @@ class EmbeddingModel:
         digest = reservation[0] if isinstance(reservation, tuple) else None
         self._execution_local.gpu_fence_digest = digest
         terminal_response = False
-        from .auxiliary_execution import auxiliary_result_is_terminal
+        physical_callback_started = False
+        physical_model = None
 
-        def cleanup_confirmed(output: dict[str, Any]) -> bool:
-            return auxiliary_result_is_terminal(output) and not self._execution_local.ollama_gpu_fenced
+        def compute_owned_embedding() -> dict[str, Any] | None:
+            nonlocal physical_callback_started, physical_model
+            physical_callback_started = True
+            physical_model = getattr(self, "_model", None)
+            return self._encode_uncached(texts, query=query, priority=priority)
+
         try:
             store = getattr(self, "_gpu_reservation_store", None)
             from .gpu_sharing import capacity_guard
@@ -2488,7 +2622,7 @@ class EmbeddingModel:
                     request_key = self._encode_request_key(texts, query)
                     result, _coalesced = run_flight(
                         request_key,
-                        lambda: self._encode_uncached(texts, query=query, priority=priority),
+                        compute_owned_embedding,
                     )
                     output = dict(result)
                     if isinstance(output.get("embeddings"), list):
@@ -2508,23 +2642,33 @@ class EmbeddingModel:
                         "outcome_unknown": True,
                     })
                     output.pop("embeddings", None)
-                terminal_response = cleanup_confirmed(output)
+                terminal_response = (
+                    auxiliary_result_is_terminal(output) and not self._execution_local.ollama_gpu_fenced
+                )
             return output
         except (AuxiliaryAdmissionError, BudgetExceededError) as error:
             output = error.result()
-            terminal_response = cleanup_confirmed(output)
+            terminal_response = (
+                auxiliary_result_is_terminal(output) and not self._execution_local.ollama_gpu_fenced
+            )
             return output
         finally:
             self._execution_local.gpu_fence_digest = None
-            if terminal_response and isinstance(reservation, tuple):
+            # A coalesced waiter owns its admission lease but never dispatches
+            # this physical callback. Its timeout/uncertain shared result cannot
+            # justify retaining an unused lease; the executing caller still
+            # owns its separate physical fence until confirmed completion/drain.
+            if isinstance(reservation, tuple) and (terminal_response or not physical_callback_started):
                 self._release_embedding_gpu(reservation)
             elif isinstance(reservation, tuple):
-                drained = getattr(getattr(self, "_model", None), "cleanup_event", None)
-                if isinstance(drained, threading.Event):
-                    def release_after_drain() -> None:
-                        drained.wait()
-                        self._release_embedding_gpu(reservation)
-                    threading.Thread(target=release_after_drain, name="embedding-gpu-drain", daemon=True).start()
+                drained = (
+                    self._execution_local.gpu_cleanup_event
+                    if self._execution_local.gpu_cleanup_event_bound
+                    else getattr(physical_model, "cleanup_event", None)
+                    if physical_model is not None and self._model is physical_model
+                    else None
+                )
+                self._retain_embedding_gpu_until_drained(reservation, drained)
 
     def _encode_uncached(self, texts: list[str], query: bool = False, priority: int = 3,
                          *, cache_only: bool = False) -> dict[str, Any] | None:
@@ -2759,8 +2903,6 @@ class EmbeddingModel:
                 for vector in computed_vectors
             ):
                 return {"success": False, "error": "embedding backend returned an invalid vector", "model": self.model_name}
-            if any(not vector or not all(math.isfinite(value) for value in vector) for vector in computed_vectors):
-                return {"success": False, "error": "embedding backend returned an invalid vector", "model": self.model_name}
             result_dimension = dimensions.pop()
             configured = self._configured_embedding_dimension()
             if configured is not None and result_dimension != configured:
@@ -2884,6 +3026,8 @@ class EmbeddingModel:
         if expected_generation is not None and self._embedding_load_generation(response_cache_identity) != expected_generation:
             return {"success": False, "error_code": "embedding_model_changed",
                     "error": "embedding model changed during cache publication", "retryable": True}
+        candidate_index: int | None = None
+        cached_route_device: str | None = None
         if response_cache_identity:
             with self._encoder_lock:
                 if expected_generation is not None and self._embedding_load_generation(response_cache_identity) != expected_generation:
@@ -2895,6 +3039,22 @@ class EmbeddingModel:
                     persist=self.cache_enabled and self._identity_cacheable(response_cache_identity),
                     persist_if_new=True,
                 )
+                if (isinstance(execution_snapshot, dict)
+                        and execution_snapshot.get("identity") == response_cache_identity):
+                    selected = execution_snapshot.get("candidate_index")
+                    if type(selected) is int and selected >= 0:
+                        candidate_index = selected
+                elif not missing_texts:
+                    # All-hit path has no physical execution receipt. Use only a
+                    # candidate still bound to the exact cache identity/generation.
+                    cached_device = str(self.active_device or self.device)
+                    if (response_cache_identity == self._active_cache_identity
+                            == f"{used_backend}:{cached_device}:{self._loaded_model_name}"):
+                        candidate_index = self._selected_st_candidate_index(
+                            used_backend, cached_device, response_cache_identity, expected_generation,
+                        )
+                        if candidate_index is not None:
+                            cached_route_device = cached_device
 
         if cached_items and self._embedding_load_generation(cache_identity) != cache_generation:
             return {"success": False, "error_code": "embedding_model_changed",
@@ -2921,12 +3081,23 @@ class EmbeddingModel:
                 str(execution_snapshot["device"])
                 if isinstance(execution_snapshot, dict)
                 and execution_snapshot.get("identity") == response_cache_identity
-                else str(self.active_device or self.device)
+                else cached_route_device or str(self.active_device or self.device)
             )
         if self.backend == "ollama":
             backend_fallback = used_backend != "ollama"
         elif self.backend == "auto":
-            backend_fallback = str(result_device).lower() == "cpu"
+            if candidate_index is None:
+                backend_fallback = str(result_device).lower() == "cpu"
+            else:
+                # A tag-style auto model falls back from Ollama even if the
+                # local candidate itself is first in its own candidate list.
+                backend_fallback = candidate_index > 0 or (ollama_digest is not None and used_backend != "ollama")
+        elif self.backend == "openvino" and candidate_index is not None:
+            requested = str(self.device).strip().upper()
+            actual = str(result_device).strip().upper()
+            device_matches = (requested in {"AUTO", "OPENVINO"} or requested == actual
+                              or ("." not in requested and actual.split(".", 1)[0] == requested))
+            backend_fallback = used_backend != "openvino" or not device_matches or candidate_index > 0
         else:
             backend_fallback = (
                 used_backend != self.backend

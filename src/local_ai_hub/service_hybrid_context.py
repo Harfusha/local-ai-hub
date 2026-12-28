@@ -799,6 +799,7 @@ def _hybrid_context(
     retrieval_weights: dict[str, float] | None = None,
     laya_retrieval_strategy: str | None = None,
     prefetched_rag_result: dict[str, Any] | None = None,
+    defer_business_logic_context: bool = False,
 ) -> dict[str, Any]:
     resolved_root = Path(root).expanduser().resolve(strict=False)
     if not resolved_root.is_dir():
@@ -1030,12 +1031,18 @@ def _hybrid_context(
                         fallback_ms=(time.perf_counter() - fallback_started) * 1000)
     if isinstance(result, dict): result.setdefault("context_source", "adaptive-hybrid" if quality_first else "hybrid")
     if isinstance(result, dict) and result.get("success") is True and query.strip():
-        result = _append_business_logic_context(self, result, root, query, max_tokens)
+        if defer_business_logic_context:
+            # The caller must attach and verify its selected review receipt
+            # before using it to suppress matching provisional claims.
+            result = {**result, "_business_logic_context_pending": True}
+        else:
+            result = _append_business_logic_context(self, result, root, query, max_tokens)
     return result
 
 
 def _append_business_logic_context(
-    self, packed: dict[str, Any], root: str, query: str, max_tokens: int,
+    self, packed: dict[str, Any], root: str, query: str, max_tokens: int, *,
+    reviewed_records: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Add current source-cited drafts to ordinary repository task context when relevant."""
     preprocessor = getattr(self, "preprocessor", None)
@@ -1046,10 +1053,10 @@ def _append_business_logic_context(
         terms = list(self.repo_tools.search_terms(query))[:8]
         if not terms:
             return packed
-        result = search(root, " ".join(str(term) for term in terms), 4)
+        result = search(root, " ".join(str(term) for term in terms), 4, match_mode="relevant")
         from .knowledge_chat_candidates import append_business_logic_context
 
-        return append_business_logic_context(packed, result, max_tokens)
+        return append_business_logic_context(packed, result, max_tokens, reviewed_records=reviewed_records)
     except Exception as exc:
         logger.debug("Project business-logic context skipped: %s", type(exc).__name__)
         return packed

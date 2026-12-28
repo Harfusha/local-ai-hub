@@ -361,9 +361,11 @@ class TelemetryEventMixin:
         clean_breakdown_json = _telemetry._clean_savings_breakdown(breakdown)
         clean_breakdown = json.loads(clean_breakdown_json) if clean_breakdown_json else {}
         primary = max(clean_breakdown.items(), key=lambda kv: kv[1], default=("", 0))[0]
-        operation = event.get("operation")
+        from .operation_contracts import mcp_accounting_labels
+        tool, operation = mcp_accounting_labels(
+            tool_name, event.get("operation", event.get("action")), recorded_labels=True,
+        )
         operation_outcome = event.get("operation_outcome")
-        tool = str(event.get("tool", "unknown"))[:160]
         tracked_operation = (
             (tool == "local_ai_repo" and operation == "solve")
             or (tool == "local_ai_task" and operation == "reason")

@@ -30,6 +30,8 @@ const CATALOG: &[(&str, &str)] = &[
     ("Loaded model inventory could not be retrieved. Refresh to retry.", "Seznam modelů v paměti se nepodařilo načíst. Obnovte jej a zkuste to znovu."),
     ("Loaded model inventory unavailable or stale.", "Seznam modelů v paměti není dostupný nebo je zastaralý."),
     ("Loaded model inventory is not included in this snapshot.", "Tento snímek neobsahuje seznam modelů v paměti."),
+    ("Some runtimes could not be checked. Showing confirmed loaded models.", "Některá běhová prostředí se nepodařilo ověřit. Zobrazené modely jsou potvrzené v paměti."),
+    ("No confirmed loaded models reported.", "Nebyly nahlášeny žádné potvrzené modely v paměti."),
     ("One request", "Jeden požadavek"),
     ("Requested load mode", "Požadovaný režim načítání"),
     ("Disable model repacking", "Zakázat přebalení modelu"),

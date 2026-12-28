@@ -57,7 +57,7 @@ fn catalog_kind(view: &str) -> Option<CatalogKind> {
 
 pub(super) fn catalog_view(view: &str) -> bool { catalog_kind(view).is_some() }
 
-fn catalog_root(root: &str) -> bool {
+pub(super) fn catalog_root(root: &str) -> bool {
     !root.is_empty() && root.trim() == root && !root.chars().any(|ch| ch.is_control())
         && std::path::Path::new(root).is_absolute()
 }
@@ -649,9 +649,14 @@ struct DeclarationKind {
 }
 
 #[derive(Debug)]
+struct BusinessDeclarationSample {
+    records:u64, review_markers_recorded:u64, complete:bool,
+}
+
+#[derive(Debug)]
 struct KnowledgePreview {
     initialized:bool, mode:Option<String>, checked:u64, invalid:u64,
-    complete:bool, kinds:Vec<DeclarationKind>,
+    complete:bool, kinds:Vec<DeclarationKind>, business:Option<BusinessDeclarationSample>,
 }
 
 fn knowledge_metadata_request(root: &str) -> Option<Value> {
@@ -676,7 +681,7 @@ fn declaration_layer_label(layer:&str)->Option<&'static str> {
 fn knowledge_metadata_preview(value: &Value, root: &str) -> Option<KnowledgePreview> {
     if !catalog_root(root) || value["success"]!=true || value["root"].as_str()!=Some(root)
         || value["scope"]!="declared_knowledge_metadata" || value["record_limit"].as_u64()!=Some(12)
-        || value["kind_limit"].as_u64()!=Some(2) || value.as_object()?.len()!=12 {
+        || value["kind_limit"].as_u64()!=Some(2) || value.as_object()?.len()!=13 {
         return None;
     }
     let kinds=value["kinds"].as_array()?;
@@ -686,8 +691,9 @@ fn knowledge_metadata_preview(value: &Value, root: &str) -> Option<KnowledgePrev
     if checked>12 || invalid>checked { return None; }
     if value["state"]=="not_initialized" {
         return (value["project_id"].is_null() && value["mode"].is_null() && kinds.is_empty()
+            && value.get("business_declaration_sample").is_some_and(Value::is_null)
             && checked==0 && invalid==0 && !complete).then_some(KnowledgePreview {
-                initialized:false,mode:None,checked,invalid,complete,kinds:Vec::new()});
+                initialized:false,mode:None,checked,invalid,complete,kinds:Vec::new(),business:None});
     }
     if value["state"]!="available" || canonical_project_id(&value["project_id"]).is_none() || kinds.len()!=11 {
         return None;
@@ -727,7 +733,33 @@ fn knowledge_metadata_preview(value: &Value, root: &str) -> Option<KnowledgePrev
     if checked!=parsed.iter().map(|kind|kind.checked).sum::<u64>()
         || invalid!=parsed.iter().map(|kind|kind.invalid).sum::<u64>()
         || complete!=parsed.iter().all(|kind|kind.complete) { return None; }
-    Some(KnowledgePreview {initialized:true,mode:Some(mode.into()),checked,invalid,complete,kinds:parsed})
+    let sample=&value["business_declaration_sample"];
+    if sample.as_object()?.len()!=3 { return None; }
+    let records=sample["records"].as_u64()?;
+    let review_markers_recorded=sample["review_markers_recorded"].as_u64()?;
+    let business_complete=sample["complete"].as_bool()?;
+    // The six canonical kinds are business declarations; only the backend
+    // can classify observations by domain without exposing their contents.
+    let mut minimum=0u64;
+    let mut observation_count=0u64;
+    let mut expected_business_complete=true;
+    for kind in &parsed {
+        match kind.kind.as_str() {
+            "requirement"|"process"|"entity"|"feature"|"business_rule"|"integration" => {
+                minimum+=kind.rows.len() as u64;
+                expected_business_complete &= kind.complete;
+            }
+            "observation" => {
+                observation_count=kind.rows.len() as u64;
+                expected_business_complete &= kind.complete;
+            }
+            _=>{}
+        }
+    }
+    if records<minimum || records>minimum+observation_count || review_markers_recorded>records
+        || business_complete!=expected_business_complete { return None; }
+    Some(KnowledgePreview {initialized:true,mode:Some(mode.into()),checked,invalid,complete,kinds:parsed,
+        business:Some(BusinessDeclarationSample {records,review_markers_recorded,complete:business_complete})})
 }
 
 #[derive(Debug)]
@@ -916,6 +948,49 @@ struct Running {
     receiver: mpsc::Receiver<Result<Value, String>>,
 }
 
+// Coverage belongs to the exact authorized, assembled registry receipt, not
+// to the visible/available row count or a retained local snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RegistryCoverage {
+    registered: u64,
+    invalid: u64,
+}
+
+fn registry_coverage(value: &Value) -> Option<RegistryCoverage> {
+    if value["success"] != true || value["scope"] != "all_projects"
+        || value["summary_scope"] != "assembled"
+        || value["revision_scope"] != "authorized_registered_roots"
+        || value["offset"].as_u64() != Some(0) || !value.get("next_offset")?.is_null()
+        || records::preprocessing_status_stale(value) || value["stale"] == true
+        || value["desktop_read_source"] == "local_registry_hub_unavailable"
+    {
+        return None;
+    }
+    let revision = value["inventory_revision"].as_str()?;
+    if revision.len() != 64 || !revision.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    let total = value["total_projects"].as_u64()?;
+    let registered = value["registered_count"].as_u64()?;
+    let invalid = value["invalid_count"].as_u64()?;
+    (total == value["projects"].as_array()?.len() as u64
+        && total.checked_add(invalid) == Some(registered))
+        .then_some(RegistryCoverage { registered, invalid })
+}
+
+pub(super) fn registered_inventory_invalid_count(value: &Value) -> Option<u64> {
+    registry_coverage(value).map(|coverage| coverage.invalid)
+}
+
+fn empty_registry_label(coverage: Option<RegistryCoverage>) -> &'static str {
+    match coverage {
+        Some(RegistryCoverage { registered: 0, .. }) => "No registered projects.",
+        Some(RegistryCoverage { registered, invalid }) if registered == invalid =>
+            "No valid project registrations.",
+        _ => "No project rows loaded.",
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     key: Option<Key>,
@@ -931,6 +1006,7 @@ pub(super) struct State {
     running: Option<Running>,
     attempted: bool,
     inventory_loaded: bool,
+    registry_coverage: Option<RegistryCoverage>,
     inventory_error: Option<String>,
     cancelled: bool,
 }
@@ -1093,6 +1169,7 @@ impl State {
         self.excluded.clear();
         self.attempted = false;
         self.inventory_loaded = false;
+        self.registry_coverage = None;
         self.inventory_error = None;
         self.cancelled = false;
     }
@@ -1101,11 +1178,21 @@ impl State {
         self.running.is_some() || !self.queue.is_empty()
     }
 
+    fn current_registry_coverage(&self, service_online: bool) -> Option<RegistryCoverage> {
+        if !self.inventory_loaded || !service_online || self.inventory_error.is_some() {
+            return None;
+        }
+        self.registry_coverage
+    }
+
     fn start(&mut self) {
         if self.key.is_none() || self.busy() {
             return;
         }
         self.inventory_error = None;
+        // A refresh retains rows until the new inventory arrives, but their
+        // previous registration count cannot prove current registry coverage.
+        self.registry_coverage = None;
         self.cancelled = false;
         self.attempted = true;
         self.requested_query = self.query.trim().to_owned();
@@ -1126,8 +1213,12 @@ impl State {
         match job {
             Job::CheckoutInventory => {
                 if self.cancelled { return; }
-                match result.and_then(|value| checkout_inventory(&value).map_err(str::to_owned)) {
-                    Ok((projects, excluded)) => {
+                match result.and_then(|value| {
+                    let coverage = registry_coverage(&value);
+                    checkout_inventory(&value).map(|(projects, excluded)| (projects, excluded, coverage)).map_err(str::to_owned)
+                }) {
+                    Ok((projects, excluded, coverage)) => {
+                        self.registry_coverage = coverage;
                         self.applied_query.clone_from(&self.requested_query);
                         self.applied_status.clone_from(&self.requested_status);
                         self.projects = projects;
@@ -1140,8 +1231,12 @@ impl State {
             }
             Job::Inventory => {
                 if self.cancelled { return; }
-                match result.and_then(|value| inventory(&value).map_err(str::to_owned)) {
-                    Ok((projects, excluded)) => {
+                match result.and_then(|value| {
+                    let coverage = registry_coverage(&value);
+                    inventory(&value).map(|(projects, excluded)| (projects, excluded, coverage)).map_err(str::to_owned)
+                }) {
+                    Ok((projects, excluded, coverage)) => {
+                        self.registry_coverage = coverage;
                         self.applied_query.clone_from(&self.requested_query);
                         self.applied_status.clone_from(&self.requested_status);
                         self.projects = projects;
@@ -1520,7 +1615,7 @@ impl Desktop {
             CatalogKind::TaskBlackboard => "Up to five recently updated recorded tasks per exact checkout and three section markers per task by name. Contents and older tasks are not checked. Open a task board for its shared notes.",
             CatalogKind::AgentEventStream => "Up to five recent recorded tasks per checkout. At most ten retained rows are checked per task; only creation and checkpoint events with their own exact scope evidence appear, up to three. Other events are not shown; this is not a live feed or event total.",
             CatalogKind::Changes => "Last successful Git observations already recorded by the Hub at registered root paths. Current changes and HEAD are not checked here; canonical Hub progress paths are excluded. Open a project to measure its current changes and inspect commits.",
-            CatalogKind::Knowledge => "Bounded canonical declaration metadata, up to 12 records and two sampled entries per kind per checkout. Contents, source freshness and RAG are not checked. Open project knowledge for declarations, evidence and search.",
+            CatalogKind::Knowledge => "Bounded canonical declaration metadata, up to 12 records and two sampled entries per kind per checkout. Contents and source-generated drafts are not shown; source freshness, full coverage and RAG are not checked. Open project knowledge for declarations, evidence and search.",
             CatalogKind::ManagedProcesses => "Up to five recent recorded tasks per checkout and three checkout-bound process records per task from a bounded registry sample. Recovered or unverified records may be omitted. Live process status is not checked. Open a task's process view for current status.",
             CatalogKind::Tasks => "Open a project to edit its tasks.",
         }));
@@ -1635,6 +1730,17 @@ impl Desktop {
         } else if state.busy() {
             ui.small(t("Waiting for next project"));
         }
+        let registry_coverage = state.current_registry_coverage(service_online);
+        if state.inventory_loaded {
+            match registry_coverage {
+                Some(RegistryCoverage { invalid, .. }) if invalid > 0 => {
+                    ui.small(t("Results exclude {invalid} invalid registrations.")
+                        .replace("{invalid}", &invalid.to_string()));
+                }
+                None => { ui.small(t("Current registry coverage not confirmed.")); }
+                _ => {}
+            }
+        }
         if state.inventory_loaded && worktrees {
             let stale_registry = state.projects.values().any(|project|
                 project.checkout_preview.as_ref().is_some_and(|v| v.registry_stale));
@@ -1652,7 +1758,7 @@ impl Desktop {
             ]);
             if stale_registry { ui.small(t("Registry metadata is stale or local only.")); }
             if state.projects.is_empty() && state.excluded.is_empty() {
-                ui.label(t("No registered projects."));
+                ui.label(t(empty_registry_label(registry_coverage)));
             }
         } else if state.inventory_loaded {
             let done = state
@@ -1673,7 +1779,7 @@ impl Desktop {
                 ui.label(label);
             }
             if total == 0 && state.excluded.is_empty() {
-                ui.label(t("No registered projects."));
+                ui.label(t(empty_registry_label(registry_coverage)));
             } else if total == 0 {
                 ui.label(t("No available projects. See exclusions below."));
             }
@@ -1886,6 +1992,17 @@ impl Desktop {
                             t("Declaration metadata loaded"),loaded));
                         if preview.invalid>0 { ui.small(format!("{}: {}",t("Invalid declaration entries"),preview.invalid)); }
                         if loaded==0 && preview.complete { ui.small(t("No canonical declarations observed in checked directories.")); }
+                        if let Some(business)=&preview.business {
+                            ui.label(t("Business declarations in sample: {records}; with review marker: {reviewed}")
+                                .replace("{records}",&business.records.to_string())
+                                .replace("{reviewed}",&business.review_markers_recorded.to_string()));
+                            ui.small(t(if business.complete {
+                                "Business-kind declaration metadata checked completely; review freshness not checked."
+                            } else {
+                                "Business declaration sample incomplete; additional declarations may exist."
+                            }));
+                            ui.small(t("Review markers are recorded provenance, not proof of a current review."));
+                        }
                         for kind in preview.kinds.iter().filter(|kind|!kind.rows.is_empty() || !kind.complete) {
                             ui.push_id(("global_knowledge_kind",root,&kind.kind),|ui| {
                                 ui.strong(t(declaration_kind_label(&kind.kind).unwrap_or("Unknown")));
@@ -3378,7 +3495,8 @@ mod tests {
         }).collect();
         json!({"success":true,"scope":"declared_knowledge_metadata","root":root,"record_limit":12,"kind_limit":2,
             "project_id":"12345678-1234-1234-1234-123456789abc","mode":"shared","state":"available",
-            "checked_records":1,"invalid_records":0,"complete":true,"kinds":kinds})
+            "checked_records":1,"invalid_records":0,"complete":true,"kinds":kinds,
+            "business_declaration_sample":{"records":1,"review_markers_recorded":0,"complete":true}})
     }
 
     #[test]
@@ -3410,6 +3528,32 @@ mod tests {
         let parsed=knowledge_metadata_preview(&data,&root).unwrap();
         assert!(parsed.initialized && parsed.complete && parsed.checked==1);
         assert_eq!(parsed.kinds[0].rows[0].id,"sample");
+        let business=parsed.business.as_ref().unwrap();
+        assert_eq!((business.records,business.review_markers_recorded,business.complete),(1,0,true));
+        let mut wrong=data.clone();
+        wrong["business_declaration_sample"]["records"]=json!(0);
+        assert!(knowledge_metadata_preview(&wrong,&root).is_none());
+        let mut wrong=data.clone();
+        wrong["business_declaration_sample"]["records"]=json!(2);
+        assert!(knowledge_metadata_preview(&wrong,&root).is_none());
+        let mut wrong=data.clone();
+        wrong["business_declaration_sample"]["review_markers_recorded"]=json!(2);
+        assert!(knowledge_metadata_preview(&wrong,&root).is_none());
+        let mut wrong=data.clone();
+        wrong["business_declaration_sample"]["complete"]=json!(false);
+        assert!(knowledge_metadata_preview(&wrong,&root).is_none());
+        let mut partial=data.clone();
+        partial["kinds"][5]=json!({"kind":"observation","state":"available","checked":1,"invalid":0,
+            "capped":true,"deferred":false,"records":[{"record_id":"unknown-domain","layer":"observed"}],"complete":false});
+        partial["checked_records"]=json!(2);
+        partial["complete"]=json!(false);
+        partial["business_declaration_sample"]=json!({"records":1,"review_markers_recorded":1,"complete":false});
+        let partial_parsed=knowledge_metadata_preview(&partial,&root).unwrap();
+        assert!(!partial_parsed.business.as_ref().unwrap().complete);
+        partial["business_declaration_sample"]["records"]=json!(2);
+        assert!(knowledge_metadata_preview(&partial,&root).is_some());
+        partial["business_declaration_sample"]["complete"]=json!(true);
+        assert!(knowledge_metadata_preview(&partial,&root).is_none());
         let mut wrong=data.clone();
         wrong["root"]=json!("foreign");
         assert!(knowledge_metadata_preview(&wrong,&root).is_none());
@@ -3424,9 +3568,9 @@ mod tests {
         assert!(knowledge_metadata_preview(&wrong,&root).is_none());
         let missing=json!({"success":true,"scope":"declared_knowledge_metadata","root":root,
             "record_limit":12,"kind_limit":2,"project_id":null,"mode":null,"state":"not_initialized",
-            "checked_records":0,"invalid_records":0,"complete":false,"kinds":[]});
+            "checked_records":0,"invalid_records":0,"complete":false,"kinds":[],"business_declaration_sample":null});
         let parsed=knowledge_metadata_preview(&missing,&root).unwrap();
-        assert!(!parsed.initialized && !parsed.complete);
+        assert!(!parsed.initialized && !parsed.complete && parsed.business.is_none());
         let mut state=State::default();
         state.projects.insert(root.clone(),Project::new(root.clone()));
         state.accept(Job::KnowledgePreview {root:root.clone()},Ok(missing));
@@ -3461,6 +3605,8 @@ mod tests {
         };
         for _ in 0..3 {frame(&mut app,vec![]);}
         let tree=frame(&mut app,vec![]);
+        let business_label="Business declarations in sample: 1; with review marker: 0";
+        assert_eq!(tree.nodes.iter().filter(|(_,node)|node.label().or_else(||node.value())==Some(business_label)).count(),2);
         let mut buttons:Vec<_>=tree.nodes.iter().filter(|(_,node)|
             node.role()==egui::accesskit::Role::Button && node.label()==Some("Open project knowledge") && !node.is_disabled())
             .filter_map(|(_,node)|node.bounds()).collect();
@@ -3585,6 +3731,124 @@ mod tests {
         let operation=app.operations.last().expect("explicit selected process status read");
         assert_eq!(operation.key,request_operation_key(&expected).0);
         assert!(!operation.mutating);
+    }
+
+    fn assembled_registry(projects: Vec<Value>, invalid: u64) -> Value {
+        let total = projects.len() as u64;
+        json!({"success":true,"scope":"all_projects","summary_scope":"assembled",
+            "revision_scope":"authorized_registered_roots","inventory_revision":"a".repeat(64),
+            "offset":0,"next_offset":null,"registered_count":total+invalid,
+            "invalid_count":invalid,"total_projects":total,"projects":projects})
+    }
+
+    #[test]
+    fn global_registry_coverage_distinguishes_empty_invalid_unknown_and_retained() {
+        let empty = assembled_registry(vec![], 0);
+        let invalid = assembled_registry(vec![], 3);
+        assert_eq!(registry_coverage(&empty), Some(RegistryCoverage { registered:0, invalid:0 }));
+        assert_eq!(empty_registry_label(registry_coverage(&empty)), "No registered projects.");
+        assert_eq!(registry_coverage(&invalid), Some(RegistryCoverage { registered:3, invalid:3 }));
+        assert_eq!(empty_registry_label(registry_coverage(&invalid)), "No valid project registrations.");
+        let local = json!({"success":true,"projects":[],"snapshot_stale":true,
+            "desktop_read_source":"local_registry_hub_unavailable","invalid_count":1});
+        assert_eq!(registry_coverage(&local), None);
+        assert_eq!(empty_registry_label(registry_coverage(&local)), "No project rows loaded.");
+        for (field, malformed) in [
+            ("registered_count",json!(4)), ("invalid_count",json!(true)), ("total_projects",json!(1)),
+            ("inventory_revision",json!("invalid")), ("scope",json!("repository")),
+            ("revision_scope",json!("other")), ("summary_scope",json!("page")), ("offset",json!(1)),
+            ("next_offset",json!(1)), ("snapshot_stale",json!(true)),
+            ("stale",json!(true)), ("dependency_status",json!({"preprocessing.status":{"degraded":true}})),
+        ] {
+            let mut receipt = invalid.clone();
+            receipt[field] = malformed;
+            assert_eq!(registry_coverage(&receipt), None, "{field}");
+        }
+        let root = std::env::temp_dir().join("coverage-mixed").to_string_lossy().into_owned();
+        let mixed = assembled_registry(vec![json!({"root":root,"root_available":true,
+            "content_state":"indexed","git_common_dir":root,"is_worktree":false})], 2);
+        for job in [Job::Inventory, Job::CheckoutInventory] {
+            let mut state = State::default();
+            state.sync(Some((1,1)));
+            state.start();
+            state.queue.clear();
+            state.accept(job.clone(), Ok(mixed.clone()));
+            assert_eq!(state.current_registry_coverage(true), Some(RegistryCoverage { registered:3,invalid:2 }));
+            assert_eq!(state.projects.len(),1);
+            assert!(state.excluded.is_empty());
+            assert_eq!(state.current_registry_coverage(false), None);
+            state.queue.clear();
+            state.start();
+            assert_eq!(state.current_registry_coverage(true), None);
+            state.queue.clear();
+            state.accept(job.clone(), Err("offline".into()));
+            assert_eq!(state.current_registry_coverage(true), None);
+            assert_eq!(state.projects.len(),1, "failed refresh retains historical rows");
+            state.start();
+            state.queue.clear();
+            state.accept(job.clone(), Ok(empty.clone()));
+            assert_eq!(state.current_registry_coverage(true), registry_coverage(&empty));
+            // Stopping per-project work does not erase the registry receipt.
+            state.cancel();
+            assert_eq!(state.current_registry_coverage(true), registry_coverage(&empty));
+            state.start();
+            state.cancel();
+            assert_eq!(state.current_registry_coverage(true), None);
+            // The late inventory of the cancelled refresh is never adopted.
+            state.accept(job.clone(), Ok(invalid.clone()));
+            assert_eq!(state.current_registry_coverage(true), None);
+            state.sync(Some((1,2)));
+            assert_eq!(state.current_registry_coverage(true), None);
+        }
+    }
+
+    #[test]
+    fn all_project_catalogs_render_truthful_registry_empty_states_in_both_languages() {
+        use crate::settings::Locale;
+        for (view, job) in [("Tasks",Job::Inventory), ("Incidents",Job::Inventory), ("Worktrees",Job::CheckoutInventory)] {
+            for locale in [Locale::English, Locale::Czech] {
+                for (receipt, expected, extra) in [
+                    (assembled_registry(vec![],0), "No registered projects.", None),
+                    (assembled_registry(vec![],3), "No valid project registrations.",
+                        Some("Results exclude {invalid} invalid registrations.")),
+                    (json!({"success":true,"projects":[],"snapshot_stale":true,
+                        "desktop_read_source":"local_registry_hub_unavailable"}),
+                        "No project rows loaded.", Some("Current registry coverage not confirmed.")),
+                ] {
+                    let mut app = Desktop::ready_for_test();
+                    app.repo.clear();
+                    app.service = Some(true);
+                    app.locale = locale;
+                    (app.page, app.view) = view_destination(view).unwrap();
+                    let key = app.global_tasks_key();
+                    app.global_tasks.sync(key);
+                    app.global_tasks.attempted = true;
+                    app.global_tasks.accept(job.clone(), Ok(receipt));
+                    let ctx = egui::Context::default();
+                    ctx.enable_accesskit();
+                    theme::install(&ctx);
+                    let frame = |app: &mut Desktop| {
+                        crate::run_ui_frame(&ctx, egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0,1100.0))),
+                            ..Default::default()
+                        }, |ui| app.render_global_tasks(ui,&ctx)).platform_output.accesskit_update.unwrap()
+                    };
+                    for _ in 0..3 { frame(&mut app); }
+                    let tree = frame(&mut app);
+                    let visible = |label: &str| tree.nodes.iter().any(|(_,node)|
+                        node.label().or_else(|| node.value()) == Some(label));
+                    assert!(visible(translations::text(locale,expected)), "{view}: {expected}");
+                    if expected != "No registered projects." {
+                        assert!(!visible(translations::text(locale,"No registered projects.")));
+                    }
+                    if let Some(extra) = extra {
+                        let label = translations::text(locale,extra).replace("{invalid}","3");
+                        assert!(visible(&label), "{view}: {label}");
+                    }
+                    assert!(app.operations.is_empty(), "catalog renders without an extra scoped operation");
+                }
+            }
+        }
     }
 
     #[test]

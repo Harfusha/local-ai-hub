@@ -87,7 +87,7 @@ def test_start_hook_routes_available_actions_without_hub_or_transcript(tmp_path,
             assert "local_ai_repo/search(root,query,limit)" in output
             assert "local_ai_artifact/source(root,path,line_start,line_end)" in output
             assert "local_ai_repo/batch_replace(root,edits[path,old,new])" in output
-            assert "Laya output as advisory" in output
+            assert "Laya: ready, typed advice only." in output
             assert "private.jsonl" not in output
             assert len(output) <= 512
     assert not (tmp_path / ".local-ai-hub").exists()
@@ -101,7 +101,8 @@ def test_start_hook_fails_open_when_capability_discovery_unavailable(monkeypatch
 
     monkeypatch.setattr("local_ai_hub.config.load_config", unavailable)
     text = _host_context_guidance()
-    assert "host permissions and live schema govern" in text
+    assert "Host rules/permissions and live schema govern." in text
+    assert "Never repeat uncertain writes." in text
     assert "local_ai_repo/" not in text
     assert "Laya" not in text
 

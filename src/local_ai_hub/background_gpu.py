@@ -8,7 +8,7 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any
+from typing import Any, Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -88,7 +88,8 @@ def _gpu_only_preprocessing_model(model: str) -> bool:
     return model.strip().casefold().startswith("qwen3.5:4b")
 
 
-def _isolated_igpu_config(config: dict[str, Any], model: str) -> dict[str, Any] | None:
+def _isolated_igpu_config(config: dict[str, Any], model: str,
+                          missing_artifact: Callable[[], None] | None = None) -> dict[str, Any] | None:
     """Use only registered local artifacts and an unambiguous Intel integrated adapter."""
     if os.name != "nt" or _gpu_only_preprocessing_model(model):
         return None
@@ -97,10 +98,6 @@ def _isolated_igpu_config(config: dict[str, Any], model: str) -> dict[str, Any] 
     candidates = [row for row in intel if row.get("integrated") is True and row.get("name")]
     if len(candidates) != 1 or sum(row.get("name") == candidates[0]["name"] for row in intel) != 1:
         return None
-    artifacts = _local_preprocessing_artifacts(config, model)
-    if artifacts is None:
-        return None
-    root, entries = artifacts
     port = 12439
     routes = config.get("llama_cpp", {}).get("models", {})
     urls = [row.get("url", "") for row in routes.values() if isinstance(row, dict)]
@@ -110,6 +107,11 @@ def _isolated_igpu_config(config: dict[str, Any], model: str) -> dict[str, Any] 
             return None
     except (TypeError, ValueError):
         return None
+    artifacts = (_local_preprocessing_artifacts(config, model, missing_artifact)
+                 if missing_artifact is not None else _local_preprocessing_artifacts(config, model))
+    if artifacts is None:
+        return None
+    root, entries = artifacts
     endpoint = f"http://127.0.0.1:{port}"
     context = _native_preprocessing_context(config)
     from .hardware import measured_meteor_lake_igpu
@@ -136,7 +138,8 @@ def _isolated_igpu_config(config: dict[str, Any], model: str) -> dict[str, Any] 
                                      for name, entry in entries.items()}}}
 
 
-def _isolated_cuda_config(config: dict[str, Any], model: str) -> dict[str, Any] | None:
+def _isolated_cuda_config(config: dict[str, Any], model: str,
+                          missing_artifact: Callable[[], None] | None = None) -> dict[str, Any] | None:
     """A distinct owned CUDA router, never the foreground runner or Vulkan."""
     from .llama_cpp_runtime import MANAGED_MODEL_ASSETS, LlamaCppManagedRuntime
     if model not in MANAGED_MODEL_ASSETS or LlamaCppManagedRuntime._host_platform() != ("win32", "amd64"):
@@ -145,10 +148,6 @@ def _isolated_cuda_config(config: dict[str, Any], model: str) -> dict[str, Any] 
               if isinstance(gpu, dict) and gpu.get("vendor") == "nvidia"]
     if len(nvidia) != 1 or not nvidia[0].get("name"):
         return None
-    artifacts = _local_preprocessing_artifacts(config, model)
-    if artifacts is None:
-        return None
-    root, entries = artifacts
     port = 12441
     urls = [row.get("url", "") for row in config.get("llama_cpp", {}).get("models", {}).values() if isinstance(row, dict)]
     urls.extend([config.get("server", {}).get("ollama_url", ""), config.get("background_gpu", {}).get("cpu_ollama_url", "")])
@@ -157,6 +156,11 @@ def _isolated_cuda_config(config: dict[str, Any], model: str) -> dict[str, Any] 
             return None
     except (TypeError, ValueError):
         return None
+    artifacts = (_local_preprocessing_artifacts(config, model, missing_artifact)
+                 if missing_artifact is not None else _local_preprocessing_artifacts(config, model))
+    if artifacts is None:
+        return None
+    root, entries = artifacts
     endpoint = f"http://127.0.0.1:{port}"
     qualified_qwen4 = model == "qwen3.5:4b-q4_K_M" and len(entries) == 1
     context = 65536 if qualified_qwen4 else _native_preprocessing_context(config)
@@ -178,24 +182,34 @@ def _native_preprocessing_context(config: dict[str, Any]) -> int:
     return max(4096, min(8192, int(background.get("context_tokens", 8192))))
 
 
-def _native_gpu_preprocessing_config(config: dict[str, Any], model: str) -> dict[str, Any] | None:
+def _native_gpu_preprocessing_config(config: dict[str, Any], model: str,
+                                     missing_artifact: Callable[[], None] | None = None) -> dict[str, Any] | None:
     profile = config.get("_hardware", {}).get("profile", config.get("hardware", {}).get("profile"))
     if profile == "cpu":
         return None
+
+    def candidate(resolver):
+        return (resolver(config, model, missing_artifact)
+                if missing_artifact is not None else resolver(config, model))
+
     if profile == "integrated":
         # Do not silently use a dedicated GPU when the integrated profile was selected.
-        return _isolated_igpu_config(config, model)
-    return _isolated_cuda_config(config, model) or _isolated_igpu_config(config, model)
+        return candidate(_isolated_igpu_config)
+    return candidate(_isolated_cuda_config) or candidate(_isolated_igpu_config)
 
 
 def preprocessing_asset_specs(config: dict[str, Any], model: str) -> dict[str, tuple] | None:
     """Return registered metadata for the active preprocessing role graph."""
     from .model_distribution import DISTRIBUTION_REGISTRY
     from .llama_cpp_runtime import MANAGED_MODEL_ASSETS
+    from .basalt_profiles import experimental_mini
     prep = config.get("preprocessing", {})
     names = [model]
     if prep.get("cascade_enabled", True):
-        names.extend(name for name in (prep.get("draft_model"), prep.get("refiner_model")) if name)
+        # The foreground MiniCPM native route is text-only; it is not an
+        # optional structured preprocessing artifact or worker candidate.
+        names.extend(name for name in (prep.get("draft_model"), prep.get("refiner_model"))
+                     if name and not experimental_mini(name))
     names = list(dict.fromkeys(names))
     entries = {}
     for name in names:
@@ -224,7 +238,8 @@ def preprocessing_model_roots(config: dict[str, Any]) -> list[Path]:
     return roots
 
 
-def _local_preprocessing_artifacts(config: dict[str, Any], model: str) -> tuple[Path, dict[str, tuple]] | None:
+def _local_preprocessing_artifacts(config: dict[str, Any], model: str,
+                                   missing_artifact: Callable[[], None] | None = None) -> tuple[Path, dict[str, tuple]] | None:
     entries = preprocessing_asset_specs(config, model)
     if not entries:
         return None
@@ -237,6 +252,8 @@ def _local_preprocessing_artifacts(config: dict[str, Any], model: str) -> tuple[
         except OSError:
             return False
     root = next((root for root in roots if all(available(root, entry) for entry in entries.values())), None)
+    if root is None and missing_artifact is not None:
+        missing_artifact()
     return (root, entries) if root is not None else None
 
 
@@ -284,8 +301,15 @@ class IdleGPUWorker:
         prep_cfg = config.get("preprocessing", {})
         prep_cfg = prep_cfg if isinstance(prep_cfg, dict) else {}
         self.model = str(prep_cfg.get("model") or config.get("models", {}).get("background_code", "") or "")
-        self._preprocessing_models = frozenset(str(name) for name in (self.model,
-            prep_cfg.get("draft_model"), prep_cfg.get("refiner_model")) if isinstance(name, str) and name)
+        from .basalt_profiles import experimental_mini
+        self._primary_structured_model_unsupported = experimental_mini(self.model)
+        optional_models = tuple(name for name in (prep_cfg.get("draft_model"), prep_cfg.get("refiner_model"))
+                                if isinstance(name, str) and name and not experimental_mini(name))
+        self._preprocessing_models = frozenset(name for name in (self.model, *optional_models)
+                                               if name and not experimental_mini(name))
+        if self._primary_structured_model_unsupported:
+            self.enabled = False
+            self._preprocessing_models = frozenset()
         self._resident_model: str | None = None
         self._cpu_resident_model: str | None = None
         self.idle_seconds = max(0.0, float(self.cfg.get("idle_seconds", 60.0)))
@@ -297,7 +321,8 @@ class IdleGPUWorker:
             self._exclusive_parallel = min(32, max(1, int(exclusive_cfg.get("model_parallel", self.parallel))))
         except (ValueError, TypeError, OverflowError):
             self._exclusive_parallel = self.parallel
-        self.cpu_fallback_enabled = self.cfg.get("cpu_fallback_enabled", False) is True
+        self.cpu_fallback_enabled = (self.cfg.get("cpu_fallback_enabled", False) is True
+                                     and not self._primary_structured_model_unsupported)
         self.cpu_parallel = 1
         self.cpu_endpoint = str(self.cfg.get("cpu_ollama_url", "http://127.0.0.1:11439")).rstrip("/")
         self.request_timeout = max(5.0, float(self.cfg.get("request_timeout_seconds", 75.0)))
@@ -383,7 +408,20 @@ class IdleGPUWorker:
         bg_ollama["gpu_overhead_bytes"] = int(self.cfg.get("gpu_overhead_bytes", bg_ollama.get("gpu_overhead_bytes", 268435456)))
         from .llama_cpp_runtime import MANAGED_MODEL_ASSETS
         native_only = self.model in MANAGED_MODEL_ASSETS
-        native_gpu = _native_gpu_preprocessing_config(config, self.model) if self.enabled else None
+        gpu_artifacts_missing = False
+
+        def note_missing_gpu_artifact():
+            nonlocal gpu_artifacts_missing
+            gpu_artifacts_missing = True
+
+        native_gpu = (_native_gpu_preprocessing_config(config, self.model, note_missing_gpu_artifact)
+                      if self.enabled and native_only else
+                      _native_gpu_preprocessing_config(config, self.model) if self.enabled else None)
+        # Retry only an otherwise eligible registered native route whose known
+        # local artifact graph did not have a complete root at construction.
+        self._native_gpu_artifacts_missing = bool(
+            self.enabled and native_only and native_gpu is None and gpu_artifacts_missing
+        )
         if native_gpu is not None:
             bg_config.update(native_gpu)
             bg_ollama["enabled"] = False
@@ -394,8 +432,9 @@ class IdleGPUWorker:
             bg_config["scheduler"]["max_parallel"] = 1
             bg_ollama["num_parallel"] = 1
             bg_config.setdefault("model_execution", {}).setdefault("background", {})["parallel"] = 1
-        elif native_only:
-            # Do not silently substitute an Ollama tag for the registered GGUF.
+        elif native_only or self._primary_structured_model_unsupported:
+            # Do not silently substitute an Ollama tag for the registered GGUF
+            # or a text-only foreground Basalt route.
             self.enabled = False
             bg_ollama["enabled"] = False
         self.runtime = OllamaRuntime(bg_config, managed_name="ollama-background")
@@ -428,7 +467,10 @@ class IdleGPUWorker:
         })
         self._cpu_route_unavailable = False
         self._cpu_route_recheck_at = 0.0
-        if cpu_ollama.get("enabled") is not True or native_only:
+        if self._primary_structured_model_unsupported:
+            cpu_ollama["enabled"] = False
+            self._cpu_route_unavailable = True
+        elif cpu_ollama.get("enabled") is not True or native_only:
             cpu_ollama["enabled"] = False
             native_cpu = _isolated_cpu_config(config, self.model, cpu_context, self._cpu_threads)
             if native_cpu is not None:
@@ -1124,45 +1166,89 @@ class IdleGPUWorker:
                 and isinstance(preprocessing, dict)
                 and preprocessing.get("cpu_runs_during_foreground") is True)
 
+    def native_gpu_artifact_pending(self, model: str) -> bool:
+        """The current dedicated model is waiting for its registered native artifacts."""
+        if (not getattr(self, "_native_gpu_artifacts_missing", False)
+                or self.enabled or self.cfg.get("enabled", True) is not True):
+            return False
+        configured = self.config.get("background_gpu", {})
+        if not isinstance(configured, dict) or configured.get("enabled", True) is not True:
+            return False
+        preprocessing = self.config.get("preprocessing", {})
+        preprocessing = preprocessing if isinstance(preprocessing, dict) else {}
+        selected = str(preprocessing.get("model") or self.config.get("models", {}).get("background_code", "") or "")
+        return selected == self.model == model
+
     def _refresh_registered_cpu_route(self) -> None:
-        """Recover after local artifacts appear, without starting a provider."""
-        if not getattr(self, "_cpu_route_unavailable", False):
+        """Recover eligible registered lanes after local artifacts appear, without starting a provider."""
+        def cpu_missing():
+            return (getattr(self, "_cpu_route_unavailable", False)
+                    and not _gpu_only_preprocessing_model(getattr(self, "model", "")))
+
+        def gpu_missing():
+            return self.native_gpu_artifact_pending(getattr(self, "model", ""))
+
+        if not (cpu_missing() or gpu_missing()):
             return
         if not self._setup_lock.acquire(blocking=False):
             return
         try:
             now = time.monotonic()
-            if self._closed or not self._cpu_route_unavailable or now < self._cpu_route_recheck_at:
+            if self._closed or not (cpu_missing() or gpu_missing()) or now < self._cpu_route_recheck_at:
                 return
             self._cpu_route_recheck_at = now + 5.0
-            context = self._cpu_config["model_execution"]["background"]["context_tokens"]
-            route = _isolated_cpu_config(self.config, self.model, context, self._cpu_threads)
-            if route is None:
-                return
-            cpu_config = {**self._cpu_config, **route}
-            runtime = OllamaRuntime(cpu_config, managed_name="ollama-background-cpu")
-            policy = ModelExecutionPolicy(cpu_config)
-            self.cpu_runtime, self.cpu_policy, self._cpu_config = runtime, policy, cpu_config
-            self._cpu_route_unavailable = False
-            if self.cfg.get("enabled", True) and not self.enabled:
-                gpu_route = _native_gpu_preprocessing_config(self.config, self.model)
-                if gpu_route is not None:
+            if cpu_missing():
+                context = self._cpu_config["model_execution"]["background"]["context_tokens"]
+                route = _isolated_cpu_config(self.config, self.model, context, self._cpu_threads)
+                if route is not None:
+                    cpu_config = {**self._cpu_config, **route}
+                    runtime = OllamaRuntime(cpu_config, managed_name="ollama-background-cpu")
+                    policy = ModelExecutionPolicy(cpu_config)
+                    self.cpu_runtime, self.cpu_policy, self._cpu_config = runtime, policy, cpu_config
+                    self._cpu_route_unavailable = False
+            if not self._closed and gpu_missing():
+                still_missing = False
+
+                def note_missing_gpu_artifact():
+                    nonlocal still_missing
+                    still_missing = True
+
+                gpu_route = _native_gpu_preprocessing_config(self.config, self.model, note_missing_gpu_artifact)
+                # Unsupported or changed authority is not a missing artifact.
+                # Keep the pending owner until successful adoption, including
+                # a setup failure before any provider was started.
+                if gpu_route is None:
+                    self._native_gpu_artifacts_missing = still_missing
+                if gpu_route is not None and not self._closed and gpu_missing():
                     bg_config = copy.deepcopy(self._bg_config)
                     bg_config.update(gpu_route)
                     bg_config.setdefault("ollama", {})["enabled"] = False
+                    bg_config["features"] = {**bg_config.get("features", {}),
+                                             "pull_models_during_setup": False, "vision": False}
                     bg_config["scheduler"]["max_parallel"] = 1
                     bg_config["ollama"]["num_parallel"] = 1
                     bg_config.setdefault("model_execution", {}).setdefault("background", {})["parallel"] = 1
-                    gpu_runtime = OllamaRuntime(bg_config, managed_name="ollama-background")
-                    gpu_policy = ModelExecutionPolicy(bg_config)
+                    try:
+                        gpu_runtime = OllamaRuntime(bg_config, managed_name="ollama-background")
+                        gpu_policy = ModelExecutionPolicy(bg_config)
+                    except (OSError, RuntimeError, TypeError, ValueError):
+                        self._last_error = "registered_preprocessing_gpu_route_setup_failed"
+                        return
+                    if self._closed or not gpu_missing():
+                        return
                     self.runtime, self.policy, self._bg_config = gpu_runtime, gpu_policy, bg_config
                     self.parallel = self._normal_parallel = self._exclusive_parallel = 1
+                    self._native_gpu_artifacts_missing = False
+                    if self._last_error == "registered_preprocessing_gpu_route_setup_failed":
+                        self._last_error = None
                     self.enabled = True
         finally:
             self._setup_lock.release()
 
     def preprocessing_route_error(self) -> str | None:
         """Report a configured route blocker only when no GPU lane can serve."""
+        if getattr(self, "_primary_structured_model_unsupported", False):
+            return "basalt_mini_request_unsupported"
         self._refresh_registered_cpu_route()
         if (not self.enabled and self.cpu_fallback_enabled
                 and getattr(self, "_cpu_route_unavailable", False)):
@@ -1170,6 +1256,8 @@ class IdleGPUWorker:
         return None
 
     def ready(self, *, server_online: bool | None = None) -> bool:
+        if getattr(self, "_primary_structured_model_unsupported", False):
+            return False
         self._refresh_registered_cpu_route()
         try:
             from .operational_mode import load_operational_mode, preprocessing_mode_ready
@@ -1922,6 +2010,10 @@ class IdleGPUWorker:
     def generate_many(self, tasks: list[dict[str, Any]], *, preprocessing: bool = False) -> list[dict[str, Any]]:
         if not tasks:
             return []
+        if getattr(self, "_primary_structured_model_unsupported", False):
+            from .basalt_profiles import mini_plain_predispatch_rejection
+            return [mini_plain_predispatch_rejection(
+                "Experimental MiniCPM admits only plain text, not structured preprocessing") for _ in tasks]
         all_results: list[dict[str, Any]] = []
         batch_start = 0
         while batch_start < len(tasks):
@@ -2118,7 +2210,9 @@ class IdleGPUWorker:
         server_online = bool(lease and self.runtime.is_online())
         cuda = getattr(self, "_bg_config", {}).get("_preprocessing_cuda")
         candidate = cuda or getattr(self, "_bg_config", {}).get("_preprocessing_igpu")
-        qualified_device = getattr(self.runtime, "qualified_preprocessing_device", lambda: None)()
+        unsupported_primary = bool(getattr(self, "_primary_structured_model_unsupported", False))
+        qualified_device = (None if unsupported_primary else
+                            getattr(self.runtime, "qualified_preprocessing_device", lambda: None)())
         cpu_policy_only = (self.cfg.get("enabled") is False and self.cpu_fallback_enabled
                            and not self.enabled)
         preferred = "cpu" if cpu_policy_only else "cuda" if cuda else "integrated_gpu"
@@ -2130,7 +2224,8 @@ class IdleGPUWorker:
             "preprocessing_accelerator": {
                 "preferred": preferred,
                 "qualified": bool(qualified_device),
-                "reason": "cpu_preprocessing_policy" if cpu_policy_only else
+                "reason": "basalt_mini_request_unsupported" if unsupported_primary else
+                    "cpu_preprocessing_policy" if cpu_policy_only else
                     ("verified_owned_cuda_device" if cuda else "verified_owned_sycl_device") if qualified_device else
                     ("isolated_cuda_candidate_not_running_or_unqualified" if cuda else "isolated_sycl_candidate_not_running_or_unqualified") if candidate else "isolated_non_vulkan_igpu_provider_unavailable",
                 "device": qualified_device,
@@ -2145,7 +2240,8 @@ class IdleGPUWorker:
             "cpu_fallback": {
                 "enabled": self.cpu_fallback_enabled,
                 "route_available": not getattr(self, "_cpu_route_unavailable", False),
-                "route_error": ("registered_preprocessing_cpu_route_unavailable"
+                "route_error": ("basalt_mini_request_unsupported" if unsupported_primary else
+                                "registered_preprocessing_cpu_route_unavailable"
                                 if getattr(self, "_cpu_route_unavailable", False) else None),
                 "endpoint": self.cpu_endpoint,
                 "parallel": self.cpu_parallel,

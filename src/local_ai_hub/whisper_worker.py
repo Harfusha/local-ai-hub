@@ -55,20 +55,39 @@ def load_verified_checkpoint(path: str, expected_digest: str, deadline: float, l
                 or _file_signature(before) != _file_signature(path_info)
                 or not 0 < before.st_size <= 5 * 1024**3):
             raise ValueError("invalid Whisper weights")
+        expected_signature = _file_signature(before)
         digest = hashlib.sha256()
-        while True:
+        remaining = before.st_size
+        while remaining:
             _check(deadline)
-            block = weights.read(1024 * 1024)
-            if not block:
-                break
+            # Read the descriptor directly so Python's buffered reader cannot
+            # prefetch bytes beyond the admitted checkpoint size.
+            block = os.read(weights.fileno(), min(1024 * 1024, remaining))
+            _check(deadline)
+            if not block or len(block) > remaining:
+                raise ValueError("Whisper checkpoint changed while it was verified")
             digest.update(block)
+            remaining -= len(block)
+        # Observe EOF without consuming a growing file beyond its admitted size.
+        _check(deadline)
+        extra = os.read(weights.fileno(), 1)
+        _check(deadline)
+        if extra:
+            raise ValueError("Whisper checkpoint changed while it was verified")
         if digest.hexdigest() != expected_digest:
             raise WhisperCheckpointError("Whisper checkpoint failed the immutable hash check")
+        # Reject known drift before invoking the deserializer, not just after.
+        # Keep the existing final identity fence after the same-handle load.
+        if (_file_signature(os.fstat(weights.fileno())) != expected_signature
+                or _file_signature(Path(path).lstat()) != expected_signature):
+            raise ValueError("Whisper checkpoint changed before loading")
         weights.seek(0)
+        _check(deadline)
         checkpoint = loader(weights, map_location="cpu", weights_only=True)
-        if (_file_signature(os.fstat(weights.fileno())) != _file_signature(before)
-                or _file_signature(Path(path).lstat()) != _file_signature(before)):
+        if (_file_signature(os.fstat(weights.fileno())) != expected_signature
+                or _file_signature(Path(path).lstat()) != expected_signature):
             raise ValueError("Whisper checkpoint changed while loading")
+        _check(deadline)
         return checkpoint
 
 

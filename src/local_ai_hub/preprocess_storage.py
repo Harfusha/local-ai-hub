@@ -1010,51 +1010,94 @@ class PreprocessStorageMixin:
             self._db_maintenance_lock.release()
 
     def search_project_business_logic(self, root: str, query: str, limit: int = 4, *,
-                                      offset: int = 0, expected_revision: str | None = None) -> dict[str, Any]:
-        """Search generated file drafts and recheck each matching source."""
+                                      offset: int = 0, expected_revision: str | None = None,
+                                      match_mode: str = "all") -> dict[str, Any]:
+        """Search exact indexed pages or a bounded one-shot relevant task context."""
         from . import preprocess as services_module
+        from .monotonic_deadline import current_deadline
         from .preprocess_cards import (
             _business_logic_page_digest, _business_logic_query_terms, _business_logic_terms, _project_business_logic_evidence,
             _refresh_project_business_logic_freshness,
         )
 
         terms = _business_logic_query_terms(query)
-        if (not terms or len(terms) > 8 or type(limit) is not int or not 1 <= limit <= 8
+        if match_mode == "relevant":
+            # Preserve the order of the caller's high-signal anchors when a
+            # compound expands into more than eight indexed lexical terms.
+            import re
+            ordered = dict.fromkeys(word for word in re.findall(r"[^\W_]+", query.casefold(), re.UNICODE)
+                                    if word in terms)
+            terms = set(list(ordered)[:8])
+        ranked = match_mode == "relevant"
+        if (match_mode not in {"all", "relevant"} or (ranked and (offset or expected_revision))
+                or not terms or len(terms) > 8 or type(limit) is not int or not 1 <= limit <= 8
                 or type(offset) is not int or not 0 <= offset <= 10_000_000
                 or (offset and not expected_revision)):
             return {"status": "invalid_query", "matches": [], "truncated": False}
+        parent = current_deadline()
+
+        def expired() -> bool:
+            return parent is not None and parent.is_expired
+
+        def deadline_result(*, not_started: bool = False) -> dict[str, Any]:
+            return {"status": "request_deadline_exceeded", "matches": [], "truncated": True,
+                    "search_deadline_exceeded": True,
+                    **({"operation_not_started": True} if not_started else {})}
+
+        if expired():
+            return deadline_result(not_started=True)
         resolved = self._root(root)
+        if expired():
+            return deadline_result()
         placeholders = ",".join("?" for _ in terms)
         try:
             deadline = services_module.time.monotonic() + 1.0
+            if parent is not None:
+                deadline = min(deadline, parent.deadline)
             positions: dict[str, int] = {}
             catalog_revision = None
             with services_module.closing(self._read_connection(
                 deadline=deadline,
             )) as con:
+                # Rank ordinary task context by the number of matching
+                # query anchors. One incidental term cannot admit a draft
+                # when the task supplied multiple meaningful terms.
+                minimum = min(2, len(terms)) if ranked else len(terms)
+                comparison = ">=" if ranked else "="
+                ordering = "t.matched DESC,f.path,t.input_digest" if ranked else "f.path,t.input_digest"
                 sql = f"""WITH candidates AS (
-                           SELECT path,input_digest FROM project_business_logic_terms
+                           SELECT path,input_digest,COUNT(*) AS matched FROM project_business_logic_terms
                            WHERE root=? AND term IN ({placeholders})
-                           GROUP BY path,input_digest HAVING COUNT(*)=?
+                           GROUP BY path,input_digest HAVING COUNT(*){comparison}?
                        )
                        SELECT f.path,f.content_hash,f.card_key,c.card_json,c.model,p.input_digest,p.draft_json
                        FROM candidates t JOIN project_business_logic_pages p
                          ON p.root=? AND p.path=t.path AND p.input_digest=t.input_digest
                        JOIN file_refs f ON f.root=p.root AND f.path=p.path
-                       LEFT JOIN content_cards c ON c.card_key=f.card_key ORDER BY f.path,t.input_digest"""
-                params = (resolved, *sorted(terms), len(terms), resolved)
-                rows = con.execute(sql + " LIMIT 65 OFFSET ?", (*params, offset)).fetchall()
+                       LEFT JOIN content_cards c ON c.card_key=f.card_key ORDER BY {ordering}"""
+                params = (resolved, *sorted(terms), minimum, resolved)
+                # A context request only needs four drafts; bound source
+                # revalidation to sixteen candidate pages plus a sentinel.
+                candidate_limit = 16 if ranked else 64
+                rows = con.execute(sql + " LIMIT ? OFFSET ?", (*params, candidate_limit + 1, offset)).fetchall()
+                if expired():
+                    return deadline_result()
                 state = con.execute("SELECT card_json FROM project_cards WHERE root=?", (resolved,)).fetchone()
                 search_revision = None
-                try:
-                    search_revision = _business_search_revision(con, resolved, terms)
-                except (TypeError, TimeoutError, sqlite3.Error):
-                    pass
+                if not ranked and not expired():
+                    try:
+                        search_revision = _business_search_revision(con, resolved, terms)
+                    except (TypeError, TimeoutError, sqlite3.Error):
+                        pass
                 if expected_revision and search_revision != expected_revision:
+                    if not search_revision and expired():
+                        return deadline_result()
                     return {"status": "search_changed" if search_revision else "search_scan_budget_exceeded",
                             "matches": [], "truncated": True, "restart_query": f"business logic search {query}"}
-                positions = {str(row["path"]): -1 for row in rows[:64]}
-                if positions:
+                # Ordinary context consumes source citations, not public
+                # source-page navigation or a resumable exact-search cursor.
+                positions = {} if ranked else {str(row["path"]): -1 for row in rows[:64]}
+                if positions and not expired():
                     try:
                         catalog_revision, _, _ = _business_catalog_page(con, resolved, -1, deadline, positions)
                     except (TimeoutError, sqlite3.OperationalError):
@@ -1070,27 +1113,66 @@ class PreprocessStorageMixin:
             matches = []
             stale = 0
             consumed = 0
-            for row in rows[:64]:
-                consumed += 1
+            deadline_exhausted = False
+            for row in rows[:candidate_limit]:
+                if expired():
+                    deadline_exhausted = True
+                    break
                 inventory = _project_business_logic_evidence(
                     resolved, [row], total_files=1, max_evidence=64, per_file_limit=64,
                 )
-                if _business_logic_page_digest(inventory) != row["input_digest"]:
+                if expired():
+                    deadline_exhausted = True
+                    break
+                inventory_digest = _business_logic_page_digest(inventory)
+                if expired():
+                    deadline_exhausted = True
+                    break
+                if inventory_digest != row["input_digest"]:
+                    consumed += 1
                     stale += 1
                     continue
                 saved = services_module.json.loads(row["draft_json"])
-                fresh = _refresh_project_business_logic_freshness(resolved, saved)
+                if expired():
+                    deadline_exhausted = True
+                    break
+                fresh = _refresh_project_business_logic_freshness(
+                    resolved, saved, **({"deadline": parent.deadline} if parent is not None else {}),
+                )
+                if expired():
+                    # A timed-out observation is not a stale source witness or
+                    # a completed cursor row. Keep earlier admitted matches.
+                    deadline_exhausted = True
+                    break
+                consumed += 1
                 if not fresh:
                     stale += 1
                     continue
+                # A source may change or become unavailable after inventory
+                # admission. The refresh already removes unsupported claims;
+                # count its typed partial/stale observation without discarding
+                # any surviving current citations or issuing another read.
+                if fresh.get("freshness") == "stale_or_unavailable":
+                    stale += 1
                 path_terms = _business_logic_terms(str(row["path"]))
+                def claim_score(text: str) -> int:
+                    return len(terms & _business_logic_terms(text))
                 def relevant(text: str) -> bool:
-                    return bool(terms & _business_logic_terms(text)) or terms <= path_terms
+                    if ranked:
+                        return claim_score(text) >= minimum
+                    return bool(claim_score(text)) or terms <= path_terms
                 entities = fresh.get("entities", [])
                 for group in ("rules", "processes", "entities", "relationships"):
-                    fresh[group] = [item for item in fresh.get(group, []) if relevant(
-                        " ".join(str(item.get(key, "")) for key in ("title", "statement", "source_entity", "target_entity")),
-                    )][:8]
+                    if ranked:
+                        scored = [(claim_score(" ".join(str(item.get(key, "")) for key in (
+                            "title", "statement", "source_entity", "target_entity",
+                        ))), index, item) for index, item in enumerate(fresh.get(group, []))]
+                        fresh[group] = [item for score, index, item in sorted(scored, key=lambda row: (-row[0], row[1]))
+                                        if score >= minimum][:8]
+                    else:
+                        fresh[group] = [item for item in fresh.get(group, []) if relevant(
+                            " ".join(str(item.get(key, "")) for key in ("title", "statement", "source_entity", "target_entity")),
+                        )][:8]
                 endpoints = {str(item.get(key, "")).casefold() for item in fresh["relationships"]
                              for key in ("source_entity", "target_entity")}
                 for entity in entities:
@@ -1114,14 +1196,21 @@ class PreprocessStorageMixin:
                     break
             next_offset = offset + consumed
             more = consumed < len(rows)
-            result = {"status": "available", "matches": matches[:limit], "page_scan_status": scan_status,
+            result = {"status": "request_deadline_exceeded" if deadline_exhausted and not matches else "available",
+                    "matches": matches[:limit], "page_scan_status": scan_status,
                     "source_navigation": "available" if catalog_revision else "unavailable",
-                    "stale_candidates": stale, "truncated": more,
-                    "pagination_status": "available" if search_revision else "unavailable"}
+                    "stale_candidates": stale, "truncated": more or deadline_exhausted,
+                    "pagination_status": "available" if search_revision else "unavailable",
+                    **({"search_deadline_exceeded": True} if deadline_exhausted else {})}
+            if ranked:
+                result.update(match_mode="relevant", query_term_count=len(terms),
+                              minimum_claim_overlap=minimum, pagination_status="not_requested")
             if more and search_revision:
                 result["next_query"] = f"business logic search page {next_offset} {search_revision} {query}"
             return result
         except (services_module.sqlite3.Error, ValueError, TypeError, KeyError):
+            if expired():
+                return deadline_result()
             return {"status": "store_unavailable", "matches": [], "truncated": True}
 
     def project_business_logic_source_page(
@@ -1275,6 +1364,17 @@ class PreprocessStorageMixin:
         try:
             with services_module.closing(self._read_connection(deadline=deadline)) as con:
                 return project_go_graph(con, self._root(root), deadline=deadline)
+        except (services_module.sqlite3.Error, OSError, ValueError, TypeError):
+            return {"status": "store_unavailable", "relationships": [], "evidence": []}
+
+    def project_business_logic_php_graph(self, root: str) -> dict[str, Any]:
+        from . import preprocess as services_module
+        from .business_logic_php_graph import project_php_graph
+
+        deadline = services_module.time.monotonic() + 15.0
+        try:
+            with services_module.closing(self._read_connection(deadline=deadline)) as con:
+                return project_php_graph(con, self._root(root), deadline=deadline)
         except (services_module.sqlite3.Error, OSError, ValueError, TypeError):
             return {"status": "store_unavailable", "relationships": [], "evidence": []}
 
@@ -1517,6 +1617,17 @@ class PreprocessStorageMixin:
         }
         text = services_module.json_dumps(payload, ensure_ascii=False, separators=(",", ":"))
         return text[: max(256, int(max_chars))]
+
+    def live_counters(self) -> dict[str, Any]:
+        """Sample process-local work without reading the registry or model state."""
+        with self._stats_lock:
+            counters = {key: value for key, value in self._stats.items()
+                        if type(value) is int and value >= 0}
+            sampled_at = time.time()
+        # The public live-status projection owns the explicit field allowlist
+        # and suppresses all process-wide counters for scoped repositories.
+        return {"scope": "process_local_since_hub_start",
+                "sampled_at": sampled_at, "counters": counters}
 
     def stats(self) -> dict[str, Any]:
         from . import preprocess as services_module
