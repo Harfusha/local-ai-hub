@@ -188,7 +188,7 @@ def test_status_refreshes_same_size_evidence_with_restored_mtime(tmp_path, monke
     evidence = tmp_path / "evidence.json"
     evidence.write_text("first", encoding="utf-8")
     monkeypatch.setattr(matrix, "capability_evidence_path", lambda config: evidence)
-    monkeypatch.setattr(matrix, "load_capability_evidence", lambda config: {})
+    monkeypatch.setattr(matrix, "load_capability_evidence", lambda config, *, captured_bytes: {})
     monkeypatch.setattr(matrix, "load_capability_projections",
                         lambda config, **kw: ({"value": evidence.read_text(encoding="utf-8")}, {}))
     owner = SimpleNamespace(config={})
@@ -206,7 +206,7 @@ def test_status_does_not_cache_when_change_identity_unavailable(tmp_path, monkey
     evidence = tmp_path / "evidence.json"
     evidence.write_text("test", encoding="utf-8")
     monkeypatch.setattr(matrix, "capability_evidence_path", lambda config: evidence)
-    monkeypatch.setattr(matrix, "load_capability_evidence", lambda config: {})
+    monkeypatch.setattr(matrix, "load_capability_evidence", lambda config, *, captured_bytes: {})
     calls = []
     monkeypatch.setattr(matrix, "load_capability_projections",
                         lambda config, **kw: (calls.append(True) or {}, {}))

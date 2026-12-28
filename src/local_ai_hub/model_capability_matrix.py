@@ -11,7 +11,9 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
+import stat
 import platform
 from typing import Any, TypeGuard
 
@@ -1110,21 +1112,65 @@ def capability_evidence_path(config: Mapping[str, Any]) -> Path | None:
         return None
 
 
-def load_capability_evidence(config: Mapping[str, Any]) -> dict[str, Any]:
-    """Read the bounded versioned source snapshot; no derived flags are trusted."""
-    path = capability_evidence_path(config)
-    evidence: dict[str, Any] = {}
-    if path is not None:
+def read_capability_evidence_bytes(path: Path) -> bytes:
+    """Capture one bounded regular-file observation; never reread for parsing."""
+    before = path.stat()
+    if not stat.S_ISREG(before.st_mode) or not 0 <= before.st_size <= _MAX_EVIDENCE_BYTES:
+        raise ValueError("capability evidence is not a bounded regular file")
+
+    def stable(info: os.stat_result) -> tuple[int, int, int, int]:
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+    def exact(info: os.stat_result) -> tuple[int, int, int, int, int]:
+        return (*stable(info), info.st_ctime_ns)
+
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(opened.st_mode) or stable(opened) != stable(before)
+                    or exact(path.stat()) != exact(before)):
+                raise ValueError("capability evidence changed before read")
+            content = stream.read(before.st_size + 1)
+            finished = os.fstat(stream.fileno())
+        after = path.stat()
+    except FileNotFoundError as exc:
+        # A file observed before opening is not a stable missing snapshot.
+        raise ValueError("capability evidence changed during read") from exc
+    if (len(content) != before.st_size or exact(opened) != exact(finished)
+            or exact(before) != exact(after)):
+        raise ValueError("capability evidence changed during read")
+    return content
+
+
+_EVIDENCE_UNREAD = object()
+
+
+def load_capability_evidence(config: Mapping[str, Any], *, captured_bytes: Any = _EVIDENCE_UNREAD) -> dict[str, Any]:
+    """Parse bounded versioned source bytes; no derived flags are trusted."""
+    if captured_bytes is _EVIDENCE_UNREAD:
+        path = capability_evidence_path(config)
         try:
-            if path.is_file() and path.stat().st_size <= _MAX_EVIDENCE_BYTES:
-                def reject_constant(value: str) -> None:
-                    raise ValueError(f"non-finite JSON value: {value}")
-                obj = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject_constant)
-                if isinstance(obj, dict) and obj.get("schema_version") == SCHEMA_VERSION:
-                    evidence = obj
-        except (OSError, ValueError, UnicodeError, RecursionError):
-            evidence = {}
-    return evidence
+            captured_bytes = read_capability_evidence_bytes(path) if path is not None else None
+        except (OSError, ValueError):
+            captured_bytes = None
+    if not isinstance(captured_bytes, bytes) or len(captured_bytes) > _MAX_EVIDENCE_BYTES:
+        return {}
+    try:
+        def reject_constant(value: str) -> None:
+            raise ValueError(f"non-finite JSON value: {value}")
+
+        def finite_float(value: str) -> float:
+            result = float(value)
+            if not math.isfinite(result):
+                raise ValueError("non-finite JSON number")
+            return result
+
+        obj = json.loads(captured_bytes.decode("utf-8"), parse_constant=reject_constant,
+                         parse_float=finite_float)
+        return obj if isinstance(obj, dict) and obj.get("schema_version") == SCHEMA_VERSION else {}
+    except (ValueError, UnicodeError, RecursionError):
+        return {}
 
 
 def load_execution_manifest(config: Mapping[str, Any], *, evidence: Mapping[str, Any] | None = None) -> dict[str, Any]:

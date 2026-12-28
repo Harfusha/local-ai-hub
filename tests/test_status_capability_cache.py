@@ -10,7 +10,7 @@ def test_status_cache_ignores_derived_projections_but_tracks_inputs(tmp_path, mo
         "_execution_manifest": {"derived": [1]}, "_assist_manifest": {},
     })
     calls = []
-    monkeypatch.setattr(model_capability_matrix, "load_capability_evidence", lambda _config: {})
+    monkeypatch.setattr(model_capability_matrix, "load_capability_evidence", lambda _config, *, captured_bytes: {})
 
     def projections(config, *, evidence):
         calls.append(config["models"]["general"])
