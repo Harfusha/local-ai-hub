@@ -44,6 +44,12 @@ _LOAD_RETRY_SECONDS = 15.0
 _MEMORY_LOAD_RETRY_SECONDS = 300.0
 
 
+class _DirectPredictionReceipt:
+    """One direct GPU lease owner's last synchronous prediction receipt."""
+
+    returned = False
+
+
 def _reranker_load_retry_seconds(error: Exception) -> float:
     message = str(error).casefold()
     if (isinstance(error, MemoryError) or getattr(error, "winerror", None) == 1455
@@ -1218,7 +1224,12 @@ class Reranker:
         deadline: float | None = None, cancel_event: Any | None = None,
         static_sequence_length: int | None = None,
     ) -> Any | None:
+        receipt = getattr(self._execution_local, "direct_prediction_receipt", None)
         while True:
+            if receipt is not None:
+                # A subsequent load, prediction or fallback cannot inherit an
+                # earlier completed physical call's receipt.
+                receipt.returned = False
             if ((cancel_event is not None and cancel_event.is_set()) or _deadline_expired(deadline)):
                 return None
             if not self._ensure_model(allow_cpu_fallback=allow_cpu_fallback, qualification=qualification,
@@ -1311,6 +1322,11 @@ class Reranker:
                                 predict_pairs, show_progress_bar=False, **predict_kwargs,
                             ),
                         )
+                        if receipt is not None:
+                            # CrossEncoder or the owned worker returned its
+                            # score response. A later caller deadline does not
+                            # make this physical handoff remain in flight.
+                            receipt.returned = True
                 if (cancel_event is not None and cancel_event.is_set()) or _deadline_expired(deadline):
                     return None
                 if self._release_is_pending():
@@ -1807,6 +1823,11 @@ class Reranker:
         result: dict[str, Any] | None = None
         lease_lost: threading.Event | None = None
         self._execution_local.load_drained = False
+        previous_receipt = getattr(self._execution_local, "direct_prediction_receipt", None)
+        direct_receipt = (_DirectPredictionReceipt() if isinstance(reservation, tuple)
+                          and current_execution_budget() is None
+                          and (deadline is not None or cancel_event is not None) else None)
+        self._execution_local.direct_prediction_receipt = direct_receipt
         try:
             if isinstance(reservation, tuple):
                 store = getattr(self, "_gpu_reservation_store", None)
@@ -1874,7 +1895,23 @@ class Reranker:
                             and self._model is None and isinstance(result, dict)
                             and result.get("error_code") == "deadline_exceeded")
             self._execution_local.load_drained = False
-            uncertain = not auxiliary_result_is_terminal(result) and not drained_load
+            # This direct request ran synchronously on the lease-owning thread.
+            # A caller-visible timeout/cancel still discards the result; only
+            # release capacity when the exact physical prediction returned.
+            # Shared/budgeted workers and unknown cleanup retain their fence.
+            drained_prediction = (
+                direct_receipt is not None and direct_receipt.returned
+                and getattr(self._execution_local, "direct_prediction_receipt", None) is direct_receipt
+                and isinstance(result, dict)
+                and (result.get("error_code") == "deadline_exceeded" or result.get("cancelled") is True)
+                and not any(flag in result and result[flag] is not False for flag in (
+                    "outcome_unknown", "cleanup_unconfirmed", "in_progress", "preempted",
+                    "_lah_partial_response", "output_truncated", "partial",
+                ))
+                and not self._release_is_pending()
+            )
+            self._execution_local.direct_prediction_receipt = previous_receipt
+            uncertain = not auxiliary_result_is_terminal(result) and not (drained_load or drained_prediction)
             if isinstance(reservation, tuple) and not uncertain and not (lease_lost is not None and lease_lost.is_set()):
                 self._release_gpu_reservation(reservation)
             elif isinstance(reservation, tuple) and uncertain:
