@@ -834,7 +834,8 @@ def save_runtime_overrides(
 ) -> Path:
     """Atomically persist operator-managed overrides without rewriting config.toml."""
     if expected_revision is not None and (
-        len(expected_revision) != 64
+        not isinstance(expected_revision, str)
+        or len(expected_revision) != 64
         or any(char not in "0123456789abcdef" for char in expected_revision)
     ):
         raise ConfigError("runtime override revision is invalid")

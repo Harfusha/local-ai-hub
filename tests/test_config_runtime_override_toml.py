@@ -82,6 +82,15 @@ def test_new_runtime_override_is_written_in_current_schema(tmp_path):
     }
 
 
+@pytest.mark.parametrize("revision", [False, 1, [], {}])
+def test_runtime_override_update_rejects_non_string_revision(tmp_path, revision):
+    config_path = tmp_path / "config.toml"
+    config_path.write_text("", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="revision is invalid"):
+        save_runtime_overrides(config_path, {}, expected_revision=revision)
+
+
 def test_runtime_override_update_rejects_stale_revision_without_overwriting(tmp_path):
     config_path = tmp_path / "config.toml"
     config_path.write_text("", encoding="utf-8")
