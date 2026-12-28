@@ -251,6 +251,8 @@ def test_managed_fusion_keeps_raw_rerank_and_sixteen_candidate_budget(prepared,m
     assert owner.calls[-1]==([raw,raw[:-1]],True)
 
 def test_managed_default_repository_and_tool_callers_without_language(prepared,monkeypatch):
+    import threading
+    from local_ai_hub.scheduler import AffinityScheduler
     from local_ai_hub.service_repo_search import _repo_rag_search
     from local_ai_hub.tool_agent import ToolAwareLocalAgent
 
@@ -260,6 +262,18 @@ def test_managed_default_repository_and_tool_callers_without_language(prepared,m
     ws=store.workspace_id(str(a))
     svc.rag=store
     svc.config["features"]["reranker"]=False
+    # The deliberately bare services fixture does not construct an app
+    # scheduler. Exercise the real foreground admission context with a
+    # synthetic local condition, never a worker or serving model.
+    scheduler=AffinityScheduler.__new__(AffinityScheduler)
+    scheduler._cond=threading.Condition()
+    scheduler._auxiliary_foreground_count=0
+    scheduler._foreground_generation=0
+    scheduler._foreground_preempt_hook=None
+    scheduler._foreground_preempting=False
+    scheduler._background_gpu_lease=True
+    scheduler._last_foreground_activity=0.
+    monkeypatch.setattr(svc,"scheduler",scheduler,raising=False)
     actual_calls=[]
     original=svc.embed
     def observed(texts,*,query=False,**kw):
@@ -268,9 +282,17 @@ def test_managed_default_repository_and_tool_callers_without_language(prepared,m
         return original(texts,query=query,**kw)
     monkeypatch.setattr(svc,"embed",observed)
     raw="Jaký je limit výpůjček při poruše čteček?"
+    blocked,blocked_meta=_repo_rag_search(svc,str(a),raw,1)
+    assert blocked==[] and blocked_meta["success"] is False
+    assert blocked_meta["error_code"]=="gpu_preemption_unconfirmed" and blocked_meta["operation_not_started"] is True
+    assert not actual_calls and scheduler._background_gpu_lease is True
+    assert scheduler._auxiliary_foreground_count==0 and scheduler._foreground_generation==1
+
+    scheduler._background_gpu_lease=False
     rows,meta=_repo_rag_search(svc,str(a),raw,1)
     assert meta["success"] and rows and rows[0]["path"]=="a.py",(rows,meta)
     assert actual_calls[-1]==([raw,raw[:-1]],None)
+    assert scheduler._auxiliary_foreground_count==0 and scheduler._foreground_generation==2
     agent=ToolAwareLocalAgent.__new__(ToolAwareLocalAgent)
     agent.rag=store;agent.deterministic=None
     raw="What does the branch allow?"
