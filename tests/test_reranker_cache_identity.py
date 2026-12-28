@@ -10,6 +10,8 @@ import pytest
 
 from local_ai_hub.reranker_evaluation import OfflineEvaluationReranker
 
+pytestmark = pytest.mark.usefixtures("synthetic_torch_distribution")
+
 
 class _RevisionedCrossEncoder:
     def __init__(self, revision: str | None, score: float):
@@ -95,7 +97,11 @@ def test_reranker_cache_identity_separates_snapshot_and_runtime_fingerprint(tmp_
 )
 def test_reranker_rejects_invalid_prediction_scores(tmp_path, scores):
     model = _RevisionedCrossEncoder("c" * 40, 0.5)
-    model.predict = lambda _pairs, **_kwargs: scores
+    def predict(_pairs, **_kwargs):
+        model.predict_calls += 1
+        return scores
+
+    model.predict = predict
     reranker = _reranker(tmp_path, model)
 
     result = reranker.rerank("query", ["document"])
@@ -103,6 +109,7 @@ def test_reranker_rejects_invalid_prediction_scores(tmp_path, scores):
     assert result["success"] is False
     assert result["results"] == []
     assert result["error"]
+    assert model.predict_calls == 1
 
 
 def test_identical_concurrent_rerank_calls_share_execution_and_copy_results(tmp_path):

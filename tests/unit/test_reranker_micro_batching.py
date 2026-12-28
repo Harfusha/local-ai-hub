@@ -83,7 +83,7 @@ class _InterleavingModel:
         return [0.5] * len(pairs)
 
 
-def test_concurrent_reranks_interleave_between_two_pair_micro_batches(tmp_path: Path) -> None:
+def test_concurrent_reranks_interleave_between_two_pair_micro_batches(tmp_path: Path, synthetic_torch_distribution) -> None:
     reranker = Reranker({
         "server": {"state_dir": str(tmp_path)},
         "models": {"reranker": "fake-reranker", "reranker_device": "cpu"},
@@ -117,7 +117,7 @@ def test_concurrent_reranks_interleave_between_two_pair_micro_batches(tmp_path: 
     assert model.calls[1] == ["B0"]
 
 
-def test_foreground_rerank_enters_between_background_batches_with_real_gate(tmp_path, monkeypatch):
+def test_foreground_rerank_enters_between_background_batches_with_real_gate(tmp_path, monkeypatch, synthetic_torch_distribution):
     """Use production gate and predict lock; only model inference is replaced."""
     reranker = Reranker({
         "server": {"state_dir": str(tmp_path)},

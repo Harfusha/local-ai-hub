@@ -23,6 +23,21 @@ from tests import offline_support
 
 
 @pytest.fixture
+def synthetic_torch_distribution(monkeypatch):
+    """Provide only the distribution receipt for an explicitly fake Torch model."""
+    from local_ai_hub import auxiliary_execution
+
+    installed_version = auxiliary_execution.importlib.metadata.version
+
+    def version(package):
+        if package == "torch":
+            return "9.9.9+synthetic"
+        return installed_version(package)
+
+    monkeypatch.setattr(auxiliary_execution.importlib.metadata, "version", version)
+
+
+@pytest.fixture
 def expired_sqlite_transaction(monkeypatch):
     from local_ai_hub import sqlite_support
 
