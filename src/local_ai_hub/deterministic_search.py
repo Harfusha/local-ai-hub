@@ -999,6 +999,22 @@ class DeterministicSearchMixin:
                     continue
             return False
 
+        def prewrite_failure(
+            status_code: int, code: str, message: str, path: str,
+            *, inspection_error: BaseException | None = None,
+        ) -> dict[str, Any]:
+            # Git and source observations may have run; no replacement has been
+            # dispatched. A new reviewed request, not an ambiguous journal retry,
+            # is required after correcting the condition.
+            result = {"success": False, "status_code": status_code, "applied": False,
+                      "operation_not_started": True, "error_code": code, "error": message,
+                      "terminal": True, "retryable": False, "path": path}
+            # No target edit does not imply the inspection subprocess is gone.
+            for flag in ("cleanup_unconfirmed", "output_capture_unconfirmed"):
+                if getattr(inspection_error, flag, None) is True:
+                    result[flag] = True
+            return result
+
         # 1. Validate edit structures, resolve target files, and capture dirty hunks.
         resolved_files: dict[str, Path] = {}
         dirty_hunks: dict[Path, list[tuple[int, int]] | None] = {}
@@ -1027,10 +1043,15 @@ class DeterministicSearchMixin:
                     capture_output=True, check=False, timeout=5, max_output_bytes=8_000,
                     **hidden_run_kwargs(),
                 )
+            except subprocess.TimeoutExpired as exc:
+                return prewrite_failure(504, "batch_replace_git_status_timeout",
+                                        "Git status timed out before replacement", p_str, inspection_error=exc)
             except (OSError, subprocess.SubprocessError) as exc:
-                return {"success": False, "applied": False, "error": f"unable to inspect Git status for {p_str}: {exc}", "path": p_str}
+                return prewrite_failure(503, "batch_replace_git_status_unavailable",
+                                        "Unable to inspect Git status before replacement", p_str, inspection_error=exc)
             if getattr(status, "stdout_truncated", False) or getattr(status, "stderr_truncated", False):
-                return {"success": False, "applied": False, "error": f"Git status output was incomplete for {p_str}", "path": p_str}
+                return prewrite_failure(422, "batch_replace_git_status_incomplete",
+                                        "Git status output was incomplete; replacement was not started", p_str)
             if status.returncode == 0 and status.stdout.strip():
                 if status.stdout.lstrip().startswith(b"??"):
                     dirty_hunks[p_candidate] = [(1, 2**31 - 1)]
@@ -1041,17 +1062,24 @@ class DeterministicSearchMixin:
                             capture_output=True, check=False, timeout=5, max_output_bytes=1_000_000,
                             **hidden_run_kwargs(),
                         )
+                    except subprocess.TimeoutExpired as exc:
+                        return prewrite_failure(504, "batch_replace_git_diff_timeout",
+                                                "Git diff timed out before replacement", p_str, inspection_error=exc)
                     except (OSError, subprocess.SubprocessError) as exc:
-                        return {"success": False, "applied": False, "error": f"unable to inspect Git diff for {p_str}: {exc}", "path": p_str}
+                        return prewrite_failure(503, "batch_replace_git_diff_unavailable",
+                                                "Unable to inspect Git diff before replacement", p_str, inspection_error=exc)
                     if diff.returncode != 0:
-                        return {"success": False, "applied": False, "error": f"Git diff failed for {p_str}: {diff.stderr.decode('utf-8', errors='replace')[:300]}", "path": p_str}
+                        return prewrite_failure(503, "batch_replace_git_diff_failed",
+                                                "Git diff failed before replacement", p_str)
                     if getattr(diff, "stdout_truncated", False) or getattr(diff, "stderr_truncated", False):
-                        return {"success": False, "applied": False, "error": f"Git diff output was incomplete for {p_str}", "path": p_str}
+                        return prewrite_failure(422, "batch_replace_git_diff_incomplete",
+                                                "Git diff output was incomplete; replacement was not started", p_str)
                     dirty_hunks[p_candidate] = parse_dirty_hunks(diff.stdout)
             elif status.returncode != 0:
                 stderr = status.stderr.decode("utf-8", errors="replace")
                 if "not a git repository" not in stderr.lower():
-                    return {"success": False, "applied": False, "error": f"Git status failed for {p_str}: {stderr[:300]}", "path": p_str}
+                    return prewrite_failure(503, "batch_replace_git_status_failed",
+                                            "Git status failed before replacement", p_str)
             resolved_files[p_str] = p_candidate
             inspected.add(p_candidate)
 
@@ -1065,8 +1093,18 @@ class DeterministicSearchMixin:
                     raw = fpath.read_bytes()
                     source = raw.decode("utf-8")
                     content = source.replace("\r\n", "\n").replace("\r", "\n")
-                except (OSError, UnicodeError) as exc:
-                    return {"success": False, "applied": False, "error": f"Unable to read {rel_path}: {exc}"}
+                except FileNotFoundError:
+                    return prewrite_failure(409, "batch_replace_source_disappeared",
+                                            "Source disappeared before replacement", rel_path)
+                except PermissionError:
+                    return prewrite_failure(403, "batch_replace_source_read_denied",
+                                            "Source read was denied before replacement", rel_path)
+                except UnicodeError:
+                    return prewrite_failure(422, "batch_replace_source_encoding_invalid",
+                                            "Source is not valid UTF-8; replacement was not started", rel_path)
+                except OSError:
+                    return prewrite_failure(503, "batch_replace_source_read_failed",
+                                            "Unable to read source before replacement", rel_path)
                 original_bytes[fpath] = raw
                 source_texts[fpath] = source
                 file_contents[fpath] = content

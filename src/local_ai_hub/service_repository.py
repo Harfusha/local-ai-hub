@@ -2272,6 +2272,8 @@ class ServiceRepositoryMixin:
         if not feature_allowed(self.config, "batch_replacement"):
             return {
                 "success": False,
+                "applied": False,
+                "operation_not_started": True,
                 "status_code": 403,
                 "unsupported": True,
                 "feature": "batch_replacement",
@@ -2283,6 +2285,8 @@ class ServiceRepositoryMixin:
         if not self.deterministic:
             return {
                 "success": False,
+                "applied": False,
+                "operation_not_started": True,
                 "status_code": 503,
                 "error": "deterministic engine disabled",
                 "error_code": "deterministic_engine_disabled",
@@ -2292,6 +2296,8 @@ class ServiceRepositoryMixin:
         if (owner is None) != (lease_id is None):
             return {
                 "success": False,
+                "applied": False,
+                "operation_not_started": True,
                 "status_code": 400,
                 "error": "owner and lease_id must be supplied together",
                 "error_code": "batch_replace_invalid_lease",
@@ -2306,6 +2312,8 @@ class ServiceRepositoryMixin:
             ):
                 return {
                     "success": False,
+                    "applied": False,
+                    "operation_not_started": True,
                     "status_code": 400,
                     "error": "invalid owner or lease_id",
                     "error_code": "batch_replace_invalid_lease",
@@ -2315,22 +2323,26 @@ class ServiceRepositoryMixin:
             if lease_store is None or not callable(getattr(lease_store, "list", None)):
                 return {
                     "success": False,
+                    "applied": False,
+                    "operation_not_started": True,
                     "status_code": 503,
                     "error": "lease store unavailable for owner verification",
                     "error_code": "lease_store_unavailable",
-                    "terminal": False,
-                    "retryable": True,
+                    "terminal": True,
+                    "retryable": False,
                 }
             try:
                 leases = lease_store.list(root)
             except Exception as exc:
                 return {
                     "success": False,
+                    "applied": False,
+                    "operation_not_started": True,
                     "status_code": 503,
                     "error": f"unable to verify active lease: {type(exc).__name__}",
                     "error_code": "lease_verification_failed",
-                    "terminal": False,
-                    "retryable": True,
+                    "terminal": True,
+                    "retryable": False,
                 }
             root_path = Path(root).expanduser().resolve()
             for lease in leases:
@@ -2349,6 +2361,8 @@ class ServiceRepositoryMixin:
             if not owned_paths:
                 return {
                     "success": False,
+                    "applied": False,
+                    "operation_not_started": True,
                     "status_code": 409,
                     "error": "active lease not found for owner, lease_id, and repository root",
                     "error_code": "batch_replace_lease_not_found",
