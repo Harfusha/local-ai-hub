@@ -22,6 +22,8 @@ def handle_session_start(payload: dict[str, Any]) -> dict[str, Any]:
         f"call_mcp_tool(ServerName=\"{ANTIGRAVITY_MCP_SERVER}\", ToolName=\"<advertised tool>\", "
         "Arguments=<exact live-schema arguments>). "
         "For missing repository evidence, prefer a fitting advertised indexed read; "
+        'for business rules, if the live schema advertises local_ai_repo knowledge_query and it is available, '
+        'use an authorized absolute root, query="business logic", limit=8; check freshness and review; '
         "otherwise use bounded native reads. "
         "Laya advice is optional when advertised and available. "
         "The Hub and host retain tool permissions, approvals, task-state changes and "

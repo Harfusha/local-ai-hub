@@ -525,7 +525,7 @@ def _host_context_guidance() -> str:
     Hooks never inspect user prompts or trigger model/hardware probes here.
     """
     guidance = (
-        "Local AI Hub MCP first. Host rules apply, host permissions and live schema govern. "
+        "Local AI Hub MCP first. Host rules/permissions and live schema govern. "
         "Reuse evidence. Never repeat uncertain writes."
     )
     try:
@@ -539,6 +539,8 @@ def _host_context_guidance() -> str:
         tasks = set(features.supported_task_actions())
     except (OSError, ValueError, TypeError):
         return guidance
+    if "knowledge_query" in repo:
+        guidance += ' Business if available: advertised local_ai_repo/knowledge_query(root,query="business logic").'
     if "search" in repo:
         guidance += " Search: local_ai_repo/search(root,query,limit)."
     if "source" in artifact:
@@ -548,9 +550,9 @@ def _host_context_guidance() -> str:
     if "batch_replace" in repo:
         guidance += " Edit: local_ai_repo/batch_replace(root,edits[path,old,new])."
     if "assist" in tasks:
-        guidance += " Summarize via local_ai_task/assist(task_kind,purpose,text)."
+        guidance += " Summarize: local_ai_task/assist(task_kind,purpose,text)."
     if "laya_decision" in coord:
-        guidance += " If ready, use typed Laya advice. Treat Laya output as advisory."
+        guidance += " Laya: ready, typed advice only."
     return guidance
 
 
