@@ -2501,19 +2501,19 @@ def operation_tool_input_schema(
             action_contract = contract["actions"][action]
             required = [field for field in action_contract["required"] if field in properties
                         and not (tool == "local_ai_repo" and field == "root")]
-            then = {"required": required}
+            focused_then: dict[str, Any] = {"required": required}
             if tool in {"local_ai_repo", "local_ai_artifact"} and action == "source":
-                then["properties"] = {"path": {"minLength": 1}}
+                focused_then["properties"] = {"path": {"minLength": 1}}
                 if tool == "local_ai_artifact":
-                    then["properties"]["root"] = {"minLength": 1}
-                    then["properties"]["max_chars"] = {"minimum": 512, "maximum": 12000}
+                    focused_then["properties"]["root"] = {"minLength": 1}
+                    focused_then["properties"]["max_chars"] = {"minimum": 512, "maximum": 12000}
             if tool == "local_ai_repo" and action == "batch_replace":
-                then["properties"] = {"staged": False}
-                then["dependentRequired"] = {"owner": ["lease_id"], "lease_id": ["owner"]}
-            if required or "properties" in then:
+                focused_then["properties"] = {"staged": False}
+                focused_then["dependentRequired"] = {"owner": ["lease_id"], "lease_id": ["owner"]}
+            if required or "properties" in focused_then:
                 constraints.append({
                     "if": {"properties": {selector: {"const": action}}, "required": [selector]},
-                    "then": then,
+                    "then": focused_then,
                 })
         if constraints:
             schema["if"], schema["then"] = {}, {"allOf": constraints}
