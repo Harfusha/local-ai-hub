@@ -2028,6 +2028,8 @@ impl Desktop {
             );
         }
         ui.separator();
+        let locale = self.locale;
+        let note = translations::text(locale, "Counts describe stored workspace chunks, not live retrieval.");
         ui.horizontal_wrapped(|ui| {
             if ui.button(translations::text(locale, "Measure stored vectors")).on_hover_text(note).clicked() {
                 self.submit(ctx, "Measure stored vectors".into(),
