@@ -250,3 +250,82 @@ def test_initial_mini_fallback_no_complete_candidate_returns_original_context_er
                                route={"complexity": "fast"})
     assert result["error_code"] == "context_budget_exceeded" and result["request_not_sent"]
     assert not runtime.calls and not scheduler.calls
+
+
+@pytest.mark.parametrize("context", [32768, 65536])
+def test_automatic_mini_fast_qualified_context_keeps_one_dispatch(tmp_path, context):
+    service, runtime, scheduler = _service(tmp_path)
+    _configure_mini(service, runtime, context=context)
+    result = service._generate(MINICPM_MODEL, PROMPT, SYSTEM, 64, 0.0,
+                               source="delegate:worker", priority=5, use_cache=False,
+                               route={"complexity": "fast", "task_strategy": "fast"})
+    assert result["success"] and result["requested_model"] == result["model"] == MINICPM_MODEL
+    assert len(runtime.calls) == len(scheduler.calls) == 1
+    assert runtime.calls[0]["payload"]["think"] is False
+
+
+@pytest.mark.parametrize("flag", ["fast_plain_text_model", "resident_optimization", "laya_model_route",
+                                  "advisory_execution_role", "original_model"])
+def test_automatic_mini_substitution_cannot_inherit_advisory_owner(tmp_path, flag):
+    service, runtime, scheduler = _service(tmp_path)
+    _configure_mini(service, runtime, context=131072)
+    _no_cache_access(service)
+    def forbidden(*args, **kwargs):
+        pytest.fail("a known unqualified automatic route must not probe resources")
+    service.vram_balancer = SimpleNamespace(status=forbidden)
+    route = {"model": MINICPM_MODEL, "advisory_model": MINICPM_MODEL, "local_only": True,
+             "task_type": "code", "complexity": "fast", "task_strategy": "fast", flag: "automatic"}
+    result = service._generate(MINICPM_MODEL, PROMPT, SYSTEM, 64, 0.0,
+                               source="delegate:code", priority=5, route=route)
+    assert result["error_code"] == "basalt_mini_request_unsupported" and result["request_not_sent"]
+    assert not runtime.calls and not scheduler.calls
+
+
+@pytest.mark.parametrize("context", [32768, 131072])
+def test_operator_selected_mini_advisory_keeps_exact_destination(tmp_path, context):
+    service, runtime, scheduler = _service(tmp_path)
+    _configure_mini(service, runtime, context=context)
+    service.config["models"]["reasoning"] = MINICPM_MODEL
+    route = {"model": MINICPM_MODEL, "advisory_model": MINICPM_MODEL, "local_only": True,
+             "task_type": "reasoning", "complexity": "heavy", "task_strategy": "smart"}
+    # This proves the configured destination remains callable, not that the
+    # fake backend actually ran a 128K context or qualified complex quality.
+    result = service._generate(MINICPM_MODEL, PROMPT, SYSTEM, 64, 0.0,
+                               source="delegate:reasoning", priority=5, use_cache=False, route=route)
+    assert result["success"], result
+    assert len(runtime.calls) == len(scheduler.calls) == 1
+    assert runtime.calls[0]["payload"]["model"] == MINICPM_MODEL
+
+
+def test_ordinary_advisory_owner_does_not_authorize_mini_fallback(tmp_path):
+    service, runtime, scheduler = _service(tmp_path)
+    _configure_mini(service, runtime)
+    fallback = "fixture-q4"
+    service.config["models"]["general"] = fallback
+    service.config["resilience"].update(max_model_fallbacks=2, model_fallbacks={MODEL: [MINICPM_MODEL, fallback]})
+    runtime.behavior = lambda **_: ({"error": "connection refused"} if len(runtime.calls) == 1 else runtime.completed())
+    from local_ai_hub.request_budget import ExecutionBudget, execution_budget_scope
+    budget = ExecutionBudget.from_request(service.config, {"execution_budget": {
+        "max_model_calls": 2, "max_model_switches": 1, "max_retries": 1}})
+    route = {"model": MODEL, "advisory_model": MODEL, "local_only": True, "task_type": "code",
+             "complexity": "heavy", "task_strategy": "smart"}
+    with execution_budget_scope(budget, independent=True):
+        result = service._generate(MODEL, PROMPT, SYSTEM, 64, 0.0, source="delegate:code",
+                                   priority=5, use_cache=False, route=route)
+    assert result["success"], result
+    assert [call["payload"]["model"] for call in runtime.calls] == [MODEL, fallback]
+    assert [call["model"] for call in scheduler.calls] == [MODEL, fallback]
+
+
+@pytest.mark.parametrize("source,strategy", [("delegate:worker", "smart"), ("preprocess:file-card", "fast")])
+def test_automatic_mini_cannot_use_mismatched_strategy_or_background(tmp_path, source, strategy):
+    service, runtime, scheduler = _service(tmp_path)
+    _configure_mini(service, runtime)
+    _no_cache_access(service)
+    def forbidden(*args, **kwargs):
+        pytest.fail("a known unqualified automatic route must not probe resources")
+    service.vram_balancer = SimpleNamespace(status=forbidden)
+    result = service._generate(MINICPM_MODEL, PROMPT, SYSTEM, 64, 0.0, source=source, priority=5,
+                               route={"complexity": "fast", "task_strategy": strategy})
+    assert result["error_code"] == "basalt_mini_request_unsupported" and result["request_not_sent"]
+    assert not runtime.calls and not scheduler.calls

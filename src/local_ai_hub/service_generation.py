@@ -436,24 +436,6 @@ class ServiceGenerationMixin:
         role = source.rsplit(":", 1)[-1].lower()
         if source == "second-opinion":
             role = "second-opinion"
-        balancer = getattr(self, "vram_balancer", None)
-        resource_status = balancer.status() if balancer is not None else {}
-        if (
-            balancer is not None
-            and resource_status.get("telemetry_error") == "sample_pending"
-            and advisory_text_generation(source, effective_route)
-        ):
-            # Coalesce with the running probe before scheduler admission can
-            # reject the first foreground request. Never use stale capacity.
-            wait = min(1.5, max(0.0, request_deadline - time.monotonic()))
-            if wait > 0 and not cancel_event.is_set():
-                resource_status = balancer.status(force=True, max_wait_seconds=wait)
-        vram_free = (
-            resource_status.get("vram_available_mb")
-            if resource_status.get("available", "vram_available_mb" in resource_status)
-            else None
-        )
-        context_budget_factor = 0.5 if resource_status.get("battery_saver") is True else 1.0
         route_strategy = effective_route.get("task_strategy")
         task_strategy = self.model_policy.resolve_task_strategy(
             model, role=role,
@@ -475,10 +457,23 @@ class ServiceGenerationMixin:
                 from .basalt_routes import configured_basalt_routes
                 mini_route = configured_basalt_routes(self.config).get(candidate)
                 mini_route_observed = True
-            # The configured native profile validates supported contexts and
-            # physical limits. Task type and strategy are not model qualifications.
             if not mini_route:
                 return "Experimental MiniCPM requires a configured native text route"
+            # Keep the operator's exact advisory destination independent of
+            # task strategy. An automatic substitution or fallback cannot
+            # inherit another route's advisory ownership or a direct opt-in.
+            owned_advisory = (candidate == model and effective_route.get("model") == candidate
+                              and advisory_text_generation(source, effective_route)
+                              and not any(effective_route.get(key) for key in (
+                                  "fast_plain_text_model", "resident_optimization", "laya_model_route",
+                                  "advisory_execution_role", "original_model",
+                              )))
+            if owned_advisory:
+                return None
+            if (background_generation or task_strategy != "fast"
+                    or effective_route.get("complexity") != "fast"
+                    or mini_route.get("context_tokens") not in (32768, 65536)):
+                return "Automatic experimental MiniCPM requires a qualified Fast plain-text route at 32K or 64K"
             return None
 
         def mini_fast_think_off(candidate: str) -> bool:
@@ -488,6 +483,25 @@ class ServiceGenerationMixin:
             mini_initial_rejection = automatic_mini_error(model)
         if mini_initial_rejection is not None and not mini_initial_fallback_candidates():
             return mini_plain_predispatch_rejection(mini_initial_rejection)
+
+        balancer = getattr(self, "vram_balancer", None)
+        resource_status = balancer.status() if balancer is not None else {}
+        if (
+            balancer is not None
+            and resource_status.get("telemetry_error") == "sample_pending"
+            and advisory_text_generation(source, effective_route)
+        ):
+            # Coalesce with the running probe before scheduler admission can
+            # reject the first foreground request. Never use stale capacity.
+            wait = min(1.5, max(0.0, request_deadline - time.monotonic()))
+            if wait > 0 and not cancel_event.is_set():
+                resource_status = balancer.status(force=True, max_wait_seconds=wait)
+        vram_free = (
+            resource_status.get("vram_available_mb")
+            if resource_status.get("available", "vram_available_mb" in resource_status)
+            else None
+        )
+        context_budget_factor = 0.5 if resource_status.get("battery_saver") is True else 1.0
 
         # Qualify the exact candidate once per foreground generation. This is
         # placement/receipt evidence, not residency or scheduler permission.
