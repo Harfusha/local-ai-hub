@@ -1314,6 +1314,7 @@ class DeterministicSearchMixin:
                     "error_code": "batch_replace_concurrent_modification" if isinstance(exc, ValueError) else "batch_replace_write_failed",
                     "terminal": True, "retryable": False,
                     "rollback_unconfirmed": unresolved,
+                    **({"outcome_unknown": True} if unresolved else {}),
                     "error": f"Replacement stopped during disk write: {exc}"}
 
         new_hashes = {
