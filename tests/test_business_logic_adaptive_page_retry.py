@@ -27,6 +27,7 @@ class _Page:
 
     def __init__(self, monkeypatch, respond, *, count=16, budget=20000):
         self.cfg = {}
+        self.model = "configured"
         self._db_lock = RLock()
         self.con = sqlite3.connect(":memory:", factory=_MemoryConnection)
         self.con.row_factory = sqlite3.Row
@@ -73,13 +74,13 @@ class _Page:
         return self.yielded
 
     def _configured_preprocessing_model(self):
-        return "configured"
+        return self.model
 
     _generated_card_data = staticmethod(PreprocessCardStoreMixin._generated_card_data)
     _file_card_deferral_delay = staticmethod(PreprocessCardStoreMixin._file_card_deferral_delay)
 
     def _run_background_generate(self, model, prompt, system, schema, output, source):
-        assert (model, output, source) == ("configured", 1400, "preprocess:project_business_page")
+        assert (model, output, source) == (self.model, 1400, "preprocess:project_business_page")
         evidence = json.loads(prompt)["business_logic_evidence"]
         aliases = [item["id"] for item in evidence]
         assert aliases == [f"E{i+1}" for i in range(len(evidence))]
@@ -213,6 +214,7 @@ def test_transport_failure_never_gets_citation_retry(monkeypatch,failure):
         assert draft["status"] == "evidence_only"
         assert "citation_retry_round" not in draft
         assert draft["failed_evidence_count"] == 16
+        assert "synthesis_receipt" not in draft
         assert progress["status"] == "partial"
         assert len(page.calls) == 1
         page.reset_scan()
@@ -246,6 +248,7 @@ def test_context_failure_no_dispatch_and_no_cached_citation_retry(monkeypatch):
         assert draft["status"] == "evidence_only"
         assert draft["synthesis_stop_reason"] == "context_budget_exceeded"
         assert not page.calls and progress["status"] == "partial"
+        assert "synthesis_receipt" not in draft
         page.reset_scan()
         assert page.run()[0] == draft
         assert not page.calls
@@ -309,3 +312,245 @@ def test_no_progress_preserves_prior_claims_and_does_not_stop_later_pages(monkey
         assert [c[0] for c in page.calls] == [16,8,4,1]
     finally:
         page.finish()
+
+def _routed_response(evidence,n):
+    return {**_response(evidence),"model":f"route-{n}"}
+
+
+def test_synthesis_receipt_preserves_mid_page_route_changes_and_cached_completed_page(monkeypatch):
+    page = _Page(monkeypatch,_routed_response,count=8)
+    try:
+        assert page.once()
+        prior = page.draft()
+        assert prior["status"] == "in_progress"
+        page.model = "second-config"
+        draft,progress = page.run()
+        assert draft["status"] == "generated_draft"
+        receipt = draft["synthesis_receipt"]
+        assert receipt["prompt_version"] == cards.PROJECT_PROMPT_VERSION
+        assert receipt["confirmed_responses"] == 2
+        assert receipt["supplied_evidence_occurrences"] == 12
+        assert receipt["validated_claim_occurrences"] == 10
+        assert receipt["newly_retained_citations"] == 8
+        assert receipt["generation_coverage"] == {"inventory_evidence_count":8,
+            "retained_cited_evidence_count":8,"uncited_evidence_count":0}
+        assert not receipt["prior_attribution_unknown"] and not receipt["attribution_incomplete"]
+        assert [(row["requested_model"],row["execution_model"],row["confirmed_responses"],
+                 row["newly_retained_citations"]) for row in receipt["routes"]] == [
+                    ("configured","route-1",1,4),("second-config","route-2",1,4)]
+        page.model = "third-config"
+        page.reset_scan()
+        assert page.run()[0]["synthesis_receipt"] == receipt
+        assert len(page.calls) == 2
+    finally:
+        page.finish()
+
+
+def test_resuming_legacy_draft_never_invents_previous_model_attribution(monkeypatch):
+    page = _Page(monkeypatch,_routed_response,count=8)
+    try:
+        assert page.once()
+        prior = page.draft()
+        del prior["synthesis_receipt"]
+        page.con.execute("UPDATE project_business_logic_pages SET draft_json=?",(json.dumps(prior),))
+        page.con.commit()
+        page.model = "new-config"
+        draft,_ = page.run()
+        receipt = draft["synthesis_receipt"]
+        assert receipt["prior_attribution_unknown"] and receipt["attribution_incomplete"]
+        assert receipt["confirmed_responses"] == 1
+        assert receipt["newly_retained_citations"] == 4
+        assert receipt["generation_coverage"]["retained_cited_evidence_count"] == 8
+        assert len(receipt["routes"]) == 1
+        assert receipt["routes"][0]["requested_model"] == "new-config"
+        assert receipt["routes"][0]["execution_model"] == "route-2"
+        assert len(draft["rules"]) == 8
+    finally:
+        page.finish()
+
+
+def test_uncertain_later_batch_does_not_change_known_receipt(monkeypatch):
+    page = _Page(monkeypatch,lambda evidence,n:_routed_response(evidence,n) if n==1 else {
+        "success":False,"outcome_unknown":True,"model":"unconfirmed"},count=8)
+    try:
+        assert page.once()
+        prior = page.draft()["synthesis_receipt"]
+        page.model = "other-requested"
+        draft,_ = page.run()
+        assert draft["status"] == "partial_evidence"
+        assert draft["synthesis_stop_reason"] == "backend_outcome_unknown"
+        assert draft["synthesis_receipt"] == prior
+        assert prior["confirmed_responses"] == 1
+        assert prior["generation_coverage"]["uncited_evidence_count"] == 4
+    finally:
+        page.finish()
+
+
+def test_receipt_route_limit_and_missing_returned_alias_are_explicit_and_bounded():
+    inventory = {"evidence":[{"id":f"e{i}"} for i in range(8)]}
+    draft = dict(inventory)
+    before = set()
+    for i in range(8):
+        after = before | {f"e{i}"}
+        cards._record_business_synthesis_receipt(draft, f"requested-{i}", {
+            "success":True,"model":f"route-{i}",
+            **({"_business_execution_model":None} if i == 0 else {}),
+        }, {f"e{i}"}, {"rules":[{}]}, before, after, resumed=(i>0))
+        before = after
+    receipt = draft["synthesis_receipt"]
+    assert receipt["confirmed_responses"] == 8
+    assert receipt["newly_retained_citations"] == 8
+    assert receipt["unattributed_responses"] == 5
+    assert receipt["attribution_incomplete"] and not receipt["prior_attribution_unknown"]
+    assert len(receipt["routes"]) == 4
+    assert receipt["routes"][0]["requested_model"] == "requested-0"
+    assert receipt["routes"][0]["execution_model"] is None
+    assert cards._valid_business_synthesis_receipt(receipt)
+    assert len(json.dumps(receipt,ensure_ascii=False,separators=(",",":")).encode()) < 2048
+    prior = dict(receipt)
+    cards._record_business_synthesis_receipt(draft,"never-credit",{"success":True,"prompt_budget":{"truncated":True}},
+        {"e0"}, {"rules":[{}]},before,before,resumed=True)
+    assert draft["synthesis_receipt"] == prior
+
+
+def test_receipt_canonical_size_and_generation_coverage_are_historical(monkeypatch):
+    draft = {"status":"generated_draft","epistemic_class":"llm_draft",
+             "summary":"Paid orders ship.","summary_evidence_ids":["e1"],
+             "rules":[],"processes":[],"entities":[],"relationships":[],
+             "evidence":[{"id":"e1","source":{"path":"order.py","content_digest":"a"*64,
+                    "start_line":1,"end_line":1,"quote":"if paid: ship()"}}]}
+    cards._record_business_synthesis_receipt(draft,"configured",{"success":True,"model":"selected"},
+        {"e1"},draft,set(),{"e1"})
+    receipt = json.loads(json.dumps(draft["synthesis_receipt"]))
+    from local_ai_hub import source_slice
+    monkeypatch.setattr(source_slice,"locate_source_quotes",lambda *a,**k:{"success":False})
+    refreshed = cards._refresh_project_business_logic_freshness("/synthetic",draft)
+    assert refreshed["status"] == "stale_evidence"
+    assert refreshed["summary"] == "" and refreshed["evidence"] == []
+    assert refreshed["synthesis_receipt"] == receipt
+    assert receipt["generation_coverage"]["retained_cited_evidence_count"] == 1
+
+def test_project_overview_receipt_precedes_source_fallback_and_cache_reuse(monkeypatch):
+    from local_ai_hub import repo_knowledge_discovery
+    monkeypatch.setattr(repo_knowledge_discovery,"source_business_scan_enabled",lambda *a:False)
+    page = _Page(monkeypatch,_routed_response,count=8)
+    try:
+        # Exercise the actual project step against the same isolated SQLite
+        # input; deterministic navigation does not need another model call.
+        page.con.execute("DELETE FROM project_cards")
+        page.con.execute("CREATE TABLE module_cards(root TEXT,module TEXT,revision_hash TEXT,card_json TEXT)")
+        page.con.commit()
+        page.config = {}
+        page.services = SimpleNamespace(repo_profile=lambda *_:{},repo_map=lambda *a:{})
+        page.deterministic = SimpleNamespace(project_card=lambda *a:{
+            "success":True,"confidence":1,"card":{"summary":"overview"}})
+        page.background_gpu = SimpleNamespace(ready=lambda:True)
+        page._stats_lock = RLock()
+        page._stats = {"deterministic_project_hits":0,"project_generations":0}
+        page._obsolete_module_names = lambda *a:set()
+        page._project_business_inventory_with_links = lambda *a:page.inventory
+        page._project_profile = lambda *a:{}
+        page._derived_epistemic_class = lambda *a:"llm_draft"
+        page._set_project = lambda *a,**k:None
+        page._finish_project_card_step = lambda *a:None
+
+        def generate(model,prompt,system,schema,output,source):
+            assert (model,output,source) == ("configured",1400,"preprocess:project")
+            evidence = json.loads(prompt)["business_logic_evidence"]
+            page.calls.append(len(evidence))
+            response = _routed_response(evidence,1)
+            Draft202012Validator(schema).validate(response["data"])
+            return response
+
+        page._run_background_generate = generate
+        row = {"root":page.root,"phase":"file_card_enrichment","structural_hash":"fixed"}
+        assert cards.PreprocessCardsMixin._step_project(page,row)
+        _,stored = page.observe()
+        draft = stored["business_logic"]
+        receipt = draft["synthesis_receipt"]
+        assert receipt["prompt_version"] == stored["project_prompt_version"]
+        assert receipt["confirmed_responses"] == 1
+        assert receipt["routes"][0]["execution_model"] == "route-1"
+        assert receipt["generation_coverage"] == {"inventory_evidence_count":8,
+            "retained_cited_evidence_count":4,"uncited_evidence_count":4}
+        assert len(draft["rules"]) == 8  # Four deterministic source fallbacks are not model coverage.
+        page.model = "not-used"
+        assert cards.PreprocessCardsMixin._step_project(page,row)
+        assert page.observe()[1]["business_logic"]["synthesis_receipt"] == receipt
+        assert len(page.calls) == 1
+    finally:
+        page.finish()
+
+@pytest.mark.parametrize("flag",[
+    {"partial":True},{"complete":False},{"final_response_produced":False},
+    {"final_response_status":"incomplete"},{"timed_out":True},
+    {"operation_not_started":True},{"_business_response_complete":False},
+    {"_business_response_complete":None},
+])
+def test_receipt_never_counts_existing_incomplete_result_contract(flag):
+    draft = {"evidence":[{"id":"e"}]}
+    cards._record_business_synthesis_receipt(draft,"requested",
+        {"success":True,"model":"unconfirmed",**flag},{"e"},{"rules":[{}]},set(),{"e"})
+    assert "synthesis_receipt" not in draft
+
+
+def test_old_complete_page_without_receipt_is_not_regenerated(monkeypatch):
+    page = _Page(monkeypatch,_routed_response,count=4)
+    try:
+        draft,_ = page.run()
+        assert len(page.calls) == 1
+        del draft["synthesis_receipt"]
+        page.con.execute("UPDATE project_business_logic_pages SET draft_json=?",(json.dumps(draft),))
+        page.con.commit()
+        page.model = "not-used"
+        page.reset_scan()
+        assert page.run()[0] == draft
+        assert len(page.calls) == 1
+    finally:
+        page.finish()
+
+@pytest.mark.parametrize("source,report_model",[(source,reported)
+    for source in ("preprocess:project","preprocess:project_business_page","preprocess:file-card")
+    for reported in (True,False)])
+def test_direct_projection_preserves_reported_route_without_inventing_alias(monkeypatch,source,report_model):
+    prep = object.__new__(cards.PreprocessCardsMixin)
+    prep.state_dir = None
+    prep.config = {"server":{}}
+    prep.cfg = {}
+    prep.background_gpu = None
+    prep._gpu_yield = lambda:False
+    calls = []
+    def generate(*args,**kwargs):
+        calls.append((args,kwargs))
+        return {"success":True,"text":"{}",**({"model":"selected"} if report_model else {})}
+    prep.services = SimpleNamespace(_generate=generate)
+    # This fixture is about the inner existing provider projection, not the
+    # already-tested scheduled request budget.
+    from local_ai_hub import request_budget
+    monkeypatch.setattr(request_budget,"current_execution_budget",lambda:object())
+    result = prep._run_background_generate("requested","prompt","system",{},32,source)
+    assert len(calls) == 1 and result["success"] is True
+    assert result["model"] == ("selected" if report_model else "requested")
+    if source == "preprocess:file-card":
+        assert "_business_execution_model" not in result and "_business_response_complete" not in result
+    else:
+        assert result["_business_execution_model"] == ("selected" if report_model else None)
+        assert result["_business_response_complete"] is True
+
+
+def test_direct_projection_keeps_incomplete_receipt_uncredited(monkeypatch):
+    prep = object.__new__(cards.PreprocessCardsMixin)
+    prep.state_dir = None
+    prep.config = {"server":{}}
+    prep.cfg = {}
+    prep.background_gpu = None
+    prep._gpu_yield = lambda:False
+    prep.services = SimpleNamespace(_generate=lambda *a,**k:{
+        "success":True,"text":"{}","model":"selected","complete":False})
+    from local_ai_hub import request_budget
+    monkeypatch.setattr(request_budget,"current_execution_budget",lambda:object())
+    result = prep._run_background_generate("requested","prompt","system",{},32,"preprocess:project")
+    assert result["_business_response_complete"] is False
+    draft = {"evidence":[{"id":"e"}]}
+    cards._record_business_synthesis_receipt(draft,"requested",result,{"e"},{"rules":[{}]},set(),{"e"})
+    assert "synthesis_receipt" not in draft
