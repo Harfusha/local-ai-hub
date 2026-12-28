@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 
 import pytest
 
@@ -434,7 +435,7 @@ def test_business_source_scan_covers_python_rules_after_1mib(tmp_path):
     assert rules[0]["record"]["evidence"][0]["start_line"] > 120_000
 
 
-@pytest.mark.parametrize("change_source", [False, True])
+@pytest.mark.parametrize("change_source", [False, "append", "same_size_mtime"])
 def test_process_batch_extracts_once_and_rechecks_source(tmp_path, monkeypatch, change_source):
     from local_ai_hub import source_business_sequences
     from local_ai_hub.repo_knowledge_discovery import publish_source_business_candidates
@@ -458,8 +459,16 @@ def test_process_batch_extracts_once_and_rechecks_source(tmp_path, monkeypatch, 
         calls.append((path, expected))
         cards = original(path, expected, limit=limit)
         assert len(cards) == 2
-        if change_source:
+        if change_source == "append":
             path.write_bytes(data + b"# changed\n")
+        elif change_source == "same_size_mtime":
+            before = path.stat()
+            replacement = data.replace(b"validate", b"dispatch")
+            assert len(replacement) == len(data) and replacement != data
+            path.write_bytes(replacement)
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+            assert path.stat().st_size == before.st_size
+            assert path.stat().st_mtime_ns == before.st_mtime_ns
         return cards
 
     monkeypatch.setattr(source_business_sequences, "source_call_sequence_processes", extract)
@@ -467,9 +476,181 @@ def test_process_batch_extracts_once_and_rechecks_source(tmp_path, monkeypatch, 
                                                 str(root), source.name, digest)
     assert calls == [(source, digest)]
     if change_source:
-        assert outcome == "no_candidate"
+        assert outcome == "source_changed"
         assert not RepoKnowledgeStore(root).catalog()["records"]
     else:
         assert outcome == "published"
         assert len([item for item in RepoKnowledgeStore(root).catalog()["records"]
                     if item["record"]["kind"] == "process"]) == 2
+
+
+def _publication_fixture(tmp_path, data, name="orders.py"):
+    root = tmp_path / "repo"
+    knowledge = root / ".local-ai-hub"
+    knowledge.mkdir(parents=True)
+    (knowledge / "project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
+    }), encoding="utf-8")
+    source = root / name
+    source.write_bytes(data)
+    return root, source, hashlib.sha256(data).hexdigest(), {"security": {"allowed_roots": [str(root)]}}
+
+
+_PROCESS_SOURCE = (b"def fulfill(order, payment):\n    order.validate()\n    payment.capture()\n\n"
+                   b"def refund(order, payment):\n    order.cancel()\n    payment.refund()\n")
+
+
+def test_mutated_extraction_cannot_be_reused_after_original_bytes_restored(tmp_path, monkeypatch):
+    from local_ai_hub import repo_knowledge_discovery as discovery, source_business_sequences
+
+    root, source, digest, config = _publication_fixture(tmp_path, _PROCESS_SOURCE)
+    original = source_business_sequences.source_call_sequence_processes
+    calls = []
+
+    def extract(path, expected, *, limit):
+        cards = original(path, expected, limit=limit)
+        calls.append((path, expected))
+        if len(calls) == 1:
+            path.write_bytes(_PROCESS_SOURCE + b"# changed\n")
+            # Simulate incomplete extraction from the conflicted generation.
+            return cards[:1]
+        return cards
+
+    monkeypatch.setattr(source_business_sequences, "source_call_sequence_processes", extract)
+    assert discovery.publish_source_business_page(config, str(root), source.name, digest) == {
+        "status": "source_changed", "next_offset": None}
+    assert not RepoKnowledgeStore(root).catalog()["records"]
+    # The source generation cache must not preserve a conflicted partial parse.
+    source.write_bytes(_PROCESS_SOURCE)
+    assert discovery.publish_source_business_candidates(config, str(root), source.name, digest) == "published"
+    assert calls == [(source,digest),(source,digest)]
+    assert len([row for row in RepoKnowledgeStore(root).catalog()["records"]
+                if row["record"]["kind"] == "process"]) == 2
+
+
+def test_page_digest_recheck_catches_equal_metadata_changed_bytes(tmp_path, monkeypatch):
+    from local_ai_hub import repo_knowledge_discovery as discovery, source_business_sequences
+    from local_ai_hub.evidence import EvidenceStore
+
+    root, source, digest, config = _publication_fixture(tmp_path, _PROCESS_SOURCE)
+    original = source_business_sequences.source_call_sequence_processes
+    original_identity = discovery._source_publication_identity
+    hash_source = EvidenceStore._hash_source_file
+    hashes = []
+
+    def extract(path, expected, *, limit):
+        cards = original(path, expected, limit=limit)
+        before = path.stat()
+        changed = _PROCESS_SOURCE.replace(b"validate",b"dispatch")
+        assert len(changed) == len(_PROCESS_SOURCE) and changed != _PROCESS_SOURCE
+        path.write_bytes(changed)
+        os.utime(path, ns=(before.st_atime_ns,before.st_mtime_ns))
+        return cards
+
+    # Model a filesystem whose stat change-time does not expose a content edit.
+    monkeypatch.setattr(discovery, "_source_publication_identity", lambda info: (*original_identity(info)[:4],0))
+    monkeypatch.setattr(source_business_sequences, "source_call_sequence_processes", extract)
+    def counted(path):
+        hashes.append(path)
+        return hash_source(path)
+    monkeypatch.setattr(EvidenceStore, "_hash_source_file", staticmethod(counted))
+    assert discovery.publish_source_business_page(config, str(root), source.name, digest) == {
+        "status": "source_changed", "next_offset": None}
+    assert hashes == [source,source]
+    assert not RepoKnowledgeStore(root).catalog()["records"]
+
+
+def test_ordinary_no_candidate_checks_one_page_boundary_pair(tmp_path, monkeypatch):
+    from local_ai_hub import repo_knowledge_discovery as discovery
+    from local_ai_hub.evidence import EvidenceStore
+
+    root, source, digest, config = _publication_fixture(tmp_path, b"value = 1\n")
+    original = EvidenceStore._hash_source_file
+    hashes = []
+    def counted(path):
+        hashes.append(path)
+        return original(path)
+    monkeypatch.setattr(EvidenceStore, "_hash_source_file", staticmethod(counted))
+    assert discovery.publish_source_business_page(config, str(root), source.name, digest) == {
+        "status": "no_candidate", "next_offset": None}
+    assert hashes == [source,source]
+    assert not RepoKnowledgeStore(root).catalog()["records"]
+
+
+def test_source_publication_continuation_reuses_extraction_and_keeps_page_boundary_hashes(tmp_path, monkeypatch):
+    from local_ai_hub import repo_knowledge_discovery as discovery, source_business_guards
+    from local_ai_hub.evidence import EvidenceStore
+
+    data = b"".join((f"def fulfill_{i}(order):\n    if not order.paid:\n        raise PaymentRequired()\n    return order.ship()\n\n").encode()
+                    for i in range(17))
+    root, source, digest, config = _publication_fixture(tmp_path, data)
+    extract = source_business_guards.source_business_rule_evidence
+    save = RepoKnowledgeStore.save
+    hash_source = EvidenceStore._hash_source_file
+    extractions = []
+    hashes = []
+    save_hashes = []
+    def counted_extract(*args, **kwargs):
+        extractions.append(args[0])
+        return extract(*args, **kwargs)
+    def counted_hash(path):
+        hashes.append(path)
+        return hash_source(path)
+    def counted_save(self, record, **kwargs):
+        before = len(hashes)
+        result = save(self,record,**kwargs)
+        save_hashes.append(len(hashes)-before)
+        return result
+    monkeypatch.setattr(source_business_guards, "source_business_rule_evidence", counted_extract)
+    monkeypatch.setattr(EvidenceStore, "_hash_source_file", staticmethod(counted_hash))
+    monkeypatch.setattr(RepoKnowledgeStore,"save",counted_save)
+    first = discovery.publish_source_business_page(config,str(root),source.name,digest)
+    assert first == {"status":"published","next_offset":16}
+    second = discovery.publish_source_business_page(config,str(root),source.name,digest,offset=16)
+    assert second == {"status":"published","next_offset":None}
+    assert extractions == [source]
+    assert len(save_hashes) == 17
+    assert len(hashes)-sum(save_hashes) == 4
+    assert len([row for row in RepoKnowledgeStore(root).catalog()["records"]
+                if row["record"]["kind"] == "business_rule"]) == 17
+
+
+def test_mutated_source_page_does_not_advance_actual_background_checkpoint(tmp_path, monkeypatch):
+    from local_ai_hub import source_business_sequences
+    from local_ai_hub.preprocess_cards import PreprocessCardsMixin
+    from test_business_logic_adaptive_page_retry import _Page
+
+    root, source, digest, config = _publication_fixture(tmp_path, _PROCESS_SOURCE, "z_orders.py")
+    page = _Page(monkeypatch, lambda *_: pytest.fail("model not part of source publication"))
+    try:
+        page.root = str(root)
+        page.config = config
+        page._yield = lambda: False
+        scan = {"status":"pending", "after_path":"a_prior.py", "scanned_files":1,
+                "publication_path":source.name, "publication_digest":digest,"publication_offset":1}
+        card = {"business_logic":{}, "business_source_scan":scan}
+        page.con.execute("DELETE FROM file_refs")
+        page.con.execute("INSERT INTO file_refs(root,path,content_hash,card_key) VALUES(?,?,?,?)",
+                         (str(root),source.name,digest,"card"))
+        page.con.execute("DELETE FROM project_cards")
+        page.con.execute("INSERT INTO project_cards VALUES(?,?,?,0)",(str(root),"revision",json.dumps(card)))
+        page.con.commit()
+        original = source_business_sequences.source_call_sequence_processes
+        def extract(path, expected, *, limit):
+            cards = original(path, expected, limit=limit)
+            path.write_bytes(_PROCESS_SOURCE+b"# changed\n")
+            return cards
+        monkeypatch.setattr(source_business_sequences,"source_call_sequence_processes",extract)
+        current,card = page.observe()
+        assert PreprocessCardsMixin._step_business_source_scan(page,str(root),current,card)
+        _,updated=page.observe()
+        status = updated["business_source_scan"]
+        assert status["status"] == "publication_unavailable"
+        assert status["last_publication_failure_code"] == "source_changed"
+        for field in ("after_path","scanned_files","publication_path","publication_digest","publication_offset"):
+            assert status[field] == scan[field]
+        assert updated["business_logic"]["source_scan"]["status"] == "publication_unavailable"
+        assert updated["business_logic"]["source_scan"]["last_failure_code"] == "source_changed"
+        assert not RepoKnowledgeStore(root).catalog()["records"]
+    finally:
+        page.finish()

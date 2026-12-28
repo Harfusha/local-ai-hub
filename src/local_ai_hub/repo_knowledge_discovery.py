@@ -7,7 +7,8 @@ never authorizes publication. No new model calls, raw quotes or task receipts.
 from __future__ import annotations
 
 import re
-import hashlib
+import os
+import stat
 from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import PurePosixPath
@@ -433,6 +434,10 @@ def _source_publication_items(source_path: str, source_digest: str) -> tuple[
     return rules, transitions, sequences, frozenset(map(id, transitions)), frozenset(map(id, sequences))
 
 
+def _source_publication_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def publish_source_business_page(
     config: Mapping[str, Any], root: str, path: str, source_digest: str, *, offset: int = 0,
 ) -> dict[str, Any]:
@@ -455,28 +460,64 @@ def publish_source_business_page(
     source = _evidence_path_under_root(root, path, strict=True)
     if source is None:
         return result("source_unavailable")
+    # Publication requires a portable locator that can be verified by the
+    # canonical source reader. Parsing larger files cannot establish it.
+    publication_limit = min(BUSINESS_SOURCE_MAX_BYTES, MAX_SOURCE_BYTES)
     try:
-        # Publication requires a portable locator that can be verified by the
-        # canonical source reader. Parsing larger files cannot establish it.
-        publication_limit = min(BUSINESS_SOURCE_MAX_BYTES, MAX_SOURCE_BYTES)
-        if source.stat().st_size > publication_limit:
+        before = source.stat()
+        if not stat.S_ISREG(before.st_mode):
+            return result("source_read_error")
+        if before.st_size > publication_limit:
             return result("analysis_limited")
-        with source.open("rb") as stream:
-            data = stream.read(publication_limit + 1)
-        if len(data) > publication_limit:
-            return result("analysis_limited")
-        if hashlib.sha256(data).hexdigest() != source_digest:
-            return result("source_changed")
-        del data
-        rules, transitions, sequences, transition_ids, sequence_ids = _source_publication_items(str(source), source_digest)
-    except _BusinessParserUnavailable:
-        return result("analysis_limited")
     except OSError:
         return result("source_read_error")
+    identity = _source_publication_identity(before)
+
+    def identity_status() -> str | None:
+        if _evidence_path_under_root(root, path, strict=True) != source:
+            return "source_changed"
+        try:
+            observed = source.stat()
+        except FileNotFoundError:
+            return "source_changed"
+        except OSError:
+            return "source_read_error"
+        if (not stat.S_ISREG(observed.st_mode) or _source_publication_identity(observed) != identity):
+            return "source_changed"
+        return None
+
+    def source_status() -> str | None:
+        if (status := identity_status()) is not None:
+            return status
+        try:
+            if EvidenceStore._hash_source_file(source) != source_digest:
+                return "source_changed"
+        except (OSError, ValueError, RuntimeError):
+            return identity_status() or "source_read_error"
+        return identity_status()
+
+    def rejected_page(status: str) -> dict[str, Any]:
+        if status == "source_changed":
+            # Extraction may have cached an incomplete result for the old
+            # digest. These two tiny derived LRUs own no persisted data.
+            _source_publication_items.cache_clear()
+            _first_rule_lines.cache_clear()
+        return result(status)
+
+    if (status := source_status()) is not None:
+        return result(status)
+    try:
+        rules, transitions, sequences, transition_ids, sequence_ids = _source_publication_items(str(source), source_digest)
+    except _BusinessParserUnavailable:
+        return rejected_page(identity_status() or "analysis_limited")
+    except OSError:
+        return rejected_page(identity_status() or "source_read_error")
+    if (status := identity_status()) is not None:
+        return rejected_page(status)
 
     total = len(rules) + len(transitions) + len(sequences)
     if offset > total:
-        return result("invalid_cursor")
+        return rejected_page(source_status() or "invalid_cursor")
     end = min(offset + 16, total)
     outcomes = []
     rule_end = min(end, len(rules))
@@ -496,6 +537,10 @@ def publish_source_business_page(
     for status in ("not_authorized", "not_shared", "uninitialized", "changed"):
         if status in outcomes:
             return result(status)
+    # A writer may have declined every stale quote as no_candidate while a
+    # source changed during extraction. Never advance such a checkpoint.
+    if (status := source_status()) is not None:
+        return rejected_page(status)
     if "unavailable" in outcomes:
         return result("writer_unavailable")
     status = next((value for value in ("published", "human_preserved", "unchanged") if value in outcomes),
