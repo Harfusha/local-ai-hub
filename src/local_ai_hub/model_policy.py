@@ -333,13 +333,21 @@ class ModelExecutionPolicy:
         low = _clean_str(model).lower()
         return any(family in low for family in ("qwen3", "qwen4", "deepseek-r1", "deepseek-v3", "gpt-oss", "minicpm5", "gemma4", "gemma-4"))
 
-    def _configured_runtime_context_limit(self, model: str) -> int | None:
-        """Return a configured native runtime context cap for a routed model."""
+    def _configured_magnitude_context(self, model: str) -> int | None:
+        """Recognize only the explicitly configured Magnitude route, not a model family."""
         magnitude = self.config.get("magnitude", {})
         if (isinstance(magnitude, Mapping) and magnitude.get("enabled") is True
                 and magnitude.get("model") == _clean_str(model).strip()):
             context = magnitude.get("context_tokens")
             return context if type(context) is int and context > 0 else None
+        return None
+
+    def _configured_runtime_context_limit(self, model: str) -> int | None:
+        """Return a configured native runtime context cap for a routed model."""
+        magnitude = self.config.get("magnitude", {})
+        if (isinstance(magnitude, Mapping) and magnitude.get("enabled") is True
+                and magnitude.get("model") == _clean_str(model).strip()):
+            return self._configured_magnitude_context(model)
         basalt_cfg = self.config.get("basalt", {})
         if isinstance(basalt_cfg, Mapping) and basalt_cfg.get("enabled") is True:
             target = _clean_str(model).strip()
@@ -442,6 +450,7 @@ class ModelExecutionPolicy:
         default_ctx, large_ctx, max_ctx, background_ctx, runtime_ctx_limit = self._configured_context_range(model, tier, cfg)
         from .basalt_profiles import experimental_mini
         mini = experimental_mini(model) and runtime_ctx_limit in (32768, 65536, 131072)
+        magnitude = self._configured_magnitude_context(model) is not None
         gpu_foreground = not background and _clean_str(resource_device).strip().lower() not in {"cpu", "none"}
         native_output_fit = (gpu_foreground and not mini and type(explicit_native_context_limit) is int
                              and explicit_native_context_limit in (131072, 262144))
@@ -586,7 +595,9 @@ class ModelExecutionPolicy:
             role_l == "second-opinion" or (role_l == "reasoning" and force_think is None)
         ):
             think = False
-        think = bool(think and self._supports_thinking(model))
+        # Magnitude's exact configured adapter has a real binary thinking
+        # switch; do not infer it from an arbitrary model alias or family.
+        think = bool(think and (magnitude or self._supports_thinking(model)))
         if mini:
             think = force_think is not False and requested_reasoning_effort != "none"
         if role_l == "complete_code" and force_think is None and requested_reasoning_effort is None:
@@ -658,7 +669,15 @@ class ModelExecutionPolicy:
         from .basalt_profiles import experimental_mini
         is_basalt = model in configured_basalt_model_ids(self.config)
         mini = is_basalt and experimental_mini(model)
-        explicit_effort = clean.get("reasoning_effort") if is_basalt else None
+        magnitude_thinking = self._configured_magnitude_context(model) is not None
+        # Only the native binary off setting has an exact named equivalent.
+        # Keep unsupported/conflicting explicit fields visible to the shared
+        # Magnitude transport gate rather than silently rewriting them.
+        magnitude_none = (magnitude_thinking and clean.get("reasoning_effort") == "none"
+                          and (explicit_think is None or explicit_think is False))
+        if magnitude_none:
+            explicit_think = False
+        explicit_effort = clean.get("reasoning_effort") if is_basalt or magnitude_none else None
         if not isinstance(explicit_effort, str):
             explicit_effort = None
         cpu_only = _clean_str(resource_device).strip().lower() in {"cpu", "none"}
@@ -675,7 +694,8 @@ class ModelExecutionPolicy:
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             background=background,
-            force_think=(explicit_think if preserve_explicit_think and isinstance(explicit_think, bool) else None),
+            force_think=(explicit_think if (preserve_explicit_think or magnitude_thinking)
+                         and isinstance(explicit_think, bool) else None),
             vram_free_mb=safe_vram,
             context_budget_factor=context_budget_factor,
             resource_device=resource_device,
@@ -722,7 +742,16 @@ class ModelExecutionPolicy:
                 except (ValueError, TypeError, OverflowError):
                     pass
         clean["options"] = options
-        if self._supports_thinking(model) and ("think" not in clean or not preserve_explicit_think):
+        if magnitude_thinking:
+            # The resolved effort remains logical prompt guidance, never a
+            # fabricated native named tier. Honor explicit binary controls.
+            if magnitude_none or explicit_think is not None:
+                clean["think"] = explicit_think
+            elif profile.think or clean.get("thinking_budget_tokens") is None:
+                clean["think"] = profile.think
+            # A caller explicitly supplying only a budget retains the adapter's
+            # existing budget-only native contract if policy selects no think.
+        elif self._supports_thinking(model) and ("think" not in clean or not preserve_explicit_think):
             # GPT-OSS supports low/medium/high; high is its strongest native effort.
             native_effort = "high" if profile.reasoning_effort == "max" else profile.reasoning_effort
             clean["think"] = (native_effort if profile.think and "gpt-oss" in model.lower() else profile.think)
@@ -748,7 +777,8 @@ class ModelExecutionPolicy:
             tier_config = self._tier_cfg(profile.tier)
             configured_effort = tier_config.get("reasoning_effort")
             thinking_budget = tier_config.get("thinking_budget_tokens")
-            if not mini and profile.think and type(thinking_budget) is int and thinking_budget >= 0 and explicit_think is not False:
+            if (not mini and profile.think and type(thinking_budget) is int and thinking_budget >= 0
+                    and explicit_think is not False and (not magnitude_thinking or "thinking_budget_tokens" not in clean)):
                 clean["thinking_budget_tokens"] = thinking_budget
             effort_text = {
                 "low": "Use brief, focused reasoning; avoid unnecessary exploration.",

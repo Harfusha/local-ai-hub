@@ -65,8 +65,8 @@ def admitted_stream_opener(
 
 
 def _validate_payload_shape(endpoint: str, payload: dict[str, Any], *, alias: str, context: int,
-                            check_context: bool = True) -> None:
-    """The existing Magnitude capability contract, without transforming the prompt."""
+                            check_context: bool = True) -> bool | None:
+    """Validate the existing capability contract and resolve its binary control."""
     if endpoint not in {"/api/chat", "/api/generate"} or payload.get("raw"):
         raise ValueError("Magnitude requires a chat-form text request")
     if not isinstance(alias, str) or not alias or type(context) is not int or context < 1:
@@ -98,10 +98,18 @@ def _validate_payload_shape(endpoint: str, payload: dict[str, Any], *, alias: st
         raise ValueError("Magnitude request exceeds admitted context")
     think = payload.get("think")
     if think is not None and type(think) is not bool:
-        raise ValueError("Magnitude reasoning effort is not qualified")
+        raise ValueError("Magnitude requires boolean think; named reasoning effort is not qualified")
+    effort = payload.get("reasoning_effort")
+    if effort is not None:
+        if effort != "none":
+            raise ValueError("Magnitude supports boolean think and an optional thinking_budget_tokens, not named reasoning effort")
+        if think is True:
+            raise ValueError("Magnitude reasoning_effort none conflicts with think=true")
+        think = False
     budget = payload.get("thinking_budget_tokens")
     if budget is not None and (type(budget) is not int or budget < 0 or think is False):
         raise ValueError("Invalid Magnitude thinking budget")
+    return think
 
 
 def validate_payload(endpoint: str, payload: dict[str, Any], *, context: int, check_context: bool = True) -> None:
@@ -147,14 +155,13 @@ def predispatch_rejection(runtime: Any, model: str, endpoint: str, payload: Any,
 
 def build_payload(endpoint: str, payload: dict[str, Any], *, alias: str, context: int) -> dict[str, Any]:
     """Translate only the text contract currently qualified for this adapter."""
-    _validate_payload_shape(endpoint, payload, alias=alias, context=context)
+    think = _validate_payload_shape(endpoint, payload, alias=alias, context=context)
     try:
         body = LlamaCppRouter._openai_payload(endpoint, payload, {"served_model": alias})
     except (TypeError, KeyError) as exc:
         raise ValueError("Invalid Magnitude response format") from exc
     if "repeat_penalty" in body:
         body["repetition_penalty"] = body.pop("repeat_penalty")
-    think = payload.get("think")
     if think is not None:
         body.pop("reasoning_effort", None)
         body["enable_thinking"] = think
