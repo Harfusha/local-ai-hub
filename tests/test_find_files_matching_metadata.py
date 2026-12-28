@@ -78,7 +78,7 @@ def test_matching_metadata_failure_is_incomplete_not_empty_or_partial(outcome, p
     assert "private-fixture-unavailable-path" not in result["error"]
     assert not {"files", "count", "total_matches", "has_more"} & result.keys()
     assert validate_operation_output("local_ai_repo", "find_files", result) is None
-    assert reads == [["deadline", "refresh_changes"]]
+    assert reads == [["deadline", "refresh_changes", "selected_pattern"]]
     assert [path.reads for path in paths] == [int(pattern == "*.py"), 1, 0]
     assert owner._git_files_cache[str(root)] == prior and root.recheck == {}
     unrelated = find(owner, root, "README.md")
@@ -94,7 +94,7 @@ def test_ignored_matching_metadata_does_not_invalidate_complete_result(outcome):
     assert result["success"] is True and result["files"] == ["src/known.py"]
     assert result["total_matches"] == 1 and result["has_more"] is False
     assert [path.reads for path in paths] == [1, 1]
-    assert reads == [["deadline", "refresh_changes"]]
+    assert reads == [["deadline", "refresh_changes", "selected_pattern"]]
 
 
 @pytest.mark.parametrize("missing", [FileNotFoundError, NotADirectoryError])
@@ -108,7 +108,7 @@ def test_true_missing_paths_keep_existing_cache_revalidation(missing, recheck):
     expected = ("src/known.py",) if recheck in (FileNotFoundError, NotADirectoryError) else ("src/missing.py", "src/known.py")
     assert owner._git_files_cache[str(root)] == (1.0, expected, "fixture-revision")
     assert root.recheck["src/missing.py"].reads == 1 and [path.reads for path in paths] == [1, 0]
-    assert reads == [["deadline", "refresh_changes"]]
+    assert reads == [["deadline", "refresh_changes", "selected_pattern"]]
 
 
 def test_unavailable_match_retains_original_true_missing_cache_repair():
@@ -118,4 +118,4 @@ def test_unavailable_match_retains_original_true_missing_cache_repair():
     assert result["success"] is False and result["error_code"] == "repository_match_metadata_unavailable"
     assert owner._git_files_cache[str(root)] == (1.0, ("src/unavailable.py", "src/known.py"), "fixture-revision")
     assert [path.reads for path in paths] == [1, 1, 1]
-    assert root.recheck["src/missing.py"].reads == 1 and reads == [["deadline", "refresh_changes"]]
+    assert root.recheck["src/missing.py"].reads == 1 and reads == [["deadline", "refresh_changes", "selected_pattern"]]

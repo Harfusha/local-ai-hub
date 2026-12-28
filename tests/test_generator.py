@@ -302,6 +302,7 @@ class TestGlobalPolicyGeneration:
         assert '`repository_inventory_incomplete` or `repository_inventory_unavailable`' in skill
         assert 'an incomplete inventory can report `time_limit`' in skill
         assert 'changing only `pattern` cannot recover the whole-root scan' in skill
+        assert 'On `repository_inventory_retention_limit`, narrow `pattern` to reduce candidate paths' in skill
         assert 'root or query' not in skill
         assert 'never repeat the same broad root' in skill
 

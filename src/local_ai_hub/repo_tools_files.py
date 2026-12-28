@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .process_utils import hidden_run_kwargs, run_hidden
+from .repo_tools_path_helpers import _matches_find_files_pattern
 
 
 RepositoryTools = None
@@ -67,8 +68,6 @@ class RepoToolsFilesMixin(RepoToolsContract):
         offset: int = 0,
     ) -> dict[str, Any]:
         """Find relative file paths matching a glob pattern without reading file contents."""
-        import fnmatch
-
         base = self._root(root)
         try:
             norm_limit = max(1, min(int(limit), 1000))
@@ -89,9 +88,23 @@ class RepoToolsFilesMixin(RepoToolsContract):
         git_inventory = self._git_files(
             base,
             deadline=inventory_deadline,
-            refresh_changes=True,
+            refresh_changes=True, selected_pattern=pattern_lower,
         )
-        if git_inventory is not None and not git_inventory.complete:
+        scope_pattern = getattr(git_inventory, "scope_pattern", None)
+        wrong_scope = scope_pattern not in (None, pattern_lower)
+        if git_inventory is not None and (not git_inventory.complete or wrong_scope):
+            if not wrong_scope and getattr(git_inventory, "limit_reason", None) == "retained_paths":
+                return {
+                    "success": False,
+                    "error_code": "repository_inventory_retention_limit",
+                    "status_code": 422,
+                    "inventory_scope": "pattern" if scope_pattern is not None else "root",
+                    "error": "The complete Git path scan exceeded the retained-path limit for this lookup. "
+                             "Use a more selective pattern to reduce candidate paths, or an authorized narrower root "
+                             "or indexed/native lookup. Do not retry the same lookup immediately or infer absence.",
+                    "terminal": True,
+                    "retryable": False,
+                }
             return {
                 "success": False,
                 "error_code": "repository_inventory_incomplete",
@@ -101,7 +114,7 @@ class RepoToolsFilesMixin(RepoToolsContract):
                 "retryable": False,
             }
         if git_inventory is not None:
-            # Filter the complete Git path inventory before touching the filesystem.
+            # Filter the complete root or exact-pattern inventory before filesystem access.
             # Glob misses need no symlink, reparse-point, or file-size checks.
             candidates: Iterable[Path] = git_inventory
             validate_candidate = True
@@ -137,7 +150,7 @@ class RepoToolsFilesMixin(RepoToolsContract):
             except ValueError:
                 continue
             name = p.name
-            if not (fnmatch.fnmatch(rel.lower(), pattern_lower) or fnmatch.fnmatch(name.lower(), pattern_lower)):
+            if not _matches_find_files_pattern(rel, name, pattern_lower):
                 continue
             if validate_candidate:
                 try:

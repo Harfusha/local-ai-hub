@@ -56,12 +56,12 @@ def test_pattern_cannot_repair_incomplete_whole_root_inventory(failure, status, 
     assert "indexed/native file lookup" in receipt["error"]
     assert "Do not immediately retry the same root or infer absence" in receipt["error"]
     assert "files" not in receipt and "has_more" not in receipt
-    # Pattern filtering is after the actual root inventory. Exactly one
-    # existing Git attempt per invocation; fallback only when already chosen.
+    # An unclassified/incomplete root receipt still fails closed for every
+    # requested pattern. One existing Git attempt, fallback only as before.
     git_calls = [call for call in calls if call[0] == "git"]
     assert len(git_calls) == len(PATTERNS)
     assert all(call == git_calls[0] for call in git_calls)
-    assert git_calls[0][2] == ["deadline", "refresh_changes"]
+    assert git_calls[0][2] == ["deadline", "refresh_changes", "selected_pattern"]
     assert len([call for call in calls if call[0] == "fallback"]) == (len(PATTERNS) if failure.startswith("fallback") else 0)
 
 
@@ -114,6 +114,7 @@ def test_generated_agent_guidance_distinguishes_failure_from_successful_page_win
     assert "changing only `pattern` cannot recover the whole-root scan" in line
     assert "authorized narrower directory root if the task permits" in line
     assert "never repeat the same broad root immediately" in line
+    assert "On `repository_inventory_retention_limit`, narrow `pattern` to reduce candidate paths" in line
     assert "For `page_window_limit` on a successful page, narrow `pattern` to reduce matches" in line
     assert "root or query" not in line
     guide = operation_action_guide("local_ai_repo", "find_files", features)

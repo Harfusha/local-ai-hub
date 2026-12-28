@@ -67,7 +67,7 @@ class RepoToolsContract:
         def _format_search_snippet(lines: Any, start: int, end: int, *, max_line_chars: int=1000, max_total_chars: int=4000) -> str:
             ...
 
-        def _git_files(self, root: Path, *, max_files: int | None=None, force: bool=False, pathspecs: tuple[str, ...]=(), inventory_status: dict[str, Any] | None=None, deadline: float | None=None, inventory_max_file_bytes: int | None=None, refresh_changes: bool=False) -> GitFileInventory | None:
+        def _git_files(self, root: Path, *, max_files: int | None=None, force: bool=False, pathspecs: tuple[str, ...]=(), inventory_status: dict[str, Any] | None=None, deadline: float | None=None, inventory_max_file_bytes: int | None=None, refresh_changes: bool=False, selected_pattern: str | None=None) -> GitFileInventory | None:
             ...
 
         def _git_grep_candidates(self, base: Path, terms: list[str], max_matches: int, *, whole_word: bool=False) -> tuple[list[tuple[str, int]] | None, bool]:
