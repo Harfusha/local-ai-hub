@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from local_ai_hub import rag_index
+from local_ai_hub import rag_maintenance
 from test_rag_hybrid import _store
 
 
@@ -20,7 +20,7 @@ def test_source_change_during_embedding_leaves_path_retryable(tmp_path, monkeypa
     source.write_text("value = 'before'\n", encoding="utf-8")
     store = _store(tmp_path)
     workspace = store.workspace_id(str(root))
-    original_check = rag_index._rag_source_still_current
+    original_check = rag_maintenance._rag_source_still_current
     mutated = False
     checks = 0
 
@@ -32,14 +32,15 @@ def test_source_change_during_embedding_leaves_path_retryable(tmp_path, monkeypa
             source.write_text("value = 'after'\n", encoding="utf-8")
         return original_check(*args, **kwargs)
 
-    monkeypatch.setattr(rag_index, "_rag_source_still_current", mutate_at_publish_check)
+    monkeypatch.setattr(rag_maintenance, "_rag_source_still_current", mutate_at_publish_check)
     result = store.index_paths_step(str(root), workspace=workspace, paths=["module.py"])
     assert mutated and checks >= 1
     assert result.get("success") is False
     assert result.get("error") == "source_changed_before_publish"
     assert store.indexed_paths(workspace=workspace, paths=["module.py"]) == set()
 
-    monkeypatch.undo()
+    # Restore only the publish-check injection, retaining the qualified fake route.
+    monkeypatch.setattr(rag_maintenance, "_rag_source_still_current", original_check)
     retry = store.index_paths_step(str(root), workspace=workspace, paths=["module.py"])
     assert retry.get("success") is True
     assert store.indexed_paths(workspace=workspace, paths=["module.py"]) == {"module.py"}
