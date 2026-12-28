@@ -17,6 +17,7 @@ from local_ai_hub.scheduler import (
 def _scheduler(*, max_queue: int = 1) -> AffinityScheduler:
     scheduler = object.__new__(AffinityScheduler)
     scheduler.runtime = SimpleNamespace()
+    scheduler.config = {}
     scheduler._cond = threading.Condition()
     scheduler._pending = []
     scheduler._job_id = 0
@@ -240,12 +241,18 @@ def test_dispatcher_displaces_queued_maintenance_for_interactive_work(tmp_path) 
             time.sleep(0.005)
         assert scheduler.pending_count() == 1
         assert not maintenance_started.is_set()
+        with scheduler._cond:
+            maintenance_job = scheduler._pending[0]
+            assert maintenance_job.cancel_event is not maintenance_cancel
+            assert not maintenance_job.cancel_event.is_set()
 
         interactive_caller.start()
         assert maintenance_finished.wait(1)
         assert maintenance_result[0]["success"] is False
         assert maintenance_result[0]["error"] == "cancelled before dispatch to admit foreground work"
-        assert maintenance_cancel.is_set()
+        assert maintenance_job.cancel_event.is_set()
+        # Internal job cancellation must not mutate the caller-owned signal.
+        assert not maintenance_cancel.is_set()
         assert not maintenance_started.is_set()
         assert not interactive_started.is_set(), "foreground waits for active work to leave the worker"
 

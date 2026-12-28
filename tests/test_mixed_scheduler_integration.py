@@ -197,6 +197,9 @@ def test_scheduler_timeout_reports_gpu_reservation_wait_reason(tmp_path):
     }
     runtime = OllamaRuntime(config)
     runtime.resource_status = fresh_gpu_resource
+    # This fixture has no physical server or resident model. The current
+    # admission path verifies exact resident details, not only model names.
+    runtime.loaded_model_details = lambda **_kwargs: []
     scheduler = AffinityScheduler(runtime, config)
     token = None
     try:
@@ -258,6 +261,7 @@ def test_scheduler_dispatch_coadmits_around_resident_capacity_lease(tmp_path, re
     }
     runtime = OllamaRuntime(config)
     runtime.loaded_models = lambda: []
+    runtime.loaded_model_details = lambda **_kwargs: []
     unloaded = []
     runtime.unload_model = lambda *args, **kwargs: unloaded.append((args, kwargs)) or True
     runtime.vram_balancer = SimpleNamespace(status=lambda force=False: {
