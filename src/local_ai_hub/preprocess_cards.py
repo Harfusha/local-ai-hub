@@ -2310,62 +2310,62 @@ class PreprocessCardsMixin:
 
             item_model = background_model
 
-            # Diff-based update: if old card exists and fewer than 15% lines changed, use diff prompt
-            old_card_text: str | None = None
-            is_minor_diff = False
-            diff_section = ""
-            with self._db_lock, services_module.closing(self._connect()) as con:
-                old_src_row = con.execute(
-                    "SELECT content_hash, text FROM source_index WHERE root=? AND path=? AND content_hash<>? ORDER BY updated_at DESC LIMIT 1",
-                    (root, str(item["path"]), content_hash),
-                ).fetchone()
-                if old_src_row:
-                    old_hash = str(old_src_row[0])
-                    old_src_text = str(old_src_row[1])
-                    prev_rows = con.execute(
-                        "SELECT content_hash,card_key,card_json,model,analyzer_version FROM content_cards WHERE content_hash=? AND analyzer_version=?",
-                        (old_hash, services_module.PREPROCESS_ANALYZER_VERSION),
-                    ).fetchall()
-                    prev = next((candidate for candidate in prev_rows if self._reusable_file_card(
-                        candidate, accepted_models, allow_deterministic=True, root=root, path=str(item["path"]),
-                    )), None)
-                    if prev:
-                        old_card_text = str(prev["card_json"])
-                        import difflib
-                        import re
-                        old_lines = [re.sub(r"^\d+:\s*", "", l) for l in old_src_text.splitlines()]
-                        new_lines = [re.sub(r"^\d+:\s*", "", l) for l in file_text.splitlines()]
-                        if old_lines and new_lines:
-                            matcher = difflib.SequenceMatcher(None, old_lines, new_lines)
-                            if matcher.ratio() >= 0.85:
-                                is_minor_diff = True
-                                diff_lines = [
-                                    line for line in difflib.unified_diff(old_lines, new_lines, lineterm="")
-                                    if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
-                                ]
-                                diff_section = "\n".join(diff_lines[:40])
-
-            neighborhood_section = ""
-            try:
-                from .preprocess_context import find_file_neighbors, format_neighborhood_prompt_section
-                with self._db_lock, services_module.closing(self._connect()) as con:
-                    neighbors = find_file_neighbors(con, root, str(item["path"]))
-                    if neighbors:
-                        neighborhood_section = format_neighborhood_prompt_section(neighbors) + "\n\n"
-            except Exception as exc:
-                services_module.logger.debug("Neighborhood resolution failed for %s: %s", item.get("path"), exc)
-
-            if old_card_text and is_minor_diff:
-                prompt_text = f"FILE: {item['path']}\n\n{neighborhood_section}PREVIOUS SUMMARY:\n{old_card_text[:800]}\n\nDIFF (<15% lines changed):\n{diff_section[:1200]}\n\nCURRENT SOURCE (authority):\n{file_text}"
-            else:
-                prompt_baseline = {key: value for key, value in (provisional_data or {}).items()
-                                   if key in services_module.FILE_CARD_GENERATION_SCHEMA["properties"]}
-                prompt_text = f"FILE: {item['path']}\n\n{neighborhood_section}DETERMINISTIC BASELINE (preserve valid parsed facts and complement with semantic details):\n{services_module.json_dumps(prompt_baseline, ensure_ascii=False)[:1800] if prompt_baseline else 'none'}\n\nCURRENT SOURCE (authority):\n{file_text}"
-
             if compact:
                 # The parser baseline remains authoritative at the host; do not
                 # spend model tokens reproducing it. Preserve numbered source.
                 prompt_text = f"FILE: {item['path']}\n\nCURRENT SOURCE (authority):\n{file_text}"
+            else:
+                # Diff-based update: if old card exists and fewer than 15% lines changed, use diff prompt
+                old_card_text: str | None = None
+                is_minor_diff = False
+                diff_section = ""
+                with self._db_lock, services_module.closing(self._connect()) as con:
+                    old_src_row = con.execute(
+                        "SELECT content_hash, text FROM source_index WHERE root=? AND path=? AND content_hash<>? ORDER BY updated_at DESC LIMIT 1",
+                        (root, str(item["path"]), content_hash),
+                    ).fetchone()
+                    if old_src_row:
+                        old_hash = str(old_src_row[0])
+                        old_src_text = str(old_src_row[1])
+                        prev_rows = con.execute(
+                            "SELECT content_hash,card_key,card_json,model,analyzer_version FROM content_cards WHERE content_hash=? AND analyzer_version=?",
+                            (old_hash, services_module.PREPROCESS_ANALYZER_VERSION),
+                        ).fetchall()
+                        prev = next((candidate for candidate in prev_rows if self._reusable_file_card(
+                            candidate, accepted_models, allow_deterministic=True, root=root, path=str(item["path"]),
+                        )), None)
+                        if prev:
+                            old_card_text = str(prev["card_json"])
+                            import difflib
+                            import re
+                            old_lines = [re.sub(r"^\d+:\s*", "", l) for l in old_src_text.splitlines()]
+                            new_lines = [re.sub(r"^\d+:\s*", "", l) for l in file_text.splitlines()]
+                            if old_lines and new_lines:
+                                matcher = difflib.SequenceMatcher(None, old_lines, new_lines)
+                                if matcher.ratio() >= 0.85:
+                                    is_minor_diff = True
+                                    diff_lines = [
+                                        line for line in difflib.unified_diff(old_lines, new_lines, lineterm="")
+                                        if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
+                                    ]
+                                    diff_section = "\n".join(diff_lines[:40])
+
+                neighborhood_section = ""
+                try:
+                    from .preprocess_context import find_file_neighbors, format_neighborhood_prompt_section
+                    with self._db_lock, services_module.closing(self._connect()) as con:
+                        neighbors = find_file_neighbors(con, root, str(item["path"]))
+                        if neighbors:
+                            neighborhood_section = format_neighborhood_prompt_section(neighbors) + "\n\n"
+                except Exception as exc:
+                    services_module.logger.debug("Neighborhood resolution failed for %s: %s", item.get("path"), exc)
+
+                if old_card_text and is_minor_diff:
+                    prompt_text = f"FILE: {item['path']}\n\n{neighborhood_section}PREVIOUS SUMMARY:\n{old_card_text[:800]}\n\nDIFF (<15% lines changed):\n{diff_section[:1200]}\n\nCURRENT SOURCE (authority):\n{file_text}"
+                else:
+                    prompt_baseline = {key: value for key, value in (provisional_data or {}).items()
+                                       if key in services_module.FILE_CARD_GENERATION_SCHEMA["properties"]}
+                    prompt_text = f"FILE: {item['path']}\n\n{neighborhood_section}DETERMINISTIC BASELINE (preserve valid parsed facts and complement with semantic details):\n{services_module.json_dumps(prompt_baseline, ensure_ascii=False)[:1800] if prompt_baseline else 'none'}\n\nCURRENT SOURCE (authority):\n{file_text}"
             pending_tasks.append({
                 "prompt": prompt_text,
                 "_compact_semantic": compact,
