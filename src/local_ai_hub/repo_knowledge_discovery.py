@@ -403,7 +403,8 @@ def _source_publication_items(source_path: str, source_digest: str) -> tuple[
 ]:
     """Reuse extraction across bounded publication pages for the same source."""
     from pathlib import Path
-    from .source_business_guards import source_business_rule_evidence, source_state_transition_processes
+    from .source_business_guards import (source_attached_decision_processes, source_business_rule_evidence,
+                                         source_state_transition_processes)
     from .source_business_sequences import source_call_sequence_processes
 
     source = Path(source_path)
@@ -413,6 +414,7 @@ def _source_publication_items(source_path: str, source_digest: str) -> tuple[
                        item.get("source_kind") == "python_state_transition" or "condition" in item
                        for item in rules
                    ) else [])
+    transitions.extend(source_attached_decision_processes(source, source_digest, observations=rules))
     sequences = source_call_sequence_processes(source, source_digest, limit=None)
     if source.suffix.lower() == ".py" and transitions and sequences:
         sequence_quotes = {
@@ -527,8 +529,9 @@ def publish_source_business_page(
     transition_start = max(offset, len(rules)) - len(rules)
     transition_end = min(end, len(rules) + len(transitions)) - len(rules)
     for card in transitions[transition_start:max(transition_start, transition_end)]:
+        model = "source-ast-decision" if card.get("attached_decision") is True else "source-ast-transition"
         outcomes.append(_publish_process_card_candidate(
-            config, root, path, source_digest, card, "source-ast-transition", source_cards=transition_ids))
+            config, root, path, source_digest, card, model, source_cards=transition_ids))
     sequence_start = max(offset, len(rules) + len(transitions)) - len(rules) - len(transitions)
     sequence_end = min(end, total) - len(rules) - len(transitions)
     for card in sequences[sequence_start:max(sequence_start, sequence_end)]:
@@ -601,6 +604,12 @@ def _process_candidate_from_file_card(
         cards = source_cards if source_cards is not None else source_state_transition_processes(source, source_digest)
         if not (id(card) in cards if isinstance(cards, frozenset) else card in cards):
             return None
+    elif model == "source-ast-decision":
+        from .source_business_guards import source_attached_decision_processes
+
+        cards = source_cards if source_cards is not None else source_attached_decision_processes(source, source_digest)
+        if not (id(card) in cards if isinstance(cards, frozenset) else card in cards):
+            return None
     elif model == "source-ast-sequence":
         from .source_business_sequences import source_call_sequence_processes
 
@@ -612,9 +621,10 @@ def _process_candidate_from_file_card(
               and isinstance(item.get("quote"), str) and 4 <= len(item["quote"]) <= 500]
     if not quotes:
         return None
+    source_models = {"source-ast-transition", "source-ast-sequence", "source-ast-decision"}
     located = locate_source_quotes(
         str(store.root), path, [item["quote"] for item in quotes[:32]], expected_file_sha256=source_digest,
-        line_starts=[item.get("line_start") if model in {"source-ast-transition", "source-ast-sequence"}
+        line_starts=[item.get("line_start") if model in source_models
                      and type(item.get("line_start")) is int else None for item in quotes[:32]],
     )
     if located.get("success") is not True or located.get("relative_path") != path:
@@ -629,16 +639,16 @@ def _process_candidate_from_file_card(
         "schema_version": 1, "project_id": manifest["project_id"], "kind": "process",
         "id": "auto-proc-" + _digest_value(
             [_PROCESS_GENERATOR, path, model, card["process_flow"],
-             [{key: value for key, value in item.items() if key != "line_start"} for item in card["evidence"]]]
-            if model in {"source-ast-transition", "source-ast-sequence"}
-            else [_PROCESS_GENERATOR, path]
+             (card["evidence"] if model == "source-ast-decision" else
+              [{key: value for key, value in item.items() if key != "line_start"} for item in card["evidence"]])]
+            if model in source_models else [_PROCESS_GENERATOR, path]
         )[:24],
         "payload": {
             "title": "Unreviewed process candidate",
             "statement": f"Process-flow interpretation from {path}; verify every step and transition against behavior.",
             "layer": "interpretation", "flow": dict(flow),
         },
-        "provenance": {"origin_kind": "deterministic" if model in {"source-ast-transition", "source-ast-sequence"} else "model",
+        "provenance": {"origin_kind": "deterministic" if model in source_models else "model",
                        "generator": _PROCESS_GENERATOR},
         "evidence": [{
             "schema_version": 1, "path": path, "content_digest": source_digest,

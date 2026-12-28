@@ -851,6 +851,69 @@ def python_state_transition_evidence(source: Path, expected_digest: str, *,
     return evidence
 
 
+def source_attached_decision_processes(source: Path, expected_digest: str, *,
+                                       observations: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Project qualified existing decision graphs as observed fragments, not runtime completion."""
+    if source.suffix.lower() not in {".php", ".rs"}:
+        return []
+    from .repo_knowledge_graph import validate_process_flow
+    from .repo_plan.schema_validation import RepoPlanError
+
+    rows = (observations if observations is not None else source_business_rule_evidence(source, expected_digest))
+    result = []
+    seen: set[tuple[str, int, int]] = set()
+    for row in rows:
+        kind = row.get("source_kind")
+        if kind != ("parsed_switch_decision" if source.suffix.lower() == ".php" else "parsed_match_decision"):
+            continue
+        quote, line, offset = row.get("process_quote"), row.get("process_line_start"), row.get("process_start_byte")
+        flow = row.get("process_flow")
+        if (row.get("process_publication_qualified") is not True or not isinstance(quote, str)
+                or not 4 <= len(quote) <= 500 or type(line) is not int or line < 1
+                or type(offset) is not int or offset < 0 or not isinstance(flow, dict)):
+            continue
+        identity = (quote, line, offset)
+        if identity in seen:
+            continue
+        try:
+            validate_process_flow(flow)
+        except RepoPlanError:
+            continue
+        entry = flow["entry"]
+        by_id = {step["id"]: step for step in flow["steps"]}
+        edges = flow["transitions"]
+        targets = {edge["to"] for edge in edges}
+        if (by_id[entry]["kind"] != "decision" or "fragment_end" in by_id
+                or any(edge["from"] != entry or not edge["condition"] for edge in edges)
+                or targets != set(by_id) - {entry} or len(edges) != len(targets)
+                or len({edge["condition"] for edge in edges}) != len(edges)):
+            continue
+        leaves = [step for step in flow["steps"] if step["id"] != entry and step["kind"] == "action"]
+        terminals = [step for step in flow["steps"] if step["id"] != entry and step["kind"] == "terminal"]
+        prefix = "Return " if kind == "parsed_switch_decision" else "Result "
+        if (not leaves or len(leaves) + len(terminals) != len(targets) or len(terminals) > 1
+                or any(not step["title"].startswith(prefix) for step in leaves)
+                or any(step["id"] != "unmatched" or step["title"] != ("No case matches" if kind == "parsed_switch_decision" else "No arm matches")
+                       or not any(edge["to"] == step["id"] and edge["condition"] == "otherwise" for edge in edges)
+                       for step in terminals)):
+            continue
+        # Preserve every existing branch and label. A result/return leaf ends
+        # this observed graph fragment only; no function/workflow exit is claimed.
+        normalized = {"entry": entry,
+                      "steps": [dict(step) for step in flow["steps"]] + [{"id": "fragment_end", "title": "End of observed decision fragment", "kind": "terminal"}],
+                      "transitions": [dict(edge) for edge in edges] + [
+                          {"from": step["id"], "to": "fragment_end", "condition": ""} for step in leaves]}
+        try:
+            validate_process_flow(normalized)
+        except RepoPlanError:
+            continue
+        seen.add(identity)
+        result.append({"process_flow": normalized, "attached_decision": True, "source_kind": kind,
+                       "process_start_byte": offset,
+                       "evidence": [{"field": "process_flow", "quote": quote, "line_start": line}]})
+    return result
+
+
 def source_state_transition_processes(source: Path, expected_digest: str, *,
                                       observations: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Describe each observed conditional assignment as a bounded process fragment."""

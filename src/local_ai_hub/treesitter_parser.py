@@ -1004,6 +1004,93 @@ def _node_text(node: Any, source_bytes: bytes) -> str:
     return source_bytes[node.start_byte:node.end_byte].decode("utf-8", errors="replace").strip()
 
 
+def _literal_decision_label(node: Any, source_bytes: bytes, *, rust: bool) -> tuple[str, bytes] | None:
+    raw = source_bytes[node.start_byte:node.end_byte]
+    if node.type in {"integer", "integer_literal"} and re.fullmatch(rb"(?:0|[1-9][0-9]{0,8})", raw):
+        return "integer", raw
+    if rust and node.type == "boolean_literal" and raw in {b"true", b"false"}:
+        return "boolean", raw
+    if (node.type in ({"string_literal"} if rust else {"string", "encapsed_string"})
+            and len(raw) >= 2 and raw[:1] == raw[-1:] and raw[:1] in {b"'", b'"'}
+            and b"\\" not in raw[1:-1] and all(child.type == "string_content" for child in node.named_children)):
+        value = raw[1:-1]
+        # PHP switch uses loose comparison. Do not invent disjoint branches
+        # for numeric-looking string labels or mixed literal categories.
+        if not rust and re.fullmatch(rb"\s*[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\s*", value):
+            return None
+        return "string", value
+    return None
+
+
+def _qualified_attached_decision(node: Any, source_bytes: bytes, *, rust: bool) -> bool:
+    """Qualify only the exact existing PHP/Rust decision fragment for publication."""
+    block = node.child_by_field_name("body")
+    subject = node.child_by_field_name("value" if rust else "condition")
+    expected_block = "match_block" if rust else "switch_block"
+    if block is None or block.type != expected_block or subject is None:
+        return False
+
+    def php_reference(value: Any, depth: int = 0) -> bool:
+        if depth > 8:
+            return False
+        if value.type == "parenthesized_expression" and len(value.named_children) == 1:
+            return php_reference(value.named_children[0], depth + 1)
+        if value.type == "variable_name":
+            return len(value.named_children) == 1 and value.named_children[0].type == "name"
+        if value.type == "member_access_expression":
+            receiver, name = value.child_by_field_name("object"), value.child_by_field_name("name")
+            return (receiver is not None and name is not None and name.type == "name"
+                    and source_bytes[receiver.end_byte:name.start_byte].strip() == b"->"
+                    and php_reference(receiver, depth + 1))
+        return False
+
+    if (subject.type != "identifier" if rust else not php_reference(subject)):
+        return False
+    arms = [child for child in block.named_children if child.type not in {"comment", "line_comment", "block_comment"}]
+    if not arms:
+        return False
+    keys: set[tuple[str, bytes]] = set()
+    defaults = 0
+    for index, arm in enumerate(arms):
+        if rust:
+            if arm.type != "match_arm":
+                return False
+            pattern, returned = arm.child_by_field_name("pattern"), arm.child_by_field_name("value")
+            if pattern is None or returned is None or pattern.child_by_field_name("condition") is not None:
+                return False
+            value = source_bytes[returned.start_byte:returned.end_byte]
+            # The prior graph may display arbitrary Result expressions. Only
+            # literal/unit results qualify here, never a call or guarded pattern.
+            if (not 0 < len(value.decode("utf-8")) <= 120 or not (
+                    _literal_decision_label(returned, source_bytes, rust=True) is not None
+                    or (returned.type == "unit_expression" and value == b"()")
+                    or (returned.type == "float_literal" and not returned.named_children))):
+                return False
+            if source_bytes[pattern.start_byte:pattern.end_byte] == b"_":
+                if index != len(arms) - 1:
+                    return False
+                defaults += 1
+                continue
+            if len(pattern.named_children) != 1:
+                return False
+            label = pattern.named_children[0]
+        else:
+            # PHP switch graph already passed the direct literal return gate.
+            if arm.type == "default_statement":
+                defaults += 1
+                continue
+            if arm.type != "case_statement":
+                return False
+            label = arm.child_by_field_name("value")
+            if label is None:
+                return False
+        key = _literal_decision_label(label, source_bytes, rust=rust)
+        if key is None or key in keys:
+            return False
+        keys.add(key)
+    return defaults <= 1 and bool(keys) and len({kind for kind, _ in keys}) == 1
+
+
 def _switch_return_observations(statement: Any, name: Any, source_bytes: bytes) -> list[dict[str, Any]]:
     """Observe direct returns in switch cases without inferring fallthrough."""
     if statement.type not in {"switch_statement", "switch_expression", "expression_switch_statement"}:
@@ -1125,6 +1212,10 @@ def _switch_return_observations(statement: Any, name: Any, source_bytes: bytes) 
             if 4 <= len(quote) <= 500:
                 results[0]["process_flow"] = {"entry": "check", "steps": steps, "transitions": transitions}
                 results[0]["process_quote"] = quote
+                if _qualified_attached_decision(statement, source_bytes, rust=False):
+                    results[0].update(process_publication_qualified=True,
+                                      process_line_start=statement.start_point[0] + 1,
+                                      process_start_byte=statement.start_byte)
     return results
 
 
@@ -1494,6 +1585,10 @@ def _extract_return_decisions(root: Any, source_bytes: bytes, *, limit: int = 16
                         "entry": "check", "steps": steps, "transitions": transitions,
                     }
                     match_rows[0]["process_quote"] = whole_quote
+                    if _qualified_attached_decision(match, source_bytes, rust=True):
+                        match_rows[0].update(process_publication_qualified=True,
+                                             process_line_start=match.start_point[0] + 1,
+                                             process_start_byte=match.start_byte)
                 results.extend(match_rows[:limit - len(results)])
                 continue
             if (statement.type == "expression_statement" and len(statement.named_children) == 1
