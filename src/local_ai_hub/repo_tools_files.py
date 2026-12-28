@@ -79,7 +79,9 @@ class RepoToolsFilesMixin(RepoToolsContract):
             norm_offset = 0
 
         clean_pattern = pattern.strip() if isinstance(pattern, str) and pattern.strip() else "*"
-        pattern_lower = clean_pattern.lower()
+        # Match normalized relative paths on every host; keep the original
+        # cleaned pattern in the response for the caller's receipt identity.
+        pattern_lower = clean_pattern.replace("\\", "/").lower()
         matched: list[str] = []
         missing_cached_paths: set[str] = set()
         match_metadata_unavailable = False

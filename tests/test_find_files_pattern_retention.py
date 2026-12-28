@@ -1,7 +1,9 @@
 """One actual bounded Git inventory path with synthetic NUL streams only."""
 from __future__ import annotations
 
+import fnmatch
 import io
+import ntpath
 from pathlib import Path
 import random
 import subprocess
@@ -282,3 +284,73 @@ def test_cold_conversion_finishing_after_deadline_is_not_complete_or_reterminate
     assert result['error_code'] == 'repository_inventory_incomplete'
     assert repo.last_inventory.limit_reason == 'raw_scan' and not repo.last_inventory.complete
     assert len(repo.calls) == 1 and not repo.terminations and not repo.lstat_calls
+
+
+
+@pytest.mark.parametrize('pattern', [
+    '*.py', '*.PY', 'src/*.py', r'src\*.py', 'SRC/*/*.PY', r'src\sub\*.PY',
+    'src/[a-z].txt', r'src\[a-z].txt', 'src/bracket[[]1].py', r'src\bracket[[]1].py',
+    '*.md', 'missing.py', '*', 'src/**', r'SRC\sub/*.PY', r' SRC\*.PY ',
+])
+def test_normalized_find_files_globs_match_windows_semantics_without_rewriting_receipt(pattern):
+    rows = ['src/app.py', 'src/sub/FILE.PY', 'SRC/a.txt', 'x/readme.md', 'root.py', 'src/bracket[1].py']
+    cleaned = pattern.strip()
+    expected_pattern = ntpath.normcase(cleaned.lower())
+    expected = sorted(rel for rel in rows if any(
+        fnmatch.fnmatchcase(ntpath.normcase(value.lower()), expected_pattern)
+        for value in (rel, ntpath.basename(rel))
+    ))
+    repo = FakeRepo(rows, limit=20)
+    result = repo.find(pattern)
+    assert result['success'] is True and result['files'] == expected
+    assert result['pattern'] == cleaned and result['total_matches'] == len(expected)
+    assert result['has_more'] is False and len(repo.calls) == 1
+    assert validate_operation_output('local_ai_repo', 'find_files', result) is None
+
+
+def test_backslash_query_cold_scope_preserves_exact_raw_receipt_and_canonical_selector():
+    repo = FakeRepo(['a.md', 'b.txt', 'z.md', 'src/Target.PY'], limit=2)
+    raw = r' SRC\*.PY '
+    result = repo.find(raw)
+    assert result['success'] is True and result['files'] == ['src/Target.PY']
+    assert result['pattern'] == raw.strip() and repo.last_inventory.scope_pattern == 'src/*.py'
+    assert repo.lstat_calls == ['src/Target.PY'] and len(repo.calls) == 1
+    assert not repo._git_files_cache
+    slash = repo.find('src/*.py')
+    assert slash['files'] == result['files'] and slash['pattern'] == 'src/*.py'
+    assert repo.last_inventory.scope_pattern == 'src/*.py' and len(repo.calls) == 2
+    assert not repo._git_files_cache
+
+
+def test_backslash_query_reuses_complete_full_cache_delta_without_pattern_cache_pollution():
+    repo = FakeRepo(['a.md', 'b.txt'], limit=2)
+    assert repo.find('*')['files'] == ['a.md', 'b.txt'] and len(repo.calls) == 1
+    repo.changes = [('??', 'z.md'), ('??', 'src/Target.PY')]
+    result = repo.find(r'src\*.py')
+    assert result['success'] is True and result['files'] == ['src/Target.PY']
+    assert result['pattern'] == r'src\*.py' and repo.last_inventory.scope_pattern == 'src/*.py'
+    assert repo._git_files_cache[str(ROOT)][1] == ('a.md', 'b.txt', 'src/Target.PY', 'z.md')
+    assert len(repo.calls) == 1 and repo.delta_calls == 1
+    assert repo.find('src/*.py')['files'] == result['files'] and len(repo.calls) == 1
+    assert repo.delta_calls == 2
+
+
+@pytest.mark.parametrize('bound', ['MAX_EXACT_GIT_PATHS', 'MAX_EXACT_GIT_PATH_BYTES'])
+def test_backslash_glob_cannot_bypass_raw_inventory_limits(bound):
+    repo = FakeRepo(large_rows(), limit=3)
+    with patch.object(inventory, bound, 6 if bound.endswith('PATHS') else 55):
+        result = repo.find(r'z\*.py')
+    assert result['error_code'] == 'repository_inventory_incomplete'
+    assert repo.last_inventory.limit_reason == 'raw_scan' and not repo.last_inventory.complete
+    assert len(repo.calls) == 1 and not repo.lstat_calls and not repo._git_files_cache
+
+
+def test_backslash_glob_uses_same_normalized_matcher_on_existing_fallback():
+    repo = FakeRepo([])
+    repo._git_files = lambda *a, **kw: None
+    repo._iter_files_with_stat = lambda *a, **kw: iter([
+        (ROOT / 'src/Target.PY', None), (ROOT / 'README.md', None),
+    ])
+    result = repo.find(r'src\*.py')
+    assert result['success'] is True and result['files'] == ['src/Target.PY']
+    assert result['pattern'] == r'src\*.py' and not repo.calls and not repo.lstat_calls
