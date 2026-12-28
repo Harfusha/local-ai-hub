@@ -141,6 +141,8 @@ class HTTPAdminMixin:
                 "success": True, "restart_required": True,
                 "runtime_override_path": services_module._safe_config_file_label(target),
                 "revision": revision,
+                "agent_assets": {"status": "pending_restart_and_refresh", "settings_revision": revision,
+                                 "published": False},
                 "reset": True,
             })
             return
@@ -189,6 +191,8 @@ class HTTPAdminMixin:
             "applied_live": applied_live,
             "runtime_override_path": services_module._safe_config_file_label(target),
             "revision": revision,
+            "agent_assets": {"status": "not_required_for_this_update" if applied_live else "pending_restart_and_refresh",
+                             "settings_revision": revision, "published": False},
             "settings": requested,
         })
 
