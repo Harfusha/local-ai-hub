@@ -19,6 +19,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 SCHEMA_VERSION = "perf_candidate.v1"
@@ -97,6 +98,39 @@ def _module_matches_source(module: Any, root: Path, name: str) -> bool:
         return False
 
 
+def _measure_simhash_candidate(native_kernels: Any, text: str) -> tuple[int, float, int, int]:
+    """Observe the actual optional module and Python fallback in this benchmark only."""
+    original_native = native_kernels._NATIVE_SIMHASH_MODULE
+    original_fallback = native_kernels._python_simhash_votes
+    native_calls = fallback_calls = 0
+
+    def observe_native(values: Any) -> Any:
+        nonlocal native_calls
+        native_calls += 1
+        return original_native.simhash_votes(values)
+
+    def observe_fallback(values: Any) -> int:
+        nonlocal fallback_calls
+        fallback_calls += 1
+        return original_fallback(values)
+
+    # Replace the reference, not the actual extension module. The production
+    # int conversion and exception/fallback decision still run unchanged.
+    if original_native is not None:
+        proxy = ModuleType("simhash_benchmark_observer")
+        setattr(proxy, "simhash_votes", observe_native)
+        native_kernels._NATIVE_SIMHASH_MODULE = proxy
+    native_kernels._python_simhash_votes = observe_fallback
+    try:
+        started = time.perf_counter()
+        fingerprint = native_kernels.simhash_text(text)
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        return fingerprint, elapsed_ms, native_calls, fallback_calls
+    finally:
+        native_kernels._NATIVE_SIMHASH_MODULE = original_native
+        native_kernels._python_simhash_votes = original_fallback
+
+
 def run_benchmark_case(
     case: str,
     root: Path,
@@ -133,6 +167,8 @@ def run_benchmark_case(
     baseline_samples: list[float] = []
     candidate_samples: list[float] = []
     pairs: list[dict[str, Any]] = []
+    simhash_dispatch = {"native_calls": 0, "fallback_calls": 0,
+                        "accepted_pairs": 0, "fallback_pairs": 0, "unexercised_pairs": 0}
 
     # Execute paired workload observations
     for epoch in range(repetitions):
@@ -150,7 +186,8 @@ def run_benchmark_case(
 
             # Baseline measurement (Python reference)
             t0 = time.perf_counter()
-            orig_enabled = native_kernels.is_native_enabled()
+            # Restore the actual toggle, even when the optional module is absent.
+            orig_enabled = native_kernels._NATIVE_ENABLED
             try:
                 native_kernels.set_native_enabled(False)
                 base_fp = rag._simhash(test_text)
@@ -158,10 +195,19 @@ def run_benchmark_case(
                 native_kernels.set_native_enabled(orig_enabled)
             base_ms = (time.perf_counter() - t0) * 1000.0
 
-            # Candidate measurement (Native / current production)
-            t1 = time.perf_counter()
-            cand_fp = native_kernels.simhash_text(test_text)
-            cand_ms = (time.perf_counter() - t1) * 1000.0
+            # Candidate measurement through the same production entry. A
+            # loaded extension may still refuse the actual input or fail.
+            cand_fp, cand_ms, native_calls, fallback_calls = _measure_simhash_candidate(
+                native_kernels, test_text
+            )
+            simhash_dispatch["native_calls"] += native_calls
+            simhash_dispatch["fallback_calls"] += fallback_calls
+            if native_calls and not fallback_calls:
+                simhash_dispatch["accepted_pairs"] += 1
+            elif fallback_calls:
+                simhash_dispatch["fallback_pairs"] += 1
+            else:
+                simhash_dispatch["unexercised_pairs"] += 1
 
             if base_fp != cand_fp:
                 raise RuntimeError(f"Parity mismatch in simhash benchmark epoch {epoch}")
@@ -169,7 +215,8 @@ def run_benchmark_case(
             baseline_samples.append(base_ms)
             candidate_samples.append(cand_ms)
             if epoch < 100 or epoch % 100 == 0:
-                pairs.append({"epoch": epoch, "baseline_ms": round(base_ms, 4), "candidate_ms": round(cand_ms, 4)})
+                pairs.append({"epoch": epoch, "baseline_ms": round(base_ms, 4), "candidate_ms": round(cand_ms, 4),
+                              "native_calls": native_calls, "fallback_calls": fallback_calls})
 
         elif case == "json-budget":
             from local_ai_hub.token_accounting import _streaming_json_tokens, json_tokens
@@ -225,10 +272,15 @@ def run_benchmark_case(
     p99_candidate = _percentile(candidate_samples, 99.0)
     p95_ratio = _percentile(baseline_samples, 95.0) / p95_candidate if p95_candidate > 0 else 0.0
     p99_ratio = _percentile(baseline_samples, 99.0) / p99_candidate if p99_candidate > 0 else 0.0
-    p95_speedup = round(p95_ratio, 2) if measured_baseline else None
-    p99_speedup = round(p99_ratio, 2) if measured_baseline else None
+    simhash_all_pairs_accepted = (bool(candidate_samples) and
+                                  simhash_dispatch["accepted_pairs"] == len(candidate_samples))
+    simhash_qualified = (case != "simhash" or
+                         (candidate_backend_active and simhash_all_pairs_accepted))
+    comparable_speedup = measured_baseline and simhash_qualified
+    p95_speedup = round(p95_ratio, 2) if comparable_speedup else None
+    p99_speedup = round(p99_ratio, 2) if comparable_speedup else None
     tail_gate_met = (
-        is_tail_run and measured_baseline and candidate_backend_active and candidate_source_bound
+        is_tail_run and comparable_speedup and candidate_backend_active and candidate_source_bound
         and commit != "unknown" and dirty is False
         and p95_ratio >= 1.25 and p99_ratio >= 1.25
     )
@@ -252,6 +304,8 @@ def run_benchmark_case(
             "sample_count": len(candidate_samples),
             "tail_sample_gate_met": is_tail_run,
             "note": ("Synthetic reference; diagnostic only" if not measured_baseline else
+                     "Native SimHash dispatch not verified for every pair; diagnostic timings only"
+                     if not simhash_qualified else
                      "sample_count < 1000 represents diagnostic cohort only, not tail statistical acceptance gate"
                      if not is_tail_run else "1000+ independently measured pairs"),
             "baseline_provenance": "measured_reference" if measured_baseline else "synthetic_diagnostic",
@@ -267,6 +321,10 @@ def run_benchmark_case(
             "verified_parity": measured_baseline and bool(candidate_samples),
             "candidate_backend_active": candidate_backend_active,
             "candidate_source_bound": candidate_source_bound,
+            **({"simhash_dispatch": {**simhash_dispatch, "measured_pairs": len(candidate_samples),
+                                     "all_pairs_accepted": simhash_all_pairs_accepted},
+                "simhash_observer_note": "One optional-module and fallback observer; counters are inside candidate timing."}
+               if case == "simhash" else {}),
         },
     }
 
