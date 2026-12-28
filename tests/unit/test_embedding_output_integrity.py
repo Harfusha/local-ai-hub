@@ -1,3 +1,7 @@
+import math
+from types import SimpleNamespace
+
+from local_ai_hub import embeddings as embeddings_module
 from local_ai_hub.embeddings import EmbeddingModel
 
 
@@ -111,3 +115,38 @@ def test_configured_dimension_mismatch_fails_closed_across_instances(
         assert result["actual_dimension"] == 2
         assert "embeddings" not in result
     assert cache_writes == []
+
+
+def test_fresh_embedding_finiteness_checked_once_for_every_float(tmp_path, monkeypatch):
+    model = _configured_model(tmp_path)
+    model.cache_enabled = False
+    model._model = _MixedDimensionBackend()
+    checked = []
+
+    def finite(value):
+        checked.append(value)
+        return math.isfinite(value)
+
+    # Scope the spy to this adapter, not unrelated budget/cache code.
+    monkeypatch.setattr(embeddings_module, "math", SimpleNamespace(isfinite=finite))
+    result = model.encode(["length:3 A", "length:3 B"])
+
+    assert result["success"] is True
+    assert result["computed"] == 2 and result["cache_hits"] == 0
+    assert result["embeddings"] == [[1.0, 2.0, 3.0], [1.0, 2.0, 3.0]]
+    assert checked == [1.0, 2.0, 3.0, 1.0, 2.0, 3.0]
+
+
+def test_fresh_invalid_vectors_still_fail_without_cache_publication(tmp_path, monkeypatch):
+    for index, vector in enumerate(([0.0, -0.0, 0.0], [1.0, math.nan, 2.0], [1.0, math.inf, 2.0])):
+        model = _configured_model(tmp_path / str(index))
+        model._model = SimpleNamespace(prompts={}, encode=lambda texts, **_kw: [list(vector) for _ in texts])
+        cache_writes = []
+        monkeypatch.setattr(model.cache, "set_many", lambda *_args, **_kwargs: cache_writes.append("set_many"))
+
+        result = model.encode(["invalid vector"])
+
+        assert result["success"] is False
+        assert "embeddings" not in result
+        assert result["error"] == "embedding backend returned an invalid vector"
+        assert cache_writes == []

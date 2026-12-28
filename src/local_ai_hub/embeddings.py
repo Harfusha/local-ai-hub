@@ -2733,8 +2733,6 @@ class EmbeddingModel:
                 for vector in computed_vectors
             ):
                 return {"success": False, "error": "embedding backend returned an invalid vector", "model": self.model_name}
-            if any(not vector or not all(math.isfinite(value) for value in vector) for vector in computed_vectors):
-                return {"success": False, "error": "embedding backend returned an invalid vector", "model": self.model_name}
             result_dimension = dimensions.pop()
             configured = self._configured_embedding_dimension()
             if configured is not None and result_dimension != configured:
