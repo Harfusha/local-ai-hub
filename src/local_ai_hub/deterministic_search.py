@@ -1107,7 +1107,7 @@ class DeterministicSearchMixin:
                 else:
                     try:
                         diff = run_hidden(
-                            ["git", "-C", str(p_root), "diff", "--no-ext-diff", "--unified=0", "HEAD", "--", rel_candidate],
+                            ["git", "-C", str(p_root), "diff", "--no-ext-diff", "--no-textconv", "--unified=0", "HEAD", "--", rel_candidate],
                             capture_output=True, check=False, timeout=5, max_output_bytes=1_000_000,
                             **hidden_run_kwargs(),
                         )
