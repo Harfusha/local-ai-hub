@@ -344,7 +344,7 @@ class ExecutionBudget:
                 output = hard["max_output_tokens"]
             seconds = timeout_seconds
         text_workflows = {"delegate", "reason", "review", "second_opinion", "task_scaffold"}
-        if action in text_workflows | {"context", "vision", "tool_agent", "hardware_benchmark", "solve_repo", "generate_tests", "compress", "assist", "speculative_draft", "complete_code", "batch_delegate", "continue_conversation"}:
+        if action in text_workflows | {"context", "vision", "tool_agent", "hardware_benchmark", "solve_repo", "generate_tests", "compress", "assist", "speculative_draft", "complete_code", "batch_delegate", "continue_conversation", "resident_vision_prepare"}:
             # These workflows include model loading and inference. Their
             # stage-specific timeouts remain active under the server deadline.
             seconds = timeout_seconds

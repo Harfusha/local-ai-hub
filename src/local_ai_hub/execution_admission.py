@@ -452,6 +452,8 @@ def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
             workflow = function.__name__ if function.__name__ in {
                 "delegate", "reason", "review", "second_opinion", "task_scaffold", "review_diff", "vision", "transcribe", "benchmark",
             } else native_proxy_action
+            if function.__name__ == "prepare_resident_vision":
+                workflow = "resident_vision_prepare"
             # Auxiliary entry points have their own bounded cold-start phases.
             # Nested calls continue to share the enclosing request deadline.
             if (function.__module__, function.__name__) in {
