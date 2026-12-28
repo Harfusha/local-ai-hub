@@ -1621,6 +1621,80 @@ class Reranker:
             allow_cpu_fallback=allow_cpu_fallback is not False, qualification=qualification,
             cancel_event=cancel_event, deadline=deadline)
 
+    def _resident_gpu_cache_hit(self, query: str, documents: list[str], *, top_k: int | None,
+                                priority: int, allow_cpu_fallback: bool,
+                                cancel_event: Any | None, deadline: float | None) -> dict[str, Any] | None:
+        """Return only a fully cached result bound to the exact loaded GPU owner."""
+        model = getattr(self, "_model", None)
+        if (model is None or not getattr(self, "cache_enabled", False)
+                or not isinstance(self.active_backend, str) or not self.active_backend
+                or not isinstance(self.active_device, str) or not self.active_device
+                or not self._uses_gpu_route(self.active_backend, self.active_device)
+                or model_static_shape(model) is not None
+                or getattr(getattr(self, "_execution_local", None), "qualification_id", "")):
+            return None
+        # Never wait for an active prediction, load or deferred release just to
+        # try the cache. A miss or owner drift takes the ordinary admission path.
+        with acquire_locks((self._predict_lock, self._load_lock), 0.0) as acquired:
+            if (not acquired or self._model is not model or self._release_is_pending()
+                    or not isinstance(self.active_backend, str) or not self.active_backend
+                    or not isinstance(self.active_device, str) or not self.active_device
+                    or not self._uses_gpu_route(self.active_backend, self.active_device)
+                    or model_static_shape(model) is not None):
+                return None
+            clean_docs = [str(d or "").replace("\x00", "") for d in documents if d is not None]
+            if not clean_docs:
+                return None
+            clean_query = str(query or "").replace("\x00", "").strip()
+            clean_top_k = _safe_int(top_k, len(clean_docs), 1) if top_k is not None else None
+            backend, device = self.active_backend, self.active_device
+            configured_route, config = (self.backend, self.device), self.config
+            digest, fingerprint = self._snapshot_digest_value, self._runtime_fingerprint_value
+            onnx_digest = getattr(self, "_loaded_onnx_artifact_sha256", None)
+            qualification_id = getattr(self._execution_local, "qualification_id", "")
+            budgeted = current_execution_budget() is not None
+            accepted = False
+
+            def owner_current() -> bool:
+                return (self._model is model and self.enabled and self.cache_enabled and not self._release_is_pending()
+                        and self.config is config and (self.backend, self.device) == configured_route
+                        and self.active_backend == backend and self.active_device == device
+                        and self._snapshot_digest_value == digest and self._runtime_fingerprint_value == fingerprint
+                        and getattr(self, "_loaded_onnx_artifact_sha256", None) == onnx_digest
+                        and getattr(self._execution_local, "qualification_id", "") == qualification_id)
+
+            def authorize_hit(execution_identity: str, cache_identity: str | None) -> bool:
+                nonlocal accepted
+                if cache_identity is None or not owner_current():
+                    return False
+                if budgeted:
+                    auxiliary_preflight(self.config, kind="reranking", model=self.model_name, purpose="relevance")
+                    check_auxiliary_budget("cached reranking")
+                accepted = owner_current() and self._execution_identity() == execution_identity
+                return accepted
+
+            result = self._rerank_uncached_impl(
+                clean_query, clean_docs, top_k=clean_top_k, priority=_safe_int(priority, 3),
+                allow_cpu_fallback=allow_cpu_fallback, cache_only=True,
+                cancel_event=cancel_event, deadline=deadline, resident_cache_guard=authorize_hit,
+            )
+            if result is None or result.get("success") is not True:
+                return result
+            if not accepted:
+                return None
+            result["backend"], result["device"] = backend, device
+            if not budgeted:
+                result["reranker_backend"], result["reranker_device"] = backend, device
+                if self._fallback_reason:
+                    result["fallback_reason"] = self._fallback_reason
+        # As in the ordinary direct path, record only metadata after releasing
+        # model ownership locks, never keep prediction blocked for telemetry.
+        if not budgeted:
+            collector = getattr(self, "training_collector", None)
+            if collector:
+                collector.observe_metadata("retrieval")
+        return result
+
     def _rerank_owned(
         self,
         query: str,
@@ -1660,7 +1734,15 @@ class Reranker:
                 cancel_event=cancel_event,
                 deadline=deadline,
             )
-        candidates = self._candidate_specs()
+        try:
+            cached = self._resident_gpu_cache_hit(
+                query, documents, top_k=top_k, priority=priority,
+                allow_cpu_fallback=allow_cpu_fallback is not False, cancel_event=cancel_event, deadline=deadline,
+            )
+        except (AuxiliaryAdmissionError, BudgetExceededError) as error:
+            return {**error.result(), "results": []}
+        if cached is not None:
+            return cached
         reservation = self._claim_gpu_reservation() if self._needs_gpu_admission() else None
         if reservation is False:
             if allow_cpu_fallback:
@@ -1935,6 +2017,7 @@ class Reranker:
         allow_cpu_fallback: bool = True,
         *, cache_only: bool = False, qualification: dict[str, Any] | None = None,
         cancel_event: Any | None = None, deadline: float | None = None,
+        resident_cache_guard: Callable[[str, str | None], bool] | None = None,
     ) -> dict[str, Any] | None:
 
         def stopped() -> dict[str, Any] | None:
@@ -1951,7 +2034,7 @@ class Reranker:
         # backend/device: if inference falls through NPU -> GPU -> CPU, restart
         # lookups/computation under the new identity instead of mixing scores or
         # writing GPU results into NPU cache keys.
-        max_restarts = max(1, len(self._candidate_specs()) + 1)
+        max_restarts = 1 if cache_only else max(1, len(self._candidate_specs()) + 1)
         for _restart in range(max_restarts):
             result = stopped()
             if result is not None:
@@ -2081,8 +2164,9 @@ class Reranker:
                     else:
                         for key, value in pending_writes:
                             self.cache.set(key, value)
-            self._cache_hits += local_cache_hits
-            self._computed += len(pending_writes)
+            if resident_cache_guard is None:
+                self._cache_hits += local_cache_hits
+                self._computed += len(pending_writes)
 
             ranked = sorted(
                 ({"index": i, "score": float(score), "text": documents[i]} for i, score in enumerate(scores)),
@@ -2093,6 +2177,14 @@ class Reranker:
             result = stopped()
             if result is not None:
                 return result
+            if resident_cache_guard is not None:
+                if not resident_cache_guard(execution_identity, cache_identity):
+                    return None
+                result = stopped()
+                if result is not None:
+                    return result
+                self._cache_hits += local_cache_hits
+                self._computed += len(pending_writes)
             return {
                 "success": True, "model": self.model_name, "backend": self.active_backend or self.backend,
                 "device": self.active_device or self.device, "results": ranked,
