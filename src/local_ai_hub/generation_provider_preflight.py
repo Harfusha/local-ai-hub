@@ -156,4 +156,5 @@ def preflight_installed_provider_generation(
 
     return {"status": "owned_provider_generation_verified",
             "generation_id": expected_generation_id, "capability_generation": capability_generation,
-            "providers": providers}
+            "providers": providers,
+            **({"refresh_receipt": manifest["refresh_receipt"]} if "refresh_receipt" in manifest else {})}

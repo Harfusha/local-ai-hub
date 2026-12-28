@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -110,14 +111,12 @@ def build_setup_generation_receipt(
             "activation": _SETUP_ACTIVATION}
 
 
-def read_prior_setup_generation_receipt(root: Path, *, expected_install_id: str,
-                                        expected_runtime_source_sha256: str) -> dict[str, Any]:
-    """Read the exact previous owner receipt, revalidating current closure.
+def _read_setup_generation_authority(root: Path, *, expected_install_id: str,
+                                     expected_runtime_source_sha256: str) -> tuple[dict[str, Any], str]:
+    """Read the historical setup owner record and hash its exact report bytes.
 
-    The report is trusted only as the cooperating setup owner's successful
-    publication record, not a signature against arbitrary external writers.
-    A future installed refresh must hold the shared installer/config locks
-    and repeat its generation/static fence at publication.
+    This proves the successful setup source/owner receipt, not that its
+    generation remains current after a subsequent owned refresh.
     """
     root = Path(root).absolute()
     try:
@@ -148,13 +147,39 @@ def read_prior_setup_generation_receipt(root: Path, *, expected_install_id: str,
                 or not _refresh_digest(receipt["generation_id"])
                 or not _refresh_digest(receipt["capability_generation"])):
             raise GenerationRefreshError("setup_generation_receipt_unavailable")
-        closure = preflight_installed_provider_generation(
-            root, expected_install_id=expected_install_id, expected_generation_id=receipt["generation_id"],
-        )
-        if closure["capability_generation"] != receipt["capability_generation"]:
-            raise GenerationRefreshError("setup_generation_receipt_stale")
     except GenerationRefreshError:
         raise
     except (OSError, ValueError):
         raise GenerationRefreshError("setup_generation_receipt_unavailable") from None
-    return dict(receipt)
+    return dict(receipt), hashlib.sha256(raw).hexdigest()
+
+
+def read_prior_setup_generation_receipt(root: Path, *, expected_install_id: str,
+                                        expected_runtime_source_sha256: str) -> dict[str, Any]:
+    """Read the exact previous owner receipt, revalidating current closure.
+
+    The report is trusted only as the cooperating setup owner's successful
+    publication record, not a signature against arbitrary external writers.
+    A future installed refresh must hold the shared installer/config locks
+    and repeat its generation/static fence at publication.
+    """
+    receipt, report_sha = _read_setup_generation_authority(
+        root, expected_install_id=expected_install_id,
+        expected_runtime_source_sha256=expected_runtime_source_sha256,
+    )
+    from .generation_refresh_receipt import REFRESH_RECEIPT_LIMIT, successor_receipt_name
+
+    # Once a seeded successor exists, the historical setup record cannot
+    # become a bypass even when a current generation happens to return to
+    # the original ID. The successor reader must validate it explicitly.
+    if _refresh_bytes(Path(root).absolute(), successor_receipt_name(report_sha),
+                      limit=REFRESH_RECEIPT_LIMIT) is not None:
+        raise GenerationRefreshError("setup_generation_successor_present")
+    closure = preflight_installed_provider_generation(
+        root, expected_install_id=expected_install_id, expected_generation_id=receipt["generation_id"],
+    )
+    if "refresh_receipt" in closure:
+        raise GenerationRefreshError("setup_generation_successor_present")
+    if closure["capability_generation"] != receipt["capability_generation"]:
+        raise GenerationRefreshError("setup_generation_receipt_stale")
+    return receipt

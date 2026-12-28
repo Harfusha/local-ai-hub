@@ -12,12 +12,17 @@ import os
 import stat
 import tempfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any, Mapping
+from typing import Any, Mapping, TYPE_CHECKING
 
 from .file_locks import exclusive_file_update, replace_with_windows_retry
 
+if TYPE_CHECKING:
+    from .generation_refresh_receipt import GenerationRefreshBasis
+
 GENERATOR_CONTRACT_VERSION = 2
 GENERATION_MANIFEST = "generated/capability-generation.json"
+GENERATION_REFRESH_RECEIPT_ROOT = "generated/refresh-receipts"
+GENERATION_REFRESH_RECEIPT_LIMIT = 64 * 1024
 
 PORTABLE_PROVIDER_MANIFESTS = {
     "antigravity": "plugin.json",
@@ -110,11 +115,15 @@ def generation_matches(root: Path, generation_id: str) -> bool:
     if not isinstance(files, dict) or not files:
         return False
     try:
-        return all(
+        if not all(
             isinstance(name, str) and isinstance(digest, str)
             and hashlib.sha256(_regular_target(root, name).read_bytes()).hexdigest() == digest
             for name, digest in files.items()
-        )
+        ):
+            return False
+        if "refresh_receipt" in manifest:
+            _committed_refresh_receipt(Path(root).absolute(), manifest["refresh_receipt"])
+        return True
     except (OSError, ValueError):
         return False
 
@@ -138,6 +147,16 @@ def _refresh_digest(value: Any) -> bool:
             and all(char in "0123456789abcdef" for char in value))
 
 
+def _reserved_refresh_receipt_name(name: Any) -> bool:
+    if not isinstance(name, str):
+        return False
+    # Reserve the metadata path across POSIX/Windows aliases, including
+    # trailing dot/space and alternate-stream spellings on Windows.
+    parts = PurePosixPath(name.replace("\\", "/")).parts
+    normalized = tuple(part.split(":", 1)[0].rstrip(". ").casefold() for part in parts[:2])
+    return normalized == tuple(GENERATION_REFRESH_RECEIPT_ROOT.split("/"))
+
+
 def _refresh_name(name: Any) -> bool:
     # Automatic refresh cannot acquire ownership of arbitrary install files,
     # lock paths, recovery records, or Windows aliases/alternate data streams.
@@ -145,6 +164,7 @@ def _refresh_name(name: Any) -> bool:
         return False
     part = PurePosixPath(name)
     return (not part.is_absolute() and part.as_posix() == name
+            and not _reserved_refresh_receipt_name(name)
             and len(part.parts) >= 2 and part.parts[0] in {"generated", "skills", "plugins"}
             and name.casefold() not in {GENERATION_MANIFEST, "generated/capability-generation.lock",
                                         "generated/recovery"}
@@ -210,6 +230,21 @@ def _refresh_bytes(root: Path, name: str, *, limit: int = _REFRESH_FILE_LIMIT) -
     return content
 
 
+def _committed_refresh_receipt(root: Path, marker: Any) -> bytes:
+    # Metadata commitment is not part of recursive generation identity. It
+    # fences a missing successor even if generated content returns to an old
+    # setup generation ID. The trusted setup report remains the seed authority.
+    if (not isinstance(marker, dict) or set(marker) != {"setup_report_sha256", "receipt_sha256"}
+            or not _refresh_digest(marker["setup_report_sha256"])
+            or not _refresh_digest(marker["receipt_sha256"])):
+        raise GenerationRefreshError("generation_refresh_receipt_invalid")
+    raw = _refresh_bytes(root, f"{GENERATION_REFRESH_RECEIPT_ROOT}/{marker['setup_report_sha256']}.json",
+                         limit=GENERATION_REFRESH_RECEIPT_LIMIT)
+    if raw is None or hashlib.sha256(raw).hexdigest() != marker["receipt_sha256"]:
+        raise GenerationRefreshError("generation_refresh_receipt_changed")
+    return raw
+
+
 def _refresh_snapshot(root: Path, install_id: str, generation_id: str) -> tuple[dict[str, Any], dict[str, bytes]]:
     from .install_identity import read_install_identity
 
@@ -241,8 +276,9 @@ def _refresh_snapshot(root: Path, install_id: str, generation_id: str) -> tuple[
         raise GenerationRefreshError("generation_manifest_invalid")
     files = manifest.get("files")
     identity = {key: manifest.get(key) for key in ("generator_contract", "capability_generation", "files")}
-    if (set(manifest) != {"schema_version", "generator_contract", "capability_generation", "files",
-                         "generation_id", "activation"}
+    required_fields = {"schema_version", "generator_contract", "capability_generation", "files",
+                       "generation_id", "activation"}
+    if (set(manifest) not in (required_fields, required_fields | {"refresh_receipt"})
             or type(manifest.get("schema_version")) is not int or manifest["schema_version"] != 1
             or manifest["activation"] != "published_pending_provider_reload"
             or type(manifest.get("generator_contract")) is not int
@@ -254,6 +290,8 @@ def _refresh_snapshot(root: Path, install_id: str, generation_id: str) -> tuple[
         raise GenerationRefreshError("generation_manifest_invalid")
     if manifest["generation_id"] != generation_id:
         raise GenerationRefreshError("generation_changed")
+    if "refresh_receipt" in manifest:
+        _committed_refresh_receipt(root, manifest["refresh_receipt"])
     before = {GENERATION_MANIFEST: raw}
     total = len(raw)
     for name, digest in files.items():
@@ -341,6 +379,7 @@ def validate_payload_replacement(root: Path, incoming_root: Path,
     for name, digest in files.items():
         relative = PurePosixPath(name) if isinstance(name, str) else PurePosixPath(".")
         if (not isinstance(name, str) or not name or "\\" in name
+                or _reserved_refresh_receipt_name(name)
                 or relative.is_absolute() or ".." in relative.parts or not relative.parts
                 or not isinstance(digest, str) or len(digest) != 64
                 or any(char not in "0123456789abcdef" for char in digest)):
@@ -372,6 +411,8 @@ def publish_generation(
     portable_source_updates: Mapping[str, tuple[bytes | None, bytes]] | None = None,
     expected_install_id: str | None = None,
     expected_generation_id: str | None = None,
+    refresh_receipt_basis: GenerationRefreshBasis | None = None,
+    refresh_settings_revision: str | None = None,
 ) -> dict[str, Any]:
     """Validate everything first, replace managed files, activate manifest last.
 
@@ -383,7 +424,22 @@ def publish_generation(
     if root.is_symlink():
         raise ValueError("managed generation root cannot be a symbolic link")
     prepared = dict(assets)
+    if any(_reserved_refresh_receipt_name(name) for name in prepared):
+        raise GenerationRefreshError("generation_refresh_receipt_reserved")
     strict_refresh = expected_install_id is not None or expected_generation_id is not None
+    with_refresh_receipt = refresh_receipt_basis is not None or refresh_settings_revision is not None
+    if with_refresh_receipt:
+        from .generation_refresh_receipt import (
+            GenerationRefreshBasis, REFRESH_RECEIPT_LIMIT, successor_receipt_bytes,
+            successor_receipt_name, verify_generation_refresh_basis, verify_setup_report_seed,
+        )
+        if (not strict_refresh or not isinstance(refresh_receipt_basis, GenerationRefreshBasis)
+                or refresh_receipt_basis.root != root
+                or refresh_receipt_basis.install_id != expected_install_id
+                or refresh_receipt_basis.prior_generation_id != expected_generation_id
+                or not _refresh_digest(refresh_settings_revision)
+                or not _refresh_digest(capability_generation)):
+            raise GenerationRefreshError("generation_refresh_receipt_invalid")
     if strict_refresh:
         if (not isinstance(expected_install_id, str) or not expected_install_id
                 or not _refresh_digest(expected_generation_id)
@@ -462,8 +518,30 @@ def publish_generation(
     recovery: Path | None = None
     with exclusive_file_update(root / "generated" / "capability-generation", timeout=10):
         strict_before = None
+        successor_name = None
+        successor_content = None
+        if with_refresh_receipt:
+            verify_generation_refresh_basis(refresh_receipt_basis)
+            successor_name = successor_receipt_name(refresh_receipt_basis.setup_report_sha256)
+            if generation_id != expected_generation_id:
+                successor_content = successor_receipt_bytes(
+                    refresh_receipt_basis, generation_id=generation_id,
+                    capability_generation=capability_generation, settings_revision=refresh_settings_revision,
+                )
+                manifest["refresh_receipt"] = {
+                    "setup_report_sha256": refresh_receipt_basis.setup_report_sha256,
+                    "receipt_sha256": hashlib.sha256(successor_content).hexdigest(),
+                }
+                if (len(_encoded(manifest)) > _REFRESH_MANIFEST_LIMIT
+                        or sum(map(len, prepared.values())) + len(_encoded(manifest)) > _REFRESH_TOTAL_LIMIT):
+                    raise GenerationRefreshError("generation_size_limit")
         if strict_refresh:
             previous, strict_before = _refresh_snapshot(root, expected_install_id, expected_generation_id)
+            if not with_refresh_receipt and "refresh_receipt" in previous:
+                raise GenerationRefreshError("generation_refresh_receipt_required")
+            if with_refresh_receipt and successor_content is None:
+                # A no-op keeps the prior exact manifest commitment/bytes.
+                manifest = previous
             # Even semantically identical unowned bytes cannot be adopted:
             # that would also acquire permission to retire them later.
             if not _refresh_names(set(previous["files"]) | set(prepared)):
@@ -476,6 +554,8 @@ def publish_generation(
         previous_files = previous.get("files", {})
         if not isinstance(previous_files, dict):
             previous_files = {}
+        if any(_reserved_refresh_receipt_name(name) for name in previous_files):
+            raise GenerationRefreshError("generation_refresh_receipt_reserved")
         recovered: dict[str, bytes] = {}
 
         def recoverable(name: str) -> bool:
@@ -528,12 +608,19 @@ def publish_generation(
                 raise ValueError(f"managed generation conflict: {name}")
         if source_updates.keys() & previous_files.keys():
             raise ValueError("portable source updates cannot replace previously owned generated files")
-        prepared[GENERATION_MANIFEST] = _encoded(manifest)
+        prepared[GENERATION_MANIFEST] = (
+            strict_before[GENERATION_MANIFEST]
+            if with_refresh_receipt and generation_id == expected_generation_id
+            else _encoded(manifest)
+        )
         targets = {name: _regular_target(root, name) for name in (*prepared, *retired, *source_updates)}
         before = ({name: strict_before.get(name) for name in (*prepared, *retired)}
                   if strict_before is not None else
                   {name: targets[name].read_bytes() if targets[name].exists() else None
                    for name in (*prepared, *retired)})
+        if successor_name is not None and successor_content is not None:
+            targets[successor_name] = _refresh_target(root, successor_name)
+            before[successor_name] = refresh_receipt_basis.successor_preimage
         for name, (preimage, _) in source_updates.items():
             path = _regular_target(root, name)
             if preimage is None:
@@ -566,7 +653,8 @@ def publish_generation(
 
         def check_preimage(name: str, expected: bytes | None) -> None:
             if strict_refresh and _refresh_bytes(
-                root, name, limit=_REFRESH_MANIFEST_LIMIT if name == GENERATION_MANIFEST else _REFRESH_FILE_LIMIT,
+                root, name, limit=(_REFRESH_MANIFEST_LIMIT if name == GENERATION_MANIFEST else
+                                   REFRESH_RECEIPT_LIMIT if name == successor_name else _REFRESH_FILE_LIMIT),
             ) != expected:
                 raise GenerationRefreshError("generation_changed")
 
@@ -593,11 +681,27 @@ def publish_generation(
                 if targets[name].exists():
                     targets[name].unlink()
                     changed.append(name)
+            if successor_name is not None and successor_content is not None:
+                # Metadata is part of the same rollback transaction without
+                # recursively owning its digest. Publish it BEFORE the
+                # global manifest; a crash between them leaves a mismatch.
+                verify_setup_report_seed(refresh_receipt_basis)
+                check_preimage(successor_name, before[successor_name])
+                if before[successor_name] is None:
+                    with _create_refresh_bytes(targets[successor_name], successor_content):
+                        changed.append(successor_name)
+                else:
+                    _replace_bytes(targets[successor_name], successor_content)
+                    changed.append(successor_name)
             if strict_refresh:
                 # The manifest is the commit marker. Do not claim a generation
                 # whose completed bytes changed before this last replacement.
                 for name in (*prepared, *retired):
                     check_preimage(name, before[name] if name == GENERATION_MANIFEST else prepared.get(name))
+            if successor_name is not None:
+                verify_setup_report_seed(refresh_receipt_basis)
+                check_preimage(successor_name, successor_content if successor_content is not None else
+                               refresh_receipt_basis.successor_preimage)
             if not strict_refresh or before[GENERATION_MANIFEST] != prepared[GENERATION_MANIFEST]:
                 _replace_bytes(targets[GENERATION_MANIFEST], prepared[GENERATION_MANIFEST])
                 changed.append(GENERATION_MANIFEST)
@@ -608,7 +712,7 @@ def publish_generation(
                     # Preserve divergent foreign bytes observed after our replacement.
                     # The shared generation lock fences cooperating writers, not
                     # arbitrary path/identity changes by external applications.
-                    check_preimage(name, prepared.get(name))
+                    check_preimage(name, successor_content if name == successor_name else prepared.get(name))
                     if before[name] is None:
                         targets[name].unlink(missing_ok=True)
                     else:
@@ -618,4 +722,6 @@ def publish_generation(
             if rollback_errors:
                 raise RuntimeError("generation rollback requires recovery: " + ", ".join(rollback_errors)) from error
             raise
-    return {**manifest, **({"recovery_path": str(recovery)} if recovery is not None else {})}
+    return {**manifest, **({"recovery_path": str(recovery)} if recovery is not None else {}),
+            **({"refresh_receipt_status": "published" if successor_content is not None else "unchanged"}
+               if with_refresh_receipt else {})}
