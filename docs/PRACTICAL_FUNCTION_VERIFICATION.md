@@ -7862,6 +7862,18 @@ real host memory admission. Mocked admission in that test only. The same
 selection then passed all 296 tests; Ruff passed on the changed test. This is
 source-level coverage and does not resolve the installed readiness failure.
 
+A separate compact Hub status returned `hub_online=true`. One targeted
+loopback readiness reason read returned `ready=true`, `reason=ready` on port
+11435. These were later observations, so the earlier failure may have been
+transient. After readiness was confirmed, one additional installed check
+reached Projects and exited 0 with `hub_online=true` and `projects_read=true`.
+Report saved at
+`C:\Users\Adam\AppData\Local\Temp\local-ai-hub-installed-check-4383b0e851b041ca9629acc8abc37024.json`.
+No service restart was performed.
+The source verifier now reports `Hub readiness was not confirmed` when its
+probe fails. The installed binary still contains its previous behavior. No Rust
+build or deployment was performed.
+
 
 
 
