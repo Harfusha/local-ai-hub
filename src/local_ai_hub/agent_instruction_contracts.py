@@ -2,6 +2,21 @@
 
 from collections.abc import Iterable
 
+# Assist is supplied-text work, not a workflow or arbitrary prompt. Keep the
+# visible schema, generated instructions and validation repairs on one recipe.
+ASSIST_PURPOSE_HINT = (
+    "Lowercase purpose label, 2..64 ASCII characters: start with a-z; then "
+    "only a-z, digits, underscore, dot or hyphen (e.g. incident_summary). "
+    "It is not a qualification key or task instructions."
+)
+ASSIST_ARGUMENT_RECIPE = (
+    'assist is synchronous; omit delivery. Example: local_ai_task(action="assist", '
+    'task_kind="summarize", purpose="incident_summary", text="..."). '
+    "Purpose is a 2..64-character lowercase label: start a-z, then a-z/digits/_.- (no spaces); not a prompt. "
+    "For classify provide 2..12 unique labels; for extract provide 1..8 typed fields; "
+    "for summarize omit labels and fields."
+)
+
 HUB_POST_CALL_FALLBACK = (
     "After a Hub call, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure or an explicit mode rejection with `operation_not_started=true` and `outcome_unknown=false`; never bypass authorization or repeat an unresolved mutation."
 )

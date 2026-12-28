@@ -13,6 +13,7 @@ from typing import Any
 
 from .search_pagination import MAX_PAGE_SIZE, MAX_PAGE_WINDOW, pagination_bounds_error
 from .automation import AUTOMATION_REQUEST_SCHEMA
+from .agent_instruction_contracts import ASSIST_ARGUMENT_RECIPE, ASSIST_PURPOSE_HINT
 
 from .context_phases import CONTEXT_PHASES
 from .request_budget import LIMIT_FIELDS, _validated_limits
@@ -576,7 +577,7 @@ _ACTION_SCOPED_FIELDS = {
     },
     "local_ai_task": {
         "execution_budget": EXECUTION_BUDGET_ACTIONS["local_ai_task"],
-        "task": frozenset(set(_TASK_ACTIONS) - {"reason", "second_opinion"}),
+        "task": frozenset(set(_TASK_ACTIONS) - {"reason", "second_opinion", "assist"}),
         "path": frozenset(),
         "operation": frozenset({"vision"}),
         "automation": frozenset({"automation"}),
@@ -1774,7 +1775,10 @@ def _assist_route_constraint(features: Any) -> dict[str, Any]:
         "required": ["task_kind", "purpose", "text"],
         "properties": {
             "text": {"type": "string", "minLength": 1, "maxLength": 8192},
-            "purpose": {"type": "string", "pattern": "^[a-z][a-z0-9_.-]{1,63}$"},
+            "purpose": {"type": "string", "pattern": r"^[a-z][a-z0-9_.-]{1,63}(?![\s\S])"},
+            # This action is synchronous by contract, not an async operation.
+            "delivery": False,
+            "task": False,
             "language": {"type": "string", "pattern": "^(auto|\\*|[a-z]{2,8})$", "default": "auto"},
             "model": {"type": "string", "maxLength": 128},
             # A zero sentinel is resolved to the existing action default before
@@ -2211,11 +2215,15 @@ def operation_argument_hint(tool: str, action: str, features: Any = None) -> dic
     if contract is None or not isinstance(action, str) or action not in contract["actions"]:
         return {}
     schema = operation_input_schema(tool, action, features)
-    return {"allowed_arguments": sorted(schema.get("properties", {})),
+    hint = {"allowed_arguments": sorted(schema.get("properties", {})),
             "required_arguments": schema.get("required", [])}
+    if tool == "local_ai_task" and action == "assist" and action in operation_actions(tool, features):
+        hint["suggestion"] = ASSIST_ARGUMENT_RECIPE
+    return hint
 
 
 _ACTION_ARGUMENT_RECIPES = {
+    "local_ai_task": {"assist": ASSIST_ARGUMENT_RECIPE},
     "local_ai_repo": {
         "preprocess_status": "preprocess_status: root for ordinary scoped status; explicit vector_coverage measures scoped vectors; all_projects omits root, uses limit 1..100 (default 4), offset+expected_revision from the returned inventory.",
         "search": "search: query, optional single path, limit, offset, include_code; search_mode=lexical|rag|hybrid (omit for automatic selection), not mode/paths/max_results.",
@@ -3684,9 +3692,10 @@ def operation_parameters_schema(tool: str, features: Any = None) -> dict[str, An
             })
         if "assist" in available_actions:
             properties["purpose"].update({
-                "pattern": "^[a-z][a-z0-9_.-]{1,63}$",
-                "description": "Short label describing the requested task; it is not a qualification key.",
+                "pattern": r"^[a-z][a-z0-9_.-]{1,63}(?![\s\S])",
+                "description": ASSIST_PURPOSE_HINT,
             })
+            properties["delivery"]["description"] = "Only for delivery-capable actions; for assist, omit delivery (always synchronous)."
             # These inputs are shared by other actions (compression, scaffold,
             # generation). Assist bounds apply only inside its selector branch.
             properties["text"]["description"] = "For assist, supply 1..8192 characters."

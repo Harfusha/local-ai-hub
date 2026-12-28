@@ -3253,7 +3253,7 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
             if hint and "allowed_arguments" in hint:
                 import difflib
                 unknown_keys = [k for k in validation_arguments if k not in hint["allowed_arguments"] and k != selector]
-                if unknown_keys:
+                if unknown_keys and "suggestion" not in hint:
                     matches = difflib.get_close_matches(unknown_keys[0], hint["allowed_arguments"], n=1, cutoff=0.55)
                     if matches:
                         hint["suggestion"] = f"Did you mean '{matches[0]}'?" 

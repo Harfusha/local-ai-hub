@@ -7,7 +7,7 @@ Inspects the active configuration via FeatureSet and generates:
 """
 from __future__ import annotations
 
-from .agent_instruction_contracts import HUB_FIRST_ROUTING, business_logic_discovery_hint
+from .agent_instruction_contracts import ASSIST_ARGUMENT_RECIPE, HUB_FIRST_ROUTING, business_logic_discovery_hint
 from .json_utils import dumps as json_dumps
 
 import logging
@@ -91,7 +91,7 @@ _SEMANTIC_TASK_ACTION_GUIDANCE = {
     "reason": 'For causal diagnosis or design reasoning after evidence, call `local_ai_task(action="reason", problem="...")` and pass concise evidence in `context`.',
     "review": 'When an independent review could reveal a concrete defect, consider `local_ai_task(action="review", code="...", task="Report actionable defects only.")`.',
     "second_opinion": 'For a distinct independent critique, call `local_ai_task(action="second_opinion", question="...")` with the candidate and evidence.',
-    "assist": 'For bounded supplied-text work, use `local_ai_task(action="assist")` with task kind, purpose, language and input; include labels or fields when needed.',
+    "assist": ASSIST_ARGUMENT_RECIPE,
     "compress": 'For large evidence after deterministic compression is insufficient, call `local_ai_task(action="compress", text="...")` with optional instructions in `task`.',
 }
 
@@ -374,6 +374,8 @@ def _common_mcp_call_examples(fs: FeatureSet) -> str:
         lines.append('- Read a located file: `local_ai_artifact(action="source", root="<absolute-root>", path="src/file.py", line_start=1, line_end=20)`.')
     elif "source" in repo:
         lines.append('- Read a located file: `local_ai_repo(action="source", root="<absolute-root>", path="src/file.py", line_start=1, line_end=20)`.')
+    if "assist" in getattr(fs, "supported_task_actions", lambda: ())():
+        lines.append("- Bounded supplied-text work: " + ASSIST_ARGUMENT_RECIPE)
     if "slice" in artifact:
         lines.append('- Read a returned artifact: `local_ai_artifact(action="slice", artifact_id="<returned-id>", offset=0, max_chars=4000)`. Use offset/max_chars, not line bounds.')
     if not lines:

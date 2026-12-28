@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from .agent_instruction_contracts import HUB_POST_CALL_FALLBACK, business_logic_discovery_hint
+from .agent_instruction_contracts import ASSIST_ARGUMENT_RECIPE, HUB_POST_CALL_FALLBACK, business_logic_discovery_hint
 
 
 def describe_status(specialized_note: Callable[[str], str]) -> str:
@@ -103,7 +103,7 @@ def describe_task(
     if "compress" in semantic_actions:
         semantic_labels.append("semantic compression")
     assist_note = (
-        " For assist, provide supplied text, task_kind, purpose and any required bounded labels or typed fields."
+        " " + ASSIST_ARGUMENT_RECIPE
         if "assist" in supported_actions else ""
     )
     semantic_summary = ", ".join(semantic_labels)
@@ -179,7 +179,7 @@ def describe_task(
             f"{'Exposed work includes ' + semantic_summary + '. ' if semantic_summary else ''}"
             f"{benchmark_note}"
             f"{compress_note} `max_tokens` targets generated output, `max_response_tokens` bounds the response envelope. "
-            "Optional execution_budget bounds the whole server request, including retries, fallbacks and auxiliary calls; async delivery preserves it. Status and recovery controls do not accept a new allowance. "
+            "Optional execution_budget bounds the whole server request, including retries, fallbacks and auxiliary calls; actions supporting async delivery preserve it. Status and recovery controls do not accept a new allowance. "
             "On token/context limits or `output_truncated`, trim optional context or output, narrow the diff/artifact, continue from deterministic evidence; never replay an unchanged request or use partial output. "
             f"{job_note}{retry_note}{conversation_note} "
             "An empty active_model does not establish that no models are installed. "
@@ -205,7 +205,7 @@ def describe_task(
         f" {benchmark_note}"
         f" {'Exposed work includes ' + semantic_summary + '.' if semantic_summary else 'No semantic actions are currently exposed by the active schema.'}"
         f"{compress_note} `max_tokens` targets generated output, `max_response_tokens` bounds the response envelope."
-        " Optional execution_budget bounds the whole server request, including retries, fallbacks and auxiliary calls; async delivery preserves it. Status and recovery controls do not accept a new allowance."
+        " Optional execution_budget bounds the whole server request, including retries, fallbacks and auxiliary calls; actions supporting async delivery preserve it. Status and recovery controls do not accept a new allowance."
         " On token/context limits or `output_truncated`, trim optional context or output, narrow the diff/artifact, continue from deterministic evidence; never replay an unchanged request or use partial output."
         f"{job_note}{retry_note}"
         " An empty active_model does not establish that no models are installed."
@@ -222,7 +222,7 @@ def describe_task(
         " Codex manages native subagents directly; the main agent still calls Hub endpoints when applicable, and a Hub call does not imply delegation."
         f"{action_note}"
         f"{specialized_note('local_ai_task')}"
-        " `delivery=sync` preserves the foreground contract; `async` returns a durable job now;"
+        " For delivery-capable actions, `delivery=sync` preserves the foreground contract; `async` returns a durable job now;"
         " `auto` requires a positive `latency_budget_ms` and only defers after sufficient endpoint history shows p95 above it."
         " Evaluation stores only opaque ids, booleans, and numeric metadata; it never stores prompts or source text."
         + (" Async wait is bounded to 90 seconds; never poll loops." if "wait" in action_set else "")
