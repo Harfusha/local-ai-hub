@@ -127,7 +127,10 @@ def _status_preprocessor(tmp_path: Path, project_count: int = 70) -> tuple[Proje
             );
             CREATE TABLE source_index(root TEXT, path TEXT);
             CREATE TABLE module_cards(root TEXT, module TEXT);
-            CREATE TABLE project_cards(root TEXT);
+            CREATE TABLE project_cards(
+                root TEXT PRIMARY KEY, revision_hash TEXT NOT NULL,
+                card_json TEXT NOT NULL, updated_at REAL NOT NULL
+            );
             CREATE TABLE external_index_state(
                 root TEXT, backend TEXT, status TEXT, error TEXT, updated_at REAL
             );
@@ -166,7 +169,8 @@ def _status_preprocessor(tmp_path: Path, project_count: int = 70) -> tuple[Proje
             if index:
                 con.execute("INSERT INTO source_index VALUES(?, ?)", (root, "one.py"))
                 con.execute("INSERT INTO module_cards VALUES(?, ?)", (root, "module"))
-                con.execute("INSERT INTO project_cards VALUES(?)", (root,))
+                con.execute("INSERT INTO project_cards(root,revision_hash,card_json,updated_at) VALUES(?,?,?,?)",
+                            (root, "fixture-revision", "{}", now))
             con.execute(
                 "INSERT INTO external_index_state VALUES(?, ?, ?, ?, ?)",
                 (root, "serena", "unavailable" if index == 0 else "ready", "", now),
