@@ -35,10 +35,16 @@ def valid_prefill_chunk(value: object, context: object) -> bool:
     return value is None or (type(value) is int and type(context) is int and 0 < value <= context)
 
 
+def mini_kv_valid(value: object) -> bool:
+    """Only the pinned MiniCPM native FP16 KV profile is admitted."""
+    return isinstance(value, str) and value == "fp16"
+
+
 def mini_route_valid(route: Mapping[str, Any]) -> bool:
     """Explicit opt-in exact direct-native FP16 context profiles."""
     return (route.get("model") == MINICPM_MODEL and route.get("native_profile") == MINICPM_PROFILE
-            and type(route.get("context_tokens", 32768)) is int and route.get("context_tokens", 32768) in MINICPM_CONTEXTS and route.get("kv", "fp16") == "fp16"
+            and type(route.get("context_tokens", 32768)) is int and route.get("context_tokens", 32768) in MINICPM_CONTEXTS
+            and mini_kv_valid(route.get("kv", "fp16"))
             and route.get("spec", 8) == 8 and route.get("placement_mode", "automatic") == "automatic"
             and route.get("suffix_draft", 0) == 0 and route.get("prefill_chunk_tokens") is None
             and route.get("allow_tools", False) is False and route.get("allow_images", False) is False

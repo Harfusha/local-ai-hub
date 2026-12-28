@@ -187,7 +187,7 @@ def validate_config(data: dict[str, Any]) -> None:
 
     basalt = data.get("basalt", {})
     if isinstance(basalt, dict):
-        from .basalt_profiles import experimental_mini, valid_prefill_chunk
+        from .basalt_profiles import experimental_mini, mini_kv_valid, valid_prefill_chunk
         if "model" in basalt:
             raise ConfigError("basalt.model is retired; run the Local AI Hub updater to migrate to basalt.models")
         if "prefill_chunk_tokens" in basalt:
@@ -205,6 +205,12 @@ def validate_config(data: dict[str, Any]) -> None:
                 raise ConfigError("basalt model enabled must be a boolean")
             if entry.get("model", name) != name:
                 raise ConfigError("basalt model identity must match its table name")
+            # The experimental MiniCPM route has a model-local FP16 KV rule.
+            # Its NVFP4 pack name denotes weights, not the cache precision.
+            # Common Qwen settings and disabled experiments are not Mini KV.
+            if (basalt.get("enabled") is True and entry.get("enabled", True) is True
+                    and experimental_mini(name) and "kv" in entry and not mini_kv_valid(entry["kv"])):
+                raise ConfigError("Experimental MiniCPM Basalt KV must be fp16 in its basalt.models entry; NVFP4 names the weights")
         prefill_routes = [(name, entry.get("prefill_chunk_tokens"),
                            entry.get("context_tokens", basalt.get("context_tokens", 32768)))
                           for name, entry in entries.items() if isinstance(entry, dict)
