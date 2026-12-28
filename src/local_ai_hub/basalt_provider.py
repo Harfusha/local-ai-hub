@@ -560,7 +560,7 @@ class BasaltProviderRouter:
         try:
             if (deadline is not None and time.monotonic() >= deadline) or (should_stop and should_stop()):
                 return {"complete": False, "models": [], "error": "Basalt inventory deadline expired"}
-            authority_current = None
+            authority_current: Callable[[], bool] | None = None
             providers = self._providers.values()
             if authority_model is not None:
                 selected = self.provider_for_model(authority_model)
@@ -581,7 +581,7 @@ class BasaltProviderRouter:
                 except (AttributeError, RuntimeError, TypeError, ValueError):
                     return {"complete": False, "models": [], "error": "Basalt resident identity changed"}
 
-                def authority_current() -> bool:
+                def check_authority_current() -> bool:
                     try:
                         return (self.provider_for_model(authority_model) is selected and selected.runtime is runtime
                                 and selected.route is route and runtime.ready is ready
@@ -591,6 +591,8 @@ class BasaltProviderRouter:
                                      and (not callable(same_owner) or (owner is not None and same_owner(owner))))))
                     except (AttributeError, RuntimeError, TypeError, ValueError):
                         return False
+
+                authority_current = check_authority_current
 
             rows: list[dict[str, Any]] = []
             for provider in providers:
