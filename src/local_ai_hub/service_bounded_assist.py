@@ -11,6 +11,7 @@ from typing import Any
 from .cache import _completed_cache_result
 from .execution_admission import request_budgeted
 from .model_capability_matrix import ASSIST_KINDS
+from .operation_contracts import assist_purpose_error
 
 _ALLOWED_FIELDS = frozenset({
     "task_kind", "purpose", "text", "labels", "fields", "language",
@@ -482,12 +483,15 @@ class ServiceBoundedAssistMixin:
         max_tokens = args.get("max_tokens", 256)
         if kind not in ASSIST_KINDS:
             return _error("invalid_assist_kind", "task_kind must be classify, extract or summarize")
-        if type(purpose) is not str or not re.fullmatch(r"[a-z][a-z0-9_.-]{1,63}", purpose):
-            return _error("invalid_assist_purpose", "purpose must be a short lowercase task label")
+        purpose_error = assist_purpose_error(purpose)
+        if purpose_error:
+            return _error("invalid_assist_purpose", purpose_error)
         if type(language) is not str or not (language == "*" or re.fullmatch(r"[a-z]{2,8}", language)):
-            return _error("invalid_assist_language", "language must be a language code or an explicit wildcard")
-        if type(text) is not str or not 1 <= len(text) <= 8192 or not text.strip():
-            return _error("invalid_assist_text", "text must contain 1-8192 characters")
+            return _error("invalid_assist_language", "language must be '*' or a 2-8 letter lowercase code (e.g. 'en', 'cs')")
+        if type(text) is not str:
+            return _error("invalid_assist_text", "text must be a string of 1-8192 non-whitespace characters")
+        if not 1 <= len(text) <= 8192 or not text.strip():
+            return _error("invalid_assist_text", f"text must contain 1-8192 non-whitespace characters (got {len(text)})")
         if type(model) is not str or len(model) > 128:
             return _error("invalid_assist_model", "model must be an optional configured model tag")
         if type(max_tokens) is not int or not 64 <= max_tokens <= 512:

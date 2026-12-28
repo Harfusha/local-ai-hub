@@ -561,6 +561,26 @@ _REPO_CONDITIONS: dict[str, tuple[str, ...]] = {
     "cross_project_symbols": ("agent_os",),
     "cross_project_impact": ("agent_os",),
 }
+ASSIST_PURPOSE_PATTERN = r"^[a-z][a-z0-9_.-]{1,63}$"
+ASSIST_PURPOSE_MIN_LENGTH = 2
+ASSIST_PURPOSE_MAX_LENGTH = 64
+ASSIST_PURPOSE_FORMAT_HINT = (
+    "lowercase slug matching ^[a-z][a-z0-9_.-]{1,63}$ "
+    "(2-64 chars, starts with a-z, only a-z/0-9/_ . -, no spaces; e.g. 'summary' or 'summarize_diff')"
+)
+ASSIST_PURPOSE_DESCRIPTION = (
+    "Short lowercase slug describing the requested task "
+    "(2-64 chars, ^[a-z][a-z0-9_.-]{1,63}$, no spaces; e.g. 'summary' or 'summarize_diff'); "
+    "not a qualification key."
+)
+_TASK_DELIVERY_ACTIONS = frozenset({
+    "delegate", "explore", "reason", "review", "second_opinion", "compress", "route", "batch",
+})
+_ASSIST_FORBIDDEN_COMMON_FIELDS = (
+    "delivery", "latency_budget_ms", "conversation", "profile",
+    "task_id", "root", "context", "task", "request_id",
+)
+
 _ACTION_SCOPED_FIELDS = {
     "local_ai_status": {},
     "local_ai_rag": {
@@ -576,7 +596,19 @@ _ACTION_SCOPED_FIELDS = {
     },
     "local_ai_task": {
         "execution_budget": EXECUTION_BUDGET_ACTIONS["local_ai_task"],
-        "task": frozenset(set(_TASK_ACTIONS) - {"reason", "second_opinion"}),
+        "delivery": _TASK_DELIVERY_ACTIONS,
+        "latency_budget_ms": _TASK_DELIVERY_ACTIONS,
+        "task_kind": frozenset({"assist"}),
+        "purpose": frozenset({"assist"}),
+        "labels": frozenset({"assist"}),
+        "fields": frozenset({"assist"}),
+        "task": frozenset(set(_TASK_ACTIONS) - {
+            "reason", "second_opinion",
+            "assist", "automation", "benchmark", "candidate_advance",
+            "candidate_create", "candidate_promote", "complete_code",
+            "hardware_benchmark", "prompt_eval", "retry", "scaffold",
+            "transcribe", "vision",
+        }),
         "path": frozenset(),
         "operation": frozenset({"vision"}),
         "automation": frozenset({"automation"}),
@@ -691,7 +723,7 @@ _ACTION_SCOPED_FIELDS = {
         "acceptance_criteria": frozenset({"task_update", "plan_reconcile_steering"}),
         "execution_patch": frozenset({"plan_reconcile_steering"}),
         "criteria": frozenset({"task_update"}),
-        "kind": frozenset({"memory_record", "memory_find", "memory_get", "memory_list", "operations_inventory"}),
+        "kind": frozenset({"memory_record", "memory_find", "memory_list", "operations_inventory"}),
         "inventory_filters": frozenset({"operations_inventory"}),
         "target_paths": frozenset({"swarm_dispatch"}),
         "test_command": frozenset({"swarm_dispatch"}),
@@ -708,11 +740,11 @@ _ACTION_SCOPED_FIELDS = {
         "laya_operation": frozenset({"curate_dataset", "laya_decision"}),
         "min_receipts": frozenset({"curate_dataset"}),
         "command_id": frozenset({"record_native_receipt"}),
-        "next_action": frozenset({"task_checkpoint", "task_update"}),
-        "blockers": frozenset({"task_checkpoint", "task_update"}),
-        "evidence_ids": frozenset({"task_checkpoint", "task_update"}),
-        "summary": frozenset({"record_native_receipt", "plan_reconcile_steering"}),
-        "result": frozenset({"record_native_receipt"}),
+        "next_action": frozenset({"task_update"}),
+        "blockers": frozenset({"task_update"}),
+        "evidence_ids": frozenset({"task_update"}),
+        "summary": frozenset({"plan_reconcile_steering"}),
+        "result": frozenset(),
         "approver": frozenset(),
         "target_scope": frozenset({"memory_promote"}),
         "target_scope_id": frozenset({"memory_promote"}),
@@ -1062,7 +1094,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         },
         allowed={
             "assist": ("task_kind", "purpose", "text", "labels", "fields", "language", "max_tokens", "model"),
-            "route": ("task", "context", "delivery", "latency_budget_ms", "execution_budget"),
+            "route": ("task", "context", "delivery", "latency_budget_ms"),
             "benchmark": (),
             "retry": ("root", "job_id"),
             "submit": (
@@ -1095,11 +1127,26 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "automation": AUTOMATION_REQUEST_SCHEMA,
             "action": {"type": "string"},
             "task_kind": {"type": "string", "enum": ["classify", "extract", "summarize"]},
-            "purpose": {"type": "string", "minLength": 2, "maxLength": 64},
-            "labels": {"type": "array", "items": {"type": "string"}, "maxItems": 12},
-            "fields": {"type": "object", "maxProperties": 8, "additionalProperties": {"type": "string", "enum": ["string", "integer", "number", "boolean"]}},
+            "purpose": {
+                "type": "string",
+                "minLength": ASSIST_PURPOSE_MIN_LENGTH,
+                "maxLength": ASSIST_PURPOSE_MAX_LENGTH,
+                "description": ASSIST_PURPOSE_DESCRIPTION,
+            },
+            "labels": {
+                "type": "array", "items": {"type": "string"}, "maxItems": 12,
+                "description": "For assist task_kind='classify': 2-12 unique labels matching ^[A-Za-z0-9_.-]{1,64}$; omit for summarize/extract.",
+            },
+            "fields": {
+                "type": "object", "maxProperties": 8,
+                "additionalProperties": {"type": "string", "enum": ["string", "integer", "number", "boolean"]},
+                "description": "For assist task_kind='extract': 1-8 typed fields ({name: string|integer|number|boolean}); omit for summarize/classify.",
+            },
             "url": {"type": "string", "maxLength": 4096, "description": "Loopback HTTP(S) URL for bounded DOM and screenshot capture in the shared daemon."},
-            "delivery": {"type": "string", "enum": ["sync", "async", "auto"], "default": "sync"},
+            "delivery": {
+                "type": "string", "enum": ["sync", "async", "auto"], "default": "sync",
+                "description": "Delivery mode ('sync', 'async', or 'auto'). Omit for actions that do not accept delivery (e.g. assist, submit, status).",
+            },
             "phase": {"type": "string", "default": ""},
             "focus": {"type": "array", "items": {"type": "string"}},
             "preload_profile": {"type": "string", "default": ""},
@@ -1127,7 +1174,10 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
                                "anyOf": [{"maximum": 32768}, {"enum": [65536, 131072, 262144]}],
                                "description": "Above 32768 requires the exact configured, admitted fixed native model and context."},
             "evaluation_days": {"type": "integer", "default": 30},
-            "latency_budget_ms": {"type": "number", "default": 0},
+            "latency_budget_ms": {
+                "type": "number", "default": 0,
+                "description": "Latency budget in ms for delivery='auto' (0 disables).",
+            },
             "timeout_seconds": {"type": "number", "default": 90},
             "evaluation_duration_ms": {"type": "number", "default": 0},
             "conversation": {"type": "boolean", "default": False},
@@ -1759,8 +1809,19 @@ for _budget_tool, _budget_actions in EXECUTION_BUDGET_ACTIONS.items():
     _budget_contract["properties"]["execution_budget"] = deepcopy(EXECUTION_BUDGET_SCHEMA)
     for _budget_action in _budget_actions:
         _budget_row = _budget_contract["actions"][_budget_action]
-        if _budget_row.get("allowed") is not None:
+        if _budget_row.get("allowed") is not None and "execution_budget" not in _budget_row["allowed"]:
             _budget_row["allowed"] = (*_budget_row["allowed"], "execution_budget")
+# Keep _ACTION_SCOPED_FIELDS truthful relative to every closed `allowed` set.
+for _scoped_tool, _scoped_map in _ACTION_SCOPED_FIELDS.items():
+    _tool_actions = OPERATION_CONTRACTS[_scoped_tool]["actions"]
+    for _scoped_field, _scoped_actions in list(_scoped_map.items()):
+        if _scoped_field == "execution_budget":
+            continue
+        _scoped_map[_scoped_field] = frozenset(
+            _act for _act in _scoped_actions
+            if _act in _tool_actions
+            and (_tool_actions[_act].get("allowed") is None or _scoped_field in _tool_actions[_act]["allowed"])
+        )
 OPERATION_CONTRACTS["local_ai_repo"]["actions"]["pipeline"]["description"] = (
     "Client-side sequence of independent repository requests. Parent root defaults each scoped step; "
     "all other operation inputs belong to the individual step. Each cost-bearing step has its own "
@@ -1768,13 +1829,33 @@ OPERATION_CONTRACTS["local_ai_repo"]["actions"]["pipeline"]["description"] = (
 )
 
 
+def assist_purpose_error(purpose: Any) -> str | None:
+    """Return a precise validation error for assist `purpose`, or None if valid."""
+    if type(purpose) is not str:
+        return f"purpose must be a string: {ASSIST_PURPOSE_FORMAT_HINT}"
+    if not (ASSIST_PURPOSE_MIN_LENGTH <= len(purpose) <= ASSIST_PURPOSE_MAX_LENGTH):
+        return (
+            f"purpose length {len(purpose)} is outside "
+            f"{ASSIST_PURPOSE_MIN_LENGTH}-{ASSIST_PURPOSE_MAX_LENGTH} chars; use a {ASSIST_PURPOSE_FORMAT_HINT}"
+        )
+    if re.fullmatch(r"[a-z][a-z0-9_.-]{1,63}", purpose) is None:
+        return f"purpose has invalid format; use a {ASSIST_PURPOSE_FORMAT_HINT}"
+    return None
+
+
 def _assist_route_constraint(features: Any) -> dict[str, Any]:
     del features
     return {
         "required": ["task_kind", "purpose", "text"],
+        "not": {"anyOf": [{"required": [name]} for name in _ASSIST_FORBIDDEN_COMMON_FIELDS]},
         "properties": {
             "text": {"type": "string", "minLength": 1, "maxLength": 8192},
-            "purpose": {"type": "string", "pattern": "^[a-z][a-z0-9_.-]{1,63}$"},
+            "purpose": {
+                "type": "string",
+                "minLength": ASSIST_PURPOSE_MIN_LENGTH,
+                "maxLength": ASSIST_PURPOSE_MAX_LENGTH,
+                "pattern": ASSIST_PURPOSE_PATTERN,
+            },
             "language": {"type": "string", "pattern": "^(auto|\\*|[a-z]{2,8})$", "default": "auto"},
             "model": {"type": "string", "maxLength": 128},
             # A zero sentinel is resolved to the existing action default before
@@ -1821,20 +1902,23 @@ def _assist_argument_error(arguments: dict[str, Any], features: Any) -> str | No
     kind, purpose = arguments.get("task_kind"), arguments.get("purpose")
     if kind not in {"classify", "extract", "summarize"}:
         return "task_kind must be classify, extract or summarize"
-    if type(purpose) is not str or re.fullmatch(r"[a-z][a-z0-9_.-]{1,63}", purpose) is None:
-        return "purpose must be a short lowercase task label"
+    purpose_error = assist_purpose_error(purpose)
+    if purpose_error:
+        return purpose_error
     text = arguments.get("text")
-    if type(text) is not str or not 1 <= len(text) <= 8192 or not text.strip():
-        return "text must contain 1-8192 characters"
+    if type(text) is not str:
+        return "text must be a string of 1-8192 non-whitespace characters"
+    if not 1 <= len(text) <= 8192 or not text.strip():
+        return f"text must contain 1-8192 non-whitespace characters (got {len(text)})"
     language = arguments.get("language", "auto")
     if type(language) is not str or not (language in {"auto", "*"} or re.fullmatch(r"[a-z]{2,8}", language)):
-        return "language must be a language code, auto or an explicit wildcard"
+        return "language must be 'auto', '*', or a 2-8 letter lowercase code (e.g. 'en', 'cs')"
     model = arguments.get("model", "")
     if type(model) is not str or len(model) > 128:
-        return "model must be an optional configured model tag"
+        return "model must be an optional configured model tag (max 128 chars)"
     max_tokens = arguments.get("max_tokens", 256)
     if type(max_tokens) is not int or (max_tokens != 0 and not 64 <= max_tokens <= 512):
-        return "max_tokens must be between 64 and 512"
+        return "max_tokens must be 0 (default 256) or an integer between 64 and 512"
     labels = arguments.get("labels", [])
     fields = arguments.get("fields", {})
     if kind == "classify":
@@ -2235,6 +2319,15 @@ _ACTION_ARGUMENT_RECIPES = {
         "cross_project_graph": "cross_project_graph: root, optional project_roots=[absolute roots including root].",
         "cross_project_symbols": "cross_project_symbols: root, query, optional project_roots including root.",
         "cross_project_impact": "cross_project_impact: root, query, optional project_roots including root.",
+    },
+    "local_ai_task": {
+        "assist": (
+            "assist: required task_kind (classify|extract|summarize), "
+            f"purpose ({ASSIST_PURPOSE_FORMAT_HINT}), text (1-8192 chars); "
+            "optional language (auto|*|2-8 lowercase code), max_tokens (64-512), model; "
+            "classify requires labels (2-12), extract requires fields (1-8), summarize omits both; "
+            "omit delivery, task, context, root, task_id."
+        ),
     },
     "local_ai_artifact": {
         "source": "source: explicit absolute root and path, optional line_start/line_end; max_chars=512..12000. Continue with the same requested line range, offset=next_offset and expected_file_sha256=file_sha256.",
@@ -3684,8 +3777,10 @@ def operation_parameters_schema(tool: str, features: Any = None) -> dict[str, An
             })
         if "assist" in available_actions:
             properties["purpose"].update({
-                "pattern": "^[a-z][a-z0-9_.-]{1,63}$",
-                "description": "Short label describing the requested task; it is not a qualification key.",
+                "pattern": ASSIST_PURPOSE_PATTERN,
+                "minLength": ASSIST_PURPOSE_MIN_LENGTH,
+                "maxLength": ASSIST_PURPOSE_MAX_LENGTH,
+                "description": ASSIST_PURPOSE_DESCRIPTION,
             })
             # These inputs are shared by other actions (compression, scaffold,
             # generation). Assist bounds apply only inside its selector branch.
@@ -4032,7 +4127,17 @@ def validate_operation_arguments(
         common = set(_RESPONSE_BUDGET_PROPERTIES) | {"extra_fields", contract["selector_field"]}
         unexpected = sorted(set(arguments) - set(allowed) - common)
         if unexpected:
-            return f"{unexpected[0]} is not valid for action='{action}'"
+            field = unexpected[0]
+            scoped_for_field = scoped_fields.get(field)
+            detail = ""
+            if scoped_for_field is not None:
+                scoped_names = sorted(set(available_actions) & set(scoped_for_field))
+                if scoped_names:
+                    detail = f" (omit {field} for action='{action}'; valid only for: {', '.join(scoped_names)})"
+            if not detail:
+                allowed_list = ", ".join(sorted(set(allowed) | common))
+                detail = f" (omit {field}; allowed for action='{action}': {allowed_list})"
+            return f"{field} is not valid for action='{action}'{detail}"
     for field, scoped_actions in scoped_fields.items():
         if field in arguments and action not in scoped_actions:
             scoped_names = sorted(scoped_actions)
@@ -4371,6 +4476,10 @@ def validate_operation_arguments(
         schema = properties.get(field) if isinstance(properties, dict) else None
         if not isinstance(schema, dict):
             continue
+        if tool == "local_ai_task" and action == "assist" and field == "purpose":
+            purpose_error = assist_purpose_error(value)
+            if purpose_error:
+                return purpose_error
         expected = schema.get("type")
         if not _matches_json_type(value, expected):
             expected_types = expected if isinstance(expected, list) else [expected]

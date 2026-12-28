@@ -400,10 +400,20 @@ def local_ai_task(
         # emits this complete result or acknowledges it without a partial snapshot.
         return result if isinstance(result, dict) and result.get("success") is True else services_module._compact(result, "status")
     if action == "assist":
-        if delivery.strip().lower() != "sync" or conversation or profile or task_id or root or context:
-            return {"success": False, "terminal": True, "retryable": False,
+        forbidden = [
+            name for name, bad in (
+                ("delivery", delivery.strip().lower() != "sync"),
+                ("conversation", bool(conversation)),
+                ("profile", bool(profile)),
+                ("task_id", bool(task_id)),
+                ("root", bool(root)),
+                ("context", bool(context)),
+            ) if bad
+        ]
+        if forbidden:
+            return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
                     "error_code": "assist_scope_mismatch",
-                    "error": "assist is synchronous supplied-text work, not an agent or repository workflow"}
+                    "error": f"assist does not accept {', '.join(forbidden)}; omit them (assist is synchronous supplied-text work only)"}
         payload = {
             "task_kind": task_kind, "purpose": purpose, "text": text,
             "labels": labels or [], "fields": fields or {}, "language": language if language != "auto" else "*",
