@@ -1723,6 +1723,12 @@ class LlamaCppManagedRuntime:
         """Return CPU only when every managed startup/restart is CPU-only."""
         if not llama_cpp_managed_selected(self.config):
             return None
+        # The dedicated iGPU branch has no CPU fallback: device_attempts()
+        # can only qualify a SYCL device or return no attempt. CPU capability
+        # checks must not spawn --list-devices. Startup still qualifies it.
+        if (self._preprocessing_igpu is not None
+                and self._preprocessing_cuda is None and self._preprocessing_cpu is None):
+            return None
         attempts = self.device_attempts()
         if len(attempts) == 1 and attempts[0][0] == "none":
             return "none"
