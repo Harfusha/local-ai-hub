@@ -221,19 +221,31 @@ class MagnitudeProvider:
             raise PermissionError("Magnitude requires an exact live scheduler grant")
         return grant
 
-    def preflight(self, model: str, *, deadline: float, should_stop: Any, post_unload_admission: Any) -> None:
-        """Verify the candidate and grant before evicting any resident models."""
+    def preflight(self, model: str, *, deadline: float, should_stop: Any,
+                  post_unload_admission: Any) -> NativeCapacityGrant:
+        """Verify and return this exact candidate grant before evicting resident models."""
         with self._lock:
             grant = self._require_grant(model, post_unload_admission)
             self.verify_candidate(deadline=deadline, should_stop=should_stop)
             if not grant.valid() or time.monotonic() >= deadline or (should_stop and should_stop()):
                 raise InterruptedError("Magnitude admission expired during candidate inspection")
+            return grant
 
-    def prepare(self, model: str, *, deadline: float, should_stop: Any, post_unload_admission: Any) -> None:
+    def preflight_grant_current(self, model: str, route: MagnitudeRoute, grant: NativeCapacityGrant) -> bool:
+        """Recheck the same preflight authority, never substitute a new grant."""
+        with self._lock:
+            return (self.route is route and self.supports(model)
+                    and current_native_capacity_grant(model) is grant and grant.valid())
+
+    def prepare(self, model: str, *, deadline: float, should_stop: Any, post_unload_admission: Any,
+                preflight_grant: NativeCapacityGrant | None = None,
+                preflight_route: MagnitudeRoute | None = None) -> None:
         with self._lock:
             if self.service is not None:
                 raise PermissionError("Magnitude service already owned by another job")
             grant = self._require_grant(model, post_unload_admission)
+            if preflight_grant is not None and (grant is not preflight_grant or self.route is not preflight_route):
+                raise PermissionError("Magnitude preflight owner changed before preparation")
             decision = post_unload_admission()
             if not isinstance(decision, dict) or decision.get("state") != "admitted":
                 raise PermissionError("Magnitude post-unload admission rejected")

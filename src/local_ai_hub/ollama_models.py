@@ -591,9 +591,10 @@ class OllamaModelsMixin:
             reject("magnitude_preflight_failed_PermissionError", failure_type="PermissionError")
         if magnitude.service is not None:
             reject("magnitude_service_already_owned")
+        route = magnitude.route
         try:
-            magnitude.preflight(model, deadline=deadline, should_stop=should_stop,
-                                post_unload_admission=post_unload_admission)
+            grant = magnitude.preflight(model, deadline=deadline, should_stop=should_stop,
+                                         post_unload_admission=post_unload_admission)
         except Exception as exc:
             failure = type(exc).__name__
             safe_failure = failure if failure.isascii() and failure.isidentifier() and len(failure) <= 64 else "Other"
@@ -606,6 +607,11 @@ class OllamaModelsMixin:
             reject("inventory_incomplete")
         for row in snapshot["models"]:
             check()
+            # Inventory may take time after preflight. Never physically evict
+            # an ordinary resident when the native planning owner has drifted.
+            if (getattr(self, "magnitude", None) is not magnitude
+                    or not magnitude.preflight_grant_current(model, route, grant)):
+                reject("magnitude_capacity_owner_changed")
             if (not isinstance(row, dict) or row.get("backend") == "magnitude" or not unload_others
                     or not self.unload_inventory_model(row, should_stop=should_stop, deadline=deadline)):
                 reject("other_model_resident")
@@ -615,6 +621,9 @@ class OllamaModelsMixin:
         check()
         if not isinstance(verified, dict) or verified.get("complete") is not True or verified.get("models") != []:
             reject("unload_unconfirmed")
+        if (getattr(self, "magnitude", None) is not magnitude
+                or not magnitude.preflight_grant_current(model, route, grant)):
+            reject("magnitude_capacity_owner_changed")
         admitted = False
 
         def admit() -> dict[str, Any]:
@@ -629,7 +638,8 @@ class OllamaModelsMixin:
             return decision
 
         try:
-            magnitude.prepare(model, deadline=deadline, should_stop=should_stop, post_unload_admission=admit)
+            magnitude.prepare(model, deadline=deadline, should_stop=should_stop, post_unload_admission=admit,
+                              preflight_grant=grant, preflight_route=route)
             self._invalidate_loaded_cache()
             loaded = self._magnitude_inventory_rows()
             if not admitted or len(loaded) != 1 or loaded[0]["name"] != model:

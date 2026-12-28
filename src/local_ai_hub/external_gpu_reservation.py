@@ -522,10 +522,14 @@ class ExternalGpuReservationStore:
     def bind_scheduler_native_capacity_lease(
         self, lease: dict[str, Any], required_bytes: int, *, total_bytes: int,
         available_bytes: int, free_sample_timestamp: float,
+        expected_internal_digest: str | None = None,
     ) -> dict[str, Any] | None:
-        """Shrink an exact unreserved scheduler planning bound, never release another owner."""
+        """Shrink an exact scheduler planning bound under its original owner fence."""
+        if expected_internal_digest is not None:
+            _validate_digest(expected_internal_digest)
+        expected_generation = f"internal:{expected_internal_digest}" if expected_internal_digest is not None else None
         if (not isinstance(lease, dict) or not str(lease.get("owner", "")).startswith("scheduler-job:")
-                or lease.get("reservation_generation") is not None
+                or lease.get("reservation_generation") != expected_generation
                 or type(required_bytes) is not int or required_bytes <= 0
                 or type(lease.get("requested_bytes")) is not int or required_bytes > lease["requested_bytes"]
                 or type(total_bytes) is not int or total_bytes <= 0
@@ -533,8 +537,14 @@ class ExternalGpuReservationStore:
                 or type(free_sample_timestamp) not in (int, float) or not math.isfinite(free_sample_timestamp)):
             return None
         with self._locked():
-            if (not 0 <= self._clock() - free_sample_timestamp <= 5.0
-                    or self._read_unlocked() is not None or self.path.exists() or self.path.is_symlink()
+            if not 0 <= self._clock() - free_sample_timestamp <= 5.0:
+                return None
+            record = self._read_unlocked()
+            if expected_internal_digest is not None:
+                if (not self._is_internal_record(record) or record["owner"] != self._internal_owner()
+                        or not hmac.compare_digest(record["token_digest"], expected_internal_digest)):
+                    return None
+            elif (record is not None or self.path.exists() or self.path.is_symlink()
                     or self.metadata_path.exists() or self.metadata_path.is_symlink()):
                 return None
             capacity = self._read_capacity_leases_unlocked()
@@ -542,7 +552,8 @@ class ExternalGpuReservationStore:
                 return None
             rows = capacity["leases"]
             matches = [item for item in rows if item == lease]
-            if len(matches) != 1 or any(item["reservation_generation"] is not None for item in rows):
+            if (len(matches) != 1 or any(item["reservation_generation"] != expected_generation for item in rows)
+                    or (expected_internal_digest is not None and len(rows) != 1)):
                 return None
             previous = matches[0]
             others = [item for item in rows if item is not previous]

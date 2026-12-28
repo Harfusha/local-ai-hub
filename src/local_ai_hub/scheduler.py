@@ -2842,7 +2842,12 @@ class AffinityScheduler:
         store = getattr(self, "_external_gpu_store", None)
         total, available, sampled_at = (admission.get(key) for key in (
             "vram_budget_bytes", "vram_available_bytes", "vram_sample_timestamp"))
-        if (store is None or self._owned_internal_gpu_digest() is not None
+        internal = self._owned_internal_gpu_digest()
+        # Magnitude's job-owned native generation may depend on the exact
+        # existing scheduler fence during an ordinary resident-model switch.
+        # Other native shared-fit routes retain their unreserved-only contract.
+        if (store is None or (internal is not None and cfg.kv != "magnitude-native")
+                or (getattr(self, "_internal_gpu_digest", None) is not None and internal is None)
                 or type(total) is not int or type(available) is not int
                 or not isinstance(sampled_at, (int, float)) or isinstance(sampled_at, bool) or not math.isfinite(sampled_at)
                 or not 0 <= time.time() - sampled_at <= _MAX_GPU_CAPACITY_SAMPLE_AGE_SECONDS
@@ -2850,12 +2855,17 @@ class AffinityScheduler:
                 or not isinstance(admission.get("capacity_gpu_identity"), str)):
             return False
         try:
-            snapshot = store.capacity_snapshot()
+            snapshot = (store.capacity_snapshot(expected_internal_digest=internal)
+                        if internal is not None else store.capacity_snapshot())
         except OSError:
             return False
         if snapshot is None or snapshot["reservation"] is not None:
             return False
         leases = snapshot["leases"]
+        if internal is not None and leases:
+            # This is an exclusive old-model transition, not authority to
+            # evict a model protected by another dependent capacity lease.
+            return False
         leased = sum(item["requested_bytes"] for item in leases)
         credit = sum(item.get("resident_bytes", 0) for item in leases
                      if item.get("resident_observed_at", math.inf) <= sampled_at)
@@ -2870,7 +2880,8 @@ class AffinityScheduler:
         try:
             lease = store.acquire_capacity_lease(owner=f"scheduler-job:{job.id}",
                 requested_bytes=bound, total_bytes=total, available_bytes=available,
-                require_unreserved=True, free_sample_timestamp=sampled_at)
+                require_unreserved=internal is None, free_sample_timestamp=sampled_at,
+                **({"expected_internal_digest": internal} if internal is not None else {}))
         except (OSError, ValueError):
             return False
         if lease is None:
@@ -2893,6 +2904,10 @@ class AffinityScheduler:
         reserve = job.admission["native_reserved_free_bytes"]
         budget = job.admission["native_model_budget_bytes"]
         lease = job.gpu_capacity_lease
+        internal = self._owned_internal_gpu_digest() if lease.get("reservation_generation") is not None else None
+        if (lease.get("reservation_generation") != (f"internal:{internal}" if internal is not None else None)
+                or (internal is not None and job.admission.get("native_plan_kv") != "magnitude-native")):
+            return None
         from .gpu_monitor import gpu_capacity_identity
         def bind(planned_bytes: int, sample: Any, *, startup_headroom_bytes: int = 0) -> bool:
             assert job is not None
@@ -2910,9 +2925,12 @@ class AffinityScheduler:
                 if job.gpu_capacity_lease != lease or getattr(self, "_preparing_gpu_job", None) is not job:
                     return False
                 try:
+                    if internal is not None and self._owned_internal_gpu_digest() != internal:
+                        return False
                     updated = store.bind_scheduler_native_capacity_lease(lease, model_bytes + startup_headroom_bytes + reserve,
                         total_bytes=sample.vram_total_bytes, available_bytes=sample.vram_free_bytes,
-                        free_sample_timestamp=time.time() - age)
+                        free_sample_timestamp=time.time() - age,
+                        **({"expected_internal_digest": internal} if internal is not None else {}))
                 except (OSError, ValueError):
                     return False
                 if updated is None:
@@ -2927,16 +2945,23 @@ class AffinityScheduler:
             assert job is not None
             with self._cond:
                 current = job.gpu_capacity_lease
-                if current is None or current.get("lease_id") != lease.get("lease_id"):
+                if (current is None or any(current.get(key) != lease.get(key) for key in
+                        ("lease_id", "owner", "generation", "reservation_generation"))
+                        or (internal is not None and self._owned_internal_gpu_digest() != internal)):
                     return False
                 try:
-                    snapshot = store.capacity_snapshot()
+                    snapshot = (store.capacity_snapshot(expected_internal_digest=internal)
+                                if internal is not None else store.capacity_snapshot())
                 except OSError:
+                    return False
+                if (internal is not None and getattr(self, "_preparing_gpu_job", None) is job
+                        and (snapshot is None or snapshot["leases"] != [current])):
                     return False
                 return bool(snapshot and any(
                     item.get("lease_id") == current.get("lease_id")
                     and item.get("owner") == current.get("owner")
                     and item.get("generation") == current.get("generation")
+                    and item.get("reservation_generation") == current.get("reservation_generation")
                     for item in snapshot.get("leases", [])))
 
         return NativeCapacityGrant(job.model, job.admission["native_plan_context_tokens"],
@@ -3323,6 +3348,12 @@ class AffinityScheduler:
                 # grant another consumer capacity while its outcome is unknown.
                 if self._internal_gpu_uncertain:
                     return {"state": "rejected", "reason": "gpu_outcome_unknown"}
+                preparing = getattr(self, "_preparing_gpu_job", None)
+                preparation_lease = getattr(preparing, "gpu_capacity_lease", None)
+                if (internal is not None and preparing is not None and preparation_lease is not None
+                        and preparing.admission.get("native_plan_kv") == "magnitude-native"
+                        and preparation_lease.get("reservation_generation") == f"internal:{internal}"):
+                    return {"state": "rejected", "reason": "foreground_model_preparing"}
                 lease = store.acquire_capacity_lease(
                     owner=owner.strip(), requested_bytes=requested_bytes,
                     total_bytes=total_bytes, available_bytes=available_bytes,
@@ -4394,7 +4425,8 @@ class AffinityScheduler:
                                 key=lambda job: (-self._effective_job_priority(job, now), job.created_at, job.id),
                                 default=None,
                             )
-                            if preparation_job is not None and (native_shared_cohort or self._capacity_sharing_active()):
+                            if preparation_job is not None and (native_shared_cohort or self._capacity_sharing_active()
+                                    or getattr(self._native_cold_shared_config(preparation_job), "kv", None) == "magnitude-native"):
                                 route_jobs = [job for job in target_jobs if self._same_runtime_route(job, preparation_job)]
                                 preparation_job = next((job for job in route_jobs if self._claim_job_capacity(job)), None)
                             if preparation_job is None:
@@ -4430,7 +4462,8 @@ class AffinityScheduler:
                                 eligible, exclude=self._active_model, now=now,
                             )
                             target_switch = preparation_job.model if preparation_job is not None else None
-                            if preparation_job is not None and (native_shared_cohort or self._capacity_sharing_active()):
+                            if preparation_job is not None and (native_shared_cohort or self._capacity_sharing_active()
+                                    or getattr(self._native_cold_shared_config(preparation_job), "kv", None) == "magnitude-native"):
                                 target_jobs = [job for job in eligible if self._same_runtime_route(job, preparation_job)]
                                 preparation_job = next(
                                     (job for job in target_jobs if self._claim_job_capacity(job)), None
@@ -4862,6 +4895,21 @@ class AffinityScheduler:
                         target, should_stop=should_stop, deadline=deadline,
                     )
                 shared_capacity = self._capacity_sharing_active() if execution_resource is None else False
+                preparing = getattr(self, "_preparing_gpu_job", None)
+                lease = getattr(preparing, "gpu_capacity_lease", None)
+                internal = self._owned_internal_gpu_digest() if shared_capacity and lease is not None else None
+                if (internal is not None and preparing is not None and preparing.model == target
+                        and preparing.admission.get("native_plan_kv") == "magnitude-native"
+                        and lease.get("reservation_generation") == f"internal:{internal}"):
+                    # Our sole dependent planning lease is not a second model
+                    # owner. Keep the existing exclusive fence and exact old
+                    # model unload policy; any other dependent remains shared.
+                    try:
+                        snapshot = self._external_gpu_store.capacity_snapshot(expected_internal_digest=internal)
+                    except (AttributeError, OSError):
+                        snapshot = None
+                    if snapshot is not None and snapshot["reservation"] is None and snapshot["leases"] == [lease]:
+                        shared_capacity = False
                 prepare_kwargs: dict[str, Any] = {
                     "unload_others": execution_resource is None and self.unload_others and not shared_capacity,
                 }
