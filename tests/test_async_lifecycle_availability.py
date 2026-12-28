@@ -71,6 +71,18 @@ def test_mcp_async_lifecycle_over_real_http(running_http_hub, monkeypatch, mcp_d
 
     base_url, app = running_http_hub
     manager = app.async_jobs
+    # Do not depend on host auto-tuning. Prove the disabled capability, then
+    # configure the same synthetic route at both admission boundaries.
+    configs = (app.config,) if manager.config is app.config else (app.config, manager.config)
+    for config in configs:
+        task_features = {**config.get("features", {}), "tasks": True}
+        monkeypatch.setitem(config, "features", {**task_features, "local_models": False})
+        assert not FeatureSet(config).async_job_action_enabled("reason")
+        monkeypatch.setitem(config, "features", {**task_features, "local_models": True})
+        monkeypatch.setitem(config, "models", {"fast_code": "fixture-model"})
+        monkeypatch.setitem(config, "async_jobs", {**config.get("async_jobs", {}), "enabled": True})
+        assert FeatureSet(config).operation_enabled("local_ai_task", "submit")
+        assert FeatureSet(config).async_job_action_enabled("reason")
     monkeypatch.setattr(manager, "enabled", True)
     dispatched = []
     monkeypatch.setattr(manager, "_dispatch_background", dispatched.append)

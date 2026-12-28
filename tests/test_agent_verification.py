@@ -632,10 +632,16 @@ def test_all_criteria_must_pass_for_completion(stores: tuple[TaskStore, Verifica
         ScopeContext(task_id="task-2"),
         task_id="task-2",
     )
-    verif_store.record(receipt_for("task-2", "tests", passed=True, artifact_store=verif_store.artifact_store))
-    verif_store.record(receipt_for("task-2", "lint", passed=False, artifact_store=verif_store.artifact_store))
+    passing = receipt_for("task-2", "tests", passed=True, artifact_store=verif_store.artifact_store)
+    failing = receipt_for("task-2", "lint", passed=False, artifact_store=verif_store.artifact_store)
+    verif_store.record(passing)
+    verif_store.record(failing)
 
-    comp = verif_store.completion("task-2", now=100.0)
+    future = verif_store.completion("task-2", now=min(passing.observed_at, failing.observed_at) - 1.0)
+    assert future.complete is False
+    assert "tests" not in future.satisfied_criteria
+    assert "lint" in future.unsatisfied_criteria
+    comp = verif_store.completion("task-2", now=max(passing.observed_at, failing.observed_at) + 1.0)
     assert comp.complete is False
     assert "lint" in comp.unsatisfied_criteria
     assert "tests" in comp.satisfied_criteria
