@@ -282,11 +282,19 @@ def test_native_gpu_preprocessing_prompt_cache_is_bounded_and_inherited_by_recov
     assert "cache-ram =" not in (cpu_runtime.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
 
     cfg["_hardware"]["gpus"] = [{"vendor": "intel", "integrated": True, "name": "Intel Arc test"}]
+    from local_ai_hub import background_gpu
+    if background_gpu.os.name != "nt":
+        assert _isolated_igpu_config(cfg, model) is None
+    # The CUDA platform fixture above does not simulate the separate Windows
+    # OS gate used by the native Intel preprocessing route.
+    monkeypatch.setattr(background_gpu, "os", SimpleNamespace(name="nt"))
     igpu = _isolated_igpu_config(cfg, model)
     assert igpu is not None
     igpu_runtime = LlamaCppManagedRuntime({**cfg, **igpu})
     igpu_runtime._write_preset(device="SYCL0", supported_options=caps, require_capabilities=True)
     assert "cache-ram = 512" in (igpu_runtime.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
+    cfg["_hardware"]["gpus"].append({"vendor": "intel", "integrated": True, "name": "Other Intel Arc test"})
+    assert _isolated_igpu_config(cfg, model) is None
 
 def test_intentional_cpu_preprocessing_status_does_not_claim_missing_igpu(tmp_path, monkeypatch):
     from local_ai_hub import background_gpu as module
