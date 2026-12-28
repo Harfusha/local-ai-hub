@@ -73,11 +73,26 @@ def local_ai_artifact(action: ArtifactAction = "get", artifact_id: str = "", off
     validation_error = services_module.validate_operation_arguments("local_ai_artifact", action, validation_arguments)
     if validation_error is not None:
         return {"success": False, "error": validation_error}
+    requested_max_chars = max_chars
     if action in {"get", "slice"}:
         if not isinstance(binary, bool):
             return {"success": False, "error": "binary must be a boolean"}
-        if slices is None and not binary and max_chars > min(services_module.MAX_TEXT, 50_000):
-            return {"success": False, "error": f"max_chars cannot exceed the MCP text limit of {min(services_module.MAX_TEXT, 50_000)}"}
+        if slices is None and not binary:
+            text_limit = min(services_module.MAX_TEXT, 50_000)
+            if text_limit < 1:
+                return {"success": False, "error": "MCP text limit is invalid", "terminal": True, "retryable": False}
+            # max_chars is a caller maximum, not a requirement to return that
+            # many characters. Keep the existing transport cap and let the
+            # backend observe the real range and continuation.
+            max_chars = min(max_chars, text_limit)
+
+    def bounded_scalar_receipt(result: dict[str, Any]) -> dict[str, Any]:
+        if max_chars == requested_max_chars or result.get("success") is not True:
+            return result
+        result = {**result, "requested_max_chars": requested_max_chars, "effective_max_chars": max_chars}
+        if result.get("next_offset") is not None:
+            result["budget_limited"] = True
+        return result
     if slices is not None:
         if section or binary or offset != 0 or max_chars != 4000:
             return {"success": False, "error": "multi-slice retrieval cannot be combined with section, binary, offset, or max_chars"}
@@ -99,7 +114,7 @@ def local_ai_artifact(action: ArtifactAction = "get", artifact_id: str = "", off
             return {"success": False, "status_code": 502, "terminal": True, "retryable": False,
                     "error": "Evidence server did not return the requested bounded page. Update or repair Hub runtime.",
                     "evidence_id": artifact_id}
-        return services_module._compact(result, "artifact")
+        return services_module._compact(bounded_scalar_receipt(result), "artifact")
     if slices is not None:
         return services_module._compact(services_module.CLIENT.post("/api/artifact/get", {
             "artifact_id": artifact_id,
@@ -119,4 +134,18 @@ def local_ai_artifact(action: ArtifactAction = "get", artifact_id: str = "", off
     if binary and isinstance(result, dict) and result.get("success"):
         result = {key: value for key, value in result.items() if key != "data_base64"}
         result["binary_payload"] = "available through /api/artifact/get with binary=true"
+    elif isinstance(result, dict) and result.get("success") is True and max_chars != requested_max_chars:
+        total = result.get("total_chars")
+        text = result.get("text")
+        if (result.get("artifact_id") != artifact_id or type(result.get("offset")) is not int
+                or result["offset"] != offset or type(total) is not int or total < 0
+                or not isinstance(text, str) or len(text) != max(0, min(max_chars, total - offset))
+                or "next_offset" not in result
+                or (result["next_offset"] is not None and type(result["next_offset"]) is not int)
+                or result["next_offset"] != (offset + len(text) if offset + len(text) < total else None)
+                or result.get("section", "") != section):
+            return {"success": False, "status_code": 502, "terminal": True, "retryable": False,
+                    "error": "Artifact server did not return the requested bounded page. Update or repair Hub runtime.",
+                    "artifact_id": artifact_id}
+        result = bounded_scalar_receipt(result)
     return services_module._compact(result, "artifact")

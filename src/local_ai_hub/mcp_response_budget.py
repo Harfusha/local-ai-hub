@@ -17,7 +17,7 @@ from .batch_contract import BATCH_RECOVERY_FIELDS as _BATCH_RECOVERY_FIELDS
 EVIDENCE_PAGE_FIELDS = (
     "success", "evidence_id", "root", "path", "file_sha256", "start_line", "end_line",
     "stale", "source_verified", "text", "slices", "offset", "next_offset", "total_chars",
-    "partial", "truncated", "complete", "has_more", "budget_limited",
+    "partial", "truncated", "complete", "has_more", "budget_limited", "requested_max_chars", "effective_max_chars",
 )
 
 

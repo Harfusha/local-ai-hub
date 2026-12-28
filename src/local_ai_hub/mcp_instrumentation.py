@@ -613,7 +613,8 @@ def _agent_output(
                 fields = (
                     ("artifact_id", "kind", "slices", "total_chars", "sections", "truncated", "budget_limited")
                     if isinstance(value.get("slices"), list)
-                    else ("artifact_id", "kind", "text", "offset", "next_offset", "total_chars", "sections")
+                    else ("artifact_id", "kind", "text", "offset", "next_offset", "total_chars", "sections",
+                      "section", "requested_max_chars", "effective_max_chars")
                 )
                 fields += ("sections_truncated", "partial", "truncated", "complete", "has_more", "budget_limited")
                 result.update({field: services_module.copy.deepcopy(value[field]) for field in fields if field in value})
@@ -789,7 +790,8 @@ def _agent_output(
             fields = (
                 ("artifact_id", "kind", "slices", "total_chars", "sections", "truncated", "budget_limited")
                 if isinstance(value.get("slices"), list)
-                else ("artifact_id", "kind", "text", "offset", "next_offset", "total_chars", "sections")
+                else ("artifact_id", "kind", "text", "offset", "next_offset", "total_chars", "sections",
+                      "section", "requested_max_chars", "effective_max_chars")
             )
             fields += ("sections_truncated", "partial", "truncated", "complete", "has_more", "budget_limited")
             projected.update({field: services_module.copy.deepcopy(value[field]) for field in fields if field in value})

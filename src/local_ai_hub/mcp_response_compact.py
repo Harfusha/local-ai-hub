@@ -446,7 +446,8 @@ def _compact(
                'lexical_total_matches', 'lexical_count_exact', 'lexical_priority', 'candidate_count', 'candidate_count_exact',
                'rag_candidate_count', 'rag_candidate_count_exact', 'degraded', 'degradation_reason', 'reranker',
                'sources') if task_kind == "search" else ()),
-            *(('slices', 'truncated', 'budget_limited', 'kind', 'text', 'offset', 'next_offset', 'total_chars', 'sections')
+            *(('slices', 'truncated', 'budget_limited', 'kind', 'text', 'offset', 'next_offset', 'total_chars', 'sections',
+               'section', 'requested_max_chars', 'effective_max_chars')
               if artifact_page else (('slices', 'truncated', 'budget_limited') if task_kind == "artifact" else ())),
             *(SOURCE_SLICE_FIELDS if source_slice and raw_value.get("success") is True else ()),
             *(services_module._CONTEXT_PROTECTED_KEYS if task_kind in {"context", "context_compile"} else ()),
@@ -642,7 +643,7 @@ def _compact(
         ):
             compacted = {key: raw_value[key] for key in (
                 "success", "artifact_id", "offset", "kind", "total_chars", "sections",
-                "sections_truncated", "response_budget",
+                "sections_truncated", "response_budget", "section", "requested_max_chars", "effective_max_chars",
             ) if key in raw_value}
             returned_text = exact_artifact_text[:max(1, requested // 16)]
             compacted["text"] = returned_text

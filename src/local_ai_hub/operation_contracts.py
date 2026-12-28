@@ -466,6 +466,8 @@ _COORD_ACTIONS = (
 )
 _WORK_ACTIONS = ("submit", "status", "wait", "get", "cancel", "continue")
 _ARTIFACT_ACTIONS = ("get", "slice", "list", "source")
+_ARTIFACT_SCALAR_RANGE_HINT = ("Scalar get/slice accept up to 50000 chars; if MCP text cap is lower, "
+                               "follow next_offset and the returned effective_max_chars limit.")
 _ADOPTION_TOOL_NAMES = (
     "local_ai_status", "local_ai_repo", "local_ai_task", "local_ai_rag",
     "local_ai_coord", "local_ai_artifact", "local_ai_work",
@@ -2131,6 +2133,8 @@ def operation_input_schema(tool: str, action: str, features: Any = None) -> dict
         schema["properties"]["offset"]["maximum"] = MAX_REGISTRY_OFFSET
     if tool == "local_ai_task" and action == "review":
         schema["properties"].setdefault("code", {})["minLength"] = 1
+    if tool == "local_ai_artifact" and action in {"get", "slice"}:
+        schema["properties"]["max_chars"]["description"] = _ARTIFACT_SCALAR_RANGE_HINT
     return schema
 
 
@@ -2274,7 +2278,7 @@ def _apply_action_field_hints(
                 "For source, provide an explicit absolute authorized repository root; never the adapter cwd."
             )
     if tool == "local_ai_artifact" and "source" in actions and "max_chars" in properties:
-        properties["max_chars"]["description"] = "For source use 512..12000; get/slice have their separate limits."
+        properties["max_chars"]["description"] = "For source use 512..12000. " + _ARTIFACT_SCALAR_RANGE_HINT
 
 
 def review_diff_mode_argument_error(mode: Any, instruction: Any) -> str | None:
@@ -2664,6 +2668,11 @@ def operation_output_schema(tool: str, action: str) -> dict[str, Any]:
     }
     if tool == "local_ai_artifact":
         schema["anyOf"] = _artifact_output_variants(action)
+        if action in {"get", "slice"}:
+            properties.update({
+                "requested_max_chars": {"type": "integer", "description": "Caller maximum when reduced by the MCP text cap."},
+                "effective_max_chars": {"type": "integer", "description": "Actual backend range limit; wire may return a smaller prefix."},
+            })
     elif tool == "local_ai_repo" and action == "source":
         source, _, failure = _artifact_output_variants("source")
         schema["anyOf"] = [source, failure]

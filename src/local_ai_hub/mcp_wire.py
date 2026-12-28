@@ -2244,7 +2244,8 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
         return result
 
     def artifact_page_prefix() -> Any:
-        if (name != "local_ai_artifact" or arguments.get("action") != "get"
+        action = str(arguments.get("action") or "get").lower()
+        if (name != "local_ai_artifact" or action not in {"get", "slice"}
                 or not isinstance(value, dict) or value.get("success") is not True
                 or not isinstance(value.get("artifact_id"), str)
                 or isinstance(value.get("offset"), bool) or not isinstance(value.get("offset"), int)
@@ -2253,37 +2254,45 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
         offset, source_text = value["offset"], value["text"]
         if offset < 0:
             return None
-        requested, _profile, _reuse_key, enabled = services_module._response_budget("get", {
+        requested, _profile, _reuse_key, enabled = services_module._response_budget(action, {
             "max_response_tokens": arguments.get("max_response_tokens", 0),
             "response_profile": arguments.get("response_profile", ""),
             "reuse_key": arguments.get("reuse_key", ""), "tool": name,
         })
         if not enabled:
             return None
+        identity = {key: value[key] for key in ("section", "requested_max_chars", "effective_max_chars") if key in value}
+        # A section-relative or explicitly capped cursor is unusable without
+        # that same receipt in the text channel. Preserve the existing compact
+        # fallback for unrelated scalar gets, but never drop this identity.
+        if action == "slice" and not identity:
+            return None
+
         def wire_view(candidate: dict[str, Any]) -> dict[str, Any]:
             wire = services_module._mcp_wire_view(candidate, structured=True)
-            wire["content"][0]["text"] = services_module.json_dumps({
-                key: candidate[key] for key in ("text", "next_offset") if key in candidate
-            })
+            if not identity:
+                wire["content"][0]["text"] = services_module.json_dumps({
+                    key: candidate[key] for key in ("text", "next_offset") if key in candidate
+                })
             return wire
 
         low, high, best = 1, len(source_text), None
         while low <= high:
             chars = (low + high) // 2
-            next_offset = offset + chars
+            end = offset + chars
             partial = bool(value.get("partial") or value.get("truncated") or chars < len(source_text))
             total_chars = value.get("total_chars")
-            has_more = bool(value.get("has_more")) or (
-                next_offset < total_chars if isinstance(total_chars, int) and not isinstance(total_chars, bool)
-                else chars < len(source_text)
-            )
+            has_more = (bool(value.get("has_more")) or value.get("next_offset") is not None
+                        or chars < len(source_text) or (type(total_chars) is int and end < total_chars))
             candidate = {
                 "success": True, "artifact_id": value["artifact_id"],
                 "kind": value.get("kind", "text"), "total_chars": value.get("total_chars", offset + len(source_text)),
                 "sections": value.get("sections", []), "offset": offset,
-                "text": source_text[:chars], "next_offset": next_offset,
+                "text": source_text[:chars], "next_offset": end if has_more else None,
                 "has_more": has_more, "partial": partial, "truncated": partial,
                 "complete": not has_more and not partial,
+                **identity,
+                **({"budget_limited": True} if value.get("budget_limited") is True else {}),
                 "response_budget": {"requested_tokens": requested, "returned_tokens": 0,
                                     "truncated": partial, "unit": "estimated_tokens"},
             }
@@ -2299,6 +2308,8 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
                 high = chars - 1
         if best is None:
             return None
+        if identity:
+            best = hide_response_budget(best)
         content = [services_module.mcp_types.TextContent(
             type="text", text=wire_view(best)["content"][0]["text"],
         )]
@@ -2689,8 +2700,13 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
     if (name == "local_ai_artifact" and artifact_action in {"get", "slice"}
             and isinstance(value, dict) and value.get("success") is True):
         if isinstance(value.get("text"), str):
+            identity = {key: value[key] for key in ("section", "requested_max_chars", "effective_max_chars") if key in value}
+            if identity:
+                identity["artifact_id"] = value.get("artifact_id")
+
             def exact_or_partial(candidate: Any) -> bool:
-                if not isinstance(candidate, dict) or not isinstance(candidate.get("text"), str):
+                if (not isinstance(candidate, dict) or not isinstance(candidate.get("text"), str)
+                        or any(candidate.get(key) != expected for key, expected in identity.items())):
                     return False
                 exact = (
                     candidate["text"] == value["text"]
@@ -2722,6 +2738,22 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
                 rejection = {"success": False, "status_code": 413, "terminal": True, "retryable": False,
                              "error": "Reduce max_chars or increase max_response_tokens: artifact page exceeds response budget",
                              "artifact_id": value.get("artifact_id", "")}
+                if identity:
+                    requested, _, _, enabled = services_module._response_budget(artifact_action, {
+                        "max_response_tokens": arguments.get("max_response_tokens", 0),
+                        "response_profile": arguments.get("response_profile", ""),
+                        "reuse_key": arguments.get("reuse_key", ""), "tool": name,
+                    })
+                    # Even a minimum quota must tell either MCP channel that
+                    # no usable scalar page was returned. Drop optional error
+                    # detail before dropping the typed terminal status.
+                    short = {"success": False, "status_code": 413, "terminal": True, "retryable": False,
+                             "error": "Artifact page exceeds budget"}
+                    for candidate in (rejection, short):
+                        wire = services_module._mcp_wire_view(candidate, structured=True)
+                        if not enabled or services_module.json_tokens(wire) <= requested:
+                            return [services_module.mcp_types.TextContent(type="text", text=wire["content"][0]["text"])], candidate
+                    return [services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps(short))], short
                 return project_early_result(services_module._build_mcp_budget_payload(name, arguments, rejection))
         elif isinstance(value.get("slices"), list):
             fields = ("slices", "truncated", "budget_limited")
