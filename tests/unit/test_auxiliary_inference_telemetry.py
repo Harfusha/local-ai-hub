@@ -124,9 +124,10 @@ def test_whisper_worker_failure_result_is_not_recorded_as_success(tmp_path):
     import json
     import subprocess
 
-    from local_ai_hub.whisper_execution import _whisper_worker_succeeded
+    from local_ai_hub.whisper_execution import _read_whisper_worker_result
 
     output = tmp_path / "result.json"
-    output.write_text(json.dumps({"success": False, "error_code": "transcription_worker_failed"}), encoding="utf-8")
+    expected = {"success": False, "error_code": "transcription_worker_failed"}
+    output.write_text(json.dumps(expected), encoding="utf-8")
     completed = subprocess.CompletedProcess(["whisper-worker"], 0)
-    assert _whisper_worker_succeeded(completed, output, 1024) is False
+    assert _read_whisper_worker_result(completed, output, 1024, chunk_count=1, allocation=224) == expected
