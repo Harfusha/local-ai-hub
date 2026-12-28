@@ -64,15 +64,14 @@ def reference_long_context_limit(settings: Mapping[str, Any], proof: Mapping[str
 
 def configured_long_context_reference_limit(route: Mapping[str, Any]) -> int | None:
     """Installer metadata only: use a preexisting stat-bound artifact receipt."""
-    import json
     from pathlib import Path
-    from .basalt_identity import valid_basalt_file_receipt
+    from .basalt_identity import read_basalt_execution_proof, valid_basalt_file_receipt
     try:
         path = Path(route["identity_proof"])
-        if not path.is_absolute() or path.stat().st_size > 256 * 1024:
+        if not path.is_absolute():
             return None
-        proof = json.loads(path.read_text(encoding="utf-8"))
-        if (proof.get("schema") != "basalt-execution-proof/1"
+        proof = read_basalt_execution_proof(path)
+        if (proof is None
                 or not valid_basalt_file_receipt(Path(route["pack"]), proof.get("pack"))
                 or not valid_basalt_file_receipt(Path(route["executable"]), proof.get("engine"))):
             return None

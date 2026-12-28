@@ -12,6 +12,7 @@ from functools import lru_cache
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import stat
@@ -23,6 +24,7 @@ from .basalt_profiles import (MINICPM_PROFILE, MINICPM_REVISION, MINICPM_PACK_SH
                               MINICPM_META_SHA, MINICPM_TEMPLATE_SHA, MINICPM_RENDERER_SHA,
                               MINICPM_RENDERER_COUNT, MINICPM_QUANTIZATION, mini_native_ready, mini_native_reserve_mib)
 
+_MAX_EXECUTION_PROOF_BYTES = 256 << 10
 _HEADER_BYTES = 64 << 10
 _ALIGN = 2 << 20
 _HEADER = struct.Struct("<8sIIQBB6s32s")
@@ -53,6 +55,37 @@ def _stat_key(value: Any) -> dict[str, int]:
         raise ValueError("Basalt identity requires a regular file")
     return {"device": value.st_dev, "inode": value.st_ino, "size_bytes": value.st_size,
             "mtime_ns": value.st_mtime_ns, "creation_or_change_ns": getattr(value, "st_birthtime_ns", value.st_ctime_ns)}
+
+
+def read_basalt_execution_proof(path: Path) -> dict[str, Any] | None:
+    """Read one current bounded UTF-8 receipt, never an unbounded mutable EOF."""
+    try:
+        before = _stat_key(path.stat())
+        size = before["size_bytes"]
+        if not 0 <= size <= _MAX_EXECUTION_PROOF_BYTES or before["inode"] <= 0:
+            return None
+        # Keep the existing symlink-following configured-read policy, but bind
+        # the opened regular file to that observed target. Nonblocking open
+        # refuses a POSIX FIFO replacement without waiting on a writer.
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0))
+        try:
+            if _stat_key(os.fstat(descriptor)) != before:
+                return None
+            raw = bytearray()
+            while len(raw) <= size:
+                chunk = os.read(descriptor, size + 1 - len(raw))
+                if not chunk:
+                    break
+                raw.extend(chunk)
+            if (len(raw) != size or _stat_key(os.fstat(descriptor)) != before
+                    or _stat_key(path.stat()) != before):
+                return None
+        finally:
+            os.close(descriptor)
+        proof = json.loads(raw.decode("utf-8"))
+        return proof if isinstance(proof, dict) and proof.get("schema") == "basalt-execution-proof/1" else None
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None
 
 
 def _path_identity(path: Path | str) -> dict[str, Any]:

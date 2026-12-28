@@ -13,7 +13,7 @@ from typing import Any, Callable
 from urllib.error import HTTPError
 
 from .basalt_runtime import BasaltConfig, BasaltRuntime, native_image_metadata
-from .basalt_identity import observe_basalt_identity, valid_basalt_artifact_proof
+from .basalt_identity import observe_basalt_identity, read_basalt_execution_proof, valid_basalt_artifact_proof
 from .basalt_profiles import MINICPM_PROFILE, experimental_mini, mini_route_valid, valid_prefill_chunk
 from .basalt_routes import configured_basalt_routes
 from .basalt_transport import PROVIDER, build_chat_payload, native_chat_request_id, native_tool_result_names, parse_chat_stream
@@ -133,15 +133,7 @@ class BasaltProvider:
         path = self.route.identity_proof
         if path is None:
             return None
-        try:
-            if not path.is_file() or path.stat().st_size > 256 * 1024:
-                return None
-            proof = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(proof, dict) or proof.get("schema") != "basalt-execution-proof/1":
-                return None
-            return proof
-        except (OSError, ValueError, TypeError):
-            return None
+        return read_basalt_execution_proof(path)
 
     def _identity_proof(self) -> dict[str, Any] | None:
         proof = self._read_identity_proof()
