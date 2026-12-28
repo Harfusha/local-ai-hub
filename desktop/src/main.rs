@@ -575,6 +575,14 @@ impl CachedView {
             .sum::<usize>()
     }
 }
+struct StoredVectorCoverageReceipt {
+    scope_id: u64,
+    request_id: u64,
+    measurement: Value,
+    // Preserve a prior verified measurement only within the same registry
+    // owner. It does not become a successful result of a later failed read.
+    last_verified: Option<(u64, Value)>,
+}
 struct RunningOperation {
     request_id: u64,
     scope_id: u64,
@@ -1065,7 +1073,7 @@ struct Desktop {
     knowledge_limit: i64,
     rows: Vec<Row>,
     snapshot: Option<Value>,
-    project_vector_coverage: BTreeMap<String, Value>,
+    project_vector_coverage: BTreeMap<String, StoredVectorCoverageReceipt>,
     // Explicit, per-root cached business reads; never a primary inventory result.
     project_business_progress: BTreeMap<String, (u64, u64, u64, Option<Value>)>,
     response_error: Option<feedback::Failure>,
@@ -2133,29 +2141,50 @@ impl Desktop {
         if operation.key.starts_with("preprocess_vector_coverage:") {
             if operation.scope_id == self.scope_id && operation_view_id == self.view_id {
                 let root = &operation.conflict_scope;
-                let measurement = done.result.as_ref().ok()
-                    .filter(|v| v["success"] == true)
-                    .and_then(|v| v["projects"].as_array())
-                    .and_then(|rows| {
-                        let mut matches = rows.iter().filter(|p| p["root"].as_str() == Some(root.as_str()));
-                        let first = matches.next()?;
-                        matches.next().is_none().then_some(first)
-                    })
-                    .filter(|p| p["rag_vector_coverage_scope"] == "workspace"
-                        && p["rag_vector_coverage_state"] == "measured"
-                        && p["rag_vector_chunks"].as_u64()
+                let measurement = done.result.as_ref().ok().and_then(|value| {
+                    let mut value = value.clone();
+                    self.fence_project_registry_read("Projects", operation.request_id, &mut value);
+                    if value["success"] != true || value["outcome_unknown"] == true
+                        || value["snapshot_stale"] == true || value["registry_invalidated"] == true {
+                        return None;
+                    }
+                    let rows = value["projects"].as_array()?;
+                    if rows.len() != 1 || rows[0]["root"].as_str() != Some(root.as_str()) {
+                        return None;
+                    }
+                    let p = &rows[0];
+                    if p["rag_vector_coverage_scope"] != "workspace"
+                        || p["rag_vector_coverage_state"] != "measured"
+                        || !p["rag_vector_chunks"].as_u64()
                             .zip(p["rag_empty_vector_chunks"].as_u64())
                             .zip(p["rag_chunks"].as_u64())
-                            .is_some_and(|((vectors, empty), chunks)| vectors.checked_add(empty) == Some(chunks)))
-                    .map(|p| json!({"state":"measured","vectors":p["rag_vector_chunks"],
+                            .is_some_and(|((vectors, empty), chunks)| vectors.checked_add(empty) == Some(chunks)) {
+                        return None;
+                    }
+                    Some(json!({"state":"measured","vectors":p["rag_vector_chunks"],
                         "empty":p["rag_empty_vector_chunks"]}))
-                    .unwrap_or_else(|| json!({"state":"unknown"}));
+                }).unwrap_or_else(|| json!({"state":"unknown"}));
+                let last_verified = if measurement["state"] == "measured" {
+                    Some((operation.request_id, measurement.clone()))
+                } else {
+                    self.project_vector_coverage.get(root)
+                        .filter(|receipt| receipt.scope_id == operation.scope_id)
+                        .and_then(|receipt| receipt.last_verified.as_ref())
+                        .and_then(|(request, previous)| {
+                            let mut fence = json!({});
+                            self.fence_project_registry_read("Projects", *request, &mut fence);
+                            (fence["registry_invalidated"] != true).then(|| (*request, previous.clone()))
+                        })
+                };
                 if self.project_vector_coverage.len() >= 100 && !self.project_vector_coverage.contains_key(root) {
                     if let Some(old) = self.project_vector_coverage.keys().next().cloned() {
                         self.project_vector_coverage.remove(&old);
                     }
                 }
-                self.project_vector_coverage.insert(root.clone(), measurement);
+                self.project_vector_coverage.insert(root.clone(), StoredVectorCoverageReceipt {
+                    scope_id: operation.scope_id, request_id: operation.request_id,
+                    measurement, last_verified,
+                });
             }
             return;
         }
@@ -4195,12 +4224,15 @@ mod async_status_tests {
 
     #[test]
     fn stored_vector_receipt_is_scoped_and_never_promotes_unknown_counts() {
-        for mode in ["measured", "wrong_root", "unknown", "other_scope", "inconsistent_counts", "overflow_counts"] {
+        for mode in ["measured", "zero", "wrong_root", "foreign_extra", "duplicate", "unknown",
+            "other_scope", "other_view", "registry_changed", "inconsistent_counts", "overflow_counts",
+            "stale", "outcome_unknown", "failure"] {
             let mut app = Desktop::ready_for_test();
             let root = "/fixture/a".to_owned();
             let scope = app.scope_id;
             let view_id = app.view_id;
             let (sender, receiver) = mpsc::channel();
+            app.next_request_id = 2;
             app.operation_views.insert(1, view_id);
             app.operations.push(RunningOperation {
                 request_id: 1, scope_id: scope,
@@ -4208,30 +4240,78 @@ mod async_status_tests {
                 conflict_scope: root.clone(), label: "Measure stored vectors".into(),
                 mutating: false, lifecycle_restart: false, receiver,
             });
-            if mode == "other_scope" {
-                app.scope_id = app.scope_id.wrapping_add(1);
-            }
+            if mode == "other_scope" { app.scope_id = scope.wrapping_add(1); }
+            if mode == "other_view" { app.view_id = view_id.wrapping_add(1); }
+            if mode == "registry_changed" { app.invalidate_project_registry(); }
+            let row = json!({
+                "root":if mode == "wrong_root" { "/fixture/b" } else { root.as_str() },
+                "rag_vector_coverage_scope":"workspace",
+                "rag_vector_coverage_state":if mode == "unknown" { "unknown" } else { "measured" },
+                "rag_vector_chunks":if mode == "overflow_counts" { u64::MAX } else if mode == "zero" { 0u64 } else { 3u64 },
+                "rag_empty_vector_chunks":if mode == "zero" { 0u64 } else { 1u64 },
+                "rag_chunks":if mode == "inconsistent_counts" { 5u64 }
+                    else if matches!(mode, "overflow_counts" | "zero") { 0u64 } else { 4u64 }
+            });
+            let mut rows = vec![row.clone()];
+            if mode == "duplicate" { rows.push(row); }
+            if mode == "foreign_extra" { rows.push(json!({"root":"/fixture/b"})); }
             sender.send(Completed {
                 request_id: 1, scope_id: scope, view_id, label: "Measure stored vectors".into(),
-                result: Ok(json!({"success":true,"projects":[{
-                    "root":if mode == "wrong_root" { "/fixture/b" } else { root.as_str() },
-                    "rag_vector_coverage_scope":"workspace",
-                    "rag_vector_coverage_state":if mode == "unknown" { "unknown" } else { "measured" },
-                    "rag_vector_chunks":if mode == "overflow_counts" { u64::MAX } else { 3u64 },
-                    "rag_empty_vector_chunks":1u64,
-                    "rag_chunks":if mode == "inconsistent_counts" { 5u64 }
-                        else if mode == "overflow_counts" { 0u64 } else { 4u64 }
-                }]})), probe: false, live: false,
+                result: if mode == "failure" { Err("fixture unavailable".into()) } else {
+                    Ok(json!({"success":true,"snapshot_stale":mode == "stale",
+                        "outcome_unknown":mode == "outcome_unknown","projects":rows}))
+                }, probe: false, live: false,
             }).unwrap();
             app.receive();
             match mode {
-                "measured" => assert_eq!(app.project_vector_coverage[&root]["vectors"], 3),
-                "other_scope" => assert!(app.project_vector_coverage.is_empty()),
-                _ => assert_eq!(app.project_vector_coverage[&root]["state"], "unknown"),
+                "other_scope" | "other_view" => assert!(app.project_vector_coverage.is_empty()),
+                "measured" | "zero" => {
+                    let receipt = &app.project_vector_coverage[&root];
+                    assert_eq!(receipt.measurement["vectors"], if mode == "zero" { 0 } else { 3 });
+                    assert_eq!(receipt.last_verified.as_ref().unwrap().0, 1);
+                }
+                _ => {
+                    let receipt = &app.project_vector_coverage[&root];
+                    assert_eq!(receipt.measurement["state"], "unknown");
+                    assert!(receipt.last_verified.is_none());
+                }
             }
         }
         let (_, mutating) = request_operation_key(&request("preprocess_vector_coverage", json!({"root":"/fixture/a"})));
         assert!(!mutating);
+    }
+
+    #[test]
+    fn stored_vector_failed_read_retains_only_same_registry_historical_receipt() {
+        let root = "/fixture/a".to_owned();
+        for changed in [false, true] {
+            let mut app = Desktop::ready_for_test();
+            let scope = app.scope_id;
+            let view = app.view_id;
+            let measured = json!({"state":"measured","vectors":3,"empty":1});
+            app.project_vector_coverage.insert(root.clone(), StoredVectorCoverageReceipt {
+                scope_id:scope,request_id:1,measurement:measured.clone(),
+                last_verified:Some((1,measured.clone())),
+            });
+            app.next_request_id = 2;
+            if changed { app.invalidate_project_registry(); }
+            app.next_request_id = 4;
+            let (sender,receiver) = mpsc::channel();
+            app.operation_views.insert(3,view);
+            app.operations.push(RunningOperation {
+                request_id:3,scope_id:scope,key:"preprocess_vector_coverage:fixture".into(),
+                conflict_scope:root.clone(),label:"Measure stored vectors".into(),mutating:false,
+                lifecycle_restart:false,receiver,
+            });
+            sender.send(Completed {request_id:3,scope_id:scope,view_id:view,
+                label:"Measure stored vectors".into(),result:Err("fixture unavailable".into()),
+                probe:false,live:false}).unwrap();
+            app.receive();
+            let receipt = &app.project_vector_coverage[&root];
+            assert_eq!(receipt.measurement["state"], "unknown");
+            if changed { assert!(receipt.last_verified.is_none()); }
+            else { assert_eq!(receipt.last_verified, Some((1,measured.clone()))); }
+        }
     }
 
     #[test]

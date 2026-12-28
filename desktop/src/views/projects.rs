@@ -2152,10 +2152,15 @@ impl Desktop {
         ui.separator();
         let locale = self.locale;
         let note = translations::text(locale, "Counts describe stored workspace chunks, not live retrieval.");
+        let vector_request = request("preprocess_vector_coverage", json!({"root":root}));
+        let (vector_key, _) = request_operation_key(&vector_request);
+        let vector_pending = self.operation_conflicts_in_scope(&vector_key, false, root);
+        let vector_available = !status_stale && !project_is_missing(project);
         ui.horizontal_wrapped(|ui| {
-            if ui.button(translations::text(locale, "Measure stored vectors")).on_hover_text(note).clicked() {
-                self.submit(ctx, "Measure stored vectors".into(),
-                    request("preprocess_vector_coverage", json!({"root":root})));
+            if ui.add_enabled(vector_available && !vector_pending,
+                egui::Button::new(translations::text(locale, "Measure stored vectors")))
+                .on_hover_text(note).clicked() {
+                self.submit(ctx, translations::text(locale, "Measure stored vectors").into(), vector_request);
             }
             if let Some(branch) = project["branch"].as_str().filter(|v| !v.is_empty()) {
                 ui.small(format!("{}: {branch}", translations::text(locale, "Branch")));
@@ -2164,21 +2169,44 @@ impl Desktop {
                 theme::badge(ui, translations::text(locale, "Worktree"), theme::series_color(ui, 2));
             }
         });
-        if let Some(measurement) = self.project_vector_coverage.get(root) {
-            if let Some((vectors, empty)) = stored_vector_counts(measurement) {
-                ui.strong(translations::text(locale, "Last workspace measurement"));
-                let parts = [
-                    (translations::text(locale, "With vectors"), vectors, theme::accent(ui)),
-                    (translations::text(locale, "Empty vectors"), empty, theme::series_color(ui, 1)),
-                ];
-                if vectors == 0 && empty == 0 {
-                    ui.small(format!("{}: 0  ·  {}: 0", parts[0].0, parts[1].0));
-                } else {
-                    theme::distribution(ui, &parts, false);
-                }
-                ui.small(note);
+        if !vector_available {
+            ui.small(translations::text(locale, "Reload the project inventory before measuring stored vectors."));
+        }
+        if vector_pending {
+            ui.small(translations::text(locale, "Measuring stored vector coverage…"));
+        }
+        if let Some(receipt) = self.project_vector_coverage.get(root)
+            .filter(|receipt| receipt.scope_id == self.scope_id) {
+            let mut fence = json!({});
+            self.fence_project_registry_read("Projects", receipt.request_id, &mut fence);
+            if fence["registry_invalidated"] == true {
+                ui.small(translations::text(locale, "Project registration changed. Measure stored vectors again."));
             } else {
-                ui.small(translations::text(locale, "Stored vector coverage unknown"));
+                let latest_known = stored_vector_counts(&receipt.measurement).is_some();
+                if !vector_pending && !latest_known {
+                    ui.small(translations::text(locale, "Stored vector coverage unknown"));
+                }
+                let historical = receipt.last_verified.as_ref().and_then(|(read_id, value)| {
+                    let mut fence = json!({});
+                    self.fence_project_registry_read("Projects", *read_id, &mut fence);
+                    (fence["registry_invalidated"] != true).then_some(value)
+                });
+                if let Some((vectors, empty)) = historical.and_then(stored_vector_counts) {
+                    let previous_only = vector_pending || !latest_known || !vector_available;
+                    ui.strong(translations::text(locale, if previous_only {
+                        "Previous verified workspace measurement"
+                    } else { "Last workspace measurement" }));
+                    let parts = [
+                        (translations::text(locale, "With vectors"), vectors, theme::accent(ui)),
+                        (translations::text(locale, "Empty vectors"), empty, theme::series_color(ui, 2)),
+                    ];
+                    if vectors == 0 && empty == 0 {
+                        ui.small(format!("{}: 0  ·  {}: 0", parts[0].0, parts[1].0));
+                    } else {
+                        theme::distribution(ui, &parts, false);
+                    }
+                    ui.small(note);
+                }
             }
         }
         ui.separator();
