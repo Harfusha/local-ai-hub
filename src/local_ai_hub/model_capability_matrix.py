@@ -521,6 +521,12 @@ def _qualification_reason(receipt: Mapping[str, Any]) -> str | None:
     if expected_schema and receipt.get("output_schema_id") != expected_schema:
         return "output_schema_mismatch"
     if receipt.get("task_kind") == "preprocess":
+        # The live qualification adapter currently evaluates only this exact
+        # file-card scope. Relabeling its schema as a business/module/refiner
+        # purpose does not qualify a different generation contract.
+        if (receipt.get("purpose") != "file_card" or receipt.get("domain") != "code"
+                or receipt.get("modality") != "text"):
+            return "preprocess_scope_mismatch"
         if receipt.get("output_schema_id") != FILE_CARD_OUTPUT_SCHEMA_ID:
             return "output_schema_mismatch"
         if receipt.get("prompt_contract_id") != FILE_CARD_PROMPT_VERSION:
