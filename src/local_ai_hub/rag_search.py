@@ -779,6 +779,24 @@ class RAGSearchMixin:
                 hits += term in lowered
             return hits
 
+        # Preserve duplicate-term weight, but test the same normalized
+        # substring only once per row. The original scorer remains the
+        # all-unique path, and the denominator stays the full term count.
+        term_weights: dict[str, int] = {}
+        for term in terms:
+            term_weights[term] = term_weights.get(term, 0) + 1
+        score_tokens = token_hits
+        if len(term_weights) < len(terms):
+            def weighted_token_hits(text: str) -> int:
+                lowered = str(text).lower()
+                hits = 0
+                for term, weight in term_weights.items():
+                    if term in lowered:
+                        hits += weight
+                return hits
+
+            score_tokens = weighted_token_hits
+
         scope_filter = ""
         scope_params: tuple[str, ...] = ()
         if scope_path:
@@ -798,7 +816,7 @@ class RAGSearchMixin:
             try:
                 path_filter = self._search_path_exclusion(con, excluded_paths, "path")
                 con.execute("BEGIN")
-                con.create_function("rag_token_hits", 1, token_hits)
+                con.create_function("rag_token_hits", 1, score_tokens)
                 # The subquery boundary keeps one score evaluation per scanned row.
                 ranked = con.execute(
                     f"""SELECT rowid, hits FROM (
