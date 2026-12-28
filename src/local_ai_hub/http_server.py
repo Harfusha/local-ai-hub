@@ -153,6 +153,13 @@ def _recovery_claim_failure_response(
     else:
         error_code = "request_journal_error"
         detail = "request was not dispatched because recovery journal failed"
+        # A failed claim never dispatches work. Preserve the existing generic
+        # terminal error and report only a verified SQLite storage reason.
+        sqlite_code = getattr(error, "sqlite_errorcode", None)
+        if isinstance(error, sqlite3.Error) and type(sqlite_code) is int and (sqlite_code & 0xFF) in (
+            sqlite3.SQLITE_FULL, sqlite3.SQLITE_IOERR, sqlite3.SQLITE_READONLY,
+        ):
+            base["journal_reason_code"] = "storage_unavailable"
     if error is not None:
         # Keep payloads, paths and exception messages out of the service log.
         logging.getLogger(__name__).warning(
