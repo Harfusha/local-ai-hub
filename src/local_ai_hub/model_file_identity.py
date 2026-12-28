@@ -181,16 +181,28 @@ def snapshot_digest_info(snapshot: Path, *, max_bytes: int = SNAPSHOT_MAX_BYTES,
         for relative, resolved, before in _snapshot_files(snapshot, max_bytes=max_bytes, check=check):
             total_bytes += before.st_size
             digest = hashlib.sha256()
-            with resolved.open("rb") as source:
+            # Unbuffered reads enforce the admitted byte limit at the file
+            # boundary, not just at the buffered reader's return value.
+            with resolved.open("rb", buffering=0) as source:
                 opened = os.fstat(source.fileno())
                 if (opened.st_size, opened.st_mtime_ns, opened.st_ino) != (
                     before.st_size, before.st_mtime_ns, before.st_ino,
                 ):
                     return None
-                for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                # The traversal admitted these exact bytes, not a mutable EOF.
+                # A growing file may otherwise exceed the whole snapshot budget,
+                # even if it later restores its size and timestamp.
+                remaining = before.st_size
+                while remaining:
+                    chunk = source.read(min(1024 * 1024, remaining))
+                    if not chunk or len(chunk) > remaining:
+                        return None
                     if check is not None:
                         check()
                     digest.update(chunk)
+                    remaining -= len(chunk)
+                if source.read(1):
+                    return None  # Growth: never hash beyond the admitted size.
                 after = os.fstat(source.fileno())
             final = resolved.stat()
             identity_before = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
