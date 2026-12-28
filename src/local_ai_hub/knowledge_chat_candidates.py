@@ -123,6 +123,8 @@ def append_business_logic_context(
     if search_result.get("match_mode") == "relevant":
         metadata.update(match_mode="relevant", query_term_count=search_result.get("query_term_count"),
                         minimum_claim_overlap=search_result.get("minimum_claim_overlap"))
+    if search_result.get("search_deadline_exceeded") is True:
+        metadata["search_deadline_exceeded"] = True
     stale_candidates = search_result.get("stale_candidates")
     if type(stale_candidates) is int and stale_candidates > 0:
         metadata["stale_candidates"] = stale_candidates

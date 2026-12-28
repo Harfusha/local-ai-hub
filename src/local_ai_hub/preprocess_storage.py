@@ -993,6 +993,7 @@ class PreprocessStorageMixin:
                                       match_mode: str = "all") -> dict[str, Any]:
         """Search exact indexed pages or a bounded one-shot relevant task context."""
         from . import preprocess as services_module
+        from .monotonic_deadline import current_deadline
         from .preprocess_cards import (
             _business_logic_page_digest, _business_logic_query_terms, _business_logic_terms, _project_business_logic_evidence,
             _refresh_project_business_logic_freshness,
@@ -1012,10 +1013,26 @@ class PreprocessStorageMixin:
                 or type(offset) is not int or not 0 <= offset <= 10_000_000
                 or (offset and not expected_revision)):
             return {"status": "invalid_query", "matches": [], "truncated": False}
+        parent = current_deadline()
+
+        def expired() -> bool:
+            return parent is not None and parent.is_expired
+
+        def deadline_result(*, not_started: bool = False) -> dict[str, Any]:
+            return {"status": "request_deadline_exceeded", "matches": [], "truncated": True,
+                    "search_deadline_exceeded": True,
+                    **({"operation_not_started": True} if not_started else {})}
+
+        if expired():
+            return deadline_result(not_started=True)
         resolved = self._root(root)
+        if expired():
+            return deadline_result()
         placeholders = ",".join("?" for _ in terms)
         try:
             deadline = services_module.time.monotonic() + 1.0
+            if parent is not None:
+                deadline = min(deadline, parent.deadline)
             positions: dict[str, int] = {}
             catalog_revision = None
             with services_module.closing(self._read_connection(
@@ -1042,20 +1059,24 @@ class PreprocessStorageMixin:
                 # revalidation to sixteen candidate pages plus a sentinel.
                 candidate_limit = 16 if ranked else 64
                 rows = con.execute(sql + " LIMIT ? OFFSET ?", (*params, candidate_limit + 1, offset)).fetchall()
+                if expired():
+                    return deadline_result()
                 state = con.execute("SELECT card_json FROM project_cards WHERE root=?", (resolved,)).fetchone()
                 search_revision = None
-                if not ranked:
+                if not ranked and not expired():
                     try:
                         search_revision = _business_search_revision(con, resolved, terms)
                     except (TypeError, TimeoutError, sqlite3.Error):
                         pass
                 if expected_revision and search_revision != expected_revision:
+                    if not search_revision and expired():
+                        return deadline_result()
                     return {"status": "search_changed" if search_revision else "search_scan_budget_exceeded",
                             "matches": [], "truncated": True, "restart_query": f"business logic search {query}"}
                 # Ordinary context consumes source citations, not public
                 # source-page navigation or a resumable exact-search cursor.
                 positions = {} if ranked else {str(row["path"]): -1 for row in rows[:64]}
-                if positions:
+                if positions and not expired():
                     try:
                         catalog_revision, _, _ = _business_catalog_page(con, resolved, -1, deadline, positions)
                     except (TimeoutError, sqlite3.OperationalError):
@@ -1071,16 +1092,38 @@ class PreprocessStorageMixin:
             matches = []
             stale = 0
             consumed = 0
+            deadline_exhausted = False
             for row in rows[:candidate_limit]:
-                consumed += 1
+                if expired():
+                    deadline_exhausted = True
+                    break
                 inventory = _project_business_logic_evidence(
                     resolved, [row], total_files=1, max_evidence=64, per_file_limit=64,
                 )
-                if _business_logic_page_digest(inventory) != row["input_digest"]:
+                if expired():
+                    deadline_exhausted = True
+                    break
+                inventory_digest = _business_logic_page_digest(inventory)
+                if expired():
+                    deadline_exhausted = True
+                    break
+                if inventory_digest != row["input_digest"]:
+                    consumed += 1
                     stale += 1
                     continue
                 saved = services_module.json.loads(row["draft_json"])
-                fresh = _refresh_project_business_logic_freshness(resolved, saved)
+                if expired():
+                    deadline_exhausted = True
+                    break
+                fresh = _refresh_project_business_logic_freshness(
+                    resolved, saved, **({"deadline": parent.deadline} if parent is not None else {}),
+                )
+                if expired():
+                    # A timed-out observation is not a stale source witness or
+                    # a completed cursor row. Keep earlier admitted matches.
+                    deadline_exhausted = True
+                    break
+                consumed += 1
                 if not fresh:
                     stale += 1
                     continue
@@ -1132,10 +1175,12 @@ class PreprocessStorageMixin:
                     break
             next_offset = offset + consumed
             more = consumed < len(rows)
-            result = {"status": "available", "matches": matches[:limit], "page_scan_status": scan_status,
+            result = {"status": "request_deadline_exceeded" if deadline_exhausted and not matches else "available",
+                    "matches": matches[:limit], "page_scan_status": scan_status,
                     "source_navigation": "available" if catalog_revision else "unavailable",
-                    "stale_candidates": stale, "truncated": more,
-                    "pagination_status": "available" if search_revision else "unavailable"}
+                    "stale_candidates": stale, "truncated": more or deadline_exhausted,
+                    "pagination_status": "available" if search_revision else "unavailable",
+                    **({"search_deadline_exceeded": True} if deadline_exhausted else {})}
             if ranked:
                 result.update(match_mode="relevant", query_term_count=len(terms),
                               minimum_claim_overlap=minimum, pagination_status="not_requested")
@@ -1143,6 +1188,8 @@ class PreprocessStorageMixin:
                 result["next_query"] = f"business logic search page {next_offset} {search_revision} {query}"
             return result
         except (services_module.sqlite3.Error, ValueError, TypeError, KeyError):
+            if expired():
+                return deadline_result()
             return {"status": "store_unavailable", "matches": [], "truncated": True}
 
     def project_business_logic_source_page(
