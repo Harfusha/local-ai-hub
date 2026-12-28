@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import sqlite3
+import stat
 import time
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,20 @@ from .service_repo_search_lexical import (
     _source_focused_query,
     enclosing_symbol_at_line,
 )
+
+
+class _RepoRagSourceChanged(OSError):
+    """The selected source no longer matches the observation for this read."""
+
+
+def _repo_rag_source_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _repo_rag_regular_source(info: os.stat_result) -> bool:
+    return stat.S_ISREG(info.st_mode) and not bool(
+        getattr(info, "st_file_attributes", 0) & 0x400
+    )
 
 
 def _rag_fragment_matches_source(fragment: str, source: str) -> bool:
@@ -494,7 +509,7 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
             "fragment_mismatch": 0,
         }
         stale_details: list[dict[str, Any]] = []
-        source_cache: dict[str, tuple[str, int, int]] = {}
+        source_cache: dict[str, tuple[str, int, int, tuple[int, ...]]] = {}
         seen_paths: set[str] = set()
         for candidate in raw.get("results", []):
             if time.perf_counter() >= source_validation_deadline:
@@ -512,28 +527,42 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
             try:
                 target = (base / rel_path).resolve(strict=True)
                 target.relative_to(base)
-                stat = target.stat()
-                if not target.is_file() or stat.st_size > max_bytes:
+                source_stat = target.stat(follow_symlinks=False)
+                if not _repo_rag_regular_source(source_stat) or source_stat.st_size > max_bytes:
                     continue
+                expected_identity = _repo_rag_source_identity(source_stat)
                 rel_key = os.path.normcase(target.relative_to(base).as_posix())
                 if rel_key in seen_paths:
                     continue
                 allowed, kind = rag._project_path_decision(base, target, project_context,
-                                                           phase="search", size_bytes=int(stat.st_size))
+                                                           phase="search", size_bytes=int(source_stat.st_size))
                 if not allowed or kind == "binary":
                     continue
                 authorized_rel = target.relative_to(base).as_posix()
                 fragment = str(candidate.get("text") or "")
                 source_meta = source_cache.get(rel_key)
+                if source_meta is not None and source_meta[3] != expected_identity:
+                    # A second fragment may follow a failed first match. Its
+                    # cached source text cannot survive a replaced path.
+                    raise _RepoRagSourceChanged("source changed after cached read")
                 if source_meta is None:
-                    source_size = int(stat.st_size)
+                    source_size = int(source_stat.st_size)
                     if source_validation_bytes + source_size > source_validation_limit_bytes:
                         source_validation_reason = "byte_limit"
                         break
                     source_chunks: list[bytes] = []
                     remaining_bytes = source_size
                     try:
-                        with target.open("rb") as source_stream:
+                        if target.resolve(strict=True) != target:
+                            raise _RepoRagSourceChanged("source path changed before read")
+                        flags = (os.O_RDONLY | getattr(os, "O_BINARY", 0)
+                                 | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+                        descriptor = os.open(target, flags)
+                        with os.fdopen(descriptor, "rb") as source_stream:
+                            opened = os.fstat(source_stream.fileno())
+                            if (not _repo_rag_regular_source(opened)
+                                    or _repo_rag_source_identity(opened) != expected_identity):
+                                raise _RepoRagSourceChanged("source descriptor changed before read")
                             while remaining_bytes:
                                 if time.perf_counter() >= source_validation_deadline:
                                     raise TimeoutError("repository search source validation deadline exceeded")
@@ -543,22 +572,18 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
                                 source_chunks.append(chunk)
                                 source_validation_bytes += len(chunk)
                                 remaining_bytes -= len(chunk)
+                            finished = os.fstat(source_stream.fileno())
                     except TimeoutError:
                         source_validation_reason = "time_limit"
                         break
+                    after_stat = target.stat(follow_symlinks=False)
+                    if (not _repo_rag_regular_source(finished) or not _repo_rag_regular_source(after_stat)
+                            or _repo_rag_source_identity(finished) != expected_identity
+                            or _repo_rag_source_identity(after_stat) != expected_identity
+                            or target.resolve(strict=True) != target):
+                        raise _RepoRagSourceChanged("source descriptor or path changed during read")
                     source = b"".join(source_chunks).decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
-                    after_stat = target.stat()
-                    if (after_stat.st_mtime_ns, after_stat.st_size) != (stat.st_mtime_ns, stat.st_size):
-                        stale += 1
-                        reason = "source_changed_during_read"
-                        stale_reasons[reason] += 1
-                        if len(stale_details) < 32:
-                            detail = {"path": authorized_rel, "reason": reason}
-                            if type(candidate.get("chunk_no")) is int:
-                                detail["chunk_no"] = candidate["chunk_no"]
-                            stale_details.append(detail)
-                        continue
-                    source_meta = (source, int(after_stat.st_mtime_ns), int(after_stat.st_size))
+                    source_meta = (source, int(after_stat.st_mtime_ns), int(after_stat.st_size), expected_identity)
                     source_cache[rel_key] = source_meta
                 source = source_meta[0]
                 source_validation_candidates_checked += 1
@@ -572,6 +597,16 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
                             detail["chunk_no"] = candidate["chunk_no"]
                         stale_details.append(detail)
                     continue
+            except _RepoRagSourceChanged:
+                stale += 1
+                reason = "source_changed_during_read"
+                stale_reasons[reason] += 1
+                if authorized_rel is not None and len(stale_details) < 32:
+                    detail = {"path": authorized_rel, "reason": reason}
+                    if type(candidate.get("chunk_no")) is int:
+                        detail["chunk_no"] = candidate["chunk_no"]
+                    stale_details.append(detail)
+                continue
             except (OSError, ValueError):
                 stale += 1
                 reason = "source_read_failed"
