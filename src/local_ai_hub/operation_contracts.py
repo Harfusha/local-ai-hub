@@ -285,7 +285,9 @@ def _action_contracts(
 _STATUS_ACTIONS = ("brief",)
 
 # Placement and resource admission are checked at execution. Discovery must
-# not hide configured operations solely because of a hardware label.
+# not hide cheap configured operations solely because of a hardware label.
+# Bounded mutation is distinct: new work requires the effective balanced
+# capacity class, while existing orders remain inspectable and cancellable.
 # Keep action IDs here so MCP schemas and direct runtime validation share one
 # policy table. Unlisted operations retain their existing feature/authority
 # gates and are not made GPU-dependent by implication.
@@ -364,7 +366,7 @@ CAPABILITY_REGISTRY: dict[str, dict[str, Any]] = {
         "unavailable_reason": "rag_disabled",
     },
     "work.bounded_submission": {
-        "operations": (("local_ai_work", "submit"), ("local_ai_work", "continue")), "minimum_profile": "cpu",
+        "operations": (("local_ai_work", "submit"), ("local_ai_work", "continue")), "minimum_profile": "balanced",
         "backend": "local_model", "authority": "bounded_mutation",
         "feature_gate": "bounded_local_work",
         "unavailable_reason": "bounded_local_work_disabled",

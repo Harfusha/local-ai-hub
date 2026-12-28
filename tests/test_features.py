@@ -72,14 +72,14 @@ class TestFeatureSetDefaults:
     ["cpu", "integrated", "low", "balanced", "medium", "high", "max"],
 )
 def test_bounded_work_submit_uses_configured_route_and_explicit_optout(profile):
-    fs = FeatureSet({"features": {"bounded_local_work": True}, "hardware": {"profile": profile}})
+    fs = FeatureSet({"features": {"bounded_local_work": True}, "hardware": {"profile": profile}, "models": {"general": "fixture-text"}})
 
-    assert "submit" in fs.supported_work_actions()
+    assert ("submit" in fs.supported_work_actions()) == (profile in {"balanced", "medium", "high", "max"})
     assert {"status", "wait", "get", "cancel"} <= set(fs.supported_work_actions())
 
 
 def test_bounded_work_defaults_to_orchestrator_setting_and_respects_opt_out():
-    assert "submit" in FeatureSet({"hardware": {"profile": "high"}}).supported_work_actions()
+    assert "submit" in FeatureSet({"hardware": {"profile": "high"}, "models": {"general": "fixture-text"}}).supported_work_actions()
     assert "submit" not in FeatureSet({"hardware": {"profile": "high"}, "features": {"bounded_local_work": False}}).supported_work_actions()
     assert "submit" not in FeatureSet({"hardware": {"profile": "high"}, "work_orchestrator": {"enabled": False}}).supported_work_actions()
 
@@ -90,6 +90,7 @@ def test_hardware_capabilities_use_detected_effective_profile():
     fs = FeatureSet({
         "features": {"bounded_local_work": True}, "hardware": {"profile": "auto"},
         "_hardware": {"profile": "high"},
+        "models": {"general": "fixture-text"},
         "_execution_manifest": execution_manifest_for_operations((("local_ai_work", "submit"),)),
     })
 
@@ -328,7 +329,7 @@ def test_speculative_proposal_is_available_without_quality_gate_but_lint_keeps_o
 
 
 def test_bounded_work_submit_uses_work_tool_on_high_profile():
-    features = FeatureSet({"hardware": {"profile": "high"}, "features": {"bounded_local_work": True}})
+    features = FeatureSet({"hardware": {"profile": "high"}, "features": {"bounded_local_work": True}, "models": {"general": "fixture-text"}})
 
     # Task submit is the durable-job action; bounded work has its own tool.
     assert features.operation_enabled("local_ai_work", "submit")
@@ -822,7 +823,7 @@ class TestBuildGlobalPolicy:
         ]
 
         assert 'local_ai_work(action="submit"' not in disabled
-        assert 'local_ai_work(action="submit"' in low
+        assert 'local_ai_work(action="submit"' not in low
         assert 'local_ai_work(action="submit"' in default
         assert all('local_ai_work(action="submit"' in policy for policy in enabled)
         assert all("current qualified bounded-work route" not in policy for policy in enabled)

@@ -715,7 +715,11 @@ def test_mcp_forwards_bounded_scope(monkeypatch, tmp_path):
     from local_ai_hub import mcp_server
 
     calls = []
-    monkeypatch.setattr(mcp_server, "FEATURES", SimpleNamespace(work_orchestrator=True, bounded_work_enabled=True, hardware_profile="low"))
+    from typing import Literal
+    from local_ai_hub.features import FeatureSet
+    features = FeatureSet({"hardware": {"profile": "balanced"}, "models": {"general": "fixture-text"}})
+    monkeypatch.setattr(mcp_server, "FEATURES", features)
+    monkeypatch.setattr(mcp_server, "WorkAction", Literal.__getitem__(tuple(features.supported_work_actions())))
     monkeypatch.setattr(mcp_server, "CLIENT", SimpleNamespace(post=lambda path, payload, **kwargs: calls.append((path, payload)) or {"success": True}))
     monkeypatch.setattr(mcp_server, "_client_root", lambda root: root)
     mcp_server.local_ai_work.__wrapped__(
@@ -742,6 +746,7 @@ def test_bounded_scope_reaches_work_endpoint_through_mcp(monkeypatch, tmp_path):
         "features": {"bounded_local_work": True},
         "hardware": {"profile": "high"},
         "_hardware": {"profile": "high"},
+        "models": {"general": "fixture-text"},
         "work_orchestrator": {"enabled": True},
     })
     assert features.bounded_work_enabled is True
@@ -1904,7 +1909,7 @@ def test_bounded_work_executes_approved_command_through_real_broker(tmp_path, bo
                 "git status", args["cwd"], task_id=args.get("task_id", ""), record_verification=False,
                 _work_attempt_fence=args["writer_fence"], _work_order_id=args["work_id"],
             ))
-            adapter = SimpleNamespace(commands=broker, agent_state=None,
+            adapter = SimpleNamespace(config=cfg, commands=broker, agent_state=None,
                                       _authorize_command_action=lambda *a, **kw: None)
             result = LocalAIServices.command(adapter, args, request_cancel_event=request_cancel_event)
             self.broker_results.append(result)
@@ -2006,7 +2011,7 @@ def test_cancelling_bounded_work_stops_real_validation_process(tmp_path):
         def delegate_repo(self, args, **kwargs):
             return super().delegate_repo(args)
         def command(self, args, *, request_cancel_event=None):
-            adapter = SimpleNamespace(commands=broker, agent_state=None,
+            adapter = SimpleNamespace(config=cfg, commands=broker, agent_state=None,
                                       _authorize_command_action=lambda *a, **kw: None)
             result = LocalAIServices.command(adapter, args, request_cancel_event=request_cancel_event)
             self.broker_results.append(result)

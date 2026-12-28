@@ -345,8 +345,13 @@ class FeatureSet:
         self.execution_manifest: dict[str, Any] | None = (
             dict(execution_manifest) if isinstance(execution_manifest, dict) else None
         )
+        self.bounded_work_minimum_profile = capability_minimum_profile("local_ai_work", "submit")
+        self.bounded_work_profile_available = capability_profile_available(
+            self.text_capability_profile, self.bounded_work_minimum_profile,
+        )
         self.bounded_work_enabled = bool(
             self.work_orchestrator and self.bounded_work_allowed and self.tasks
+            and self.bounded_work_profile_available
         )
         self.capability_generation = (
             str(self.execution_manifest.get("generation_id", ""))
@@ -434,6 +439,23 @@ class FeatureSet:
         if kind in {"classify", "extract", "summarize", "compress"}:
             return self.tasks
         return self.complex_text_enabled
+
+    def bounded_work_admission_error(self, action: str) -> dict[str, Any]:
+        """Consistent refusal for new/continued bounded work; existing reads are separate."""
+        operation = "submission" if action == "submit" else "continuation"
+        result: dict[str, Any] = {
+            "success": False, "unsupported": True, "status_code": 403,
+            "error_code": "bounded_work_disabled", "terminal": True, "retryable": False,
+            "error": f"bounded local work {operation} is disabled in configuration",
+        }
+        if not self.bounded_work_profile_available:
+            result.update(
+                error=f"bounded local work {operation} requires an effective {self.bounded_work_minimum_profile} or higher profile",
+                reason="hardware_profile_below_minimum",
+                minimum_profile=self.bounded_work_minimum_profile,
+                effective_profile=self.text_capability_profile,
+            )
+        return result
 
     def operation_enabled(self, tool: str, action: str) -> bool:
         if not capability_profile_available(self.hardware_profile, capability_minimum_profile(tool, action)):

@@ -87,7 +87,8 @@ def _hardware(profile):
 
 def test_cpu_preserves_bounded_work_gate_without_advertising_unconfigured_reasoning():
     features = FeatureSet({**_hardware("cpu"), "models": {"general": "fixture-text"}})
-    assert features.operation_enabled("local_ai_work", "submit")
+    assert not features.operation_enabled("local_ai_work", "submit")
+    assert features.operation_enabled("local_ai_task", "reason")
     unconfigured = FeatureSet(_hardware("cpu"))
     assert not unconfigured.operation_enabled("local_ai_task", "reason")
     disabled = FeatureSet({**_hardware("cpu"), "features": {"bounded_local_work": False}})
