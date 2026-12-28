@@ -209,15 +209,32 @@ def test_embedding_startup_keeps_lease_when_worker_cleanup_is_unconfirmed(monkey
     model.flight_group = SingleFlightGroup(shards=1, default_timeout_seconds=1)
     model._candidate_specs = lambda: [("sentence-transformers", "cuda")]
     model._claim_embedding_gpu = lambda: ("fixture-lease", "fixture-generation")
-    releases = []
+    releases, deferred = [], []
     model._release_embedding_gpu = lambda lease: releases.append(lease) or True
+    failed_owner = SimpleNamespace(owned_process=True, cleanup_event=threading.Event())
+    model._failed_owned_load = False
 
     def failed_load():
         model._load_error = error
+        if not should_release:
+            # Mirror the real ModelLoadCleanupUnconfirmed constructor receipt,
+            # not an arbitrary matching error string.
+            model._model = failed_owner
+            model._failed_owned_load = True
         return False
 
+    def defer(lease, owner):
+        deferred.append((lease, owner))
+        return failed_owner.cleanup_event
+
+    model._defer_failed_owned_load = defer
     model._ensure_model = failed_load
     monkeypatch.setattr(module, "_uses_gpu_route", lambda _backend, device: device == "cuda")
     result = model._load_model_for_request(1)
     assert result["success"] is False
     assert bool(releases) is should_release
+    if not should_release:
+        assert result["outcome_unknown"] and result["cleanup_unconfirmed"]
+        assert deferred == [(("fixture-lease", "fixture-generation"), failed_owner)]
+    else:
+        assert not deferred and not result.get("outcome_unknown")
