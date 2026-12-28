@@ -2078,10 +2078,9 @@ def operation_input_schema(tool: str, action: str, features: Any = None) -> dict
             "type": "integer", "minimum": 0, "maximum": MAX_REGISTRY_OFFSET, "default": 0,
         }
     if tool == "local_ai_repo" and action == "knowledge_query":
-        schema["properties"]["limit"] = {
-            "type": "integer", "minimum": 1, "maximum": 8, "default": 4,
-        }
-        schema["properties"]["query"] = {"type": "string", "minLength": 1, "maxLength": 2000}
+        constraint = _knowledge_query_constraint()
+        schema["properties"].update(constraint["properties"])
+        schema["required"] = list(dict.fromkeys([*schema.get("required", []), *constraint["required"]]))
     if tool == "local_ai_repo" and action in {"dead_code", "reachability_dead_code"}:
         schema["properties"]["limit"] = {
             "type": "integer", "minimum": 1, "maximum": 200,
@@ -2337,6 +2336,15 @@ def _template_only_constraint() -> dict[str, Any]:
     return {"required": ["template_only"], "properties": {"template_only": {"const": True}}}
 
 
+def _knowledge_query_constraint() -> dict[str, Any]:
+    # The default depends on the query: overview requests use eight, others
+    # four. An optional limit therefore has no single schema default.
+    return {"required": ["query"], "properties": {
+        "limit": {"type": "integer", "minimum": 1, "maximum": 8},
+        "query": {"type": "string", "minLength": 1, "maxLength": 2000, "pattern": r"\S"},
+    }}
+
+
 def _api_spec_page_constraint() -> dict[str, Any]:
     return {"properties": {"limit": {"minimum": 1, "maximum": MAX_PAGE_SIZE, "default": 50}},
             "allOf": [{"if": {"properties": {"offset": {"minimum": 1}}, "required": ["offset"]},
@@ -2396,12 +2404,24 @@ def operation_tool_input_schema(
             properties = {name: value for name, value in properties.items() if name in names}
             schema["properties"] = properties
     _apply_action_field_hints(tool, contract, actions, properties, selector)
+    ordinary_limit_default: dict[str, Any] | None = None
+    if tool == "local_ai_repo" and "knowledge_query" in actions:
+        limit = properties["limit"]
+        default = limit.pop("default", None)
+        limit["description"] = (
+            limit.get("description", "") + " knowledge_query: 1–8; omit for its query-dependent default."
+        ).strip()
+        if default is not None:
+            ordinary_limit_default = {
+                "if": {"properties": {selector: {"not": {"const": "knowledge_query"}}}, "required": [selector]},
+                "then": {"properties": {"limit": {"default": default}}},
+            }
     if compact:
         # Keep the bounded task-kind shape for compact clients without tying
         # the schema to a model evaluation manifest.
         # Dispatch still validates action-specific arguments against the full contract.
         schema.pop("allOf", None)
-        constraints = []
+        constraints: list[dict[str, Any]] = [ordinary_limit_default] if ordinary_limit_default is not None else []
         budget_actions = sorted(set(operation_actions(tool, features)) & EXECUTION_BUDGET_ACTIONS.get(tool, frozenset()))
         if budget_actions:
             constraints.append({"if": {"required": ["execution_budget"]},
@@ -2424,6 +2444,9 @@ def operation_tool_input_schema(
             if "generate_tests" in actions and not _model_test_generation_available(features):
                 constraints.append({"if": {"properties": {selector: {"const": "generate_tests"}}, "required": [selector]},
                                     "then": _template_only_constraint()})
+            if "knowledge_query" in actions:
+                constraints.append({"if": {"properties": {selector: {"const": "knowledge_query"}}, "required": [selector]},
+                                    "then": _knowledge_query_constraint()})
             if "api_spec" in actions:
                 constraints.append({"if": {"properties": {selector: {"const": "api_spec"}}, "required": [selector]},
                                     "then": _api_spec_page_constraint()})
@@ -2510,7 +2533,7 @@ def operation_tool_input_schema(
     selector_schema = properties.setdefault(selector, {"type": "string"})
     selector_schema["enum"] = list(actions)
 
-    conditions: list[dict[str, Any]] = []
+    conditions: list[dict[str, Any]] = [ordinary_limit_default] if ordinary_limit_default is not None else []
     for action in actions:
         action_contract = contract["actions"][action]
         allowed = action_contract.get("allowed")
@@ -2531,10 +2554,7 @@ def operation_tool_input_schema(
             then.setdefault("required", []).append("mode")
             then.setdefault("properties", {})["mode"] = {"type": "string", "enum": ["bounded"]}
         if tool == "local_ai_repo" and action == "knowledge_query":
-            then.setdefault("properties", {})["limit"] = {
-                "type": "integer", "minimum": 1, "maximum": 8, "default": 4,
-            }
-            then["properties"]["query"] = {"type": "string", "minLength": 1, "maxLength": 2000}
+            then.update(_knowledge_query_constraint())
         if tool == "local_ai_repo" and action in {"dead_code", "reachability_dead_code"}:
             then.setdefault("properties", {})["limit"] = {
                 "type": "integer", "minimum": 1, "maximum": 200,
