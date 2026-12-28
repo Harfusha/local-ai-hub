@@ -45,8 +45,12 @@ class Runtime(OllamaModelsMixin):
         self.other = True
     def request(self, endpoint, **kwargs):
         assert endpoint == "/api/ps"
-        return {"models": [{"name": "old"}]} if self.other else {"models": []}
+        return {"models": [{"name": "old", "digest": "e" * 64}]} if self.other else {"models": []}
     def _request_stream_tracked(self, *args, **kwargs):
+        assert args[0] == "/api/generate"
+        assert args[1] == {"model": "old", "prompt": "", "keep_alive": 0, "options": {"num_predict": 0}}
+        assert kwargs["force_ollama"] is True
+        assert kwargs["exact_unload"] == (self.base_url, "e" * 64)
         self.events.append("other unload")
         self.other = False
         return {"done_reason": "unload"}
