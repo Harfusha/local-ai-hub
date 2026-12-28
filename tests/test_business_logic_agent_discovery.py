@@ -77,7 +77,7 @@ def test_discovery_matches_advertised_business_actions(profile, local_models, re
         )
 
 
-def test_overview_recipe_and_browsing_commands_match_current_action_contracts():
+def test_overview_recipe_and_browsing_commands_match_current_action_contracts(tmp_path):
     cfg = {"features": {"repo": True, "agent_os": False, "local_models": False}}
     features = FeatureSet.from_config(cfg)
     assert "knowledge_query" in features.supported_repo_actions()
@@ -88,6 +88,7 @@ def test_overview_recipe_and_browsing_commands_match_current_action_contracts():
     assert call.func.id == "local_ai_repo"
     args["root"] = "/repo"
     assert args == {"action": "knowledge_query", "root": "/repo", "query": "business logic", "limit": 8}
+    args["root"] = str(tmp_path)
     assert is_business_logic_overview_query(args["query"])
     for query in (
         "business logic", "business logic search refund", "business logic source page 0",
@@ -101,12 +102,12 @@ def test_overview_recipe_and_browsing_commands_match_current_action_contracts():
     assert business_logic_command("business logic source page 0") == ("page", (0, None))
     assert business_record_page_target("business logic records page 0") == (0, None)
     if "preprocess_status" in features.supported_repo_actions():
-        status = {"action": "preprocess_status", "root": "/repo"}
+        status = {"action": "preprocess_status", "root": str(tmp_path)}
         for compact in (False, True):
             Draft202012Validator(operation_tool_input_schema("local_ai_repo", features, compact=compact)).validate(status)
         assert validate_operation_call("local_ai_repo", status, features) is None
     if "preprocess_business_logic_refresh" in features.supported_repo_actions():
-        refresh = {"action": "preprocess_business_logic_refresh", "root": "/repo"}
+        refresh = {"action": "preprocess_business_logic_refresh", "root": str(tmp_path)}
         for compact in (False, True):
             Draft202012Validator(operation_tool_input_schema("local_ai_repo", features, compact=compact)).validate(refresh)
         assert validate_operation_call("local_ai_repo", refresh, features) is None
