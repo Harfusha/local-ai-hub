@@ -30,8 +30,10 @@ def _followed_paths(root: Path, head: str, relative_path: str) -> dict[str, tupl
         cwd=root, capture_output=True, check=True, timeout=5, env=clean_git_env(),
         max_output_bytes=_GIT_HISTORY_OUTPUT_BYTES, **hidden_run_kwargs(),
     )
-    if result.stdout_truncated:
+    if getattr(result, "stdout_truncated"):
         raise ValueError("Git history output limit")
+    if not isinstance(result.stdout, bytes):
+        raise ValueError("Invalid Git history output")
     raw = result.stdout.split(b"\0")
     paths = {}
     current = relative_path
@@ -76,8 +78,10 @@ def record_history(root: Path, relative_path: str, *, limit: int = 20,
         result = run_hidden(["git", "--no-pager", "--literal-pathspecs", *args], cwd=root,
                             capture_output=True, check=True, timeout=5, env=clean_git_env(),
                             max_output_bytes=_GIT_HISTORY_OUTPUT_BYTES, **hidden_run_kwargs())
-        if result.stdout_truncated:
+        if getattr(result, "stdout_truncated"):
             raise ValueError("Git history output limit")
+        if not isinstance(result.stdout, bytes):
+            raise ValueError("Invalid Git history output")
         return result.stdout
 
     try:
@@ -131,15 +135,17 @@ def record_history_changes(root: Path, relative_path: str, history: dict[str, An
         result = run_hidden(["git", "--no-pager", "cat-file", *args], cwd=root, input=data,
                             capture_output=True, check=True, timeout=5, env=clean_git_env(),
                             max_output_bytes=maximum, **hidden_run_kwargs())
-        if result.stdout_truncated:
+        if getattr(result, "stdout_truncated"):
             raise ValueError("Git history object output limit")
+        if not isinstance(result.stdout, bytes):
+            raise ValueError("Invalid Git history object output")
         return result.stdout
 
     try:
         # Compare each commit to its own first parent. Adjacent log entries
         # need not be parent and child in a merged history.
         followed = _followed_paths(root, history["head"], relative_path) if history.get("head") else None
-        paths = []
+        paths: list[str] = []
         for commit in hashes:
             pair = followed.get(commit, ("", "")) if followed is not None else (relative_path, relative_path)
             paths.extend(path if re.fullmatch(r"[a-z0-9_./-]+", path) and ".." not in path
@@ -170,7 +176,8 @@ def record_history_changes(root: Path, relative_path: str, history: dict[str, An
             snapshots[oid] = data
 
         def validated(index: int) -> dict[str, Any] | None:
-            data = snapshots.get(objects[index])
+            oid = objects[index]
+            data = snapshots.get(oid) if oid is not None else None
             if not data or not paths[index]:
                 return None
             try:

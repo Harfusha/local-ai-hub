@@ -314,7 +314,8 @@ class IncidentRecord:
                 operation_class=str(data.get("operation_class", "command")),
                 signature_hash=str(data.get("signature_hash", "")),
             )
-        prov = data.get("provenance") if isinstance(data.get("provenance"), Mapping) else {}
+        raw_provenance = data.get("provenance")
+        prov = raw_provenance if isinstance(raw_provenance, Mapping) else {}
         if any(key in data or key in prov for key in ("tenant", "tenant_key")):
             raise ValueError("incident tenant fields were removed")
         repo_k = prov.get("repository_key") or data.get("repository_key") or ""
@@ -824,8 +825,11 @@ class IncidentStore:
             canonical_created_at = existing["record"].get("payload", {}).get("created_at")
             if isinstance(canonical_created_at, (int, float)) and not isinstance(canonical_created_at, bool):
                 record = replace(record, created_at=float(canonical_created_at))
-        if incident_id != record.incident_id:
-            record = replace(record, incident_id=incident_id)
+        # Local incident projections use the shared project identity, just as
+        # canonical lookups and projection rebuilds do.
+        repository_key = _incident_scope_key("repository", manifest["project_id"])
+        if incident_id != record.incident_id or record.repository_key != repository_key:
+            record = replace(record, incident_id=incident_id, repository_key=repository_key)
         candidate = build_project_incident_record(repo, {
             "incident_id": record.incident_id,
             "operation_class": operation_class,

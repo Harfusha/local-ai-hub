@@ -1,0 +1,108 @@
+import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+
+from local_ai_hub.rag import RAGStore
+from test_preprocess_rag_projection_loop import _build, _row
+
+
+def _finish_rag(prep, root):
+    row = _row(prep, root)
+    for _ in range(8):
+        assert prep._step_rag(row)
+        if str(root) in prep._rag_inventory_digests:
+            return row["workspace"]
+    raise AssertionError("RAG did not reach a measured idle inventory")
+
+
+def test_reopened_rag_recovers_missing_chunks_after_idle(tmp_path, monkeypatch):
+    with _build(tmp_path, monkeypatch) as (root, prep, rag, embed):
+        workspace = _finish_rag(prep, root)
+        assert rag.indexed_paths(workspace=workspace, paths=["package.json"]) == {"package.json"}
+        old_digest = prep._rag_inventory_digests[str(root)][0]
+        with closing(rag._connect()) as con, con:
+            con.execute("DELETE FROM chunks WHERE workspace=?", (workspace,))
+            rag._bump_workspace_index_generation(con, workspace)
+
+        reopened = RAGStore(rag.config, services=embed)
+        prep.rag = reopened
+        # A restarted store must observe the persisted generation and missing rows.
+        assert reopened.indexed_paths(workspace=workspace, paths=["package.json"]) == set()
+        row = {"root": str(root), "workspace": workspace}
+        assert prep._step_rag(row)
+        _finish_rag(prep, root)
+        assert reopened.indexed_paths(workspace=workspace, paths=["package.json"]) == {"package.json"}
+        assert prep._rag_inventory_digests[str(root)][0] != old_digest
+
+
+def test_idle_sqlite_error_never_caches_unknown_coverage(tmp_path, monkeypatch):
+    with _build(tmp_path, monkeypatch) as (root, prep, rag, _embed):
+        workspace = _finish_rag(prep, root)
+        original = rag.workspace_stats
+
+        def unavailable(*args, **kwargs):
+            # Exercise the actual SQLite error path for the coverage query.
+            with closing(sqlite3.connect(":memory:")) as broken:
+                return original(*args, **kwargs, _connection=broken)
+
+        monkeypatch.setattr(rag, "workspace_stats", unavailable)
+        assert prep._step_rag({"root": str(root), "workspace": workspace})
+        assert str(root) not in prep._rag_inventory_digests
+        monkeypatch.setattr(rag, "workspace_stats", original)
+        _finish_rag(prep, root)
+        assert str(root) in prep._rag_inventory_digests
+
+
+def test_concurrent_generation_writers_invalidate_idle_digest(tmp_path, monkeypatch):
+    with _build(tmp_path, monkeypatch) as (root, prep, rag, _embed):
+        workspace = _finish_rag(prep, root)
+        old_digest = prep._rag_inventory_digests[str(root)][0]
+        initial = rag.workspace_stats([workspace])[workspace]["index_generation"]
+        barrier = threading.Barrier(2)
+
+        def write_generations():
+            barrier.wait(timeout=10)
+            for _ in range(12):
+                with closing(rag._connect()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    rag._bump_workspace_index_generation(con, workspace)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(write_generations) for _ in range(2)]
+            for future in futures:
+                future.result(timeout=30)
+        assert rag.workspace_stats([workspace])[workspace]["index_generation"] == initial + 24
+        assert prep._step_rag({"root": str(root), "workspace": workspace})
+        assert prep._rag_inventory_digests[str(root)][0] != old_digest
+
+
+def test_concurrent_inventory_writers_invalidate_idle_digest(tmp_path, monkeypatch):
+    with _build(tmp_path, monkeypatch) as (root, prep, _rag, _embed):
+        workspace = _finish_rag(prep, root)
+        old_digest = prep._rag_inventory_digests[str(root)][0]
+        barrier = threading.Barrier(2)
+
+        def revision():
+            with closing(prep._connect()) as con:
+                return con.execute(
+                    "SELECT revision FROM file_refs_revision WHERE root=?", (str(root),)
+                ).fetchone()[0]
+
+        initial = revision()
+
+        def write_inventory():
+            barrier.wait(timeout=10)
+            for _ in range(8):
+                with closing(prep._connect()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    con.execute("UPDATE file_refs SET size=size+1 WHERE root=?", (str(root),))
+                    con.execute("UPDATE file_refs SET size=size-1 WHERE root=?", (str(root),))
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(write_inventory) for _ in range(2)]
+            for future in futures:
+                future.result(timeout=30)
+        assert revision() == initial + 32
+        assert prep._step_rag({"root": str(root), "workspace": workspace})
+        assert prep._rag_inventory_digests[str(root)][0] != old_digest

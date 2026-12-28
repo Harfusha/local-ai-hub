@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .code_index_protocol import CodeIndexProtocol
+
 from contextlib import closing
 import copy
 from pathlib import Path
@@ -19,7 +21,7 @@ CodeIndex = None
 
 class CodeIndexImpactMixin:
     def verify_impact_freshness(
-        self, root: str, changed_paths: list[str], impact: dict[str, Any],
+        self: CodeIndexProtocol, root: str, changed_paths: list[str], impact: dict[str, Any],
     ) -> dict[str, Any]:
         """Verify content hashes for a bounded impact result, not graph completeness."""
         empty = {
@@ -67,7 +69,7 @@ class CodeIndexImpactMixin:
             "unknown_count": len(unknown),
         }
 
-    def impact(self, root: str, changed_paths: list[str], max_symbols: int = 48, max_dependents: int = 30, *,
+    def impact(self: CodeIndexProtocol, root: str, changed_paths: list[str], max_symbols: int = 48, max_dependents: int = 30, *,
                verify_freshness: bool = False) -> dict[str, Any]:
         """Resolve changed symbols, dependents and likely tests from SQLite only."""
         resolved_root = canonical_root(root)
@@ -191,7 +193,7 @@ class CodeIndexImpactMixin:
                         item["mentions"] += 2 if kind in {"imports", "inherits", "implements"} else 1
                         if kind in {"calls", "imports", "inherits", "implements"}:
                             item["edge_kinds"].add(kind)
-                            evidence = {
+                            evidence: dict[str, Any] = {
                                 "kind": kind,
                                 "source": str(r["src"] or "")[:128],
                                 "target": dst[:128],
@@ -492,7 +494,7 @@ class CodeIndexImpactMixin:
         self._impact_result_l1.set(cache_key, result)
         return self._verify_impact_candidates(copy.deepcopy(result), changed, cache_generation) if verify_freshness else result
 
-    def _verify_impact_candidates(self, result: dict[str, Any], changed: list[str], generation: int) -> dict[str, Any]:
+    def _verify_impact_candidates(self: CodeIndexProtocol, result: dict[str, Any], changed: list[str], generation: int) -> dict[str, Any]:
         """Check bounded returned candidates against current content, never the entire graph."""
         candidate_paths = list(dict.fromkeys(
             path for key in ("likely_dependents", "suggested_tests")

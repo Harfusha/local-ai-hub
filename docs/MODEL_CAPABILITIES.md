@@ -9,6 +9,13 @@ request/resource limits. Optional evaluation evidence describes measured task
 quality; it does not gate normal dispatch. See
 [execution policy](EXECUTION_POLICY.md) for request budgets and resource admission.
 
+When llama.cpp and Ollama run together, the scheduler can reuse a loaded
+managed CUDA text model without reserving its weights twice. It checks the
+supervisor's launch record (`state/llama.cpp.residency.json`), listener,
+preset, pinned model file, exact alias, measured placement and context size.
+A missing or stale record leaves normal VRAM admission in force. This record
+does not authorize unloading a model or controlling another process.
+
 Set `models.primary` to an installed, suitable text model ID to use one
 foreground identity for coding, reasoning, general assistance and configured OpenCode.
 Task strategy still controls the request's reasoning and context settings.
@@ -48,6 +55,15 @@ reason and any separate static findings. A pass cannot prove correctness.
 For an installation inside a project checkout, enable
 `workspace_cache.warm_installation_tasks` to prepare the local task list at
 startup. The first request still checks the current checkout and records.
+
+## Baseline profile text routes
+
+For the default profile mappings, background code, fast code, general, heavy
+code and reasoning use `qwen3.5:4b-q4_K_M` on balanced and
+`gemma4:12b-it-q4_K_M` on high and max. High and max use
+`qwen3.5:9b-q4_K_M` for vision. Integrated has no default route for these
+roles. Explicit configuration can override these mappings. Availability still
+requires a compatible installed model and sufficient resources.
 
 ## Optional evaluation status
 

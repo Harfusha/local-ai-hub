@@ -144,7 +144,7 @@ def verify_hash_manifest(directory: str | Path, hashes: Mapping[str, str]) -> di
     return verified
 
 
-def observe_hash_manifest(directory: str | Path, hashes: Mapping[str, str]) -> tuple:
+def observe_hash_manifest(directory: str | Path, hashes: Mapping[str, str]) -> tuple[tuple[str, str, tuple[int, ...]], ...]:
     """Cheap exact metadata for declared artifact identities, no content hashing."""
     from .model_file_identity import model_file_stat_identity
 
@@ -164,7 +164,7 @@ def observe_hash_manifest(directory: str | Path, hashes: Mapping[str, str]) -> t
 
 
 def verified_hash_manifest_receipt(directory: str | Path, hashes: Mapping[str, str], *,
-                                   identity: tuple[str, ...] = ()) -> tuple[dict[str, str], tuple | None]:
+                                   identity: tuple[str, ...] = ()) -> tuple[dict[str, str], tuple[tuple[str, str, tuple[int, ...]], ...] | None]:
     """Actual verified hashes and the exact observation bound to their proof.
 
     No observation means the filesystem could not support reuse: recipients

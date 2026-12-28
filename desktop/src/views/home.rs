@@ -135,9 +135,9 @@ fn home_workspace_button(
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font, text_color);
-    let pad_x = 9.0;
+    let pad_x = 7.0;
     let icon_size = 14.0;
-    let gap = 7.0;
+    let gap = 5.0;
     // Measure against a full line so the last shortcut wraps as a unit.
     let available_width = ui.max_rect().width().max(1.0);
     let natural_width = pad_x * 2.0 + icon_size + gap + galley.size().x;
@@ -515,7 +515,8 @@ fn home_mini_chart(
         egui::WidgetInfo::labeled(egui::Role::Label, true, label)
         });
         ui.add(egui::Label::new(
-            egui::RichText::new(&value_text).text_style(egui::TextStyle::Small).strong(),
+            egui::RichText::new(&value_text).text_style(egui::TextStyle::Small)
+                .strong().color(if latest.is_some() { color } else { theme::muted(ui) }),
         ).truncate()).on_hover_text(&heading);
     });
     if values.iter().all(Option::is_none) {
@@ -525,8 +526,7 @@ fn home_mini_chart(
         egui::vec2(ui.available_width().max(1.0), 40.0),
         egui::Sense::hover(),
     );
-    ui.painter()
-        .rect_filled(rect, 5.0, ui.visuals().faint_bg_color);
+    ui.painter().rect_filled(rect, 5.0, color.gamma_multiply(0.06));
     let plot = rect.shrink2(egui::vec2(8.0, 6.0));
     let grid = egui::Stroke::new(1.0, ui.visuals().window_stroke.color.gamma_multiply(0.6));
     for fraction in [0.0, 0.5, 1.0] {
@@ -556,13 +556,26 @@ fn home_mini_chart(
                 .line_segment([*from, *to], egui::Stroke::new(1.8, color));
         }
     }
-    for point in points.iter().flatten() {
-        ui.painter().circle_filled(*point, 2.0, color);
+    // Keep dense histories legible without implying continuity through missing samples.
+    let sparse = plot.width() / denominator >= 6.0;
+    for (index, point) in points.iter().enumerate() {
+        let Some(point) = point else { continue };
+        if index + 1 == points.len() {
+            ui.painter().circle_filled(*point, 6.0, color.gamma_multiply(0.2));
+            ui.painter().circle_filled(*point, 3.0, color);
+        } else if sparse || ((index == 0 || points[index - 1].is_none()) && points[index + 1].is_none()) {
+            ui.painter().circle_filled(*point, 2.0, color);
+        }
     }
     if let Some(pointer) = response.hover_pos() {
         let index = (((pointer.x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0)
             * denominator)
             .round() as usize;
+        let x = plot.left() + plot.width() * index as f32 / denominator;
+        ui.painter().vline(x, plot.y_range(), egui::Stroke::new(1.0, theme::muted(ui)));
+        if let Some(Some(point)) = points.get(index) {
+            ui.painter().circle_filled(*point, 3.5, color);
+        }
         let detail = values.get(index).copied().flatten().map_or_else(
             || translations::text(locale, "No sample reported for this metric.").to_owned(),
             |value| {
@@ -934,7 +947,7 @@ impl Desktop {
                     23.0,
                 ));
             });
-            self.home_metrics_period(ui, ctx);
+            self.home_metrics_period(ui, ctx, None);
             if let Some(snapshot) = self
                 .snapshot
                 .as_ref()
@@ -1312,12 +1325,6 @@ impl Desktop {
         let mut target = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(7.0, 6.0);
-            ui.label(
-                egui::RichText::new(translations::text(self.locale, "Workspaces"))
-                    .strong()
-                    .size(12.0),
-            );
-            ui.separator();
             for (label, destination, icon) in [
                 ("View plan board", "Plan board", 2),
                 ("Open knowledge", "Knowledge", 3),
@@ -1354,38 +1361,74 @@ impl Desktop {
         } = connection;
         let mut target = None;
         let mut trace_request = None;
-        let snapshot_value = self
+        let mut snapshot_value = self
             .snapshot
             .as_ref()
             .filter(|_| self.snapshot_view == "Overview")
             .cloned();
+        // The last successful read may still report online after a newer probe
+        // failed. Mark only this view's copy so worker retries never look live.
+        if reported_online != Some(true) {
+            if let Some(Value::Object(fields)) = snapshot_value.as_mut() {
+                fields.insert("snapshot_cached".into(), Value::Bool(true));
+            }
+        }
         let snapshot = snapshot_value.as_ref();
         let observability = global::component(snapshot, "observability", "telemetry.summary");
         let scheduler = global::component(snapshot, "scheduler", "scheduler");
         let measured = global::measured_summary(observability);
         theme::card(ui).inner_margin(16).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(theme::title(translations::text(self.locale, "At a glance"), 17.0));
-                if let Some(profile) = snapshot.and_then(|value| value["hardware_profile"].as_str()) {
-                    theme::badge(ui, &format!("{}: {profile}", translations::text(self.locale, "Hardware profile")),
-                        theme::section_color(ui, 4));
-                }
-            });
             if let Some(snapshot) = snapshot {
+                let stale = snapshot["snapshot_stale"] == true || snapshot["snapshot_warming"] == true;
+                let notice = if reported_online != Some(true) {
+                    Some("Last reported · Showing cached observations. Refresh after the Hub reconnects.")
+                } else if stale {
+                    Some("These observations are stale or warming. Refresh before acting on them.")
+                } else {
+                    None
+                };
+                if let Some(notice) = notice {
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, notice));
+                }
+                if let Some(note) = global::cached_snapshot_note(self.locale, self.snapshot.as_ref()) {
+                    ui.small(egui::RichText::new(note).color(theme::muted(ui)));
+                }
                 let (health, notes) = summary::health(snapshot, self.locale);
                 if health == translations::text(self.locale, "Attention") {
-                    ui.horizontal_wrapped(|ui| {
-                        theme::badge(ui, translations::text(self.locale, "Needs attention"), ui.visuals().warn_fg_color);
-                        if ui.small_button(translations::text(self.locale, "Inspect health")).clicked() { target = Some("Runtime health"); }
+                    let warning = ui.visuals().warn_fg_color;
+                    theme::series_card(ui, 1).inner_margin(10).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            theme::badge(ui, translations::text(self.locale, "Needs attention"), warning);
+                            if let Some(note) = notes.first() {
+                                let message = match (self.locale, note.as_str()) {
+                                    (settings::Locale::Czech, "preprocessing.status: probe_timeout") =>
+                                        "Kontrola stavu indexace překročila časový limit.",
+                                    (settings::Locale::English, "preprocessing.status: probe_timeout") =>
+                                        "The indexing status check timed out.",
+                                    _ => note.as_str(),
+                                };
+                                let response = ui.add(egui::Label::new(egui::RichText::new(message).size(13.0)).wrap());
+                                if message != note.as_str() {
+                                    response.on_hover_text(note);
+                                }
+                            }
+                            if ui.button(translations::text(self.locale, "Inspect health")).clicked() {
+                                target = Some("Runtime health");
+                            }
+                        });
+                        for note in notes.iter().skip(1).take(2) {
+                            ui.add(egui::Label::new(egui::RichText::new(note).size(13.0)).wrap());
+                        }
+                        if notes.len() > 3 {
+                            ui.small(format!("{} {}", notes.len() - 3, translations::text(self.locale, "more observations in health")));
+                        }
                     });
-                    for note in notes.iter().take(3) {
-                        ui.add(egui::Label::new(egui::RichText::new(note).size(12.0).color(ui.visuals().warn_fg_color)).wrap());
-                    }
-                    if notes.len() > 3 { ui.small(format!("{} {}", notes.len() - 3, translations::text(self.locale, "more observations in health"))); }
                 }
             }
-            self.home_metrics_period(ui, ctx);
+            let profile = snapshot.and_then(|value| value["hardware_profile"].as_str());
+            self.home_metrics_period(ui, ctx, Some((profile, insight_id)));
             if snapshot.is_none() {
                 global::current_work_not_reported(ui, self.locale);
             } else {
@@ -1408,32 +1451,22 @@ impl Desktop {
                     }
                 }
             }
-            if snapshot.is_some() && reported_online != Some(true) {
-                ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "Last reported · Showing cached observations. Refresh after the Hub reconnects."));
+            if !self.live_telemetry_samples.is_empty() || self.auto_probe {
+                home_live_charts(ui, self.locale, &self.live_telemetry_samples, self.auto_probe);
             }
-            if snapshot.is_some_and(|value| value["snapshot_stale"] == true || value["snapshot_warming"] == true) {
-                ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "These observations are stale or warming. Refresh before acting on them."));
-            }
-            if let Some(note) = global::cached_snapshot_note(self.locale, snapshot) {
-                ui.small(egui::RichText::new(note).color(theme::muted(ui)));
-            }
-            home_live_charts(ui, self.locale, &self.live_telemetry_samples, self.auto_probe);
-            ui.horizontal_wrapped(|ui| {
-                if theme::quiet_button(ui, translations::text(self.locale, "Performance & health")).clicked() {
-                    ctx.data_mut(|data| data.insert_temp(insight_id, true));
-                }
-                if reported_online == Some(false) && primary != HomePrimaryAction::StartHub
-                    && ui.add_enabled_ui(self.can_edit_context(), |ui| theme::quiet_button(ui, translations::text(self.locale, "Start Hub"))).inner.clicked() {
-                    self.lifecycle(ctx, "start");
-                }
-                if reported_online != Some(true) {
+            if reported_online != Some(true) {
+                ui.horizontal_wrapped(|ui| {
+                    if reported_online == Some(false) && primary != HomePrimaryAction::StartHub
+                        && ui.add_enabled_ui(self.can_edit_context(), |ui| theme::quiet_button(ui, translations::text(self.locale, "Start Hub"))).inner.clicked() {
+                        self.lifecycle(ctx, "start");
+                    }
                     if primary != HomePrimaryAction::CheckConnection
                         && ui.add_enabled_ui(self.can_edit_context() && !checking, |ui| theme::quiet_button(ui, translations::text(self.locale, "Check connection"))).inner.clicked() {
                         self.submit(ctx, "Check service".into(), request("probe", json!({})));
                     }
                     if theme::quiet_button(ui, translations::text(self.locale, "Check installation")).clicked() { self.installation_open = true; }
-                }
-            });
+                });
+            }
         });
         target = global::runtime_metrics(
             ui,
@@ -1460,12 +1493,17 @@ impl Desktop {
         target
     }
 
-    fn home_metrics_period(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn home_metrics_period(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        overview: Option<(Option<&str>, egui::Id)>,
+    ) {
         let previous = self.metrics_period.clone();
         let locale = self.locale;
         let scope_id = self.scope_id;
-        ui.add_enabled_ui(self.can_edit_context(), |ui| {
-            ui.horizontal_wrapped(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled_ui(self.can_edit_context(), |ui| {
                 let period_label = ui.label(translations::text(locale, "Metrics period"));
                 egui::ComboBox::from_id_salt(("home_metrics_period", scope_id))
                     .selected_text(if self.metrics_period == "process" {
@@ -1487,7 +1525,16 @@ impl Desktop {
                     })
                     .response
                     .labelled_by(period_label.id);
-                });
+            });
+            if let Some((profile, insight_id)) = overview {
+                if let Some(profile) = profile {
+                    theme::badge(ui, &format!("{}: {profile}", translations::text(locale, "Hardware profile")),
+                        theme::section_color(ui, 4));
+                }
+                if theme::quiet_button(ui, translations::text(locale, "Performance & health")).clicked() {
+                    ctx.data_mut(|data| data.insert_temp(insight_id, true));
+                }
+            }
         });
         if self.metrics_period != previous {
             self.clear_response();

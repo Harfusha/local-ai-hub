@@ -145,7 +145,7 @@ def test_same_raw_revision_full_and_deferred_mode_independent(tmp_path, monkeypa
     assert apply_static_capability_surface(new_config, FeatureSet(new_config), before[1]) is None
 
 
-def test_observed_dispatch_profile_narrows_explicit_high_discovery(tmp_path, monkeypatch):
+def test_observed_dispatch_profile_keeps_configured_cpu_minimum_routes(tmp_path, monkeypatch):
     from local_ai_hub.static_capability_surface import apply_static_capability_surface, build_static_capability_surface
     _, _, local, server = _configs(tmp_path, monkeypatch, actual_vram=4096,
                                   declared='[models]\nprimary="explicit-text"\n')
@@ -154,12 +154,13 @@ def test_observed_dispatch_profile_narrows_explicit_high_discovery(tmp_path, mon
     assert status == 200 and projection["hardware_profile"] == "high"
     assert projection["text_capability_profile"] == "low"
     restored = apply_static_capability_surface(local, FeatureSet(local), projection)
-    assert restored is not None and restored.tasks and not restored.complex_text_enabled
+    assert restored is not None and restored.tasks and restored.complex_text_enabled
     assert "assist" in restored.supported_task_actions()
-    assert "reason" not in restored.supported_task_actions()
+    assert "reason" in restored.supported_task_actions()
+    assert "complete_code" in restored.supported_task_actions()
     assert "review_diff" in restored.supported_repo_actions()
-    assert "submit" not in restored.supported_work_actions()
-    assert not restored.async_job_action_enabled("review_diff")
+    assert "submit" in restored.supported_work_actions()
+    assert restored.async_job_action_enabled("review_diff")
 
 
 @pytest.mark.parametrize("change", [
@@ -190,7 +191,7 @@ def test_projection_rejects_mismatched_malformed_receipt_without_mutating_base(t
     elif change == "wrong_job_actions": candidate["async_job_actions"] = []
     elif change == "profile_mismatch": candidate["hardware_profile"] = "max"
     elif change == "invalid_ceiling": candidate["text_capability_profile"] = "max"
-    elif change == "inconsistent_tier": candidate["text_capability_profile"] = "low"
+    elif change == "inconsistent_tier": candidate["feature_flags"]["complex_text_enabled"] = False
     elif change == "inconsistent_route": candidate["feature_flags"]["text_route_configured"] = False
     elif change == "policy_broadened": candidate["feature_flags"]["coord"] = True
     elif change == "duplicate_job": candidate["async_job_actions"].append(candidate["async_job_actions"][0])

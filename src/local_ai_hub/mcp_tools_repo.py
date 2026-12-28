@@ -1047,8 +1047,15 @@ def _local_ai_repo_impl(
             "root": root, "path": path or None,
         }, timeout=services_module._timeout("quick")), "architecture")
     if action == "generate_dataset":
+        import json
+        try:
+            schema = json.loads(query)
+        except (TypeError, ValueError):
+            return services_module.contract_error("generate_dataset query must be a JSON object or array")
+        if not isinstance(schema, (dict, list)):
+            return services_module.contract_error("generate_dataset query must be a JSON object or array")
         return services_module._compact(_post("/api/repo/generate_dataset", {
-            "root": root, "schema_or_model": query,
+            "root": root, "schema_or_model": schema,
             "count": max_tokens or 10,
             "format": relation or "json",
         }, timeout=services_module._timeout("quick")), "architecture")
@@ -1318,7 +1325,7 @@ def _local_ai_repo_impl(
 def local_ai_repo(
     action: RepoAction,
     root: str = ".",
-    query: str | None = None,
+    query: str | dict[str, Any] | list[Any] | None = None,
     diff: str | None = None,
     task: str | None = None,
     workspace: str | None = None,
@@ -1406,6 +1413,12 @@ def local_ai_repo(
 ) -> dict[str, Any]:
     """MCP public tool entrypoint. Primary bounded repository worker. For simple fact/location questions, use one concise `context` query for natural language, `search` for a known filename/term, or `code_index` for a known symbol. These lookup actions default to compact output; an explicit `response_profile` overrides that default. For `search`, `path` is an advisory ranking hint and may return other files. Use `local_ai_artifact` with `action=source` for an exact file slice. Stop when source-backed evidence answers the question; inspect only the exact candidate path if needed. Avoid generic one-word searches, repeated retrieval layers, unrelated call sites, and language-specific actions unsupported by the project."""
     from . import mcp_server as services_module
+    # FastMCP decodes JSON-looking strings before validating tool arguments.
+    # Restore the text contract used by the internal repository dispatcher.
+    if isinstance(query, (dict, list)):
+        import json
+
+        query = json.dumps(query, ensure_ascii=False)
     forward: dict[str, services_module.Any] = {}
     context_controls = {
         "path_hints": path_hints,

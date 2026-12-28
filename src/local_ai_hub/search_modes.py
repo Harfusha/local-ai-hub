@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from .retrieval_trace import current_retrieval_trace, retrieval_scope
+from .search_pagination import MAX_PAGE_SIZE
+
 import math
 import re
 import time
@@ -166,8 +169,9 @@ def should_use_rag_lexical_fallback(result: Any) -> bool:
     }
 
 
+@retrieval_scope
 def run_rag_search_with_fallback(search: Any, query: str, options: dict[str, Any],
-                                 deadline: float, cancel_event: Any = None) -> dict[str, Any]:
+                                 deadline: float, cancel_event: Any = None, *, telemetry: Any = None) -> dict[str, Any]:
     cancelled = {"success": False, "cancelled": True, "terminal": True, "retryable": False}
     if cancel_event is not None and cancel_event.is_set():
         return cancelled
@@ -178,30 +182,62 @@ def run_rag_search_with_fallback(search: Any, query: str, options: dict[str, Any
     search_options = dict(options)
     if cancel_event is not None:
         search_options["cancel_event"] = cancel_event
-    semantic = search(query, **search_options)
+    from .retrieval_observability import emit_detail
+
+    def measured_search(backend: str, **kwargs: Any) -> Any:
+        started = time.perf_counter()
+        try:
+            result = search(query, **kwargs)
+        except Exception:
+            elapsed = (time.perf_counter() - started) * 1000
+            emit_detail(telemetry, backend, "failed", "fallback_failed" if backend == "lexical" else "error",
+                        duration_ms=elapsed, fallback_ms=elapsed if backend == "lexical" else None)
+            raise
+        success = isinstance(result, dict) and result.get("success") is True
+        items = result.get("results") if isinstance(result, dict) else None
+        elapsed = (time.perf_counter() - started) * 1000
+        emit_detail(telemetry, backend, "used" if success else "failed",
+                    "none" if success else "fallback_failed" if backend == "lexical" else "error",
+                    duration_ms=elapsed, fallback_ms=elapsed if backend == "lexical" else None,
+                    evidence_count=len(items) if isinstance(items, list) else None)
+        return result
+
+    semantic = measured_search("rag", **search_options)
+    if not isinstance(semantic, dict):
+        return {"success": False, "error_code": "invalid_semantic_response", "results": [], "terminal": True, "retryable": False}
     if cancel_event is not None and cancel_event.is_set():
         return cancelled
     if not should_use_rag_lexical_fallback(semantic) or time.perf_counter() >= deadline:
-        return stopped_search_result(semantic) if stop_search(semantic) else semantic
+        if isinstance(semantic, dict) and semantic.get("fallback") == "deadline_exceeded" and time.perf_counter() >= deadline:
+            emit_detail(telemetry, "rag", "timeout", "deadline")
+        result = stopped_search_result(semantic) if stop_search(semantic) else semantic
+        if telemetry is not None and isinstance(result, dict) and result.get("success") is True and not stop_search(result):
+            return {**result, "retrieval_trace_id": current_retrieval_trace()}
+        return result
     lexical_options = {**search_options, "semantic_only": False, "lexical_only": True,
                        "use_reranker": False, "deadline": deadline}
-    lexical = search(query, **lexical_options)
+    lexical = measured_search("lexical", **lexical_options)
     if cancel_event is not None and cancel_event.is_set():
         return cancelled
     if stop_search(lexical) or (isinstance(lexical, dict) and lexical.get("success") is False):
         return stopped_search_result(lexical)
     if (not isinstance(lexical, dict) or lexical.get("success") is not True
             or not isinstance(lexical.get("results"), list)):
+        emit_detail(telemetry, "lexical", "failed", "malformed")
         return {"success": False, "status_code": 502, "error_code": "invalid_lexical_response",
                 "error": "Lexical search did not return a result list", "results": [],
                 "terminal": True, "retryable": False}
     if (not lexical["results"] and semantic.get("success") is True and not stop_search(semantic)
             and isinstance(semantic.get("results"), list) and semantic["results"]):
-        return semantic
+        # The lexical attempt returned no evidence, so retain the semantic result.
+        # Its trace includes the attempt without counting a fallback that was not used.
+        return {**semantic, "retrieval_trace_id": current_retrieval_trace()} if telemetry is not None else semantic
     code = semantic["fallback"]
+    from .retrieval_fallback_metrics import record_retrieval_fallback
+    record_retrieval_fallback(telemetry, "semantic_to_lexical", code)
     preserved = ("reindex_required", "embedding_retrieval_available",
                  "embedding_error_code", "embedding_retryable", "embedding_failure_kind")
-    return {**lexical, **{key: semantic[key] for key in preserved
+    return {**lexical, "retrieval_trace_id": current_retrieval_trace(), **{key: semantic[key] for key in preserved
                          if key in semantic}, "degraded": True, "fully_indexed": False, "semantic_fallback": code,
             "semantic_fallback_used": True, "semantic_fallback_reason": semantic.get("reason", code)}
 
@@ -539,7 +575,8 @@ def fuse_search_results(
         raise ValueError("case_sensitive must be boolean and matches_per_file positive")
 
     merged: dict[str, dict[str, Any]] = {}
-    for source, rows in (("lexical", lexical), ("rag", rag)):
+    identity_maps: dict[str, dict[tuple[str, str, str], dict[str, Any]]] = {}
+    for source, rows in (("lexical", lexical[:MAX_PAGE_SIZE]), ("rag", rag[:MAX_PAGE_SIZE])):
         source_ranks: dict[str, int] = {}
         for rank, raw in enumerate(rows, start=1):
             if not isinstance(raw, Mapping):
@@ -550,7 +587,7 @@ def fuse_search_results(
             key, display_path = identity
             source_rank = source_ranks.get(key)
             first_for_source = source_rank is None
-            if first_for_source:
+            if source_rank is None:
                 source_rank = rank
                 source_ranks[key] = source_rank
             entry = merged.get(key)
@@ -592,10 +629,11 @@ def fuse_search_results(
             chunk_id = raw.get("chunk_id", raw.get("chunk_no", raw.get("start_line")))
             source_id = raw.get("source_id", display_path)
             match_identity = (str(source_id), str(chunk_id), str(content_hash)) if content_hash is not None and chunk_id is not None else None
-            existing = next((candidate for candidate in entry["matches"]
-                             if match_identity is not None and candidate.get("_identity") == match_identity), None)
+            identities = identity_maps.setdefault(key, {})
+            existing = identities.get(match_identity) if match_identity is not None else None
             if existing is None:
-                match["_identity"] = match_identity
+                if match_identity is not None:
+                    identities[match_identity] = match
                 match["sources"] = [source]
                 entry["matches"].append(match)
             elif source not in existing["sources"]:
@@ -638,6 +676,7 @@ def fuse_search_results(
     page = ranked[offset : offset + limit]
     metadata = {
         "candidate_count": len(ranked),
+        "input_candidates_truncated": len(lexical) > MAX_PAGE_SIZE or len(rag) > MAX_PAGE_SIZE,
         "candidate_count_exact": False,
         "count_exact": False,
         "total_matches": None,

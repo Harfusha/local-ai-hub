@@ -252,7 +252,7 @@ def prepare_basalt_identity_receipt(pack: Path | str, executable: Path | str, *,
     def renderer_receipt(path: Path, index: int) -> dict[str, Any]:
         prior = (renderer_receipts[index] if isinstance(renderer_receipts, list)
                  and index < len(renderer_receipts) else None)
-        if valid_basalt_file_receipt(path, prior):
+        if isinstance(prior, dict) and valid_basalt_file_receipt(path, prior):
             return prior
         return verify_basalt_file(path, deadline=deadline, should_stop=should_stop)
 
@@ -318,8 +318,8 @@ def valid_basalt_artifact_proof(cfg: Any, proof: Any) -> bool:
             if not all(valid_basalt_file_receipt(root / name, receipt)
                        for name, receipt in zip(_QWEN4_ENCODER_FILES, renderer, strict=True)):
                 return False
-            return proof["template_digest"] == _hash({name: receipt["sha256"] for name, receipt in
-                                                     zip(_QWEN4_ENCODER_FILES, renderer, strict=True)})
+            return bool(proof["template_digest"] == _hash({name: receipt["sha256"] for name, receipt in
+                                                          zip(_QWEN4_ENCODER_FILES, renderer, strict=True)}))
         return (proof.get("template_source") == "embedded_chat_template_section"
                 and proof["template_digest"] == metadata.get("embedded_template_digest"))
     except (AttributeError, KeyError, TypeError, ValueError, OSError):

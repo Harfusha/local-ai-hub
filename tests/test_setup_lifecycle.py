@@ -203,6 +203,51 @@ def assert_previous_install_restored(lifecycle):
     assert not list(lifecycle.install.parent.glob(f".{lifecycle.install.name}.update-stage-*"))
 
 
+def test_clean_install_upgrade_uninstall_roundtrip(lifecycle, monkeypatch):
+    """Run source transactions against a private tree with host services stubbed."""
+    from tools import install_desktop, uninstall
+
+    install = lifecycle.install
+    config_bytes = lifecycle.config.read_bytes()
+    # The shared fixture starts with an old installation. Preserve it privately
+    # and reuse its isolated path with only the operator's input configuration.
+    install.rename(install.with_name("unused previous fixture"))
+    install.mkdir()
+    lifecycle.config.write_bytes(config_bytes)
+    assert not (install / setup.INSTALL_MANIFEST_NAME).exists()
+    assert not (install / "src").exists()
+    assert lifecycle.invoke("--profile", "cpu") == 0
+    first_identity = setup.read_install_identity(install)
+    assert (install / "src/payload.txt").read_text(encoding="utf-8") == "candidate src\n"
+    lifecycle.state.mkdir(parents=True, exist_ok=True)
+    user_data = lifecycle.state / "user-data.txt"
+    user_data.write_text("retained history\n", encoding="utf-8")
+
+    (lifecycle.source / "pyproject.toml").write_text(
+        '[project]\nversion = "8.2.2"\n', encoding="utf-8",
+    )
+    (lifecycle.source / "requirements-core.txt").write_text("# upgrade\n", encoding="utf-8")
+    (lifecycle.source / "src/payload.txt").write_text("upgraded src\n", encoding="utf-8")
+    assert lifecycle.invoke() == 0
+    assert setup.read_install_identity(install).install_id == first_identity.install_id
+    assert (install / "src/payload.txt").read_text(encoding="utf-8") == "upgraded src\n"
+    assert user_data.read_text(encoding="utf-8") == "retained history\n"
+    assert not update_recovery_path(install).exists()
+
+    monkeypatch.setattr(uninstall, "configured_install_dir", lambda: install)
+    monkeypatch.setattr(uninstall, "stop_hub", lambda _path: uninstall.StopResult("stopped"))
+    monkeypatch.setattr(uninstall, "get_user_homes", lambda: [])
+    monkeypatch.setattr(install_desktop, "remove_platform_launcher", lambda _path: None)
+    monkeypatch.setattr(
+        uninstall.subprocess, "run",
+        lambda command, **_kwargs: subprocess.CompletedProcess(command, 0, stdout="", stderr=""),
+    )
+    monkeypatch.setattr(sys, "argv", ["uninstall.py"])
+    assert uninstall.main() == 0
+    assert not install.exists()
+    assert lifecycle.source.is_dir()
+
+
 @pytest.mark.parametrize("stage, failure", [
     ("requirements", subprocess.CalledProcessError(1, ["pip", "install"])),
     ("pip_check", subprocess.CalledProcessError(1, ["pip", "check"])),

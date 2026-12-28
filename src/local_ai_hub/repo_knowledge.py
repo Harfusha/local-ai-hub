@@ -515,7 +515,7 @@ class RepoKnowledgeStore:
             "unknown" if not states or any(state != "matching_file" for state in states) else
             "matching_sources"
         )
-        result = {"record": record, "revision": record_revision, "freshness": freshness,
+        result: dict[str, Any] = {"record": record, "revision": record_revision, "freshness": freshness,
                   "authority": "repository_declaration", "evidence_statuses": states}
         assertion = record["payload"].get("source_assertion")
         if verify_sources and assertion is not None:
@@ -1207,7 +1207,7 @@ def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, 
                 if not any(item["record"]["kind"] == kind and item["record"]["id"] == record_id
                            for item in catalog["records"]):
                     try:
-                        alternate = {}
+                        alternate: dict[tuple[str, str], str] = {}
                         exact = store.get(kind, record_id, verify_sources=False, _checkout_revisions=alternate)
                     except (OSError, RepoPlanValidationError):
                         pass  # Deleted or invalid records can still have Git history.

@@ -269,7 +269,7 @@ def _worktree_git_metadata(
         if (result.returncode != 0 or getattr(result, "stdout_truncated", False)
                 or getattr(result, "stderr_truncated", False)):
             return None
-        return result.stdout.strip()
+        return result.stdout.strip() if isinstance(result.stdout, str) else None
 
     def resolve_git_path(cwd: Path, raw: str) -> Path:
         value = Path(raw)

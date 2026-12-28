@@ -41,7 +41,8 @@ def _read_attributes(root: Path) -> bytes | None:
         data = stream.read(_LIMIT + len(_APPEND) + 1)
         after = os.fstat(stream.fileno())
     current = path.lstat()
-    identity = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns)
+    def identity(s: os.stat_result) -> tuple[int, int, int, int]:
+        return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns
     if not (identity(before) == identity(opened) == identity(after) == identity(current)):
         raise RepoPlanConflictError("Project attributes changed while reading")
     if len(data) > _LIMIT + len(_APPEND):

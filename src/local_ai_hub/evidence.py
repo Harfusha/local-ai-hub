@@ -696,13 +696,13 @@ class EvidenceStore:
 
         results: list[dict[str, Any]] = []
         for eid in ids:
-            row = rows_by_id.get(eid)
-            if not eid or row is None:
+            selected_row = rows_by_id.get(eid)
+            if not eid or selected_row is None:
                 results.append({"success": False, "error": "evidence not found"})
                 continue
-            results.append({"success": True, "evidence_id": eid, "root": row["root"], "path": row["path"],
-                            "file_sha256": row["file_hash"], "start_line": row["start_line"],
-                            "end_line": row["end_line"], "text": row["text"],
+            results.append({"success": True, "evidence_id": eid, "root": selected_row["root"], "path": selected_row["path"],
+                            "file_sha256": selected_row["file_hash"], "start_line": selected_row["start_line"],
+                            "end_line": selected_row["end_line"], "text": selected_row["text"],
                             "stale": stale_by_id.get(eid, False),
                             "source_verified": bool(verify and not stale_by_id.get(eid, False))})
         return results
@@ -778,14 +778,15 @@ class EvidenceStore:
         filters or treating other working-tree edits as matching.
         """
         try:
+            git_timeout = 2.0
             common = {
                 "capture_output": True,
-                "timeout": 2.0,
                 "env": clean_git_env(),
                 **hidden_run_kwargs(),
             }
             index = subprocess.run(
                 ["git", "-C", root, "ls-files", "--stage", "-z", "--", ":(literal)" + relative_path],
+                timeout=git_timeout,
                 **common,
             )
             if index.returncode != 0:
@@ -798,7 +799,7 @@ class EvidenceStore:
                 return False
             object_id = meta.split(b" ", 2)[1].decode("ascii")
             size_result = subprocess.run(
-                ["git", "-C", root, "cat-file", "-s", object_id], **common,
+                ["git", "-C", root, "cat-file", "-s", object_id], timeout=git_timeout, **common,
             )
             if size_result.returncode != 0:
                 return False
@@ -806,7 +807,7 @@ class EvidenceStore:
             if not 0 <= size <= MAX_SOURCE_BYTES:
                 return False
             blob_result = subprocess.run(
-                ["git", "-C", root, "cat-file", "blob", object_id], **common,
+                ["git", "-C", root, "cat-file", "blob", object_id], timeout=git_timeout, **common,
             )
             if blob_result.returncode != 0 or len(blob_result.stdout) != size:
                 return False

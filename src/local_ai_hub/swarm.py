@@ -12,7 +12,7 @@ from contextlib import closing
 from enum import Enum
 from functools import wraps
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Concatenate, ParamSpec, TypeVar
 from uuid import uuid4
 
 from .agent_blackboard import BlackboardStore, scoped_board_id
@@ -31,9 +31,13 @@ MAX_SWARM_PAGE_LIMIT = 100
 MAX_SWARM_PAGE_OFFSET = 100_000
 
 
-def _serialized_event_writer(method):
+P = ParamSpec("P")
+R = TypeVar("R")
+
+
+def _serialized_event_writer(method: Callable[Concatenate["SwarmCoordinator", P], R]) -> Callable[Concatenate["SwarmCoordinator", P], R]:
     @wraps(method)
-    def wrapped(self, *args, **kwargs):
+    def wrapped(self: SwarmCoordinator, /, *args: P.args, **kwargs: P.kwargs) -> R:
         with self.state_store._append_publish_lock:
             return method(self, *args, **kwargs)
 
@@ -98,7 +102,7 @@ class SwarmCoordinator:
 
     def _init_db(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        expected = {
+        expected: dict[str, list[str | tuple[Any, ...]]] = {
             "agent_swarms": [
                 ("swarm_id", "TEXT", 0, 1), ("goal", "TEXT", 1, 0),
                 ("target_paths", "TEXT", 1, 0), ("test_command", "TEXT", 1, 0),
@@ -728,7 +732,7 @@ class SwarmCoordinator:
 
         self._publish_after_commit(published)
         lease_pending = terminal and not self._release_all_leases(swarm_id)
-        result: dict[str, Any] = {
+        response: dict[str, Any] = {
             "success": True,
             "swarm_id": swarm_id,
             "state": new_state,
@@ -737,10 +741,10 @@ class SwarmCoordinator:
             "version": next_version,
         }
         if receipt_id:
-            result["receipt_id"] = receipt_id
+            response["receipt_id"] = receipt_id
         if lease_pending:
-            result["lease_release_pending"] = True
-        return result
+            response["lease_release_pending"] = True
+        return response
 
     def list_swarms(
         self, state: str | None = None, limit: int = 50, *, root: str | None = None, offset: int = 0,
@@ -1151,6 +1155,8 @@ def execute_swarm_dag(
                 else:
                     from .command_models import CommandInvocation
 
+                    if not isinstance(cmd, list) or worktree_path is None or command_broker is None:
+                        return step_id, False, {"error": "command preflight state unavailable"}
                     invocation = CommandInvocation(
                         argv=list(cmd), cwd=str(Path(worktree_path).resolve()), shell=False
                     )

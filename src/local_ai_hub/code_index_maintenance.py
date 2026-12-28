@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .code_index_protocol import CodeIndexProtocol
+
 from contextlib import closing, nullcontext
 import math
 from .json_utils import dumps as json_dumps
@@ -21,7 +23,7 @@ CodeIndex = None
 
 
 class CodeIndexMaintenanceMixin:
-    def _migrate_symbol_search_batch(self, max_postings: int = 8192) -> dict[str, Any]:
+    def _migrate_symbol_search_batch(self: CodeIndexProtocol, max_postings: int = 8192) -> dict[str, Any]:
         """Move derived search postings to FTS without changing symbol evidence."""
         if self._read_only or not 1 <= max_postings <= 8192:
             return {"success": False, "removed": 0, "paths_completed": 0}
@@ -74,7 +76,7 @@ class CodeIndexMaintenanceMixin:
         except (sqlite3.DatabaseError, ValueError, UnicodeError) as exc:
             return {"success": False, "removed": 0, "paths_completed": 0, "error": type(exc).__name__}
 
-    def record_usage(self, root: str, paths: list[dict[str, Any]]) -> int:
+    def record_usage(self: CodeIndexProtocol, root: str, paths: list[dict[str, Any]]) -> int:
         """Reconcile bounded usage evidence, keeping missing timestamps cold."""
         resolved_root = canonical_root(root)
         rows: list[tuple[str, str, int, float]] = []
@@ -89,7 +91,7 @@ class CodeIndexMaintenanceMixin:
             except (TypeError, ValueError, OverflowError):
                 uses = 1
             try:
-                last_used_at = float(item.get("last_used_at", item.get("last_used", 0.0)))
+                last_used_at = float(item.get("last_used_at", item.get("last_used", 0.0)) or 0.0)
             except (TypeError, ValueError, OverflowError):
                 last_used_at = 0.0
             if not math.isfinite(last_used_at) or last_used_at <= 0:
@@ -135,7 +137,7 @@ class CodeIndexMaintenanceMixin:
                     )
         return len(rows)
 
-    def measure_storage(self) -> dict[str, int]:
+    def measure_storage(self: CodeIndexProtocol) -> dict[str, int]:
         """Measure SQLite allocation, free pages, and current on-disk sidecars."""
         with self._lock, closing(self._connect()) as con:
             page_count = int(con.execute("PRAGMA page_count").fetchone()[0])
@@ -155,7 +157,7 @@ class CodeIndexMaintenanceMixin:
             "physical_bytes": physical_bytes,
         }
 
-    def _compact_symbol_grams_batch(self, max_postings: int = 8192) -> dict[str, Any]:
+    def _compact_symbol_grams_batch(self: CodeIndexProtocol, max_postings: int = 8192) -> dict[str, Any]:
         """Remove whole redundant fields in bounded batches; name_path covers their grams."""
         if self._read_only or not 1 <= max_postings <= 8192:
             return {"success": False, "removed": 0, "paths_completed": 0}
@@ -169,7 +171,7 @@ class CodeIndexMaintenanceMixin:
                     "WHERE redundant_grams_compacted=0 ORDER BY id LIMIT 16"
                 ).fetchall()
                 for path_id, root, path in paths:
-                    eligible = {"name": [], "container": []}
+                    eligible: dict[str, list[int]] = {"name": [], "container": []}
                     for rowid, name, name_path, container in con.execute(
                         "SELECT rowid,name,name_path,container FROM symbols WHERE root=? AND path=?", (root, path)
                     ):
@@ -196,7 +198,7 @@ class CodeIndexMaintenanceMixin:
         except sqlite3.DatabaseError as exc:
             return {"success": False, "removed": 0, "paths_completed": 0, "error": type(exc).__name__}
 
-    def _migrate_path_grams_batch(self, max_postings: int = 8192) -> dict[str, Any]:
+    def _migrate_path_grams_batch(self: CodeIndexProtocol, max_postings: int = 8192) -> dict[str, Any]:
         """Share duplicate path grams while retaining the logical per-symbol view."""
         if self._read_only or not 1 <= max_postings <= 8192:
             return {"success": False, "converted": 0, "paths_completed": 0}
@@ -239,7 +241,7 @@ class CodeIndexMaintenanceMixin:
         except sqlite3.DatabaseError as exc:
             return {"success": False, "converted": 0, "paths_completed": 0, "error": type(exc).__name__}
 
-    def _migrate_parse_blob_batch(self, max_blobs: int = 128) -> dict[str, Any]:
+    def _migrate_parse_blob_batch(self: CodeIndexProtocol, max_blobs: int = 128) -> dict[str, Any]:
         """Convert a bounded batch of old text entries without changing parser data."""
         if self._read_only or not 1 <= max_blobs <= 256:
             return {"success": False, "converted": 0}
@@ -261,7 +263,7 @@ class CodeIndexMaintenanceMixin:
             return {"success": False, "converted": 0, "error": type(exc).__name__}
 
     def prune_unreferenced_parse_blobs(
-        self,
+        self: CodeIndexProtocol,
         *,
         dry_run: bool = True,
         max_blobs: int = 2048,
@@ -355,7 +357,7 @@ class CodeIndexMaintenanceMixin:
         }
 
     def enforce_size_limit(
-        self, *, max_bytes: int | None = None, dry_run: bool = False, max_files: int = 128,
+        self: CodeIndexProtocol, *, max_bytes: int | None = None, dry_run: bool = False, max_files: int = 128,
         protected_roots: Iterable[str] = (), allow_overshoot_recovery: bool = False,
     ) -> dict[str, Any]:
         """Evict cold derived rows and reclaim SQLite pages in a bounded pass."""
@@ -464,7 +466,7 @@ class CodeIndexMaintenanceMixin:
                 return {"success": False, "within_budget": False, "dry_run": False,
                         "max_bytes": limit, "before": before, "after": self.measure_storage(),
                         "evicted_paths": [], "vacuum": {"success": False, "method": "bounded_migration_vacuum", "error": type(exc).__name__}}
-        cache_cleanup = {
+        cache_cleanup: dict[str, Any] = {
             "success": True,
             "dry_run": dry_run,
             "selected_blob_count": 0,
@@ -573,7 +575,7 @@ class CodeIndexMaintenanceMixin:
                 auto_vacuum = int(con.execute("PRAGMA auto_vacuum").fetchone()[0])
         except sqlite3.DatabaseError as exc:
             auto_vacuum = 0
-            compact_error = type(exc).__name__
+            compact_error: str | None = type(exc).__name__
         else:
             compact_error = None
 
@@ -654,7 +656,7 @@ class CodeIndexMaintenanceMixin:
         }
 
     def prune_orphaned_trigrams(
-        self,
+        self: CodeIndexProtocol,
         *,
         dry_run: bool = True,
         max_rows: int = 100000,
@@ -781,7 +783,7 @@ class CodeIndexMaintenanceMixin:
         }
 
     def cleanup_stale_files(
-        self,
+        self: CodeIndexProtocol,
         *,
         dry_run: bool = True,
         max_roots: int = 64,

@@ -75,11 +75,41 @@ def _windows_service_command_line() -> str:
     return subprocess.list2cmdline([str(PYWIN), *_windows_service_entry_args()])
 
 
+def _service_caller_tag(argv: list[str]) -> str:
+    """Return fixed diagnostic labels only, never free-form paths or arguments."""
+    if not argv:
+        return "other"
+    executable = Path(argv[0]).name.lower().removesuffix(".exe")
+    if executable in {"pwsh", "powershell", "cmd", "bash", "sh", "codex", "opencode",
+                      "local-ai-hub-desktop", "pytest", "taskeng", "taskhostw"}:
+        return executable
+    if not re.fullmatch(r"pythonw?(?:\d+(?:\.\d+)?)?", executable):
+        return "other"
+    args = argv[1:]
+    while args and args[0] in {"-B", "-u", "-I", "-E", "-s", "-S", "-X", "-W"}:
+        args = args[2:] if args[0] in {"-X", "-W"} else args[1:]
+    if args[:2] == ["-m", "pytest"]:
+        return "pytest"
+    if not args:
+        return "python"
+    script = Path(args[0]).name.lower()
+    if script not in {"service.py", "hubctl.py", "desktop.py", "install.py", "update.py"}:
+        return "python"
+    if script == "hubctl.py":
+        args = args[1:]
+        while args and args[0] in {"--json", "--config", "--no-auto-start"}:
+            args = args[2:] if args[0] == "--config" else args[1:]
+        if args and args[0] in {"start", "stop", "restart"}:
+            return f"hubctl.py/{args[0]}"
+    return script
+
+
 def _record_service_request(action: str) -> None:
     """Keep control requests distinct from crashes without logging argv or environment."""
     if action not in {"stop", "restart", "start", "uninstall", "install"}:
         return
     caller = "other"
+    lineage: list[str] = []
     try:
         parent, pid = os.getppid(), os.getpid()
     except (AttributeError, OSError):
@@ -90,12 +120,20 @@ def _record_service_request(action: str) -> None:
         pass
     else:
         try:
-            argv = psutil.Process(parent).cmdline()
-            # Only classify known entry points. Never persist free-form arguments.
-            if len(argv) >= 2 and Path(argv[1]).name in {"hubctl.py", "desktop.py", "install.py"}:
-                caller = Path(argv[1]).name
-                if caller == "hubctl.py" and len(argv) > 2 and argv[2] in {"start", "stop", "restart"}:
-                    caller += "/" + argv[2]
+            # Windows venv launchers insert one extra python.exe per script.
+            # parent() checks PID reuse. Keep the chain bounded and advisory.
+            process = psutil.Process(pid)
+            for _ in range(6):
+                process = process.parent()
+                if process is None:
+                    break
+                try:
+                    tag = _service_caller_tag(process.cmdline())
+                except psutil.AccessDenied:
+                    tag = "other"
+                lineage.append(f"{tag}:{process.pid}")
+                if caller == "other" and tag not in {"other", "service.py", "python"}:
+                    caller = tag
         except (OSError, ValueError, psutil.Error):
             pass
     try:
@@ -105,7 +143,7 @@ def _record_service_request(action: str) -> None:
         with path.open("a", encoding="utf-8") as log:
             log.write(
                 f"{time.strftime('%Y-%m-%d %H:%M:%S')} service request action={action} "
-                f"pid={pid} parent_pid={parent} caller={caller}\n"
+                f"pid={pid} parent_pid={parent} caller={caller} ancestry={','.join(lineage) or 'unknown'}\n"
             )
     except OSError:
         pass  # Diagnostics must not prevent an explicit stop or start.

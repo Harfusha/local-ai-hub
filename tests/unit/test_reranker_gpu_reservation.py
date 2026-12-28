@@ -63,6 +63,44 @@ def test_cuda_reranker_uses_shared_gpu_reservation(tmp_path, monkeypatch):
     assert not (tmp_path / "external-gpu-reservation.lease.json").exists()
 
 
+@pytest.mark.parametrize("flags,release", [
+    ({}, True),
+    ({"timed_out": True}, False),
+    ({"cancelled": True}, False),
+    ({"preempted": True}, False),
+    ({"partial": True}, False),
+    ({"outcome_unknown": True}, False),
+])
+@pytest.mark.parametrize("raised", [False, True])
+def test_reranker_capacity_release_requires_terminal_result(tmp_path, monkeypatch, flags, release, raised):
+    from contextlib import contextmanager
+    from local_ai_hub.auxiliary_execution import AuxiliaryAdmissionError
+    from local_ai_hub import gpu_sharing
+
+    reranker = _cuda_reranker(tmp_path, monkeypatch)
+    monkeypatch.setattr(reranker, "_needs_gpu_admission", lambda: True)
+    monkeypatch.setattr(reranker, "_claim_gpu_reservation", lambda: ("fixture", "generation"))
+    calls = []
+    monkeypatch.setattr(reranker, "_release_gpu_reservation", calls.append)
+
+    @contextmanager
+    def guard(*_args):
+        yield threading.Event()
+
+    def execute(*_args, **_kwargs):
+        result = {"success": False, **flags}
+        if raised:
+            raise AuxiliaryAdmissionError(result)
+        return result
+
+    monkeypatch.setattr(gpu_sharing, "capacity_guard", guard)
+    monkeypatch.setattr(reranker, "_rerank_admitted", execute)
+    result = reranker._rerank_owned("query", ["document"])
+
+    assert result["success"] is False
+    assert bool(calls) is release
+
+
 def test_budgeted_cuda_reranker_admits_before_loading(tmp_path, monkeypatch):
     reranker = _cuda_reranker(tmp_path, monkeypatch)
     monkeypatch.setattr(reranker_module, "current_execution_budget", lambda: SimpleNamespace(
@@ -140,6 +178,25 @@ def test_cuda_prewarm_requires_and_releases_admission(tmp_path, monkeypatch):
     assert reranker.prewarm()
     assert loads[0]["state"] == "active"
     assert reranker._gpu_reservation_store.read() is None
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_cuda_prewarm_retains_lease_on_unconfirmed_worker_cleanup(tmp_path, monkeypatch, raises):
+    reranker = _cuda_reranker(tmp_path, monkeypatch)
+
+    def failed_load():
+        reranker._load_error = "model process cleanup unconfirmed"
+        if raises:
+            raise RuntimeError(reranker._load_error)
+        return False
+
+    monkeypatch.setattr(reranker, "_ensure_model", failed_load)
+    if raises:
+        with pytest.raises(RuntimeError, match="cleanup unconfirmed"):
+            reranker.prewarm()
+    else:
+        assert not reranker.prewarm()
+    assert reranker._gpu_reservation_store.read() is not None
 
 
 def test_pre_cancelled_cuda_reranker_skips_gpu_admission(tmp_path, monkeypatch):

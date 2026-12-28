@@ -231,7 +231,7 @@ def test_hf_laya_resolution_is_reused_until_configuration_changes(tmp_path, monk
     assert calls == [(_REVISION, False), ("b" * 40, False), (_REVISION, True)]
 
 
-def test_hf_laya_resolution_inherits_shared_download_opt_in_and_honors_override(tmp_path, monkeypatch):
+def test_laya_resolution_requires_independent_download_opt_in(tmp_path, monkeypatch):
     import threading
     from types import SimpleNamespace
 
@@ -259,7 +259,8 @@ def test_hf_laya_resolution_inherits_shared_download_opt_in_and_honors_override(
     host.config["models"]["allow_laya_downloads"] = True
     AppLayaRuntimeMixin._resolve_laya_request_checkpoint(host, config)
 
-    assert calls == [True, False, False, True]
+    # Shared HF consent does not authorize Laya; the unchanged false policy is cached.
+    assert calls == [False, False, True]
 
 
 def test_resolve_laya_checkpoint_passes_configured_pin_hashes_and_download_opt_in(

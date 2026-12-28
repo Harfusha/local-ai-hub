@@ -309,17 +309,19 @@ def test_capability_snapshot_separates_configured_actions_from_evaluations():
         "available_kinds": [],
         "tasks": {"advisory_text": {"state": "grey", "reason": "no_evaluation", "routes": []}},
     }
-    snapshot = capability_snapshot({"hardware": {"profile": "medium"}, "features": {"tasks": True, "local_models": True}}, manifest)
+    base_config = {"hardware": {"profile": "medium"}, "features": {"tasks": True, "local_models": True},
+                   "models": {"general": "configured-fixture-model"}}
+    snapshot = capability_snapshot(base_config, manifest)
     assert "advisory_text" in snapshot["available_kinds"]
     assert snapshot["evaluated_kinds"] == []
     assert snapshot["tasks"]["advisory_text"]["configured"] is True
     assert snapshot["provider_readiness"] == "not_checked"
-    disabled = capability_snapshot({"hardware": {"profile": "medium"}, "features": {"tasks": False}}, manifest)
+    disabled = capability_snapshot({**base_config, "features": {"tasks": False}}, manifest)
     assert "advisory_text" not in disabled["available_kinds"]
 
 
     cpu_manifest = {**manifest, "profile": "cpu"}
-    cpu = capability_snapshot({"hardware": {"profile": "cpu"}, "features": {"tasks": True, "local_models": True}}, cpu_manifest)
+    cpu = capability_snapshot({**base_config, "hardware": {"profile": "cpu"}}, cpu_manifest)
     assert "advisory_text" in cpu["available_kinds"]
 
 def test_chat_image_bytes_are_not_counted_as_text_tokens():

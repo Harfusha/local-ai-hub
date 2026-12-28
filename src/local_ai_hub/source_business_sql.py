@@ -5,6 +5,7 @@ import hashlib
 import re
 from bisect import bisect_right
 from pathlib import Path
+from typing import Any
 
 _TOKEN = re.compile(
     r"""\s+|--[^\r\n]*|/\*[\s\S]*?\*/|'(?:''|[^'\\])*'|"(?:""|[^"\\])*"|"""
@@ -103,7 +104,7 @@ def _inline_reference(tokens: list[re.Match[str]], words: list[str], first: int,
     return None
 
 
-def _relationship(table: str, reference: tuple[str, tuple[str, ...]], quote: str, line: int) -> dict:
+def _relationship(table: str, reference: tuple[str, tuple[str, ...]], quote: str, line: int) -> dict[str, Any]:
     target, columns = reference
     return {"field": "relationships", "source_kind": "sql_foreign_key", "source_entity": table,
             "target_entity": target, "value": f"Table {table} declares a foreign key ({', '.join(columns)}) to {target}. Verify its domain meaning.",
@@ -111,7 +112,7 @@ def _relationship(table: str, reference: tuple[str, tuple[str, ...]], quote: str
 
 
 def _alter_constraint(text: str, tokens: list[re.Match[str]], words: list[str], start: int,
-                      line_starts: list[int]) -> dict | None:
+                      line_starts: list[int]) -> dict[str, Any] | None:
     """Observe a single ADD constraint statement with its table in the citation."""
     if start and words[start - 1] != ";":
         return None
@@ -186,7 +187,7 @@ def _alter_constraint(text: str, tokens: list[re.Match[str]], words: list[str], 
 
 
 def sql_constraint_evidence(source: Path, expected_digest: str, limit: int | None, *, tables_only: bool = False,
-                            relationships_only: bool = False) -> list[dict] | None:
+                            relationships_only: bool = False) -> list[dict[str, Any]] | None:
     """Return exact constraint or table-header observations, or None for unsupported SQL."""
     try:
         with source.open("rb") as stream:
@@ -201,7 +202,7 @@ def sql_constraint_evidence(source: Path, expected_digest: str, limit: int | Non
         return None
     words = [token.group().upper() for token in tokens]
     line_starts = [0, *(match.end() for match in re.finditer("\n", text))]
-    result: list[dict] = []
+    result: list[dict[str, Any]] = []
     scan_budget = 100000
     i = 0
     while i < len(tokens) and (limit is None or len(result) < limit):

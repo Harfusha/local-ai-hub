@@ -276,7 +276,7 @@ def test_release_workflow_contracts() -> None:
     assert "ORIGINAL_REQUEST.md" not in {p.name for p in ROOT.iterdir()}
 
 
-@pytest.mark.parametrize("fault", [None, "binary", "revision", "render", "signer", "repair", "format"])
+@pytest.mark.parametrize("fault", [None, "binary", "revision", "render", "signer", "repair", "format", "acceptance_digest"])
 def test_windows_setup_release_receipts_bind_binary_and_revision(tmp_path, fault):
     import hashlib
     import json
@@ -289,7 +289,10 @@ def test_windows_setup_release_receipts_bind_binary_and_revision(tmp_path, fault
                "revision": "revision-a", "sha256": hashlib.sha256(binary.read_bytes()).hexdigest()}
     acceptance = {"format": 1, "revision": "revision-a", "first_install": "passed",
                   "repair": "passed", "agent_mcp": "passed"}
-    if fault == "binary":
+    signing["acceptance_sha256"] = hashlib.sha256(json.dumps(acceptance).encode("utf-8")).hexdigest()
+    if fault == "acceptance_digest":
+        signing["acceptance_sha256"] = "0" * 64
+    elif fault == "binary":
         binary.write_bytes(b"different setup")
     elif fault == "revision":
         signing["revision"] = "revision-b"

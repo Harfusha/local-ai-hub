@@ -185,18 +185,17 @@ def apply_static_capability_surface(
             or (flags["reranking_enabled"] and raw_flags.get("reranker") is False)):
         return None
     tasks = flags["task_tools_enabled"] and flags["text_route_configured"]
-    complex_text = tasks and capability_profile_available(ceiling, "balanced")
+    complex_text = tasks
     if ((flags["task_tools_enabled"] and not flags["task_tool_available"])
             or flags["transcription_task_enabled"] is not flags["task_tools_enabled"]
             or flags["laya"] is not flags["laya_enabled"]
             or flags["tasks"] is not tasks or flags["complex_text_enabled"] is not complex_text
             or flags["code_generation_enabled"] is not complex_text
-            or (flags["subagents"] and not complex_text)
-            or (flags["vision"] and (not flags["task_tools_enabled"]
-                                    or not capability_profile_available(ceiling, "balanced")))
+            or (flags["subagents"] and not tasks)
+            or (flags["vision"] and not flags["task_tools_enabled"])
             or flags["search_summaries"] is not (flags["repo"] and tasks)
             or flags["bounded_work_enabled"] is not (
-                flags["work_orchestrator"] and flags["bounded_work_allowed"] and complex_text
+                flags["work_orchestrator"] and flags["bounded_work_allowed"]
             )):
         return None
     listed = surface["tool_actions"]

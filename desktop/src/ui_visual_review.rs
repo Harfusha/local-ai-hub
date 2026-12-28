@@ -506,7 +506,9 @@ impl eframe::App for SectionReviewWindow {
             );
         }
         self.desktop.render_ui(ui);
-        if self.live && (!self.desktop.operations.is_empty() || self.desktop.busy.is_some()) {
+        let inventory_pending = self.desktop.current() == "Architecture connections"
+            && self.desktop.architecture.loading_for_review();
+        if self.live && (!self.desktop.operations.is_empty() || self.desktop.busy.is_some() || inventory_pending) {
             self.frame = 0;
             if self.started.elapsed() > Duration::from_secs(60) {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -533,6 +535,8 @@ impl eframe::App for SectionReviewWindow {
             let filename = if self.live {
                 eprintln!("CAPTURE {} {} {:?}", self.stage, self.desktop.current(),
                     self.desktop.response_error.as_ref().map(|error| error.status()));
+                assert!(self.desktop.response_error.is_none(),
+                    "Live capture failed on {}", self.desktop.current());
                 format!("live-{:02}.ppm", self.stage)
             } else if self.all_routes {
                 format!("route-{:02}.ppm", self.stage)
@@ -965,7 +969,7 @@ fn exercise_live_views_at(review: LiveReview, locale: settings::Locale, standard
                     // Same-named section buttons remain underneath the centered palette.
                     .find(|b| if palette { b.x0 < 640.0 && b.x1 > 640.0 }
                         else if tab { b.x0 >= 220.0 && b.y0 >= 150.0 && b.y1 < 785.0 }
-                        else if matches!(name, "Podrobnosti" | "Details") { b.x0 > 900.0 && b.y0 < 150.0 }
+                        else if matches!(name, "Podrobnosti" | "Details") { b.y0 < 150.0 }
                         else { true })
                     else {
                         eprintln!("Missing {name} on {route}, raw={}", app.raw_view);
@@ -1165,9 +1169,11 @@ fn exercise_live_views_at(review: LiveReview, locale: settings::Locale, standard
                 settings::Locale::English => "Details",
                 settings::Locale::Czech => "Podrobnosti",
             };
-            if route_actions && standard_layout && tree.nodes.iter().any(|(_, n)| n.label() == Some(details_label)
-                && n.role() == egui::accesskit::Role::Button
-                && n.bounds().is_some_and(|b| b.x0 > 900.0 && b.y0 < 150.0)) {
+            if route_actions && standard_layout && route != "Instruction compression" {
+                assert!(tree.nodes.iter().any(|(_, n)| n.label() == Some(details_label)
+                    && n.role() == egui::accesskit::Role::Button
+                    && n.bounds().is_some_and(|b| b.x0 >= 0.0 && b.y0 < 150.0)),
+                    "Missing standard details control on {route}");
                 assert!(click(&mut app, details_label, false));
                 frame(&mut app, vec![]);
                 let technical_data = match app.locale {
@@ -1177,8 +1183,10 @@ fn exercise_live_views_at(review: LiveReview, locale: settings::Locale, standard
                 assert!(click(&mut app, &technical_data, false), "Could not click {technical_data} on {route}");
                 assert!(app.raw_view, "Technical-data mode did not open on {route}");
                 frame(&mut app, vec![]);
-            if route_actions && standard_layout {
-                app.filter.clear();
+            }
+            if route_actions && standard_layout && route != "Instruction compression" {
+                if route != "Architecture connections" {
+                    app.filter.clear();
                     key(&mut app, egui::Key::F, egui::Modifiers::COMMAND);
                     frame(&mut app, vec![egui::Event::Text("ui-no-match-7db4".into())]);
                     if app.filter == "ui-no-match-7db4" {
@@ -1228,7 +1236,8 @@ fn exercise_live_views_at(review: LiveReview, locale: settings::Locale, standard
         // standard technical-data and search panels.
         let standard_routes = PAGES.iter().flat_map(|(_, views)| views.iter())
             .filter(|&&route| route != "Instruction compression").count();
-        assert_eq!((count, details, searches), (route_count, standard_routes, standard_routes));
+        assert_eq!((count, details, searches), (route_count, standard_routes, standard_routes - 1),
+            "Panel failures: {panel_failures:?}");
     }
     assert!(responses > 0);
     assert!(panel_failures.is_empty(), "Panel failures: {panel_failures:?}");

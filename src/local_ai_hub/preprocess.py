@@ -554,7 +554,8 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         self.battery_pause_marker = self.state_dir / "preprocess.battery.paused"
         if self.pause_marker.exists() or self.battery_pause_marker.exists():
             self._paused.set()
-        self.install_root = Path(__file__).resolve().parents[2]
+        from .install_identity import runtime_install_root
+        self.install_root = runtime_install_root() or Path(__file__).resolve().parents[2]
         self.max_preprocessing_projects = max(1, _safe_int(self.cfg.get("max_preprocessing_projects"), 3))
         exclusive_cfg = self.cfg.get("exclusive", {})
         exclusive_cfg = exclusive_cfg if isinstance(exclusive_cfg, dict) else {}

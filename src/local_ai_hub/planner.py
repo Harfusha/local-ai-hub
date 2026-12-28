@@ -30,23 +30,27 @@ def demonstrated_quality_advantage(better: Mapping[str, Any], other: Mapping[str
     scope = ("dataset_hash", "suite_version", "task_kind", "purpose", "language", "domain", "modality")
     if any(not better.get(key) or better.get(key) != other.get(key) for key in scope):
         return False
-    counts = [row.get("case_count") for row in (better, other)]
-    if any(type(count) is not int or count < 20 for count in counts) or counts[0] != counts[1]:
+    count = better.get("case_count")
+    other_count = other.get("case_count")
+    if type(count) is not int or type(other_count) is not int or count < 20 or count != other_count:
         return False
-    metrics = [row.get("quality_metrics") for row in (better, other)]
-    if any(not isinstance(value, Mapping) for value in metrics):
+    preferred_metrics = better.get("quality_metrics")
+    baseline_metrics = other.get("quality_metrics")
+    if not isinstance(preferred_metrics, Mapping) or not isinstance(baseline_metrics, Mapping):
         return False
     improvement = False
     for key, direction in _QUALITY_METRICS.items():
-        values = [value.get(key) for value in metrics]
-        if any(type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1
-               for value in values):
+        preferred = preferred_metrics.get(key)
+        baseline = baseline_metrics.get(key)
+        if (not isinstance(preferred, (int, float)) or type(preferred) not in (int, float)
+                or not isinstance(baseline, (int, float)) or type(baseline) not in (int, float)
+                or not math.isfinite(preferred) or not math.isfinite(baseline)
+                or not 0 <= preferred <= 1 or not 0 <= baseline <= 1):
             return False
-        preferred, baseline = values
         if direction * (preferred - baseline) < 0:
             return False
-        preferred_interval = _quality_interval(preferred, counts[0])
-        baseline_interval = _quality_interval(baseline, counts[1])
+        preferred_interval = _quality_interval(preferred, count)
+        baseline_interval = _quality_interval(baseline, count)
         improvement = improvement or (preferred_interval[0] > baseline_interval[1] if direction > 0
                                       else preferred_interval[1] < baseline_interval[0])
     return improvement

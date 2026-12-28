@@ -73,10 +73,10 @@ def test_desktop_projects_real_refused_listener_uses_scoped_registry(tmp_path, m
         directory.mkdir()
     with closing(sqlite3.connect(state / "preprocess.sqlite3")) as con:
         con.execute("CREATE TABLE projects(root TEXT PRIMARY KEY, status TEXT, phase TEXT, paused INTEGER, "
-                    "retry_after REAL, next_check_at REAL, updated_at REAL, last_error TEXT)")
-        con.executemany("INSERT INTO projects VALUES (?,?,?,?,?,?,?,?)", [
-            (str(allowed.resolve()), "paused", "inventory", 1, 0, 0, 123, "waiting"),
-            (str(denied.resolve()), "running", "index", 0, 0, 0, 123, "private"),
+                    "retry_after REAL, next_check_at REAL, updated_at REAL, last_error TEXT, registered_at REAL NOT NULL)")
+        con.executemany("INSERT INTO projects VALUES (?,?,?,?,?,?,?,?,?)", [
+            (str(allowed.resolve()), "paused", "inventory", 1, 0, 0, 123, "waiting", 123),
+            (str(denied.resolve()), "running", "index", 0, 0, 0, 123, "private", 123),
         ])
         con.commit()
     with socket.socket() as reserved:

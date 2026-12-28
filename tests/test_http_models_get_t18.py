@@ -415,7 +415,10 @@ def _resident_general_fixture(*, model="basalt:fixture", tasks=True, digest="a" 
     cfg = {"models": {"general": model}, "features": {"tasks": tasks, "local_models": True},
            "ollama": {"enabled": False}, "llama_cpp": {"mode": "off"},
            "_hardware": {"basalt": {"compatible": True, "candidate": {"pack": "fixture"}}},
-           "basalt": {"enabled": True, "models": {model: {"pack": "fixture.basalt"}}}}
+           "basalt": {"enabled": True, "models": {model: {
+               "pack": "fixture.basalt", "alias": "native-fixture",
+               "executable": "fixture.exe", "python": "fixture-python",
+           }}}}
     runtime = SimpleNamespace(basalt=router, loaded_model_inventory=Mock(side_effect=AssertionError("do not query broad inventory")))
     return SimpleNamespace(config=cfg, runtime=runtime, scheduler=SimpleNamespace(
         submit_resident_basalt=Mock(side_effect=AssertionError("read-only projection must not dispatch")))), router

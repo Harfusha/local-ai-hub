@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .code_index_protocol import CodeIndexProtocol
+
 from contextlib import closing
 import copy
 import logging
@@ -28,7 +30,7 @@ class CodeIndexQueryMixin:
         return [t.lower() for t in tokenize_query_terms(query, min_len=2, max_terms=16)]
 
     def _candidate_freshness(
-        self, root: str, paths: list[str], *, content_hash: bool = True,
+        self: CodeIndexProtocol, root: str, paths: list[str], *, content_hash: bool = True,
         indexed_source_hashes: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         unique_paths = list(dict.fromkeys(self._norm_rel(path) for path in paths if path))
@@ -120,7 +122,7 @@ class CodeIndexQueryMixin:
         }
 
     def _apply_query_freshness(
-        self, result: dict[str, Any], *, verify_content: bool,
+        self: CodeIndexProtocol, result: dict[str, Any], *, verify_content: bool,
         indexed_source_hashes: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         paths = list(dict.fromkeys(str(item["path"]) for item in result.get("symbols", []) if item.get("path")))
@@ -158,7 +160,7 @@ class CodeIndexQueryMixin:
         freshness["reindex_notifications_queued"] = queued
         return result
 
-    def _parse_outcomes_for_paths(self, root: str, paths: list[str]) -> dict[str, Any]:
+    def _parse_outcomes_for_paths(self: CodeIndexProtocol, root: str, paths: list[str]) -> dict[str, Any]:
         unique_paths = list(dict.fromkeys(self._norm_rel(path) for path in paths if path))
         counts = {"syntax_error_files": 0, "fallback_files": 0, "unavailable_files": 0, "failed_files": 0, "unknown_files": 0}
         diagnostics: list[dict[str, Any]] = []
@@ -214,7 +216,7 @@ class CodeIndexQueryMixin:
         }
 
     def query(
-        self,
+        self: CodeIndexProtocol,
         root: str,
         query: str,
         limit: int = 24,
@@ -505,7 +507,7 @@ class CodeIndexQueryMixin:
             "stale_paths": [], "unknown_paths": candidate_paths[:64], "complete": False,
         }
         parse_outcomes = self._parse_outcomes_for_paths(resolved_root, candidate_paths)
-        out = {
+        out: dict[str, Any] = {
             "success": True,
             "root": resolved_root,
             "query": query,

@@ -122,17 +122,10 @@ class HubControl:
         return HubClient(config_path=self.config, auto_start=False)
 
     @staticmethod
-    def _reachable(client: HubClient) -> bool:
-        # Read-only views remain useful when readiness is degraded. The
-        # client never starts the service, and each view still enforces its
-        # normal authorization at the API boundary.
-        if client._online(timeout=2.0) is True:
-            return True
-        if getattr(getattr(client, "_readiness_local", None), "retryable", None) is not True:
-            return False
-        health = client.get("/health", timeout=2.0, requires_heavy_work=False,
-                            startup_preflight_complete=True)
-        return health.get("success") is True and health.get("hub_online") is True
+    def _reachable(client: HubClient, *, confirm_timeout: bool = True) -> bool:
+        from tools.desktop_dispatch_observability import read_reachable
+
+        return read_reachable(client, confirm_timeout=confirm_timeout)
 
     def online(self) -> bool:
         client = self._client()
@@ -302,7 +295,7 @@ class HubControl:
             if view in {"Projects", "Project and diagnostics archives"} and (
                 data.get("success") is not True or not isinstance(data.get("projects"), list)
             ):
-                raise RuntimeError(str(data.get("error") or "Project inventory unavailable"))
+                raise RuntimeError(str(data.get("error") or data.get("error_code") or "Project inventory unavailable"))
             # A reachable Hub can return a valid, degraded aggregate. Preserve
             # its failure and dependency evidence for the health workspace.
             # Transport failures and unidentifiable responses remain errors.
@@ -313,7 +306,15 @@ class HubControl:
                 and isinstance(data.get("dependency_status"), dict)
             )
             if (data.get("success") is False and not degraded_health) or data.get("outcome_unknown"):
-                raise RuntimeError(str(data.get("error") or "Hub request failed"))
+                if view == "Audit" and not data.get("error") and not data.get("error_code"):
+                    reason = {
+                        "flush_incomplete": "Audit events have not finished saving. Refresh the audit view.",
+                        "storage_unavailable": "Audit storage is unavailable.",
+                        "disabled": "Audit recording is disabled.",
+                    }.get(str(data.get("state")))
+                    if reason:
+                        raise RuntimeError(reason)
+                raise RuntimeError(str(data.get("error") or data.get("error_code") or "Hub request failed"))
             if view in {"Model statistics", "Agent statistics", "Cache layers", "Execution routes"}:
                 # Light status deliberately never loads historical SQLite reports.
                 # An explicitly opened metrics view needs the scoped aggregate.
@@ -657,7 +658,7 @@ def checked_post(control: HubControl, route: str, payload: dict[str, Any],
     client = control._client()
     try:
         recovery_inventory = route == "/api/recovery-journal" and payload.get("action") == "inventory"
-        if not (control._reachable(client) if recovery_inventory else client._online(timeout=2.0)):
+        if not (control._reachable(client, confirm_timeout=False) if recovery_inventory else client._online(timeout=2.0)):
             raise RuntimeError("Hub is not reachable. Start Hub first.")
         post_options = {"cancel_on_disconnect": True} if cancel_on_disconnect else {}
         result = client.post(route, payload, timeout=timeout, **post_options)

@@ -1049,6 +1049,12 @@ class HttpGetMixin:
                 flush_requested = str((query.get("flush") or ["0"])[0]).lower() in {"1", "true", "yes"}
                 try:
                     metrics = services_module.APP.telemetry.summary(days, scope=scope, _flush=flush_requested)
+                    from .retrieval_fallback_metrics import retrieval_fallback_summary
+                    metrics["retrieval_fallbacks"] = retrieval_fallback_summary(services_module.APP.telemetry, days)
+                    if "retrieval_trace_id" in query:
+                        from .retrieval_trace import retrieval_trace_page
+                        metrics["retrieval_trace"] = retrieval_trace_page(
+                            services_module.APP.telemetry, query["retrieval_trace_id"][0])
                 except ValueError as exc:
                     self._send(400, {
                         "success": False, "error": str(exc), "terminal": True, "retryable": False,
@@ -1317,7 +1323,7 @@ class HttpGetMixin:
             if path == "/api/audit_dependencies":
                 root = (query.get("root") or ["."])[0]
                 if services_module.APP.deterministic is not None:
-                    self._send(200, services_module.APP.deterministic.audit_dependencies(root))
+                    self._send(200, services_module.APP.services.audit_dependencies(root))
                 else:
                     self._send(200, {"success": False, "error": "deterministic engine disabled"})
                 return

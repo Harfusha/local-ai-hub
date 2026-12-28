@@ -13,6 +13,19 @@ from local_ai_hub import client as client_module
 from local_ai_hub.client import HubClient
 
 
+@pytest.mark.parametrize("request_id", [None, "request-123"])
+def test_post_forwards_explicit_operational_policy(monkeypatch, request_id):
+    client = HubClient.__new__(HubClient)
+    calls = []
+    monkeypatch.setattr(client, "request", lambda *args, **kwargs: calls.append(kwargs) or {"success": True})
+    result = client.post("/api/async-jobs", {"action": "status", "job_id": "job-123"},
+                         request_id=request_id, operational_action="async_job_status",
+                         requires_heavy_work=False)
+    assert result["success"] is True
+    assert calls[0]["operational_action"] == "async_job_status"
+    assert calls[0]["requires_heavy_work"] is False
+
+
 def _client_subprocess_proxy(run):
     class Proxy:
         def __getattr__(self, name):

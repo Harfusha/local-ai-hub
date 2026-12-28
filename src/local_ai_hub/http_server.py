@@ -1472,7 +1472,7 @@ class LocalAIHTTPServer(ThreadingHTTPServer):
     allow_reuse_port = False
     request_queue_size = 128
 
-    def __init__(self, server_address: tuple[str, int], handler: type[BaseHTTPRequestHandler], *, max_handlers: int = 64, overload_wait_seconds: float = 0.05):
+    def __init__(self, server_address: tuple[str, int], handler: type[BaseHTTPRequestHandler], *, max_handlers: int = 64, overload_wait_seconds: float = 0.05, defer_activation: bool = False):
         self.max_handlers = max(4, int(max_handlers))
         self.overload_wait_seconds = max(0.0, float(overload_wait_seconds))
         self._overload_retry_after_seconds = 1
@@ -1492,7 +1492,17 @@ class LocalAIHTTPServer(ThreadingHTTPServer):
         self._rate_limit_window: float = 60.0  # seconds
         self._rate_window: deque[float] = deque()
         self._rate_lock = threading.Lock()
-        super().__init__(server_address, handler)
+        if not defer_activation:
+            super().__init__(server_address, handler)
+        else:
+            # Reserve the address before opening shared stores, but do not
+            # accept TCP connections until startup has completed successfully.
+            super().__init__(server_address, handler, bind_and_activate=False)
+            try:
+                self.server_bind()
+            except BaseException:
+                self.server_close()
+                raise
 
     def get_request(self) -> tuple[Any, Any]:
         sock, addr = super().get_request()
@@ -1767,6 +1777,7 @@ def serve(config_path: str | None = None) -> None:
         Handler,
         max_handlers=int(cfg.get("max_concurrent_requests", 64)),
         overload_wait_seconds=float(cfg.get("overload_wait_seconds", 0.05)),
+        defer_activation=True,
     )
     app: LocalAIApp | None = None
     telemetry_start_attempted = False
@@ -1794,6 +1805,7 @@ def serve(config_path: str | None = None) -> None:
         telemetry_start_attempted = True
         APP.telemetry.session_start(os.getpid(), __version__)
         APP.telemetry.record_system("hub_start", success=True)
+        server.server_activate()
         respect_marker = bool(APP.config.get("headless", {}).get("respect_disabled_marker", True))
         threading.Thread(target=_watch_service_disabled,
                          args=(server, state_dir, stop_watcher, supervisor, respect_marker),

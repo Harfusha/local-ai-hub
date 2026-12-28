@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+from .agent_task_contract import TaskStoreContract
+
 from collections.abc import Mapping
 from contextlib import nullcontext
 import contextvars
@@ -23,11 +27,14 @@ from .agent_task_models import (
 from .token_accounting import json_tokens
 
 
-TaskStore = None
+if TYPE_CHECKING:
+    from .agent_tasks import TaskStore
+else:
+    TaskStore = None
 _MEMORY_LOOKUP_TIMEOUT_SECONDS = 1.0
 
 
-class TaskMemoryMixin:
+class TaskMemoryMixin(TaskStoreContract):
     def set_laya_completion_observer(self, observer: Any | None) -> None:
         """Install a best-effort observer for typed completion-gate outcomes."""
         if observer is not None and not callable(observer):
@@ -565,7 +572,7 @@ class TaskMemoryMixin:
                     item for score, _, item in sorted(ranked, key=lambda entry: (-entry[0], entry[1]))
                     if score > 0
                 ]
-            selected_items = []
+            selected_items: list[dict[str, Any]] = []
             for item in items:
                 remaining_tokens = token_budget - used_tokens
                 if len(selected_items) >= 5 or remaining_tokens <= 0:

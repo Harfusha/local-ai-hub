@@ -832,7 +832,7 @@ def test_agent_policy_has_actionable_adoption_triggers_and_recipes():
     cfg = {
         "ollama": {"enabled": True},
         "hardware": {"profile": "balanced"},
-        "features": {"local_semantic_analysis": True},
+        "models": {"fast_code": "configured-fast", "reasoning": "configured-reasoning"},
     }
     policy = generate_global_policy(cfg)
     expected = (
@@ -842,8 +842,9 @@ def test_agent_policy_has_actionable_adoption_triggers_and_recipes():
         "exact located source or stored evidence: bounded `local_ai_artifact` slice/get",
         "durable task state, shared findings, memory, or overlapping edits: `local_ai_coord`",
         "`local_ai_rag` only after indexed repository evidence is insufficient",
-        "Local text actions are advisory and Hub-first for matching semantic operations: first obtain the smallest sufficient deterministic/indexed evidence",
-        "Skip when exact evidence already satisfies the requested output",
+        "Use local AI for useful bounded semantic work.",
+        "Prefer `assist` for supplied-text summarization, extraction or classification",
+        "Skip for exact lookups, mechanical edits",
         "Recipe — Explore:",
         "Recipe — Change:",
         "Recipe — Validate:",

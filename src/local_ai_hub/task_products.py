@@ -122,7 +122,7 @@ def _source(value: Any) -> dict[str, Any]:
     if "source_id" in value:
         if "root" in value or "path" in value:
             raise _ProductError("source_scope_rejected", "memory and filesystem source identities cannot be mixed")
-        result = {"source_id": _text(value["source_id"], "source_id"), "source_hash": digest}
+        result: dict[str, Any] = {"source_id": _text(value["source_id"], "source_id"), "source_hash": digest}
     else:
         root = _text(value.get("root"), "source root", 4096)
         if not Path(root).is_absolute():
@@ -242,7 +242,7 @@ class TaskProductStore:
         self.artifacts, self.cache, self.max_product_bytes = artifacts, cache, max_product_bytes
 
     @staticmethod
-    def _identity(*, purpose, contract, output_type, sources, kind, semantic_identity, dependencies):
+    def _identity(*, purpose: str, contract: str, output_type: str, sources: list[dict[str, Any]], kind: str, semantic_identity: Any, dependencies: list[dict[str, Any]]) -> dict[str, Any]:
         if kind not in ("exact", "semantic") or output_type not in ("object", "array", "text"):
             raise _ProductError("invalid_product_contract", "product kind or output type is unsupported")
         return {"schema_version": _SCHEMA, "purpose": _text(purpose, "purpose", 256),
@@ -280,7 +280,9 @@ class TaskProductStore:
             raise _ProductError("product_limit", "product artifact exceeds its bounded contract")
         try:
             product = _bounded_copy(json.loads(text), self.max_product_bytes)
-            valid = (isinstance(product, dict) and product.get("schema_version") == _SCHEMA
+            if not isinstance(product, dict):
+                raise ValueError("product must be an object")
+            valid = (product.get("schema_version") == _SCHEMA
                      and reference["product_id"] == "tp_" + _digest(product)
                      and reference["cache_key"] == "task-product:v1:" + _digest(product["identity"]))
         except (KeyError, TypeError, ValueError) as error:
@@ -289,12 +291,13 @@ class TaskProductStore:
             raise _ProductError("product_artifact_invalid", "product artifact is not its referenced content")
         return product
 
-    def _read_dependency(self, reference, identities, checked, depth=0):
+    def _read_dependency(self, reference: dict[str, Any], identities: Any, checked: dict[str, dict[str, Any] | None], depth: int = 0) -> dict[str, Any]:
         product_id = reference["product_id"]
         if product_id in checked:
-            if checked[product_id] is None:
+            cached = checked[product_id]
+            if cached is None:
                 raise _ProductError("dependency_cycle", "cyclic product dependency is unavailable")
-            return checked[product_id]
+            return cached
         if len(checked) >= 64 or depth >= 8:
             raise _ProductError("dependency_limit", "declared dependency chain exceeds its bounded scope")
         product = self._read(reference)
@@ -308,7 +311,7 @@ class TaskProductStore:
         return product
 
     @staticmethod
-    def _result(product, reference, *, reused):
+    def _result(product: dict[str, Any], reference: dict[str, Any], *, reused: bool) -> dict[str, Any]:
         validated = product["validation"] == "validated" and not product["unresolved"]
         return {"success": validated, "complete": validated, "goal_complete": False, "reusable": validated,
                 "state": "complete" if validated else product["validation"], "reused": reused,
@@ -340,7 +343,7 @@ class TaskProductStore:
             if missing and validation == "validated":
                 validation = "partial"
             required_sources = list(normalized)
-            checked: dict[str, Any] = {}
+            checked: dict[str, dict[str, Any] | None] = {}
             for reference in references:
                 dependency = self._read_dependency(reference, dependency_semantic_identities, checked)
                 required_sources.extend(dependency["source_hashes"])
@@ -376,7 +379,7 @@ class TaskProductStore:
             references = _dependencies(dependencies)
             if references != identity["dependencies"]:
                 raise _ProductError("dependency_identity_changed", "current product dependencies differ", state="partial")
-            checked: dict[str, Any] = {}
+            checked: dict[str, dict[str, Any] | None] = {}
             for dependency in references:
                 self._read_dependency(dependency, dependency_semantic_identities, checked)
             return self._result(product, reference, reused=True)
@@ -409,6 +412,7 @@ def publish_named_source_products(named: Mapping[str, Any], store: TaskProductSt
     """Publish source copies only when the caller explicitly requests products."""
     products: list[dict[str, Any]] = []
     for source in named.get("sources", []):
+        product: dict[str, Any]
         if store is None:
             product = {"error_code": "product_store_unavailable", "state": "partial"}
         else:
@@ -419,7 +423,7 @@ def publish_named_source_products(named: Mapping[str, Any], store: TaskProductSt
                 product = store.publish(**contract, output=source["text"],
                                         validation="validated" if source["complete"] else "partial",
                                         unresolved=[] if source["complete"] else ["requested range incomplete"])
-        entry = {"name": source["gap_name"], "path": source["path"],
+        entry: dict[str, Any] = {"name": source["gap_name"], "path": source["path"],
                  "complete": product.get("complete", False), "goal_complete": False}
         if product.get("reference"):
             entry.update(reference=product["reference"], reused=product.get("reused", False))

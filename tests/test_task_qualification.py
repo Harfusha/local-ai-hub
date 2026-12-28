@@ -689,6 +689,58 @@ def test_cli_rejects_conflicting_backend_selection(changes):
         _evaluation_provider({}, args)
 
 
+def test_magnitude_qualification_requires_owned_identity_and_cold_jobs(tmp_path):
+    engine = runner(tmp_path)
+    runtime = engine.runtime
+    files = [tmp_path / name for name in ("model.gguf", "runtime.exe", "installation.json")]
+    for path in files:
+        path.write_bytes(b"fixture")
+    digest = hashlib.sha256(b"fixture").hexdigest()
+    route = SimpleNamespace(model=runtime.model_name, model_path=files[0], executable=files[1],
+                            installation=files[2], sha256=digest, context=4096)
+    runtime.config["magnitude"] = {"enabled": True, "model": runtime.model_name, "context_tokens": 4096}
+    runtime.magnitude = SimpleNamespace(route=route, _check_model_unchanged=lambda: None,
+        _candidate={"model_sha256": digest, "executable_sha256": digest, "manifest_sha256": digest},
+        verify_candidate=lambda **kw: {"schema": "magnitude-candidate/1", "model": str(files[0]),
+            "declared_revision": "a" * 40, "model_sha256": digest, "model_bytes": 7,
+            "executable": str(files[1]), "executable_sha256": digest,
+            "manifest": str(files[2]), "manifest_sha256": digest, "native_build": "fixture"},
+        owned_process_identity=lambda: None,
+        inventory=lambda: {"complete": True, "models": [{"name": runtime.model_name, "context_length": 4096,
+                           "placement_observed": True, "vram_bytes": 100}]})
+    proof = {"model_digest": digest, "provider": "magnitude", "quantization": "GGUF:1",
+             "tokenizer_digest": "b" * 64, "template_digest": "c" * 64,
+             "runtime_version": "fixture", "device": "cuda:fixture"}
+    runtime.execution_identity = lambda *a, **k: proof
+    with pytest.raises(ValueError):
+        run_task_cases(engine, suite(1), model=runtime.model_name, timeout_seconds=30,
+                       max_calls=1, provider="magnitude", calibrate_cold=False)
+    report = run_task_cases(engine, suite(1), model=runtime.model_name, timeout_seconds=30,
+                            max_calls=1, provider="magnitude")
+    assert report["complete"] and report["identity_recheck"] == "matched"
+    assert report["inventory"]["provider"] == "magnitude"
+    assert report["inventory"]["model_digest"] == digest
+    assert report["cases"][0]["measurement"]["vram_required_bytes"] == 100
+    assert report["cases"][0]["transport_dispatches"]["status"] == "observed"
+    runtime.execution_identity = lambda *a, **k: None
+    failed = run_task_cases(engine, suite(1), model=runtime.model_name, timeout_seconds=30,
+                            max_calls=1, provider="magnitude")
+    assert not failed["complete"] and not failed["cases"][0]["success"]
+
+
+def test_cli_magnitude_requires_exact_configured_route():
+    from tools.qualify_task_model import _evaluation_provider
+    args = SimpleNamespace(provider="magnitude", model="nemo95", ollama_url=None, llama_cpp_url=None)
+    config = {"magnitude": {"enabled": True, "model": "nemo95"}}
+    assert _evaluation_provider(config, args) == "magnitude"
+    args.model = "other"
+    with pytest.raises(ValueError):
+        _evaluation_provider(config, args)
+    args.model, args.ollama_url = "nemo95", "http://127.0.0.1:11434"
+    with pytest.raises(ValueError):
+        _evaluation_provider(config, args)
+
+
 def test_repeated_case_cannot_inflate_heldout_denominator(tmp_path):
     cases = suite(2)
     cases["cases"][1]["text"] = cases["cases"][0]["text"]

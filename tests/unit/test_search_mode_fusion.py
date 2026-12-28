@@ -1370,3 +1370,13 @@ def test_czech_hybrid_expansion_maps_terms_from_live_miss_cases(query, expected_
 
     assert applied is True
     assert all(term in expanded.casefold().split() for term in expected_terms)
+
+
+def test_fusion_caps_each_source_and_reports_truncation():
+    from local_ai_hub.search_pagination import MAX_PAGE_SIZE
+
+    rows = [{"path": f"file_{i}.py"} for i in range(MAX_PAGE_SIZE + 1)]
+    fused, meta = fuse_search_results(rows, [], limit=MAX_PAGE_SIZE + 1, offset=0)
+    assert len(fused) == MAX_PAGE_SIZE
+    assert meta["input_candidates_truncated"] is True
+    assert meta["candidate_count_exact"] is False

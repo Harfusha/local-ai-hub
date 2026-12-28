@@ -290,6 +290,171 @@ Plan `plan_764751f56a60`, lifecycle `active`, revision `bb838d31fc9ca6c9e4d8c252
 | --- | --- | --- |
 | `task_pr9_complete` | in_progress | Integrate all branches and PRs; complete PR #9 acceptance |
 
+## HUB-001–140 evidence reconciliation
+
+Source and test pointers identify candidate locations, without asserting a test ran or a requirement passed. Group pointers apply only to the historical group and need the original individual definition before acceptance.
+
+This crosswalk preserves the historical labels from the existing plan reconciliation,
+November status report, and fifth-audit handoff. Grouped references do not establish
+individual requirements. Historical PASS or done labels do not establish current
+candidate acceptance. The repo-wide audit records subsequent focused evidence.
+For each row, obtain the original requirement where the mapping is incomplete, then
+bind implementation and test evidence to the current candidate. Runtime, platform,
+installed and hardware gates require their corresponding real environments.
+
+| Finding | Historical requirement or reference | Current acceptance |
+| --- | --- | --- |
+| HUB-001 | HUB-001 P0: CI pyflakes fail in scheduler | Candidate pointers: `src/local_ai_hub/scheduler.py` / `.github/workflows/ci.yml`. Full Ruff/Pyflakes passed on source snapshot `bc7237d9770ce1d96cbb7ecd94e4731c0de17ed644e985c0c2dcfaf705bba921`. The separate [v6 audit](AUDIT_6.0.0_FINDINGS_AND_ACTION_PLAN_2026-11-08.md) P0-1 requires `pyflakes src tools` across the CI matrix. Source release check on 4,478 inputs failed only `release-status`; hosted CI and release acceptance remain open. |
+| HUB-002 | HUB-002 P0: Gitlink fixture without submodule manifest | `.github/workflows/ci.yml` and `tests/test_gitlink_fixtures.py` cover tracked Git links and clean-clone fixtures. The [2026-11-15 handoff](handoffs/2026-11-15-fifth-audit-followup.md) also requires clean install/update/uninstall and wheel/CLI smoke on Windows, Linux and macOS. Windows/Linux checkout evidence covers only part of that gate. Obtain exact-candidate platform receipts; macOS and full lifecycle acceptance remain open. |
+| HUB-003 | Individual requirement unknown | The live `task_p0` group in `plan_a543955bee5d` retains ownership. Recover original individual criteria before recording acceptance. |
+| HUB-004 | Individual requirement unknown | The live `task_p0` group in `plan_a543955bee5d` retains ownership. Recover original individual criteria before recording acceptance. |
+| HUB-005 | HUB-005 P1: Preprocess cache identity / invalidation | Candidate pointers: `src/local_ai_hub/preprocess_ingest.py` / `tests/unit/test_hub_005_preprocess_cache_freshness.py`. Open: Verify invalidation under real source changes and restart. |
+| HUB-006 | HUB-006 P1: Bounded workers / admission | Candidate pointers: `src/local_ai_hub/scheduler.py` / `tests/unit/test_hub_006_bounded_workers_admission.py`. Open: Measure contention and bounded admission on target host. |
+| HUB-007 | HUB-007 P1: Atomic state lifecycle / crash recovery | Candidate pointers: `src/local_ai_hub/work_recovery.py` / `tests/unit/test_hub_007_atomic_lifecycle_crash_recovery.py`. Open: Verify interrupted writes and recovery on installed host. |
+| HUB-008 | HUB-008 P1: GPU/CPU/NPU inference admission & unload | Candidate pointers: `src/local_ai_hub/scheduler.py` / `tests/unit/test_hub_008_gpu_cpu_npu_admission_and_unload.py`. Open: Verify physical device admission and unload. |
+| HUB-009 | HUB-009 P1: Evidence/verification integrity | Candidate pointers: `src/local_ai_hub/agent_verification.py` / `tests/unit/test_hub_009_evidence_verification_integrity.py`. Open: Verify exact-candidate evidence through public surfaces. |
+| HUB-010 | HUB-010 P1: Local security and debug data protection | Candidate pointers: `src/local_ai_hub/debug_traces.py` / `tests/unit/test_hub_010_local_security_and_debug_protection.py`. Open: Verify installed debug redaction and local access boundaries. |
+| HUB-011 | HUB-011 P1: API schema and operation registry | Candidate pointers: `src/local_ai_hub/operation_contracts.py` / `tests/test_operation_contracts.py`. Open: Verify live HTTP/MCP behavior for supported actions. |
+| HUB-012 | HUB-012 P2: Rozdělení monolitů v 5 nezávislých slices | Candidate pointers: `src/local_ai_hub/deterministic.py` / `tests/test_preprocessor_and_deterministic.py`. Open: Review all five slices and integration boundaries. |
+| HUB-013 | HUB-013 P2: Type safety rollout | Candidate pointers: `pyproject.toml` / `.github/workflows/ci.yml`. Open: Run configured typing gates on exact candidate. |
+| HUB-014 | HUB-014 P2: SQLite repository boundaries | Candidate pointers: `src/local_ai_hub/sqlite_support.py` / `tests/test_sqlite_support.py`. Open: Verify transaction and migration recovery under contention. |
+| HUB-015 | HUB-015 P2: Tool schema / token budget guard | Candidate pointers: `src/local_ai_hub/mcp_response_budget.py` / `tests/test_mcp_response_budget.py`. Open: Verify live schemas and wire budgets at boundary sizes. |
+| HUB-016 | HUB-016 P1: Frontend build-out a parity harness | Candidate pointers: `desktop/src/window.rs` / `desktop/src/knowledge_workflow_accessibility_tests.rs`. Open: Verify native rendering and workflow parity. |
+| HUB-017 | HUB-017 P1: Design system + responsive shell | Candidate pointers: `desktop/src/theme.rs` / `desktop/src/knowledge_workflow_accessibility_tests.rs`. Open: Verify responsive accessibility on supported displays. |
+| HUB-018 | HUB-018 P1: Overview health/action redesign | Candidate pointers: `desktop/src/views/home_global.rs` / `desktop/src/views/home_global_tests.rs`. Open: Verify native health actions on installed desktop. |
+| HUB-019 | HUB-019 P1: Projects + indexing detail | Candidate pointers: `desktop/src/views/projects.rs` / `tests/acceptance/test_desktop_bridge_projects.py`. Open: Verify native project interactions and live watcher delivery. |
+| HUB-020 | HUB-020 P1: Agent integrations diagnostics | Candidate pointers: `src/local_ai_hub/generator.py` / `tests/test_provider_diagnostics.py`. Open: Verify actual agent handshakes on supported hosts. |
+| HUB-021 | HUB-021 P1: Model manager and Laya Studio | Candidate pointers: `desktop/src/views/models.rs` / `tests/test_desktop_installed_laya.py`. Open: Verify model/device behavior in installed manager and Laya. |
+| HUB-022 | HUB-022 P1: Tasks/coordination/receipts experience | Candidate pointers: `src/local_ai_hub/agent_verification.py` / `tests/test_agent_receipt_completion_t09.py`. Open: Verify installed task and receipt journeys. |
+| HUB-023 | HUB-023 P1: Settings Basic/Advanced and contextual help | Candidate pointers: `desktop/src/views/settings.rs` / `tests/test_operator_settings_contract.py`. Open: Verify native Basic/Advanced help and settings persistence. |
+| HUB-024 | HUB-024 P2: Diagnostics, timelines and token savings | Candidate pointers: `src/local_ai_hub/token_accounting.py` / `tests/test_token_efficiency.py`. Open: Verify measured savings and native diagnostics on matched workloads. |
+| HUB-025 | HUB-025 P1: Browser-assisted setup wizard | Candidate pointers: `tools/setup_wizard.py` / `tests/test_setup_preflight.py`. Open: Verify browser-assisted setup with explicit permissions. |
+| HUB-026 | HUB-026 P1: Update / rollback assistant | Candidate pointers: `src/local_ai_hub/desktop_updates.py` / `tests/test_managed_updates.py`. Open: Verify installed upgrade and rollback on each OS. |
+| HUB-027 | HUB-027 P1: Valid reproducible E2E / eval baseline | Candidate pointers: `tools/release_check.py` / `tests/test_release_check_live_smoke.py`. Open: Obtain exact-candidate CI and release receipts. |
+| HUB-028 | HUB-028 P1: True local model capability matrix | Candidate pointers: `src/local_ai_hub/model_capability_matrix.py` / `tests/test_model_capability_matrix.py`. Open: Verify actual provider/model capabilities on target devices. |
+| HUB-029 | HUB-029 P2: Docs and release onboarding | Candidate pointers: `README.md` / `tests/test_provider_documentation_sync.py`. Open: Verify onboarding instructions on supported clean hosts. |
+| HUB-030 | Individual requirement unknown | `task_roadmap_001_030` is an umbrella gate, not an individual HUB-030 definition. Recover original criteria before recording acceptance. |
+| HUB-031 | Grouped historical reference: Installer safety and reversible agent ownership | Group pointers only: `tools/setup.py` / `tests/acceptance/test_uninstall_ownership_roundtrip.py`. Open: Verify installer safety and reversible ownership on supported hosts. |
+| HUB-032 | Grouped historical reference: Installer safety and reversible agent ownership | Group pointers only: `tools/setup.py` / `tests/acceptance/test_uninstall_ownership_roundtrip.py`. Open: Verify installer safety and reversible ownership on supported hosts. |
+| HUB-033 | Grouped historical reference: Installer safety and reversible agent ownership | Group pointers only: `tools/setup.py` / `tests/acceptance/test_uninstall_ownership_roundtrip.py`. Open: Verify installer safety and reversible ownership on supported hosts. |
+| HUB-034 | Grouped historical reference: Installer safety and reversible agent ownership | Group pointers only: `tools/setup.py` / `tests/acceptance/test_uninstall_ownership_roundtrip.py`. Open: Verify installer safety and reversible ownership on supported hosts. |
+| HUB-035 | Optional installer style policy | Candidate pointers: `tools/setup.py` / `tests/unit/test_setup_style_policy.py`. Open: Verify MCP-only Antigravity setup does not install optional Caveman style without opt-in. |
+| HUB-036 | Grouped historical reference: Browser evidence, privacy and permissions | Group pointers only: `src/local_ai_hub/browser_bridge.py` / `tests/test_browser_bridge_privacy.py`. Open: Verify browser permissions, privacy and evidence in a real authorized browser. |
+| HUB-037 | Grouped historical reference: Browser evidence, privacy and permissions | Group pointers only: `src/local_ai_hub/browser_bridge.py` / `tests/test_browser_bridge_privacy.py`. Open: Verify browser permissions, privacy and evidence in a real authorized browser. |
+| HUB-038 | Grouped historical reference: Browser evidence, privacy and permissions | Group pointers only: `src/local_ai_hub/browser_bridge.py` / `tests/test_browser_bridge_privacy.py`. Open: Verify browser permissions, privacy and evidence in a real authorized browser. |
+| HUB-039 | Grouped historical reference: Browser evidence, privacy and permissions | Group pointers only: `src/local_ai_hub/browser_bridge.py` / `tests/test_browser_bridge_privacy.py`. Open: Verify browser permissions, privacy and evidence in a real authorized browser. |
+| HUB-040 | Grouped historical reference: Browser evidence, privacy and permissions | Group pointers only: `src/local_ai_hub/browser_bridge.py` / `tests/test_browser_bridge_privacy.py`. Open: Verify browser permissions, privacy and evidence in a real authorized browser. |
+| HUB-041 | Grouped historical reference: Browser evidence, privacy and permissions | Group pointers only: `src/local_ai_hub/browser_bridge.py` / `tests/test_browser_bridge_privacy.py`. Open: Verify browser permissions, privacy and evidence in a real authorized browser. |
+| HUB-042 | Automation navigation and network isolation metadata | Candidate pointers: `src/local_ai_hub/automation.py` / `tests/test_automation_broker.py`. Open: Verify redirect, iframe, subresource and proxy behavior on an authorized live host; network egress isolation remains unproven and unenforced. |
+| HUB-043 | Grouped historical reference: Search evidence and FTS failure semantics | Group pointers only: `src/local_ai_hub/sqlite_fts_cdc.py` / `tests/unit/test_http_search_quality.py`. Open: Verify search evidence and FTS failure behavior on representative data. |
+| HUB-044 | Grouped historical reference: Search evidence and FTS failure semantics | Group pointers only: `src/local_ai_hub/sqlite_fts_cdc.py` / `tests/unit/test_http_search_quality.py`. Open: Verify search evidence and FTS failure behavior on representative data. |
+| HUB-045 | Grouped historical reference: Search evidence and FTS failure semantics | Group pointers only: `src/local_ai_hub/sqlite_fts_cdc.py` / `tests/unit/test_http_search_quality.py`. Open: Verify search evidence and FTS failure behavior on representative data. |
+| HUB-046 | Grouped historical reference: Embedding qualification | Group pointers only: `src/local_ai_hub/embedding_contracts.py` / `tests/test_embedding_retrieval_capability_evidence.py`. Open: Qualify installed embedding models on independent bilingual data. |
+| HUB-047 | Grouped historical reference: Search evidence and FTS failure semantics | Group pointers only: `src/local_ai_hub/sqlite_fts_cdc.py` / `tests/unit/test_http_search_quality.py`. Open: Verify search evidence and FTS failure behavior on representative data. |
+| HUB-048 | Second-round cross-subsystem acceptance | Candidate pointers: `docs/AUDIT_ROUND2_ACCEPTANCE.md` / `tests/acceptance/test_uninstall_ownership_roundtrip.py` / `tests/acceptance/test_browser_capture_to_vision.py` / `tests/acceptance/test_search_evidence_pipeline.py` / `tests/acceptance/test_agent_instruction_cleanup.py`. Open: Reconcile exact-candidate acceptance across installer, browser, search and instruction cleanup, including full-suite and platform limitations. |
+| HUB-049 | Restore HEAD lint gate after modularization | Candidate pointers: `pyproject.toml` / `tests/unit/test_surface_inventory_coverage_artifacts.py`. Open: Run lint on exact candidate in CI. |
+| HUB-050 | CAS generation in stale RAG cleanup | Candidate pointers: `src/local_ai_hub/preprocess_rag.py` / `tests/unit/test_preprocess_rag_pending.py`. Open: Verify stale cleanup during concurrent writes and restart. |
+| HUB-051 | Path containment in cleanup branch | Candidate pointers: `src/local_ai_hub/preprocess_rag.py` / `tests/unit/test_preprocess_rag_pending.py`. Open: Verify containment under link and path changes. |
+| HUB-052 | Evidence merge root confinement & relative paths | Candidate pointers: `src/local_ai_hub/evidence_merge.py` / `tests/unit/test_evidence_merge.py`. Open: Verify root authorization through public recovery. |
+| HUB-053 | Revision-bound evidence merge | Candidate pointers: `src/local_ai_hub/evidence_merge.py` / `tests/test_evidence_merge_stale_metadata.py`. Open: Verify hash-bound recovery against changed files. |
+| HUB-054 | Deduplicated chunk fusion scoring | Candidate pointers: `src/local_ai_hub/search_fusion.py` / `tests/acceptance/test_search_evidence_pipeline.py`. Open: Measure distinct-match fusion on representative search. |
+| HUB-055 | Structural brace scanner with byte budget | Candidate pointers: `src/local_ai_hub/source_outline.py` / `tests/unit/test_source_outline.py`. Open: Verify parser accuracy on representative source. |
+| HUB-056 | Outline byte budget & streaming stat precheck | Candidate pointers: `src/local_ai_hub/source_outline.py` / `tests/unit/test_source_outline.py`. Open: Verify byte limits on large source files. |
+| HUB-057 | Untrack install reports from git index | Candidate pointers: `tools/release_check.py` / `tests/test_release_check_working_tree.py`. Open: Inspect tracked outputs in release candidate. |
+| HUB-058 | Reconcile release status & drop false 100% | Candidate pointers: `docs/FINAL_COMPLETION_PLAN.md` / `tools/release_check.py`. Open: Reconcile release claims against exact-candidate receipts. |
+| HUB-059 | Route strategy & UI parity plan | Candidate pointers: `docs/REMAINING_WORK.md` / `tests/test_desktop_mcp_projects_parity.py`. Open: Verify native route parity and installed journeys. |
+| HUB-060 | 7-Section operating parity shell | Candidate pointers: `desktop/src/window.rs` / `tests/test_desktop_mcp_projects_parity.py`. Open: Verify full native seven-area journeys. |
+| HUB-061 | UX, accessibility & viewport contracts | Candidate pointers: `desktop/src/theme.rs` / `tests/test_desktop_mcp_projects_parity.py`. Open: Verify accessibility and viewport behavior on supported displays. |
+| HUB-062 | Frontend/backend DTO contracts | Candidate pointers: `src/local_ai_hub/operation_contracts.py` / `tests/test_operation_contracts.py`. Open: Verify current native and HTTP/MCP projections. |
+| HUB-063 | Strict mypy gate expansion | Candidate pointers: `pyproject.toml` / `tests/test_operation_contracts.py`. Open: Run configured strict typing gate on exact candidate. |
+| HUB-064 | Behavioral HTTP/MCP operation matrix | Candidate pointers: `tools/surface_inventory.py` / `tests/test_surface_inventory.py`. Open: Verify behavioral surface coverage on exact candidate. |
+| HUB-065 | Install/upgrade/uninstall round-trip on 3 OS | Candidate pointers: `tools/setup.py` / `tests/acceptance/test_uninstall_ownership_roundtrip.py`. Open: Run clean install, upgrade and uninstall on all three OS. |
+| HUB-066 | Browser capture/permission & egress live qual | Candidate pointers: `src/local_ai_hub/browser_bridge.py` / `tests/acceptance/test_browser_capture_to_vision.py`. Open: Run permission and egress checks in an authorized browser. |
+| HUB-067 | Bilingual retrieval benchmark on local models | Candidate pointers: `tools/qualify_embedding_retrieval.py` / `tests/test_embedding_retrieval_capability_evidence.py`. Open: Measure bilingual relevance on installed embedding models. |
+| HUB-068 | RTX 5070 Ti 16GB, OOM & coexistence | Candidate pointers: `src/local_ai_hub/scheduler.py` / `tests/test_gpu_capacity_lease.py`. Open: Verify physical GPU coexistence, OOM and recovery. |
+| HUB-069 | Real Codex host-session acceptance | Candidate pointers: `src/local_ai_hub/generator.py` / `tests/test_mcp_live_wire_schema.py`. Open: Capture actual Codex host-session handshake. |
+| HUB-070 | Real Antigravity host-session acceptance | Candidate pointers: `src/local_ai_hub/generator.py` / `tests/test_antigravity_setup.py`. Open: Capture actual Antigravity host-session events. |
+| HUB-071 | CASE131/132/134/135/136 closure on evidence | Candidate pointers: `src/local_ai_hub/agent_task_plan.py` / `tests/test_agent_task_cas.py`. Open: Recover exact CASE131/132/134/135/136 acceptance receipts. |
+| HUB-072 | Performance profiling & regression budget | Candidate pointers: `tools/perf_gate.py` / `docs/PERFORMANCE_REGRESSION_BUDGET.md`. Open: Measure repeated full-pipeline cold/warm performance. |
+| HUB-073 | Consolidated status report document | Candidate pointers: `docs/STATUS_REPORT_2026-11-14.md` / `docs/REPO_WIDE_END_TO_END_AUDIT_2026-12-16.md`. Open: Keep status tied to current candidate evidence. |
+| HUB-074 | Second-audit live gate reconciliation | Candidate pointers: `docs/PLAN_TASK_RECONCILIATION_2026-12-16.md` / `docs/AUDIT_ROUND2_ACCEPTANCE.md`. Open: Verify live plan ownership and current acceptance. |
+| HUB-075 | Release v6 candidate verification gate | Candidate pointers: `tools/release_check.py` / `tests/test_release_check_live_smoke.py`. Open: Obtain exact-candidate release and hosted CI receipts. |
+| HUB-076 | Decouple strict typing from NumPy stubs on Python 3.11/3.13 | `src/local_ai_hub/agent_identity.py`, `src/local_ai_hub/operator_settings_contracts.py`, `.github/workflows/ci.yml`. Open: verify on the current candidate. |
+| HUB-077 | Async job terminal callbacks outside lock & resource telemetry admission | `src/local_ai_hub/async_jobs.py`, `tests/test_async_jobs.py`. Open: verify on the current candidate. |
+| HUB-078 | Python 3.13 release dependency constraints | `tools/ci-constraints-py3.13.txt`, `tools/release_check.py`, `.github/workflows/ci.yml`. Open: verify on the current candidate. |
+| HUB-079 | Python 3.11 release dependency constraints | `tools/ci-constraints-py3.11.txt`, `tools/release_check.py`, `.github/workflows/ci.yml`. Open: verify on the current candidate. |
+| HUB-080 | Python 3.14 alpha compatibility probe | `pyproject.toml`, `.github/workflows/ci.yml`. Open: historical generator specifies Python 3.14; wave 5 instead names wheel/sdist provenance. Verify both separately. |
+| HUB-081 | CI baseline environment recording and drift prevention | `.github/workflows/ci.yml`, `tools/release_check.py`. Open: historical generator specifies CI baseline drift; wave 5 instead names release truth. Verify both separately. |
+| HUB-082 | Content-addressed SQLite hash index on source_index(content_hash) | `src/local_ai_hub/preprocess_storage.py`. Open: verify on the current candidate. |
+| HUB-083 | Search fusion candidate deduplication O(1) hash map | `src/local_ai_hub/search_fusion.py`, `src/local_ai_hub/search_modes.py`, `tests/unit/test_search_mode_fusion.py`. Open: verify on the current candidate. |
+| HUB-084 | Search fusion max_input_candidates bounding ceiling | `src/local_ai_hub/search_fusion.py`, `src/local_ai_hub/search_modes.py`, `tests/unit/test_search_fusion.py`, `tests/unit/test_search_mode_fusion.py`. Open: verify on the current candidate. |
+| HUB-085 | Evidence merge interval clustering linearized to O(n) | `src/local_ai_hub/evidence_merge.py`, `tests/unit/test_evidence_merge.py`. Open: verify on the current candidate. |
+| HUB-086 | Safe line number and score parsing against NaN/inf/bool | `src/local_ai_hub/evidence_merge.py`, `tests/unit/test_evidence_merge.py`. Open: verify on the current candidate. |
+| HUB-087 | Evidence merge 10MB file and 50k merged line boundaries | `src/local_ai_hub/evidence_merge.py`, `tests/unit/test_evidence_merge.py`. Open: verify on the current candidate. |
+| HUB-088 | Evidence merge provenance & freshness flags | `src/local_ai_hub/evidence_merge.py`, `tests/unit/test_evidence_merge.py`. Open: verify on the current candidate. |
+| HUB-089 | Source outline AST semantic consistency (truncated implies partial) | `src/local_ai_hub/source_outline.py`, `tests/unit/test_source_outline.py`. Open: verify on the current candidate. |
+| HUB-090 | Source outline byte limits & exact identifier word boundary match | `src/local_ai_hub/source_outline.py`, `tests/unit/test_source_outline.py`. Open: verify on the current candidate. |
+| HUB-091 | Idle RAG inventory digest bypass & cadence bounded audit | `src/local_ai_hub/preprocess_rag.py`, `tests/unit/test_preprocess_rag_pending.py`. Open: verify on the current candidate. |
+| HUB-092 | Content-addressed preprocessing pipeline disk verification | `src/local_ai_hub/preprocess_rag.py`, `tests/unit/test_preprocess_rag_live_inventory_binding.py`. Open: verify on the current candidate. |
+| HUB-093 | Truthful agent host inspection (Codex/Antigravity) | `docs/DASHBOARD_PARITY_PLAN.md` (historical), `desktop/src/views/commands.rs`. Historical dashboard preview was user-cancelled; assess the native replacement on the current candidate. |
+| HUB-094 | Visibility-aware live health polling with adaptive backoff | `docs/DASHBOARD_PARITY_PLAN.md` (historical), `desktop/src/refresh.rs`, `desktop/src/views/service_health.rs`. Historical dashboard preview was user-cancelled; assess the native replacement on the current candidate. |
+| HUB-095 | Complete 11->7 dashboard parity plan | `docs/DASHBOARD_PARITY_PLAN.md` (historical), `desktop/src/navigation.rs`, `desktop/src/views.rs`. Historical dashboard preview was user-cancelled; assess the native replacement on the current candidate. |
+| HUB-096 | Task board & coordination UI in modern dashboard | `desktop/src/views/tasks.rs`, `desktop/src/views/coordination.rs`. Historical dashboard preview was user-cancelled; assess the native replacement on the current candidate. |
+| HUB-097 | Model manager without automatic downloads | `desktop/src/views/models.rs`, `desktop/src/views/model_library.rs`. Historical dashboard preview was user-cancelled; assess the native replacement on the current candidate. |
+| HUB-098 | Settings configuration typed snapshot | `desktop/src/views/settings.rs`, `src/local_ai_hub/operator_settings_contracts.py`. Historical dashboard preview was user-cancelled; assess the native replacement on the current candidate. |
+| HUB-099 | Request state management, error UX, and cancellation | `desktop/src/views/requests.rs`, `desktop/src/transport.rs`, `tests/test_desktop_active_request_identity.py`. Historical dashboard preview was user-cancelled; assess the native replacement on the current candidate. |
+| HUB-100 | Modern UI visual/a11y and asset tests | `desktop/src/ui_layout_audit.rs`, `desktop/src/ui_visual_review.rs`. Historical dashboard preview was user-cancelled; assess the native replacement on the current candidate. |
+| HUB-101 | Lightweight CSP-strict frontend assets | `desktop/src/shell.rs`, `desktop/src/theme.rs`. Historical dashboard preview was user-cancelled; assess the native replacement on the current candidate. |
+| HUB-102 | User guidance & conceptual distinction docs | `docs/INSTALLATION.md`, `desktop/src/i18n.rs`. Historical dashboard preview was user-cancelled; assess the native replacement on the current candidate. |
+| HUB-103 | Bilingual retrieval benchmark on local models | `tools/benchmark_search_quality.py`, `tests/test_embedding_retrieval_capability_evidence.py`. Open: requires real bilingual model qualification; historical state was blocked. |
+| HUB-104 | Real Codex host-session acceptance | `src/local_ai_hub/generator.py`, `tests/test_mcp_live_wire_schema.py`. Open: requires a live host-session handshake; historical preview was cancelled. |
+| HUB-105 | Real Antigravity host-session acceptance | `src/local_ai_hub/generator.py`, `tests/test_antigravity_setup.py`. Open: requires a live host-session handshake; historical preview was cancelled. |
+| HUB-106 | Browser automation live permissions and privacy boundary | `src/local_ai_hub/browser_bridge.py`, `tests/acceptance/test_browser_capture_to_vision.py`. Open: requires live browser permission and egress evidence; historically blocked. |
+| HUB-107 | RTX 5070 Ti 16GB VRAM coexistence and OOM recovery | `src/local_ai_hub/scheduler.py`, `tests/test_gpu_capacity_lease.py`. Open: requires authorized live GPU coexistence and recovery evidence; historically blocked. |
+| HUB-108 | Multiplatform service install/upgrade/uninstall (Linux/macOS) | `tools/setup.py`, `tests/acceptance/test_uninstall_ownership_roundtrip.py`. Open: requires isolated Linux/macOS install, upgrade and uninstall evidence; historically blocked. |
+| HUB-109 | Performance observability quality gate runner | `tools/perf_gate.py`, `docs/PERFORMANCE_REGRESSION_BUDGET.md`. Open: synthetic gate exists; repository and model workloads are explicitly not run. |
+| HUB-110 | Security and path confinement hardening | `tests/test_release_hardening.py`, `tests/test_audit_release_security.py`. Open: verify on the current candidate. |
+| HUB-111 | Consolidated audit acceptance state generator and What Remains report | `tools/generate_audit_acceptance.py`, `tests/test_audit_acceptance_truth.py`, `audit_acceptance.json`. Open: require candidate-bound receipts and reject missing assertions. |
+| HUB-112 | Release v6 candidate hygiene and no-regression closure | `tools/release_check.py`, `tools/selftest.py`, `tests/test_release_candidate_status.py`. Open: require exact-candidate release, self-test and hosted CI evidence. |
+| HUB-113 | Pytest smoke and cache I/O | [Historical handoff](handoffs/2026-11-15-fifth-audit-agent-remaining.md): 12/12 platform smoke; `tests/conftest.py`. Recheck current matrix. |
+| HUB-114 | Opt-in test-result cache (with 137) | Historical handoff: `--test-result-cache`, `NO_TEST_CACHE=1`; signature covers source, fixtures, config and platform. Current acceptance unverified. |
+| HUB-115 | Critical rollback coverage | Historical handoff: CI critical cohort includes `tests/test_command_rollback.py`; historical coverage ratchet needed fresh CI. |
+| HUB-116 | Dashboard model API contract (with 123) | Historical handoff: `ui_static/app.js` reads `/api/models` list DTO; no digest/VRAM readiness inferred. Live E2E unverified. |
+| HUB-117 | Dashboard telemetry pagination | Historical handoff: `ui_static/app.js` uses timeline cursor and `has_more`; live E2E unverified. |
+| HUB-118 | Host registration inspection (with 119/135) | Historical handoff: `dashboard_frontend.py` reads Codex TOML and Antigravity JSON, bounded and symlink-rejecting. Live handshake unverified. |
+| HUB-119 | Host registration inspection (with 118/135) | Historical handoff: Registration, skills, installation and handshake remain separate. Historical implementation; live integration unverified. |
+| HUB-120 | Release evidence gate (with 134/140) | Historical handoff: `tools/generate_audit_acceptance.py` fails closed without SHA-bound receipts. Trusted CI/artifact binding remains unverified. |
+| HUB-121 | RAG source-change races (with 138) | Historical handoff: `preprocess.py` CAS invalidation and `rag.py` cache override checks. Fault injection during embedding and SQL publication remains open. |
+| HUB-122 | Dashboard request cancellation | Historical handoff: `ui_static/app.js` supports abort/timeout, latest-wins and HTTP 200 application errors. Live browser E2E unverified. |
+| HUB-123 | Dashboard model API contract (with 116) | Historical handoff: `ui_static/app.js` consumes actual model list DTO. Live E2E unverified. |
+| HUB-124 | Dashboard behavior (with 132) | Historical handoff: `tests/test_dashboard_runtime_contracts.py` exercises JS with API DTOs. Full backend/browser E2E remains open. |
+| HUB-125 | Root-scoped task pagination | Historical handoff: `http_scoped_tasks.py` filters before pagination and reports bounded scans; `tests/test_http_scoped_tasks.py`. Large-repository measurement unverified. |
+| HUB-126 | Modern dashboard parity | [Historical followup](handoffs/2026-11-15-fifth-audit-followup.md) identifies 11→7 parity gaps including Work, Coordination, Models, Bundles, Settings and denied/offline states. Native browser acceptance unverified. |
+| HUB-127 | PHP structural search and continuation (with 139) | Historical handoff: `structural_search.py` includes PHP/JS/TS; followup requires parser accuracy and snapshot-safe continuation. Current acceptance unverified. |
+| HUB-128 | Evidence truncation and recovery (with 129) | Historical handoff: `evidence_merge.py` preserves truncation metadata. Verify hash-bound recovery and metadata through public MCP projections. |
+| HUB-129 | Evidence provenance and reauthorization (with 128) | Historical handoff: Followup requires root reauthorization, content-hash validation and explicit incomplete ranges across projections. Current acceptance unverified. |
+| HUB-130 | CI fresh test evidence (with 131) | Historical handoff: Historical CI added JUnit and coverage artifacts; complete current candidate evidence unverified. |
+| HUB-131 | CI fresh test evidence (with 130) | Historical handoff: Fresh cache mode and CI artifacts recorded historically. Current required matrix unverified. |
+| HUB-132 | Dashboard behavior (with 124) | Historical handoff: JS/API DTO tests and host inspection existed historically. Full browser E2E remains open. |
+| HUB-133 | Full-pipeline performance | Historical handoff: `tools/perf_gate.py` is synthetic microbenchmark only. Real cold/warm 10k/100k workloads and RSS/I/O remain unverified. |
+| HUB-134 | Release evidence gate (with 120/140) | Historical handoff: Followup requires trusted CI receipts and artifact digests for exact SHA. Current release acceptance unverified. |
+| HUB-135 | Host registration inspection (with 118/119) | Historical handoff: Historical TOML/JSON inspection distinguishes registration from live handshake. Current host integration unverified. |
+| HUB-136 | Companion skill ownership | Historical handoff: `tests/test_companion_skill_installation.py` covers frontmatter, idempotence, user changes and MCP-only. Three-platform install/update/uninstall remains unverified. |
+| HUB-137 | Opt-in test-result cache (with 114) | Historical handoff: Historical `--test-result-cache` and `NO_TEST_CACHE=1` protect authoritative runs. Current acceptance unverified. |
+| HUB-138 | RAG index recovery (with 121) | Historical handoff: Historical idle fingerprint includes RAG file/chunk counts. Restart, concurrent writers, symlink swap and missing chunks need fault-injection proof. |
+| HUB-139 | PHP structural search and continuation (with 127) | Historical handoff: Followup requires namespaced/multiline PHP, comments and snapshot-safe continuation or revision guard. Current acceptance unverified. |
+| HUB-140 | Release evidence gate (with 120/134) | Historical handoff: Followup requires exact SHA, trusted CI and wheel/sdist/provenance checks. Current release acceptance unverified. |
+
+### Remaining acceptance boundaries
+
+- HUB-002/065/108/136 require platform-specific install, checkout or recovery evidence. Windows or Linux results cannot establish macOS acceptance.
+- HUB-008/067/068/103/107 require authorized physical model, GPU and retrieval workloads. Native metadata alone cannot establish qualification.
+- HUB-066/069/070/104/105 require real browser or host-session evidence. Static registration is insufficient.
+- HUB-121/138 and HUB-128/129 need current fault-injection and cross-surface recovery evidence. Preserve revision and authorization checks.
+- HUB-124/126/132 need native interaction and installed behavior evidence. Fixture rendering is a separate boundary.
+- HUB-133 needs real cold/warm pipeline measurements and resource observations.
+- Unidentified individual findings require the original audit text before closure.
+
 ## Local AI Hub HUB-001–030 Audit Roadmap Implementation
 
 Plan `plan_8a8d211b8ccc`, lifecycle `active`, revision `73ed45fd61da067dfb3953251b3524a8c29ee0254a5a6f78939f6d50d39af651`.

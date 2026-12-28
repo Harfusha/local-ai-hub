@@ -26,7 +26,16 @@ default_tools_approval_mode = "prompt"
     assert "command" not in server and "args" not in server
 
 
-def test_supervisor_owns_enabled_mcp_transport(monkeypatch):
+@pytest.fixture
+def isolated_mcp_owner(monkeypatch):
+    # Transport unit tests use a minimal synthetic config, never import an
+    # installation-bound stdio entrypoint with that partial owner.
+    import local_ai_hub
+    from types import SimpleNamespace
+    monkeypatch.setattr(local_ai_hub, "mcp_server", SimpleNamespace(CFG={}), raising=False)
+
+
+def test_supervisor_owns_enabled_mcp_transport(monkeypatch, isolated_mcp_owner):
     from local_ai_hub import mcp_http
 
     events = []
@@ -48,7 +57,7 @@ def test_supervisor_owns_enabled_mcp_transport(monkeypatch):
     assert events == [("create", 11436), "start", "stop"]
 
 
-def test_supervisor_keeps_running_when_http_listener_cannot_bind(monkeypatch):
+def test_supervisor_keeps_running_when_http_listener_cannot_bind(monkeypatch, isolated_mcp_owner):
     from local_ai_hub import mcp_http
 
     class Transport:
@@ -71,6 +80,93 @@ def test_supervisor_keeps_running_when_http_listener_cannot_bind(monkeypatch):
     assert "stdio-configured MCP clients remain unaffected" in messages[0]
 
 
+def test_mcp_bind_conflict_recovers_on_service_tick(monkeypatch, isolated_mcp_owner):
+    import errno
+    from local_ai_hub import mcp_http, supervisor as module
+
+    clock = [10.0]
+    starts = []
+    class Transport:
+        def __init__(self, *, port):
+            self.port = port
+
+        def start(self):
+            starts.append(self.port)
+            if len(starts) == 1:
+                raise OSError(errno.EADDRINUSE, "in use")
+
+    monkeypatch.setattr(mcp_http, "HTTPMCPService", Transport)
+    monkeypatch.setattr(module, "time", type("Clock", (), {"monotonic": lambda: clock[0]}))
+    s = Supervisor.__new__(Supervisor)
+    s.config = {"mcp_http": {"enabled": True, "port": 11436}}
+    s.stopping = False
+    s._mcp_http = None
+    messages = []
+    s.log = messages.append
+    s._start_mcp_http()
+    s._retry_mcp_bind()
+    assert starts == [11436]
+    assert f"errno={errno.EADDRINUSE}" in messages[0]
+    clock[0] += 2
+    s._retry_mcp_bind()
+    s._retry_mcp_bind()
+    assert starts == [11436, 11436]
+    assert s._mcp_http is not None
+    assert "recovered" in messages[-1]
+
+
+def test_mcp_bind_backoff_is_bounded_and_cancelled_on_stop(monkeypatch, isolated_mcp_owner):
+    import errno
+    from local_ai_hub import mcp_http, supervisor as module
+
+    clock = [0.0]
+    class Occupied:
+        def __init__(self, *, port):
+            assert port == 11436
+
+        def start(self):
+            raise OSError(errno.EADDRINUSE, "in use")
+
+    monkeypatch.setattr(mcp_http, "HTTPMCPService", Occupied)
+    monkeypatch.setattr(module, "time", type("Clock", (), {"monotonic": lambda: clock[0]}))
+    s = Supervisor.__new__(Supervisor)
+    s.config = {"mcp_http": {"enabled": True, "port": 11436}}
+    s.stopping = False
+    s._mcp_http = None
+    messages = []
+    s.log = messages.append
+    s._start_mcp_http()
+    for delay in s._MCP_BIND_DELAYS:
+        clock[0] += delay
+        s._retry_mcp_bind()
+    assert s._mcp_bind_retry is None
+    assert len(messages) == 1 + len(s._MCP_BIND_DELAYS)
+    s._start_mcp_http()
+    s._stop_mcp_http()
+    clock[0] += 600
+    s._retry_mcp_bind()
+    assert len(messages) == 2 + len(s._MCP_BIND_DELAYS)
+
+
+def test_stdio_initialization_exit_stays_local_to_transport(monkeypatch):
+    import builtins
+    original = builtins.__import__
+
+    def failed_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if level == 1 and fromlist == ("mcp_server",):
+            raise SystemExit(1)
+        return original(name, globals, locals, fromlist, level)
+
+    s = Supervisor.__new__(Supervisor)
+    s.config = {"mcp_http": {"enabled": True}}
+    s._mcp_http = None
+    with monkeypatch.context() as scoped:
+        scoped.setattr(builtins, "__import__", failed_import)
+        with pytest.raises(RuntimeError, match="HTTP MCP bootstrap failed"):
+            s._start_mcp_http()
+    assert s._mcp_http is None
+
+
 def test_supervisor_does_not_start_disabled_transport():
     supervisor = Supervisor.__new__(Supervisor)
     supervisor.config = {}
@@ -90,7 +186,7 @@ def test_supervisor_rejects_mismatched_transport_config(monkeypatch, tmp_path):
         supervisor._start_mcp_http()
 
 
-def test_supervisor_runs_and_stops_transport(monkeypatch, tmp_path):
+def test_supervisor_runs_and_stops_transport(monkeypatch, tmp_path, isolated_mcp_owner):
     from local_ai_hub import mcp_http, supervisor as module
 
     events = []
@@ -157,85 +253,67 @@ def test_codex_entries_select_http_only_when_enabled(monkeypatch, tmp_path):
         setup.build_codex_mcp_entries(*args, {"mcp_http": {"enabled": True, "port": 0}})
 
 
-def test_codex_plugin_transport_variant_tracks_and_restores_manifest(tmp_path, monkeypatch):
+def _installed_transport_fixture(root):
+    from local_ai_hub.generator import (
+        CODEX_PLUGIN_MCP_ASSET, codex_plugin_transport_bytes, write_all_generated,
+    )
+
+    cfg = {"hardware": {"profile": "high"},
+           "_execution_manifest": {"generation_id": "test-generation", "tasks": {}}}
+    manifest = root / CODEX_PLUGIN_MCP_ASSET
+    manifest.parent.mkdir(parents=True)
+    manifest.write_bytes(codex_plugin_transport_bytes())
+    write_all_generated(cfg, root, installed_codex_transport=manifest.read_bytes())
+    return cfg, manifest
+
+
+def test_codex_plugin_transport_variant_tracks_and_restores_manifest(tmp_path):
     import hashlib
     import json
-    from tools import setup
+    from local_ai_hub.generator import codex_plugin_transport_bytes, write_all_generated
     from tools.verify_agent_handshake import verified_plugin_generation
 
-    source_root = tmp_path / "source"
-    install_dir = tmp_path / "install"
-    source_plugin = source_root / "plugins" / "codex" / "local-ai-hub"
-    installed_plugin = install_dir / "plugins" / "codex" / "local-ai-hub"
-    canonical = {
-        "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
-        "mcpServers": {"local-ai": {"type": "stdio", "command": "python"}},
+    cfg, manifest = _installed_transport_fixture(tmp_path)
+    canonical = manifest.read_bytes()
+    url = "http://127.0.0.1:11437/mcp"
+    write_all_generated(cfg, tmp_path, installed_codex_transport=codex_plugin_transport_bytes(url))
+    assert json.loads(manifest.read_bytes())["mcpServers"]["local-ai"] == {
+        "type": "streamable-http", "url": url,
     }
-    for plugin in (source_plugin, installed_plugin):
-        plugin.mkdir(parents=True)
-        (plugin / "plugin.json").write_text('{"name":"local-ai-hub","version":"1.0.0"}\n', encoding="utf-8")
-        (plugin / "mcp.json").write_text(json.dumps(canonical, indent=2) + "\n", encoding="utf-8")
-        (plugin / "README.md").write_text("owned source\n", encoding="utf-8")
-        setup._write_installed_provider_capability_marker(plugin, "test-generation", {
-            "plugin.json": hashlib.sha256((plugin / "plugin.json").read_bytes()).hexdigest(),
-            "README.md": hashlib.sha256((plugin / "README.md").read_bytes()).hexdigest(),
-        }, False)
-    monkeypatch.setattr(setup, "SOURCE_ROOT", source_root)
+    marker, error = verified_plugin_generation(manifest.parent)
+    assert marker is not None, error
+    assert marker["files"]["mcp.json"] == hashlib.sha256(manifest.read_bytes()).hexdigest()
 
-    ok, _detail = setup._configure_codex_plugin_mcp_transport(
-        install_dir, "http://127.0.0.1:11437/mcp", False,
-    )
-    assert ok is True
-    generated = json.loads((installed_plugin / "mcp.json").read_text(encoding="utf-8"))
-    assert generated["mcpServers"]["local-ai"] == {
-        "type": "streamable-http", "url": "http://127.0.0.1:11437/mcp",
-    }
-    marker, _error = verified_plugin_generation(installed_plugin)
-    assert marker is not None and "mcp.json" in marker["files"]
-
-    ok, _detail = setup._configure_codex_plugin_mcp_transport(install_dir, None, False)
-    assert ok is True
-    assert (installed_plugin / "mcp.json").read_bytes() == (source_plugin / "mcp.json").read_bytes()
-    marker, _error = verified_plugin_generation(installed_plugin)
-    assert marker is not None and "mcp.json" not in marker["files"]
+    write_all_generated(cfg, tmp_path, installed_codex_transport=canonical)
+    assert manifest.read_bytes() == canonical
+    marker, error = verified_plugin_generation(manifest.parent)
+    assert marker is not None, error
+    # The current generator owns both transport variants, including restored stdio.
+    assert marker["files"]["mcp.json"] == hashlib.sha256(canonical).hexdigest()
 
 
-def test_codex_plugin_transport_variant_preserves_unowned_manifest(tmp_path, monkeypatch):
-    import hashlib
-    import json
-    from tools import setup
+def test_codex_plugin_transport_variant_preserves_unowned_manifest(tmp_path):
+    import pytest
+    from local_ai_hub.generator import codex_plugin_transport_bytes, write_all_generated
+    from tools.verify_agent_handshake import verified_plugin_generation
 
-    source_root = tmp_path / "source"
-    install_dir = tmp_path / "install"
-    source_plugin = source_root / "plugins" / "codex" / "local-ai-hub"
-    installed_plugin = install_dir / "plugins" / "codex" / "local-ai-hub"
-    canonical = '{"mcpServers":{"local-ai":{"type":"stdio","command":"python"}}}\n'
-    for plugin in (source_plugin, installed_plugin):
-        plugin.mkdir(parents=True)
-        (plugin / "plugin.json").write_text('{"name":"local-ai-hub","version":"1.0.0"}\n', encoding="utf-8")
-        (plugin / "mcp.json").write_text(canonical, encoding="utf-8")
-        (plugin / "README.md").write_text("owned source\n", encoding="utf-8")
-        setup._write_installed_provider_capability_marker(plugin, "test-generation", {
-            "plugin.json": hashlib.sha256((plugin / "plugin.json").read_bytes()).hexdigest(),
-            "README.md": hashlib.sha256((plugin / "README.md").read_bytes()).hexdigest(),
-        }, False)
-    monkeypatch.setattr(setup, "SOURCE_ROOT", source_root)
-    user_manifest = '{"mcpServers":{"local-ai":{"command":"custom"}}}\n'
-    (installed_plugin / "mcp.json").write_text(user_manifest, encoding="utf-8")
+    cfg, manifest = _installed_transport_fixture(tmp_path)
+    canonical = manifest.read_bytes()
+    selected = codex_plugin_transport_bytes("http://127.0.0.1:11436/mcp")
+    user_manifest = b'{"mcpServers":{"local-ai":{"command":"custom"}}}\n'
+    manifest.write_bytes(user_manifest)
+    with pytest.raises(ValueError, match="Managed generation conflict"):
+        write_all_generated(cfg, tmp_path, installed_codex_transport=selected)
+    assert manifest.read_bytes() == user_manifest
 
-    ok, detail = setup._configure_codex_plugin_mcp_transport(
-        install_dir, "http://127.0.0.1:11436/mcp", False,
-    )
-    assert ok is False and "locally edited" in detail
-    assert (installed_plugin / "mcp.json").read_text(encoding="utf-8") == user_manifest
-
-    (installed_plugin / "mcp.json").write_text(canonical, encoding="utf-8")
-    (installed_plugin / "capability-generation.json").write_text("{}\n", encoding="utf-8")
-    ok, detail = setup._configure_codex_plugin_mcp_transport(
-        install_dir, "http://127.0.0.1:11436/mcp", False,
-    )
-    assert ok is False and "unverifiable" in detail
-    assert (installed_plugin / "mcp.json").read_text(encoding="utf-8") == canonical
+    manifest.write_bytes(canonical)
+    marker = manifest.parent / "capability-generation.json"
+    marker.write_bytes(b"{}\n")
+    assert verified_plugin_generation(manifest.parent)[0] is None
+    with pytest.raises(ValueError, match=r"managed generation conflict: .*capability-generation\.json"):
+        write_all_generated(cfg, tmp_path, installed_codex_transport=selected)
+    assert manifest.read_bytes() == canonical
+    assert marker.read_bytes() == b"{}\n"
 
 
 def test_configure_agents_fails_before_writes_when_http_mcp_unavailable(monkeypatch, tmp_path):

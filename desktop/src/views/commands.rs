@@ -151,6 +151,7 @@ struct CommandRow {
     age_ms: Option<u64>,
     cwd: String,
     timeout: String,
+    timeout_seconds: Option<f64>,
     execution_id: Option<String>,
     exit_code: Option<i64>,
     output_truncated: Option<bool>,
@@ -192,10 +193,10 @@ fn command_rows(snapshot: &Value, active: bool, locale: crate::settings::Locale)
             }
         }).unwrap_or_else(|| translations::text(locale, "age unavailable").into());
         let duration_ms = entry["duration_ms"].as_u64();
-        let timeout = entry["timeout_seconds"].as_f64()
+        let timeout_seconds = entry["timeout_seconds"].as_f64()
             .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
-            .map(|seconds| format!("{seconds} s"))
-            .or_else(|| entry["timeout_ms"].as_u64().map(|ms| format!("{} s", ms as f64 / 1000.0)))
+            .or_else(|| entry["timeout_ms"].as_u64().map(|ms| ms as f64 / 1000.0));
+        let timeout = timeout_seconds.map(|seconds| format!("{seconds} s"))
             .unwrap_or_else(|| missing.into());
         CommandRow {
             name: text("name").filter(|name| {
@@ -211,6 +212,7 @@ fn command_rows(snapshot: &Value, active: bool, locale: crate::settings::Locale)
             age_ms,
             cwd: text("cwd").unwrap_or(missing).into(),
             timeout,
+            timeout_seconds,
             execution_id: text("execution_id").map(str::to_owned),
             exit_code: if active { None } else { entry["exit_code"].as_i64() },
             output_truncated: if active { None } else { entry["output_truncated"].as_bool() },
@@ -267,30 +269,53 @@ fn path_picker_label(kind: &str, locale: crate::settings::Locale) -> Option<&'st
     }
 }
 
+// A completed entry's age measures time since execution, not time spent running.
+fn command_timeout_usage(row: &CommandRow) -> Option<f64> {
+    let seconds = row.timeout_seconds.filter(|limit| *limit > 0.0)?;
+    let elapsed = if row.outcome == "running" { row.age_ms } else { row.duration_ms }?;
+    let ratio = elapsed as f64 / 1000.0 / seconds;
+    ratio.is_finite().then_some(ratio)
+}
+
 fn command_detail(ui: &mut egui::Ui, row: &CommandRow, locale: crate::settings::Locale) {
     let tr = |key| translations::text(locale, key);
-    if let Some(name) = &row.name {
-        ui.strong(name);
-    }
-    for (label, value) in [
-        ("Execution class", row.class.as_str()),
-        ("Status", tr(row.outcome)),
-        ("Age", &row.age),
-        ("Timeout", &row.timeout),
-        ("Working directory", &row.cwd),
-    ] {
-        ui.add(egui::Label::new(format!("{}: {value}", tr(label))).wrap());
-    }
-    if let Some(ms) = row.age_ms {
-        ui.small(format!("{}: {ms}", tr("Age in milliseconds")));
-    }
-    if row.outcome != "running" {
-        ui.label(format!("{}: {}", tr("Duration"), row.duration));
-        if let Some(ms) = row.duration_ms {
-            ui.small(format!("{}: {ms}", tr("Duration in milliseconds")));
+    ui.horizontal_wrapped(|ui| {
+        if let Some(name) = &row.name {
+            ui.strong(name);
         }
-        let code = row.exit_code.map(|code| code.to_string()).unwrap_or_else(|| tr("Not reported").into());
-        ui.label(format!("{}: {code}", tr("Exit code")));
+        theme::badge(ui, &format!("{}: {}", tr("Execution class"), row.class), theme::muted(ui));
+        theme::badge(ui, &format!("{}: {}", tr("Status"), tr(row.outcome)), theme::state_color(ui, row.outcome));
+        if row.outcome != "running" {
+            let code = row.exit_code.map(|code| code.to_string()).unwrap_or_else(|| tr("Not reported").into());
+            ui.label(format!("{}: {code}", tr("Exit code")));
+        }
+    });
+    let timings = [
+        ("Age", &row.age, "Age in milliseconds", row.age_ms),
+        ("Duration", &row.duration, "Duration in milliseconds", row.duration_ms),
+        ("Timeout", &row.timeout, "", None),
+    ];
+    let fields = timings.iter().filter(|(label, ..)| *label != "Duration" || row.outcome != "running")
+        .collect::<Vec<_>>();
+    let columns = if ui.available_width() >= 170.0 * fields.len() as f32 { fields.len() } else { 1 };
+    for group in fields.chunks(columns) {
+        ui.columns(columns, |cells| {
+            for (cell, &(label, value, exact, ms)) in cells.iter_mut().zip(group.iter().copied()) {
+                cell.strong(format!("{}: {value}", tr(label)));
+                if let Some(ms) = ms {
+                    cell.small(format!("{}: {ms}", tr(exact)));
+                }
+            }
+        });
+    }
+    if let Some(usage) = command_timeout_usage(row) {
+        let color = if usage >= 1.0 { ui.visuals().warn_fg_color } else { theme::accent(ui) };
+        let elapsed = if row.outcome == "running" { &row.age } else { &row.duration };
+        let label = format!("{elapsed} / {}", row.timeout);
+        theme::meter(ui, usage.min(1.0) as f32, Some(&label), ui.available_width(), color);
+    }
+    ui.add(egui::Label::new(format!("{}: {}", tr("Working directory"), row.cwd)).wrap().selectable(true));
+    if row.outcome != "running" {
         if row.output_truncated == Some(true) {
             ui.colored_label(ui.visuals().warn_fg_color, tr("The command output was truncated."));
         }
@@ -339,8 +364,20 @@ fn command_cells(
         } else {
             (tr(labels[index]).to_owned(), theme::muted(ui))
         };
-        let mut text = egui::RichText::new(&value).color(color);
-        if index == 5 {
+        let missing = row.is_some_and(|entry| match index {
+            2 => entry.age_ms.is_none(),
+            3 => entry.duration_ms.is_none(),
+            4 => entry.timeout_seconds.is_none(),
+            5 => entry.cwd == tr("Not reported"),
+            _ => false,
+        });
+        // The expanded view and hover retain the exact reason for an empty cell.
+        let mut text = if missing {
+            egui::RichText::new("—").color(theme::muted(ui))
+        } else {
+            egui::RichText::new(&value).color(color)
+        };
+        if index == 5 && row.is_some() {
             text = text.monospace();
         }
         if index == 5 {
@@ -355,6 +392,12 @@ fn command_cells(
                 egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.set_width(width);
                     ui.add(egui::Label::new(text).truncate()).on_hover_text(value);
+                    if index == 4 {
+                        if let Some(usage) = row.and_then(command_timeout_usage) {
+                            let tint = if usage >= 1.0 { ui.visuals().warn_fg_color } else { theme::accent(ui) };
+                            theme::progress_track(ui, usage.min(1.0) as f32, width, tint);
+                        }
+                    }
                 });
         }
     }
@@ -425,8 +468,7 @@ fn command_compact_row(ui: &mut egui::Ui, row: &CommandRow, active: bool,
             });
     };
     let age = format!("{}: {}", tr("Age"), row.age);
-    let duration = if active { format!("{}: —", tr("Duration")) }
-        else { format!("{}: {}", tr("Duration"), row.duration) };
+    let duration = format!("{}: {}", tr("Duration"), row.duration);
     let timeout = format!("{}: {}", tr("Timeout"), row.timeout);
     let working_directory = format!("{}: {}", tr("Working directory"), row.cwd);
     let compact = available >= 620.0;
@@ -437,7 +479,7 @@ fn command_compact_row(ui: &mut egui::Ui, row: &CommandRow, active: bool,
             name_cell(ui, name_width);
             status_cell(ui);
             value_cell(ui, &age, age_width);
-            value_cell(ui, &duration, duration_width);
+            value_cell(ui, if active { &timeout } else { &duration }, duration_width);
             command_details_toggle(ui, is_open, locale, details_width)
         }).inner
     } else {
@@ -450,8 +492,15 @@ fn command_compact_row(ui: &mut egui::Ui, row: &CommandRow, active: bool,
                 command_details_toggle(ui, is_open, locale, toggle_width)
             }).inner;
             ui.horizontal_wrapped(|ui| {
-                for detail in [&age, &duration, &timeout, &working_directory] {
-                    ui.add(egui::Label::new(detail).wrap());
+                for (present, detail) in [
+                    (row.age_ms.is_some(), &age),
+                    (!active && row.duration_ms.is_some(), &duration),
+                    (row.timeout_seconds.is_some(), &timeout),
+                    (row.cwd != tr("Not reported"), &working_directory),
+                ] {
+                    if present {
+                        ui.add(egui::Label::new(egui::RichText::new(detail).small()).wrap());
+                    }
                 }
             });
             clicked
@@ -506,7 +555,10 @@ fn command_feed(ui: &mut egui::Ui, rows: Option<CommandRows>, active: bool,
                     ui.data_mut(|data| data.insert_temp(details_id, details_open));
                 }
                 if details_open {
-                    ui.scope(|ui| command_detail(ui, row, locale));
+                    theme::card(ui).inner_margin(10).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        command_detail(ui, row, locale);
+                    });
                 }
             });
         });
@@ -599,11 +651,25 @@ impl Desktop {
             {
                 ui.colored_label(ui.visuals().warn_fg_color, tr("Last reported commands. Refresh before relying on these states."));
             }
-            ui.horizontal_wrapped(|ui| {
-                for (label, count) in command_metrics(snapshot) {
-                    theme::badge(ui, &format!("{}  {count}", tr(label)), theme::section_color(ui, 2));
-                }
-            });
+            let metrics = command_metrics(snapshot);
+            if !metrics.is_empty() && ui.available_width() >= metrics.len() as f32 * 145.0 {
+                ui.columns(metrics.len(), |columns| {
+                    for (cell, (label, count)) in columns.iter_mut().zip(&metrics) {
+                        let color = match *label {
+                            "Blocked" if count != "0" => cell.visuals().warn_fg_color,
+                            "Running" => theme::accent(cell),
+                            _ => theme::section_color(cell, 2),
+                        };
+                        theme::metric(cell, tr(*label), count, "", color);
+                    }
+                });
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    for (label, count) in metrics {
+                        theme::badge(ui, &format!("{}  {count}", tr(label)), theme::section_color(ui, 2));
+                    }
+                });
+            }
             if scope == 3 {
                 blocked_commands(ui, snapshot, locale);
                 return;
@@ -620,6 +686,13 @@ impl Desktop {
             };
             let active = (scope != 2).then(|| command_rows(snapshot, true, locale)).flatten();
             let recent = (scope != 1).then(|| command_recent_rows(snapshot, locale)).flatten();
+            if active.as_ref().is_some_and(|rows| rows.returned_count == 0)
+                && recent.as_ref().is_some_and(|rows| rows.returned_count == 0)
+                && snapshot["commands"]["active_count"].as_u64().is_none_or(|count| count == 0)
+            {
+                theme::empty_state(ui, tr("No commands running."), tr("No recent command executions."));
+                return;
+            }
             if let Some(column_widths) = columns.filter(|_| {
                 active.iter().chain(&recent).any(|records| !records.rows.is_empty())
             }) {
@@ -652,8 +725,9 @@ impl Desktop {
         }
         theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(egui::RichText::new(crate::navigation::localized_view_description(
-                self.locale, "Approved actions")).color(theme::muted(ui)));
+            if self.operator_catalog.is_empty() {
+                ui.small(crate::navigation::localized_view_description(self.locale, "Approved actions"));
+            }
             self.approved_action_form(ui, ctx);
         });
     }
@@ -711,83 +785,102 @@ impl Desktop {
         let previous_operation = self.operator_operation.clone();
         if !operations
             .iter()
-            .any(|operation| operation["name"].as_str() == Some(&self.operator_operation))
+            .any(|operation| operation["name"].as_str().is_some_and(|name|
+                !name.trim().is_empty() && name == self.operator_operation))
         {
             self.operator_operation = operations
-                .first()
-                .and_then(|operation| operation["name"].as_str())
+                .iter()
+                .filter_map(|operation| operation["name"].as_str())
+                .find(|name| !name.trim().is_empty())
                 .unwrap_or_default()
                 .to_owned();
         }
-        let filter_key = ui.scope_id().with(("operation_filter", self.scope_id));
-        let mut filter = ui.data(|data| data.get_temp::<String>(filter_key).unwrap_or_default());
-        let filter_input_id = ui.scope_id().with(("operation_filter_input", self.scope_id));
-        let mut render_selector = |ui: &mut egui::Ui| {
-            let action_label = ui.strong(translations::text(self.locale, "Approved operation"));
-            let selected_label =
-                translations::dynamic_text(self.locale, &self.operator_operation).to_owned();
-            let combo_width = (ui.available_width() - 12.0).clamp(0.0, 480.0);
-            let mut popup_open = false;
-            let mut filter_has_focus = false;
-            let combo = egui::ComboBox::from_id_salt("approved_operation")
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .width(combo_width)
-                .selected_text(selected_label)
-                .show_ui(ui, |ui| {
-                    popup_open = true;
-                    let label = ui.small(translations::text(self.locale, "Find an action"));
-                    let filter_response = ui
-                        .add(
-                            egui::TextEdit::singleline(&mut filter)
-                                .id(filter_input_id)
-                                .desired_width(f32::INFINITY),
-                        )
-                        .labelled_by(label.id);
-                    filter_has_focus = filter_response.has_focus();
-                    let query = filter.trim().to_lowercase();
-                    let mut found = false;
-                    for name in operations.iter().filter_map(|entry| entry["name"].as_str()) {
-                        let display_label = translations::dynamic_text(self.locale, name);
-                        if name.to_lowercase().contains(&query)
-                            || display_label.to_lowercase().contains(&query)
-                        {
-                            found = true;
-                            if ui
-                                .selectable_value(
-                                    &mut self.operator_operation,
-                                    name.to_owned(),
-                                    display_label,
-                                )
-                                .clicked()
-                            {
-                                filter.clear();
-                                ui.close();
-                            }
-                        }
-                    }
-                    if !found {
-                        ui.label(translations::text(self.locale, "No actions match this filter."));
-                    }
-                });
-            if combo.response.clicked() && popup_open {
-                ctx.memory_mut(|memory| memory.request_focus(filter_input_id));
-            }
-            if filter_has_focus {
-                ctx.input_mut(|input| {
-                    input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-                });
-            }
-            combo.response.labelled_by(action_label.id);
-        };
-        if ui.available_width() >= 400.0 {
-            ui.horizontal(&mut render_selector);
-        } else {
-            ui.horizontal_wrapped(&mut render_selector);
-        }
-        ui.data_mut(|data| data.insert_temp(filter_key, filter));
         if self.operator_operation != previous_operation {
             self.operator_values.clear();
         }
+        if ui.available_width() >= 760.0 {
+            ui.columns(2, |columns| {
+                let ready = self.approved_action_picker(&mut columns[0], 350.0);
+                if ready {
+                    self.approved_action_fields_ui(&mut columns[1], ctx);
+                }
+            });
+        } else if self.approved_action_picker(ui, 145.0) {
+            ui.separator();
+            self.approved_action_fields_ui(ui, ctx);
+        }
+    }
+
+    fn approved_action_picker(&mut self, ui: &mut egui::Ui, height: f32) -> bool {
+        let locale = self.locale;
+        let filter_key = egui::Id::unique(("operation_filter", self.scope_id, self.view_id));
+        let mut filter = ui.data(|data| data.get_temp::<String>(filter_key).unwrap_or_default());
+        let find = translations::text(locale, "Find an action");
+        let count = self.operator_catalog.iter()
+            .filter_map(|entry| entry["name"].as_str())
+            .filter(|name| !name.trim().is_empty())
+            .count();
+        let label = ui.horizontal_wrapped(|ui| {
+            let label = ui.strong(find);
+            theme::badge(ui, &count.to_string(), theme::accent(ui))
+                .on_hover_text(translations::text(locale, "Approved actions"));
+            label
+        }).inner;
+        let search = ui.add(
+            egui::TextEdit::singleline(&mut filter)
+                .id(filter_key.with("input"))
+                .desired_width(f32::INFINITY),
+        ).labelled_by(label.id);
+        let query = filter.trim().to_lowercase();
+        let names = self.operator_catalog.iter()
+            .filter_map(|entry| entry["name"].as_str())
+            .filter(|name| !name.trim().is_empty())
+            .filter(|name| name.to_lowercase().contains(&query)
+                || translations::dynamic_text(locale, name).to_lowercase().contains(&query))
+            .collect::<Vec<_>>();
+        let mut selected = None;
+        if count == 0 {
+            ui.small(translations::text(locale, "No approved operations are available."));
+        } else if names.is_empty() {
+            ui.small(translations::text(locale, "No actions match this filter."));
+        } else {
+            let mut list = egui::ScrollArea::vertical()
+                .id_salt(("approved_action_list", self.scope_id))
+                .max_height(height)
+                .auto_shrink([false, true]);
+            if search.changed() {
+                list = list.vertical_scroll_offset(0.0);
+            }
+            list.show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                for &name in &names {
+                    let display = translations::dynamic_text(locale, name);
+                    let button = egui::Button::new(display).selected(self.operator_operation == name)
+                        .min_size(egui::vec2(ui.available_width(), 31.0))
+                        .wrap_mode(egui::TextWrapMode::Wrap);
+                    if ui.add(button).on_hover_text(name).clicked() {
+                        selected = Some(name.to_owned());
+                    }
+                }
+            });
+        }
+        if let Some(name) = selected {
+            if self.operator_operation != name {
+                self.operator_operation = name;
+                self.operator_values.clear();
+            }
+        }
+        // Filter changes never select or run an action. Hide unrelated drafts without losing them.
+        let ready = names.contains(&self.operator_operation.as_str());
+        ui.data_mut(|data| data.insert_temp(filter_key, filter));
+        ready
+    }
+
+    fn approved_action_fields_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let operations = &self.operator_catalog;
+        let label = translations::dynamic_text(self.locale, &self.operator_operation);
+        theme::section_heading(ui, label, translations::text(self.locale,
+            "Run named local operator actions from the fixed catalog. No shell or executable input."));
         let Some(operation) = operations
             .iter()
             .find(|operation| operation["name"].as_str() == Some(&self.operator_operation))
@@ -947,12 +1040,10 @@ impl Desktop {
         let enabled = required_fields_complete
             && !self.operation_conflicts("mutation")
             && (!required_root || !self.repo.trim().is_empty());
-        if ui
-            .add_enabled(
-                enabled,
-                egui::Button::new(translations::text(self.locale, "Run approved action")),
-            )
-            .clicked()
+        ui.add_space(5.0);
+        if ui.add_enabled_ui(enabled, |ui| {
+            theme::primary_button(ui, translations::text(self.locale, "Run approved action"))
+        }).inner.clicked()
         {
             let name = self.operator_operation.clone();
             self.run_operator_operation(ctx, &name, fields);
@@ -965,7 +1056,8 @@ mod tests {
     use super::{
         approved_operation_fields, approved_operation_fields_complete, catalog_has_operation,
         command_active_rows, command_blocked_reasons, command_cells, command_column_widths,
-        command_metrics, command_recent_rows, path_picker_label, translations, view_destination, CommandRow,
+        command_metrics, command_recent_rows, command_rows, command_timeout_usage,
+        path_picker_label, translations, view_destination, CommandRow,
         Desktop, COMMAND_DETAILS_WIDTH,
     };
     use eframe::egui;
@@ -984,6 +1076,7 @@ mod tests {
             age_ms: Some(86_400_000),
             cwd: "C:/repo".into(),
             timeout: "45 s".into(),
+            timeout_seconds: Some(45.0),
             execution_id: None,
             exit_code: Some(exit_code),
             output_truncated: Some(false),
@@ -1232,6 +1325,21 @@ mod tests {
     }
 
     #[test]
+    fn timeout_usage_uses_active_age_and_completed_duration_only() {
+        let snapshot = json!({"commands":{
+            "active":[{"age_ms":250,"timeout_seconds":0.5},{"age_ms":10,"timeout_ms":0}],
+            "recent":[{"age_ms":99000,"duration_ms":100,"timeout_ms":400},{"age_ms":20,"timeout_ms":100}]
+        }});
+        let locale = crate::settings::Locale::English;
+        let active = command_rows(&snapshot, true, locale).unwrap();
+        let recent = command_rows(&snapshot, false, locale).unwrap();
+        assert_eq!(command_timeout_usage(&active.rows[0]), Some(0.5));
+        assert_eq!(command_timeout_usage(&active.rows[1]), None);
+        assert_eq!(command_timeout_usage(&recent.rows[0]), Some(0.25));
+        assert_eq!(command_timeout_usage(&recent.rows[1]), None);
+    }
+
+    #[test]
     fn command_metrics_preserve_unknown_and_report_real_zeroes() {
         assert!(command_metrics(&json!({})).is_empty());
         assert_eq!(
@@ -1405,6 +1513,25 @@ mod tests {
         assert_eq!(data.rows[2].execution_id.as_deref(), Some("third"));
         assert_eq!(data.rows[3].outcome, "unknown");
         assert_eq!(data.rows[3].exit_code, None);
+    }
+
+    #[test]
+    fn filtering_actions_never_changes_selection_or_exposes_an_unrelated_run_button() {
+        let mut app = Desktop::ready_for_test();
+        app.auto_probe = false;
+        app.operator_catalog = vec![json!({"name":"Inspect"}), json!({"name":"Publish"})];
+        app.operator_operation = "Inspect".into();
+        app.operator_values.insert("path".into(), json!("preserve"));
+        let ctx = egui::Context::default();
+        super::super::theme::install(&ctx);
+        let filter_key = egui::Id::unique(("operation_filter", app.scope_id, app.view_id));
+        ctx.data_mut(|data| data.insert_temp(filter_key, "publish".to_owned()));
+        let body = approved_actions_text(&mut app, &ctx);
+        assert!(body.contains("Publish"));
+        assert!(!body.contains("Run approved action"));
+        assert_eq!(app.operator_operation, "Inspect");
+        assert_eq!(app.operator_values["path"], "preserve");
+        assert!(app.operations.is_empty() && app.pending.is_none());
     }
 
     #[test]

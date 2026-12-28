@@ -2,7 +2,7 @@ from local_ai_hub.features import FeatureSet
 
 
 def test_historical_evaluation_does_not_report_current_availability():
-    features = FeatureSet({})
+    features = FeatureSet({"models": {"general": "test-model"}})
     features.semantic_capability = {"state": "red", "reason": "evaluation_failed"}
     features.semantic_qualified_actions = ()
     features.execution_manifest = {}
@@ -15,7 +15,7 @@ def test_historical_evaluation_does_not_report_current_availability():
 
 
 def test_historical_green_does_not_prove_current_provider_readiness():
-    features = FeatureSet({})
+    features = FeatureSet({"models": {"general": "test-model"}})
     features.semantic_capability = {"state": "green"}
     features.semantic_qualified_actions = ("local_ai_repo:delegate",)
     features.execution_manifest = {}
@@ -123,7 +123,8 @@ def test_retrieval_and_work_evidence_survives_projection_without_gating_dispatch
 
 
 def test_malformed_optional_summary_routes_do_not_disable_search():
-    fs = FeatureSet({"_assist_manifest": {"tasks": {"summarize": {"state": "green", "routes": None}}}})
+    fs = FeatureSet({"models": {"general": "test-model"},
+                     "_assist_manifest": {"tasks": {"summarize": {"state": "green", "routes": None}}}})
     assert fs.repository_search_summary_qualified is False
     assert fs.capability_status()["search_summaries"]["available"] is True
 
@@ -175,3 +176,42 @@ def test_incomplete_evaluation_lists_leave_capabilities_usable(monkeypatch):
     assert status["model_capabilities"]["tasks"]["summarize"]["routes"] == []
     assert status["execution_capabilities"]["tasks"]["summarize"]["route_count"] == 0
     assert tasks["summarize"]["routes"] is None
+
+
+def test_status_refreshes_same_size_evidence_with_restored_mtime(tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+    from local_ai_hub import app_status, model_capability_matrix as matrix
+
+    evidence = tmp_path / "evidence.json"
+    evidence.write_text("first", encoding="utf-8")
+    monkeypatch.setattr(matrix, "capability_evidence_path", lambda config: evidence)
+    monkeypatch.setattr(matrix, "load_capability_evidence", lambda config: {})
+    monkeypatch.setattr(matrix, "load_capability_projections",
+                        lambda config, **kw: ({"value": evidence.read_text(encoding="utf-8")}, {}))
+    owner = SimpleNamespace(config={})
+    assert app_status._status_capability_projections(owner, light=False)[0]["value"] == "first"
+    stamp = evidence.stat()
+    evidence.write_text("other", encoding="utf-8")
+    os.utime(evidence, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert app_status._status_capability_projections(owner, light=False)[0]["value"] == "other"
+
+
+def test_status_does_not_cache_when_change_identity_unavailable(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from local_ai_hub import app_status, model_capability_matrix as matrix, model_file_identity
+
+    evidence = tmp_path / "evidence.json"
+    evidence.write_text("test", encoding="utf-8")
+    monkeypatch.setattr(matrix, "capability_evidence_path", lambda config: evidence)
+    monkeypatch.setattr(matrix, "load_capability_evidence", lambda config: {})
+    calls = []
+    monkeypatch.setattr(matrix, "load_capability_projections",
+                        lambda config, **kw: (calls.append(True) or {}, {}))
+    def unavailable(path):
+        raise OSError("change identity unavailable")
+    monkeypatch.setattr(model_file_identity, "model_file_stat_identity", unavailable)
+    owner = SimpleNamespace(config={})
+    app_status._status_capability_projections(owner, light=False)
+    app_status._status_capability_projections(owner, light=False)
+    assert len(calls) == 2

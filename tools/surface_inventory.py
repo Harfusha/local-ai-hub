@@ -12,7 +12,9 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import tomllib
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -1413,6 +1415,10 @@ def _scan_behavioral_test_links(root: Path, inventory: dict[str, Any]) -> dict[s
     def route_matches(method: str, path: str, route: dict[str, Any]) -> bool:
         if method != route["method"]:
             return False
+        # A prefix dispatch boundary represents multiple operations. A single
+        # request cannot verify the behavior of that whole boundary.
+        if route.get("match") == "prefix":
+            return False
         candidate = path.split("?", 1)[0]
         template = route["path"]
         if candidate == template:
@@ -1420,7 +1426,7 @@ def _scan_behavioral_test_links(root: Path, inventory: dict[str, Any]) -> dict[s
         if "{" in template and "}" in template:
             pattern = "^" + re.sub(r"\\\{[^{}]+\\\}", r"[^/]+", re.escape(template)) + "$"
             return bool(re.match(pattern, candidate))
-        return route.get("match") == "prefix" and bool(route.get("prefix")) and candidate.startswith(route["prefix"])
+        return False
 
     def scoped_nodes(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
         nodes: list[ast.AST] = []
@@ -2156,6 +2162,10 @@ def _scan_behavioral_test_links(root: Path, inventory: dict[str, Any]) -> dict[s
                             add(f"MCP action schema gap {tool}::{action}", selector)
                 if detail:
                     advertised_details = set(inventory.get("mcp_variants", {}).get(tool, {}).get("detail", []))
+                    # The inventory also projects detail-only tools into
+                    # mcp_actions. Link their actual detail selector to that row.
+                    if detail in advertised_details and detail in inventory.get("mcp_actions", {}).get(tool, []):
+                        add(f"MCP action {tool}::{detail}", selector)
                     runtime_details = next(
                         (set(item.get("runtime_detail_literals", [])) for item in inventory.get("mcp_tools", []) if item["name"] == tool),
                         set(),
@@ -3846,6 +3856,130 @@ def _coverage_artifact_drift(current: str, expected: str) -> dict[str, Any]:
     }
 
 
+# Each binding was reviewed for the named operation's observable behavior.
+# A transport status, schema listing or inventory assertion alone is insufficient.
+# Keep the assertion description narrow when a test uses a stubbed downstream.
+BEHAVIORAL_BINDINGS = {
+    "HTTP GET::/api/agent-state/blackboard": (
+        "tests/test_http_route_operation_acceptance.py::test_http_get_agent_state_blackboard_forwards_scoped_board_and_section",
+        "Forwards board and section and returns the selected content.",
+    ),
+    "HTTP GET::/api/agent-state/tasks": (
+        "tests/test_http_route_operation_acceptance.py::test_http_get_agent_state_tasks_forwards_filters_and_serializes",
+        "Forwards task filters and serializes the returned tasks.",
+    ),
+    "HTTP GET::/api/capabilities": (
+        "tests/test_http_route_operation_acceptance.py::test_http_get_capabilities_returns_surface_and_features",
+        "Returns the surface and feature information.",
+    ),
+    "MCP action local_ai_repo::search": (
+        "tests/test_http_route_operation_acceptance.py::test_mcp_repository_navigation_reaches_real_index",
+        "Repository navigation reaches the real index through MCP.",
+    ),
+}
+
+
+def _behavioral_candidate_identity(root: Path) -> dict[str, object]:
+    if __package__:
+        from .release_check import candidate_identity
+    else:
+        from release_check import candidate_identity
+    return candidate_identity(root)
+
+
+def _run_behavioral_selector(root: Path, selector: str) -> str:
+    """Run one reviewed selector and require actual passing, non-skipped cases."""
+    with tempfile.TemporaryDirectory(prefix="hub-behavioral-") as directory:
+        report = Path(directory) / "pytest.xml"
+        command = [
+            sys.executable, "-B", "-m", "pytest", "-q", "-o", "addopts=",
+            "-o", "xfail_strict=true", "-p", "no:cacheprovider",
+            f"--junitxml={report}", selector,
+        ]
+        try:
+            completed = subprocess.run(
+                command, cwd=root, stdout=subprocess.DEVNULL,
+                stderr=subprocess.STDOUT, timeout=180, check=False,
+            )
+            if completed.returncode:
+                return "failed"
+            if report.stat().st_size > 16 * 1024 * 1024:
+                return "invalid_report"
+            cases = list(ET.parse(report).iter("testcase"))
+        except (OSError, subprocess.SubprocessError, ET.ParseError):
+            return "report_unavailable"
+        expected_name = selector.rsplit("::", 1)[-1]
+        if not cases or any(
+            not (case.get("name") == expected_name or (case.get("name") or "").startswith(expected_name + "["))
+            or any(case.find(tag) is not None for tag in ("skipped", "failure", "error"))
+            for case in cases
+        ):
+            return "not_passed"
+        return "passed"
+
+
+def check_behavioral(root: Path, inventory: dict[str, Any]) -> dict[str, Any]:
+    """Check reviewed operation assertions against an unchanged local candidate."""
+    rows = coverage_rows(_findings(inventory))
+    uncovered = []
+    excluded = []
+    eligible = []
+    for row in rows:
+        surface, name = row["surface"], row["name"]
+        if not (surface in {"HTTP GET", "HTTP POST", "HTTP OPTIONS", "MCP tool", "MCP detail local_ai_status"}
+                or surface.startswith("MCP action ")):
+            continue
+        key = f"{surface}::{name}"
+        status = row.get("evidence_status")
+        if status != "confirmed":
+            excluded.append({"operation": key, "reason": status or "unknown"})
+            continue
+        binding = BEHAVIORAL_BINDINGS.get(key)
+        if not binding:
+            uncovered.append({"operation": key, "reason": "no reviewed behavioral binding"})
+            continue
+        selector, claim = binding
+        if (not claim or "test_operation_contract_metadata" in selector
+                or selector not in row.get("test_ids", [])
+                or row.get("behavioral_disposition") != "asserted behavior test linked"):
+            uncovered.append({"operation": key, "reason": "reviewed selector lacks current static linkage"})
+            continue
+        eligible.append((key, selector, claim))
+
+    results = []
+    identity_error = None
+    before: dict[str, object] | None = None
+    after: dict[str, object] | None = None
+    if eligible:
+        try:
+            before = _behavioral_candidate_identity(root)
+            outcomes = {selector: _run_behavioral_selector(root, selector)
+                        for selector in sorted({selector for _, selector, _ in eligible})}
+            after = _behavioral_candidate_identity(root)
+            for key, selector, claim in eligible:
+                outcome = outcomes[selector]
+                if outcome != "passed":
+                    uncovered.append({"operation": key, "reason": outcome})
+                results.append({"operation": key, "selector": selector, "claim": claim, "outcome": outcome})
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            identity_error = type(exc).__name__
+            for key, _, _ in eligible:
+                uncovered.append({"operation": key, "reason": "candidate identity unavailable"})
+    unchanged = before is not None and after is not None and before == after
+    return {
+        "success": bool(results) and unchanged and not uncovered and not inventory["drift"],
+        "scope": "reviewed local HTTP/MCP behavioral assertions",
+        "candidate_unchanged": unchanged,
+        "candidate": before,
+        "candidate_after": after,
+        "identity_error": identity_error,
+        "results": results,
+        "uncovered": uncovered,
+        "excluded": excluded,
+        "drift": inventory["drift"],
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
@@ -3856,9 +3990,18 @@ def main(argv: list[str] | None = None) -> int:
         help="check source inventory drift and any existing local report without writing files",
     )
     modes.add_argument("--check-source", action="store_true", help="check source inventory without reading local reports")
+    modes.add_argument("--check-behavioral", action="store_true", help="run reviewed operation assertions on an unchanged candidate")
     modes.add_argument("--write-report", action="store_true", help="write human and structured coverage reports under the ignored build directory")
     parser.add_argument("--task-id", help="record task identifier when one was assigned")
     args = parser.parse_args(argv)
+    if args.check_behavioral:
+        if __package__:
+            from .behavioral_surface_gate import run_gate
+        else:
+            from behavioral_surface_gate import run_gate
+        result = run_gate(args.root.resolve(), sys.modules[__name__])
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result["success"] else 1
     inventory = collect_inventory(args.root)
     if args.check_source:
         print(json.dumps({"success": not inventory["drift"], "scope": "source_inventory",

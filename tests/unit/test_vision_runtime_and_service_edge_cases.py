@@ -56,7 +56,7 @@ def test_vision_service_init_and_inspection_helpers() -> None:
         max_output_tokens=float("nan"),  # type: ignore[arg-type]
     )
     assert service.is_vision_enabled() is True
-    assert service.configured_vision_model() == "qwen3-vl:4b"
+    assert service.configured_vision_model() == ""
     assert service.max_output_tokens >= 64
 
     # Cancelled result sanitization

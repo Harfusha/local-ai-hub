@@ -350,9 +350,9 @@ struct LaneViewport {
 }
 
 fn visible_lane_count(width: f32, total: usize) -> usize {
-    // Keep a useful reading width. Additional lanes have explicit navigation,
-    // instead of making the entire workspace wider than the window.
-    (((width + 16.0) / 292.0).floor() as usize)
+    // Reserve 244 points per lane plus its gap. The compact 837-point
+    // workspace can show all three common lanes, including blockers.
+    (((width + 16.0) / 260.0).floor() as usize)
         .clamp(1, 3)
         .min(total.max(1))
 }
@@ -384,7 +384,10 @@ fn bounded_card_text(
     font.size = size;
     let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, ui.available_width());
     job.wrap.max_rows = rows;
-    ui.add(egui::Label::new(job).wrap().selectable(false))
+    // Columns justify their children. Lay out the text first so long
+    // titles and reasons keep natural word spacing inside a full-width card.
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    ui.add(egui::Label::new(galley).selectable(false))
         .on_hover_text(text);
 }
 
@@ -399,10 +402,10 @@ fn render_card(
     ui.add_enabled_ui(can_select && card.original.is_object(), |ui| {
         let background = ui.painter().add(egui::Shape::Noop);
         let card_frame = egui::Frame::new()
-            .inner_margin(if short { 10 } else { 14 })
+            .inner_margin(if short || compact { 10 } else { 14 })
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = if short { 6.0 } else { 8.0 };
+                ui.spacing_mut().item_spacing.y = if short || compact { 5.0 } else { 8.0 };
                 let title = if card.title() == "Untitled task" {
                     translations::text(locale, "Untitled task")
                 } else {
@@ -450,7 +453,13 @@ fn render_card(
                     } else {
                         theme::muted(ui)
                     };
-                    bounded_card_text(ui, &text, 12.0, if compact { 2 } else { 3 }, color, false);
+                    let rows = match (card.state, compact) {
+                        (State::Blocked, false) => 5,
+                        (State::Blocked, true) if !short => 3,
+                        (_, true) => 2,
+                        _ => 3,
+                    };
+                    bounded_card_text(ui, &text, 12.5, rows, color, false);
                 }
                 if let Some(owner) = card.text("accountable_role").filter(|_| !compact) {
                     bounded_card_text(
@@ -617,7 +626,7 @@ fn render_counts(
     } else {
         projection.count_label(locale)
     };
-    ui.small(label).on_hover_text(
+    ui.label(egui::RichText::new(label).size(12.0).strong()).on_hover_text(
         translations::text(locale, "{}. Counts cover tasks already loaded for the selected plans. Search includes task and plan names, descriptions, blockers and next steps.")
             .replacen("{}", &projection.count_label(locale), 1),
     );
@@ -632,7 +641,7 @@ fn render_counts(
                     .replacen("{}", &declared.saturating_sub(verified).to_string(), 1),
             );
         } else {
-            ui.small(if short {
+            let completion = if short {
                 translations::text(locale, "{declared} complete · {verified} verified")
                     .replace("{declared}", &declared.to_string())
                     .replace("{verified}", &verified.to_string())
@@ -640,7 +649,14 @@ fn render_counts(
                 translations::text(locale, "{declared} marked complete · {verified} verified")
                     .replace("{declared}", &declared.to_string())
                     .replace("{verified}", &verified.to_string())
-            }).on_hover_text(translations::text(locale, "Completion counts cover the loaded board before local filtering. A completed plan status is separate from reported verification."));
+            };
+            let response = if short {
+                ui.small(completion)
+            } else {
+                let color = if verified < declared { ui.visuals().warn_fg_color } else { theme::muted(ui) };
+                theme::badge(ui, &completion, color)
+            };
+            response.on_hover_text(translations::text(locale, "Completion counts cover the loaded board before local filtering. A completed plan status is separate from reported verification."));
         }
     }
 }
@@ -741,15 +757,13 @@ fn render_contents(
     if counts_rendered {
         ui.horizontal_wrapped(|ui| render_counts(ui, snapshot, &projection, locale, short));
     }
-    let mut chart_target = None;
     if !short && projection.columns.len() > 1 {
         let parts = projection.columns.iter().map(|column| (
             translations::text(locale, column.state.label()),
             column.indices.len() as u64,
             state_color(ui, column.state),
         )).collect::<Vec<_>>();
-        let visible = visible_lane_count((ui.available_width() - 16.0).max(1.0), parts.len());
-        chart_target = theme::distribution(ui, &parts, visible < parts.len() && visible > 1);
+        theme::distribution_track(ui, &parts);
     }
     if projection.shown < projection.matching {
         ui.small(format!(
@@ -804,7 +818,7 @@ fn render_contents(
     let last = lanes.len().saturating_sub(1) / visible * visible;
     // Keep the first visible lane as the anchor when the window changes size,
     // then snap to the corresponding group for the new page width.
-    viewport.first = aligned_lane_start(chart_target.unwrap_or(viewport.first), lanes.len(), visible);
+    viewport.first = aligned_lane_start(viewport.first, lanes.len(), visible);
     if visible == 1 && lanes.len() > 1 {
         ui.horizontal_wrapped(|ui| {
             if !counts_rendered {
@@ -829,6 +843,25 @@ fn render_contents(
             }
             if lanes.len() <= visible {
                 return;
+            }
+            // Keep the chart legend and paging controls in one toolbar.
+            // Jumping to a state always selects the group containing it.
+            if !short {
+                for (index, column) in lanes.iter().enumerate() {
+                    let label = format!("{} · {}", translations::text(locale, column.state.label()),
+                        column.indices.len());
+                    let in_view = (viewport.first..viewport.first + visible).contains(&index);
+                    let text = egui::RichText::new(label).size(12.0).color(state_color(ui, column.state));
+                    if ui.add(egui::Button::new(text).selected(in_view)).clicked() {
+                        viewport.first = aligned_lane_start(index, lanes.len(), visible);
+                    }
+                }
+            }
+            // Nested enabled scopes cannot wrap their own buttons as a unit.
+            // Move the entire pager to the next line before it expands the
+            // parent UI and changes the width of the lanes below.
+            if ui.available_rect_before_wrap().width() < if short { 190.0 } else { 420.0 } {
+                ui.end_row();
             }
             let columns_label = translations::text(locale, "Columns {}–{} of {}")
                 .replacen("{}", &(viewport.first + 1).to_string(), 1)
@@ -1108,7 +1141,7 @@ mod tests {
             "blocked": [{"title": titles[3]}],
             "completed": [{"title": titles[4], "verified": false}]
         }});
-        for (width, expected_visible) in [(420.0, 1), (680.0, 2), (1040.0, 3)] {
+        for (width, expected_visible) in [(420.0, 1), (680.0, 2), (806.0, 3), (1040.0, 3)] {
             let ctx = egui::Context::default();
             theme::install(&ctx);
             ctx.enable_accesskit();
@@ -1334,7 +1367,7 @@ mod tests {
                 returned.sort_by(|a, b| a.0.total_cmp(&b.0));
                 let returned: Vec<_> = returned.into_iter().map(|(_, label)| label).collect();
                 assert_eq!(returned, [titles[2], titles[3]]);
-            } else if width == 1040.0 {
+            } else if expected_visible == 3 {
                 assert_eq!(page_titles[0], [titles[0], titles[1], titles[2]]);
                 assert_eq!(page_titles[1], [titles[3], titles[4]]);
                 assert!(
@@ -1390,6 +1423,11 @@ mod tests {
                 );
             },
         );
+        let painted = output.shapes.iter().find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(shape) if shape.galley.job.text == title => Some(&shape.galley),
+            _ => None,
+        }).expect("Board title should be painted");
+        assert!(!painted.job.justify, "Long task titles must keep natural spacing");
         let update = output.platform_output.accesskit_update.unwrap();
         let title_bounds = update
             .nodes

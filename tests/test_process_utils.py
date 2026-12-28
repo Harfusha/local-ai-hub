@@ -32,6 +32,38 @@ def _install_windows_startupinfo_double(monkeypatch):
     monkeypatch.setattr(process_utils.subprocess, "STARTF_USESHOWWINDOW", 1, raising=False)
 
 
+def test_strict_process_exit_observation_still_polls_on_windows(monkeypatch):
+    monkeypatch.setattr(process_utils.os, "name", "nt")
+
+    class Process:
+        pid = 123
+        returncode = None
+
+        def poll(self):
+            return 0
+
+    assert process_utils.process_exited_without_reaping(Process(), fallback_to_poll=False) is True
+
+
+def test_strict_process_exit_observation_does_not_poll_on_posix(monkeypatch):
+    monkeypatch.setattr(process_utils.os, "name", "posix")
+
+    class Process:
+        pid = 2_000_000_000
+        returncode = None
+
+        def __init__(self):
+            self.poll_calls = 0
+
+        def poll(self):
+            self.poll_calls += 1
+            return 0
+
+    process = Process()
+    assert process_utils.process_exited_without_reaping(process, fallback_to_poll=False) is False
+    assert process.poll_calls == 0
+
+
 def test_safe_unlink_retries_windows_sharing_violation(monkeypatch, tmp_path):
     target = tmp_path / "desktop-stderr.log"
     target.write_text("smoke log", encoding="utf-8")

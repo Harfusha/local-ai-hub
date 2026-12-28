@@ -3,7 +3,7 @@
 import os
 import platform
 import re
-from typing import Any
+from typing import Any, TypeGuard
 from collections.abc import Mapping
 
 
@@ -13,7 +13,7 @@ def default_evaluation_model(models: Any) -> str:
         return ""
     # General evaluations use the general foreground route. A fast route is
     # unambiguous only when no other foreground identity is configured.
-    def valid(model: Any) -> bool:
+    def valid(model: object) -> TypeGuard[str]:
         return (isinstance(model, str) and bool(model) and model == model.strip()
                 and "\x00" not in model and not is_retired_model_on_host(model))
 
@@ -21,8 +21,8 @@ def default_evaluation_model(models: Any) -> str:
         model = models.get(role)
         if valid(model):
             return model
-    candidates = {models[role] for role in ("fast_code", "heavy_code", "reasoning", "opencode")
-                  if valid(models.get(role))}
+    candidates = {model for role in ("fast_code", "heavy_code", "reasoning", "opencode")
+                  if valid(model := models.get(role))}
     return candidates.pop() if len(candidates) == 1 else ""
 
 

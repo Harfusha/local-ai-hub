@@ -20,7 +20,7 @@ class AppLayaObservationMixin:
                 DecisionCategory.DELEGATION: "review_only",
                 DecisionCategory.SUBAGENT_BUDGET: "single_agent",
             }.get(request.category)
-            suggestion = preferred if preferred in request.options else next(iter(request.options), None)
+            suggestion = preferred if preferred in request.options else None
             if not request.evidence_ids or suggestion is None:
                 return None
             method = {
@@ -87,7 +87,7 @@ class AppLayaObservationMixin:
             else:
                 sugg = "retrieve_evidence"
             if sugg not in request.options:
-                sugg = request.options[0] if request.options else "retrieve_evidence"
+                return None
             return {
                 "method": "pipeline_step_progress",
                 "suggestion": sugg,
@@ -99,7 +99,7 @@ class AppLayaObservationMixin:
             risk = getattr(contract, "risk_profile", "normal") if contract else "normal"
             sugg = "smart" if risk in {"high", "critical"} else "fast"
             if sugg not in request.options:
-                sugg = request.options[0] if request.options else "fast"
+                return None
             return {
                 "method": "model_router_classify",
                 "suggestion": sugg,
@@ -107,7 +107,9 @@ class AppLayaObservationMixin:
             }
 
         if request.category is DecisionCategory.CONTEXT_BUDGET:
-            sugg = "standard" if "standard" in request.options else (request.options[0] if request.options else "compact")
+            if "standard" not in request.options:
+                return None
+            sugg = "standard"
             return {
                 "method": "repo_context_token_budget",
                 "suggestion": sugg,
@@ -115,7 +117,9 @@ class AppLayaObservationMixin:
             }
 
         if request.category is DecisionCategory.REDUNDANT_STEP:
-            sugg = "validation_still_required" if "validation_still_required" in request.options else (request.options[0] if request.options else "possible_duplicate")
+            if "validation_still_required" not in request.options:
+                return None
+            sugg = "validation_still_required"
             return {
                 "method": "command_broker_dedup",
                 "suggestion": sugg,
@@ -123,7 +127,9 @@ class AppLayaObservationMixin:
             }
 
         if request.category is DecisionCategory.DELEGATION:
-            sugg = "no_delegation" if "no_delegation" in request.options else (request.options[0] if request.options else "review_only")
+            if "no_delegation" not in request.options:
+                return None
+            sugg = "no_delegation"
             return {
                 "method": "pipeline_worker_escalation",
                 "suggestion": sugg,

@@ -24,7 +24,10 @@ from .repo_tools_constants import (
 RepositoryTools = None
 
 
-class RepoToolsContextMixin:
+from .repo_tools_contract import RepoToolsContract
+
+
+class RepoToolsContextMixin(RepoToolsContract):
     def verify_evidence(self, root: str, evidence: list[dict[str, Any]], *,
                         deadline: MonotonicDeadline | None = None) -> dict[str, Any]:
         # Optional warm relevance uses the existing file-size ceiling as an
@@ -32,7 +35,7 @@ class RepoToolsContextMixin:
         remaining_bytes = min(self.max_file_bytes, MAX_EXACT_GIT_PATH_BYTES) if deadline is not None else None
         def unavailable() -> dict[str, Any]:
             return {"success": False, "checked": [], "reason": "verification_budget_exhausted"}
-        if deadline is not None and (deadline.is_expired or remaining_bytes <= 0):
+        if deadline is not None and (deadline.is_expired or (remaining_bytes is not None and remaining_bytes <= 0)):
             return unavailable()
         base = self._root(root)
         checked: list[dict[str, Any]] = []
@@ -210,6 +213,8 @@ class RepoToolsContextMixin:
             finally:
                 if process is not None:
                     for stream in (process.stdout, process.stderr):
+                        if stream is None:
+                            continue
                         try:
                             stream.close()
                         except Exception:
@@ -250,7 +255,7 @@ class RepoToolsContextMixin:
         if can_reuse_diff_paths:
             path_names = list(dict.fromkeys(changed))
         else:
-            path_names: list[str] = []
+            path_names = []
             path_pending = bytearray()
             path_capture_error = ""
 

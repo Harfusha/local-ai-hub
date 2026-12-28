@@ -132,6 +132,9 @@ def test_scheduler_prepares_fallback_before_inference_and_releases_on_unload(tmp
                     assert result["cases"][0]["status"] == "error"
                 else:
                     assert result["_lah_scheduler_model_switch"]["post_unload_admission"]["state"] == "rejected"
+                    assert result["operation_not_started"] is True
+                    assert result["terminal"] is True
+                    assert result["retryable"] is False
                 assert state["calls"] == []
                 assert runtime._mixed_fallback_guard is not None
                 assert not runtime._mixed_fallback_admitted

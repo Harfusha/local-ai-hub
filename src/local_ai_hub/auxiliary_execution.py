@@ -14,13 +14,30 @@ import hashlib
 import importlib.metadata
 import json
 import sys
-from typing import Any, Iterator
+from typing import Any, Iterator, NoReturn, TypeGuard
 
 from .budget import estimate_tokens
 from .model_capability_matrix import execution_settings_identity
 from .request_budget import BudgetExceededError, current_execution_budget
 
 _AUXILIARY_BOUNDARY: ContextVar[tuple[Mapping[str, Any], str] | None] = ContextVar("auxiliary_boundary", default=None)
+
+
+def auxiliary_result_is_terminal(result: Any) -> bool:
+    """Whether a returned auxiliary result permits releasing request capacity."""
+    if not isinstance(result, dict):
+        return False
+    uncertainty_flags = (
+        "outcome_unknown", "timed_out", "cancelled", "preempted",
+        "cleanup_unconfirmed", "_lah_partial_response", "in_progress",
+        "output_truncated", "partial",
+    )
+    return (
+        (type(result.get("success")) is bool or result.get("operation_not_started") is True)
+        and not any(key in result and result[key] is not False for key in uncertainty_flags)
+    )
+
+
 _AUXILIARY_PURPOSES = {
     "embedding": frozenset({"document", "query"}),
     "reranking": frozenset({"relevance"}),
@@ -49,6 +66,8 @@ def admit_auxiliary_attempt(runtime: Any, payload: Mapping[str, Any], attempt: i
     if not isinstance(payload, Mapping):
         return _auxiliary_rejection("Embedding request payload must be an object.", "invalid_auxiliary_input")
     model = payload.get("model")
+    if not _bounded_text(model):
+        return _auxiliary_rejection("Auxiliary model name is invalid.", "invalid_auxiliary_model")
     purpose = boundary[1] if boundary is not None else "document"
     try:
         if not isinstance(config, Mapping):
@@ -117,11 +136,11 @@ def _auxiliary_rejection(reason: str, code: str = "invalid_auxiliary_request") -
     }
 
 
-def _reject_auxiliary(reason: str, code: str = "invalid_auxiliary_request") -> None:
+def _reject_auxiliary(reason: str, code: str = "invalid_auxiliary_request") -> NoReturn:
     raise AuxiliaryAdmissionError(_auxiliary_rejection(reason, code))
 
 
-def _bounded_text(value: Any) -> bool:
+def _bounded_text(value: Any) -> TypeGuard[str]:
     return (
         type(value) is str and bool(value.strip()) and value == value.strip()
         and not any(ord(char) < 32 for char in value)
@@ -476,7 +495,7 @@ def run_auxiliary_shared(
             subscriber_timeout_seconds=wait, cancel_event=SubscriptionCancellation(),
             on_subscribe=lambda work: work.capture_trace_identity(current_trace_context()),
         )
-        return result
+        return result if isinstance(result, dict) else {"success": False, "error": "auxiliary backend returned an invalid result"}
     budget.check(kind + " subscription")
     compute_budget = budget.clone_for_compute()
     # Each subscriber admits exactly this batch plan. A shared physical worker
@@ -518,4 +537,4 @@ def run_auxiliary_shared(
     )
     for ticket in tickets:
         ticket.complete()
-    return result
+    return result if isinstance(result, dict) else {"success": False, "error": "auxiliary backend returned an invalid result"}

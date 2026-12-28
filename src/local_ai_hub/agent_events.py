@@ -481,7 +481,7 @@ class AgentStateStore:
             sources = [Path(f"{self.db_path}{suffix}") for suffix in ("", "-wal", "-journal")]
 
             def identities() -> tuple[tuple[int, ...] | None, ...]:
-                result = []
+                result: list[tuple[int, ...] | None] = []
                 for path in sources:
                     try:
                         metadata = path.stat()
@@ -627,7 +627,6 @@ class AgentStateStore:
                     f"unsupported agent_state schema object definition: {object_type} {name}"
                 )
             objects.append((str(object_type), str(name), str(table), normalized_sql))
-        objects = tuple(objects)
         tables = {name for kind, name, _table, _sql in objects if kind == "table"}
 
         if AGENT_STATE_FILENAME_RECEIPT in tables:
@@ -697,7 +696,7 @@ class AgentStateStore:
                 )
 
         layout = "current" if core_columns_present else "empty"
-        return (version, layout, event_columns, snapshot_columns, objects)
+        return (version, layout, event_columns, snapshot_columns, tuple(objects))
 
     @staticmethod
     def _columns(con: sqlite3.Connection, table: str) -> list[str]:
@@ -1120,6 +1119,8 @@ class AgentStateStore:
             gap_ranges: list[dict[str, int]] = []
             expected_seq = effective_after + 1
             for event in events:
+                if event.seq is None:
+                    raise RuntimeError("Persisted event has no sequence")
                 if event.seq > expected_seq:
                     gap_ranges.append({"from_seq": expected_seq, "to_seq": event.seq - 1})
                 expected_seq = event.seq + 1
@@ -1424,6 +1425,12 @@ class AgentStateStore:
 class SwarmPubSub:
     """App-owned durable pubsub with bounded live fanout and explicit gaps."""
 
+    max_topics: int
+    max_subscribers: int
+    max_queue_slots: int
+    max_cached_bytes: int
+    max_message_bytes: int
+
     _instance: SwarmPubSub | None = None
     _lock = threading.Lock()
 
@@ -1692,7 +1699,7 @@ class SwarmPubSub:
                 "pubsub:" + clean_topic + ":" + idempotency_key,
             ).hex[:12]
             event_id = f"pub_{stable_id}"
-        if durable:
+        if durable and self.state_store is not None:
             persisted = self.state_store.append(
                 AgentEvent(
                     event_id=event_id,
@@ -1799,7 +1806,7 @@ class SwarmPubSub:
             raise ValueError("pubsub since_timestamp must be finite and non-negative")
         page_limit = limit
         durable = bool(self.state_store is not None and self.state_store.enabled)
-        if durable:
+        if durable and self.state_store is not None:
             page = self.state_store.event_page(
                 stream_id=f"pubsub:{clean_topic}",
                 after_seq=after_seq,

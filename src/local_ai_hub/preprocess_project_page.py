@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import sqlite3
+import threading
 import time
 from typing import Any
 
@@ -12,6 +14,24 @@ from .monotonic_deadline import current_deadline
 from .registered_project_snapshot import MAX_REGISTRY_OFFSET, RegisteredProjectSnapshot, registered_project_roots
 from .repository_scope import (RepositoryScopeError, authorized_missing_registration,
                                authorized_repository_root, repository_authorization_scope)
+
+
+MAX_STATUS_PAGE_SIZE = 8
+
+_LOG = logging.getLogger(__name__)
+_FAILURE_LOCK = threading.Lock()
+_LAST_FAILURE: dict[str, float] = {}
+
+
+def _inventory_unavailable(stage: str, error: BaseException | None = None) -> dict[str, Any]:
+    # Log only the stage and exception class, with no project paths or data.
+    now = time.monotonic()
+    with _FAILURE_LOCK:
+        if now - _LAST_FAILURE.get(stage, float("-inf")) >= 30:
+            _LAST_FAILURE[stage] = now
+            detail = (getattr(error, "sqlite_errorname", None) or type(error).__name__) if error is not None else "incomplete"
+            _LOG.warning("Project inventory unavailable at %s (%s)", stage, detail)
+    return {"success": False, "error_code": "inventory_unavailable", "terminal": False, "retryable": True}
 
 
 def authorized_registration(config: dict, root: str) -> bool:
@@ -50,7 +70,6 @@ def preprocessing_projects_page(preprocessor: Any, *, config: dict, offset: int,
 
     invalid = {"success": False, "error_code": "invalid_inventory_page", "terminal": True, "retryable": False}
     changed = {"success": False, "error_code": "inventory_changed", "terminal": True, "retryable": False}
-    unavailable = {"success": False, "error_code": "inventory_unavailable", "terminal": False, "retryable": True}
     if (type(offset) is not int or not 0 <= offset <= MAX_REGISTRY_OFFSET
             or type(limit) is not int or not 1 <= limit <= 100
             or (revision is not None and (type(revision) is not str or len(revision) != 64
@@ -64,23 +83,27 @@ def preprocessing_projects_page(preprocessor: Any, *, config: dict, offset: int,
         deadline = min(deadline, parent.deadline)
     snapshot = _authorized_snapshot(preprocessor, config, deadline)
     if not snapshot.complete or snapshot.revision is None:
-        return 503, unavailable
+        return 503, _inventory_unavailable("registration_snapshot")
     if revision is not None and revision != snapshot.revision:
         return 409, changed
     if offset > len(snapshot.rows):
         return 400, invalid
-    selected = tuple(row.root for row in snapshot.rows[offset:offset + limit])
+    # Bound per-page SQL work even when clients request a larger page.
+    page_limit = min(limit, MAX_STATUS_PAGE_SIZE)
+    selected = tuple(row.root for row in snapshot.rows[offset:offset + page_limit])
     try:
+        # Page reads must not wait on process-wide maintenance or statistics.
+        # Those metrics remain available through the global status endpoint.
         status = _derive_preprocess_status(preprocessor, selected_roots=selected, read_deadline=deadline,
-                                           include_global_metrics=not has_repository_scope(config))
-    except (sqlite3.Error, TimeoutError):
-        return 503, unavailable
+                                           include_global_metrics=False)
+    except (sqlite3.Error, TimeoutError) as exc:
+        return 503, _inventory_unavailable("status_read", exc)
     if time.monotonic() >= deadline:
-        return 503, unavailable
+        return 503, _inventory_unavailable("status_deadline")
     projects = {row["root"]: row for row in status["projects"]}
     after = _authorized_snapshot(preprocessor, config, deadline)
     if not after.complete:
-        return 503, unavailable
+        return 503, _inventory_unavailable("registration_recheck")
     if after.revision != snapshot.revision or set(projects) != set(selected):
         return 409, changed
     end = offset + len(selected)

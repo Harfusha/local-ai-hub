@@ -101,6 +101,13 @@ class _ProtocolAccountingReporter:
         self._stop = threading.Event()
         self._closed = False
         self._dropped_events = 0
+        self._delivery_unconfirmed_events = 0
+        self._delivery_rejected_events = 0
+        self._delivery_skipped_events = 0
+
+    def _count_delivery(self, field: str, count: int) -> None:
+        with self._lock:
+            setattr(self, field, getattr(self, field) + count)
 
     def _ensure_worker(self) -> None:
         with self._lock:
@@ -137,6 +144,9 @@ class _ProtocolAccountingReporter:
                     "queue_capacity": None,
                     "queue_depth": None,
                     "dropped_events": None,
+                    "delivery_unconfirmed_events": None,
+                    "delivery_rejected_events": None,
+                    "delivery_skipped_events": None,
                 }
             return {
                 "state": "enabled",
@@ -144,11 +154,17 @@ class _ProtocolAccountingReporter:
                 "queue_capacity": self._queue.maxsize,
                 "queue_depth": self._queue.qsize(),
                 "dropped_events": self._dropped_events,
+                "delivery_unconfirmed_events": self._delivery_unconfirmed_events,
+                "delivery_rejected_events": self._delivery_rejected_events,
+                "delivery_skipped_events": self._delivery_skipped_events,
             }
 
     def _send(self, events: list[dict[str, Any]], *, client: Any = None) -> None:
         from . import mcp_server as services_module
-        if not events or not telemetry_mode_settings(services_module.CFG)[1]:
+        if not events:
+            return
+        if not telemetry_mode_settings(services_module.CFG)[1]:
+            self._count_delivery("_delivery_skipped_events", len(events))
             return
         if not services_module.detailed_diagnostics_enabled(services_module.CFG):
             events = [
@@ -159,6 +175,7 @@ class _ProtocolAccountingReporter:
             mode_state_dir = services_module.configured_state_dir(services_module.CFG, create=False)
             mode_snapshot = services_module.load_operational_mode(mode_state_dir)
             if mode_snapshot.mode != "active":
+                self._count_delivery("_delivery_skipped_events", len(events))
                 return
         except Exception:
             pass
@@ -167,15 +184,23 @@ class _ProtocolAccountingReporter:
         try:
             # batch_id prevents HubClient single-flight from coalescing two
             # numerically identical accounting batches from concurrent MCP clients.
-            (services_module.CLIENT if client is None else client).post(
+            result = (services_module.CLIENT if client is None else client).post(
                 "/api/telemetry/tool-accounting",
                 {"batch_id": f"{services_module.os.getpid()}-{services_module.time.time_ns()}", "events": list(events)},
                 timeout=0.25,
             )
+            accepted = result.get("accepted") if isinstance(result, dict) else None
+            rejected = result.get("rejected") if isinstance(result, dict) else None
+            if (not isinstance(result, dict) or result.get("success") is not True
+                    or type(accepted) is not int or type(rejected) is not int
+                    or accepted < 0 or rejected < 0 or accepted + rejected != len(events)):
+                self._count_delivery("_delivery_unconfirmed_events", len(events))
+            elif rejected:
+                self._count_delivery("_delivery_rejected_events", rejected)
         except Exception:
             # Observability is best effort and must never become a retry/backpressure
             # path for the MCP foreground request.
-            return
+            self._count_delivery("_delivery_unconfirmed_events", len(events))
         finally:
             operational_context.reset(operational_token)
 
@@ -220,9 +245,36 @@ class _ProtocolAccountingReporter:
                         return
         if batch:
             self._send_batch(batch)
+        if self._closed:
+            self._finish_pending_shutdown()
         with self._lock:
             if self._thread is services_module.threading.current_thread():
                 self._thread = None
+
+    def _finish_pending_shutdown(self) -> None:
+        from . import mcp_server as services_module
+        remaining: list[tuple[dict[str, Any], Any]] = []
+        while len(remaining) < 64:
+            try:
+                item = self._queue.get_nowait()
+                if item is not None:
+                    remaining.append(item)
+            except services_module.queue.Empty:
+                break
+        if remaining:
+            self._send_batch(remaining)
+        # Shutdown sends at most one bounded batch. Account for the rest
+        # without issuing additional network requests.
+        abandoned = 0
+        while True:
+            try:
+                item = self._queue.get_nowait()
+            except services_module.queue.Empty:
+                break
+            if item is not None:
+                abandoned += 1
+        if abandoned:
+            self._count_delivery("_dropped_events", abandoned)
 
     def close(self) -> None:
         from . import mcp_server as services_module
@@ -239,16 +291,7 @@ class _ProtocolAccountingReporter:
             thread.join(timeout=2.0)
             if thread.is_alive():
                 return
-        remaining: list[tuple[dict[str, Any], Any]] = []
-        while len(remaining) < 64:
-            try:
-                item = self._queue.get_nowait()
-                if item is not None:
-                    remaining.append(item)
-            except services_module.queue.Empty:
-                break
-        if remaining:
-            self._send_batch(remaining)
+        self._finish_pending_shutdown()
         client = getattr(self, "_client", None)
         if client is not None:
             try:

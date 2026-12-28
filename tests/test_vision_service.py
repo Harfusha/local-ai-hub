@@ -797,12 +797,12 @@ def test_vision_rejects_oversized_inline_dom_like_artifact_ref(tmp_path: Path) -
     runtime.request.assert_not_called()
 
 
-def test_packaged_and_source_defaults_configure_qwen_vision_model() -> None:
+def test_packaged_and_source_defaults_require_explicit_vision_model() -> None:
     root = Path(__file__).resolve().parents[1]
     for relative in ("defaults.toml", "src/local_ai_hub/defaults.toml"):
         with (root / relative).open("rb") as handle:
             config = tomllib.load(handle)
-        assert config["models"]["vision"] == "qwen3-vl:4b"
+        assert config["models"]["vision"] == ""
 
 
 def test_packaged_defaults_enable_vision_capability() -> None:

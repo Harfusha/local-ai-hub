@@ -6,7 +6,7 @@ Neither agents nor repositories introduce a separate owner identity.
 
 import os
 import stat
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -16,7 +16,7 @@ _ALLOWED_ROOT_CACHE: ContextVar[dict[str, Path | None] | None] = ContextVar("all
 
 
 @contextmanager
-def repository_authorization_scope():
+def repository_authorization_scope() -> Iterator[None]:
     """Reuse allowlist validation only within one read-only inventory request."""
     token = _ALLOWED_ROOT_CACHE.set({})
     try:
@@ -156,7 +156,15 @@ def authorized_missing_registration(config: Mapping[str, Any], raw: Any) -> str 
         except OSError:
             return None
     if ancestor == path:
-        return None
+        # A registered directory can be replaced by a regular file. It is
+        # unavailable as a repository, but its registration can still be
+        # displayed when the parent is authorized. Never follow a redirect.
+        try:
+            if _is_redirecting_link(path) or not stat.S_ISREG(path.lstat().st_mode):
+                return None
+        except OSError:
+            return None
+        ancestor = path.parent
     try:
         # Normal authorization also rejects symlinks and junctions in the
         # existing components. No operation is authorized on the missing path.

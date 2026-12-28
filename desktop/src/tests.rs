@@ -390,20 +390,19 @@ fn recovery_journal_inventory_uses_bounded_paging() {
 }
 
 #[test]
-fn async_job_inventory_requires_selected_repository_before_refresh() {
+fn async_job_inventory_refreshes_global_scope_without_selected_repository() {
     let mut app = Desktop::ready_for_test();
     let (page, view) = view_destination("Async jobs").expect("async jobs view exists");
     app.page = page;
     app.view = view;
     app.repo.clear();
+    app.service = Some(true);
 
     app.refresh(&egui::Context::default());
 
-    assert_eq!(
-        app.status,
-        "Select a repository root to list its async jobs."
-    );
-    assert!(app.operations.is_empty());
+    assert_eq!(app.global_operation_kind, "async_jobs");
+    assert_eq!(app.operations.len(), 1);
+    assert_eq!(app.operations[0].label, "Async jobs");
 }
 
 #[test]

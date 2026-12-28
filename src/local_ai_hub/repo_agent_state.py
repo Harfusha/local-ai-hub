@@ -17,12 +17,16 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import closing
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .iocp_file_watcher import FileChangeEvent, IOCPFileWatcher
 
 from .agent_incidents import _incident_scope_key
 from .agent_task_models import GoalContract, TaskCheckpoint
 from .repo_project_tasks import competing_project_task_attempts, task_file_path
-from .repo_knowledge import RepoKnowledgeStore, _git_checkout_generation
+from .repo_knowledge import RepoKnowledgeStore
+from .repo_plan.storage import _git_checkout_generation
 from .repo_git_identity import cached_git_checkout_generation
 from .repo_plan.schema_validation import RepoPlanError, RepoPlanValidationError
 from .project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
@@ -83,7 +87,7 @@ class _ProjectionGenerationWatch:
         self.metadata_identity = (metadata_stat.st_dev, metadata_stat.st_ino)
         self.watcher = _create_projection_watcher(self.metadata_root, self._on_event)
 
-    def _on_event(self, event) -> None:
+    def _on_event(self, event: FileChangeEvent) -> None:
         action = str(getattr(event, "action", ""))
         if action == "watcher_rearmed":
             with self.lock:
@@ -147,7 +151,9 @@ def _projection_watching_supported() -> bool:
     return sys.platform == "win32"
 
 
-def _create_projection_watcher(metadata_root: Path, callback: Callable[[Any], None]):
+def _create_projection_watcher(
+    metadata_root: Path, callback: Callable[[FileChangeEvent], None],
+) -> IOCPFileWatcher | None:
     if (metadata_root.is_symlink()
             or getattr(metadata_root, "is_junction", lambda: False)()
             or not metadata_root.is_dir()):
@@ -251,7 +257,10 @@ def _same_portable_task_checkpoint(existing: dict[str, Any], canonical: dict[str
     )
 
 
-def _existing_task_snapshot(existing, root, project_id, worktree_id, contract, checkpoint):
+def _existing_task_snapshot(
+    existing: tuple[Any, ...] | None, root: Path, project_id: str, worktree_id: str,
+    contract: dict[str, Any], checkpoint: dict[str, Any],
+) -> str | None:
     """Keep the original evidence fence when redisplaying an unchanged task."""
     if not existing:
         return None
@@ -422,11 +431,11 @@ def _projection_cache_key(
     return json_dumps((generation, coverage, _projection_key_checksum(generation, coverage)))
 
 
-def _projection_key_checksum(generation, coverage: str) -> str:
+def _projection_key_checksum(generation: tuple[Any, ...], coverage: str) -> str:
     return hashlib.sha256(json_dumps((generation, coverage)).encode("utf-8")).hexdigest()
 
 
-def _projection_records_with_presence(con: sqlite3.Connection, root: Path):
+def _projection_records_with_presence(con: sqlite3.Connection, root: Path) -> sqlite3.Cursor:
     return con.execute(
         """SELECT record_kind, record_id, (
             (record_kind='task' AND EXISTS (
@@ -935,7 +944,7 @@ def _rebuild_agent_state_projection(
                     and existing[3] == repository_key
                     and existing[4] == payload.get("redacted_message", "")
                     and existing[5] == (1 if payload.get("resolved") else 0)
-                    and existing[6] == payload.get("verified_fix", "")
+                    and (existing[6] or "") == (payload.get("verified_fix") or "")
                     and existing[7] == (1 if payload.get("ignored") is True else 0)
                     and existing[8] == payload.get("expires_at")
                     and (payload.get("created_at") is None or existing[9] == payload["created_at"])
@@ -1063,12 +1072,11 @@ def _rebuild_agent_state_projection(
         if _projection_cache_key(checkout_generation, _projection_records_with_presence(con, root)) != key:
             con.rollback()
             return {"success": False, "error": "Projection coverage could not be confirmed"}
-        if retained_runtime_tasks:
-            key = _retained_snapshot(con, key, sorted(retained_runtime_tasks))
-        if key is not None:
+        retained_key = _retained_snapshot(con, key, sorted(retained_runtime_tasks)) if retained_runtime_tasks else key
+        if retained_key is not None:
             con.execute(
                 "INSERT OR REPLACE INTO agent_project_projection_snapshots (repo_root, generation) VALUES (?, ?)",
-                (str(root), key),
+                (str(root), retained_key),
             )
 
         con.commit()
@@ -1096,7 +1104,10 @@ def ensure_agent_state_projection_current(
     db = Path(state_dir).resolve() / "agent_state.sqlite"
     gate = _REBUILD_GATES[hash((root, db)) % len(_REBUILD_GATES)]
     with gate.lock:
-        return _check_projection(root, state_dir, locked=True)
+        result = _check_projection(root, state_dir, locked=True)
+    if result is None:
+        return {"success": False, "error": "Projection changed during locked validation", "retryable": True}
+    return result
 
 
 def _check_projection(root: Path, state_dir: Path | str, *, locked: bool = False) -> dict[str, Any] | None:
@@ -1158,7 +1169,7 @@ def _check_projection(root: Path, state_dir: Path | str, *, locked: bool = False
                                 return {"success": True, "rebuilt": False, "repo_root": str(root)}
                             if valid and isinstance(pin, dict):
                                 ids = pin.get("retained")
-                                if (isinstance(ids, list) and 0 < len(ids) <= _MAX_PROJECT_RECORD_FILES
+                                if (isinstance(key, str) and isinstance(ids, list) and 0 < len(ids) <= _MAX_PROJECT_RECORD_FILES
                                         and all(isinstance(item, str) for item in ids)
                                         and _retained_snapshot(con, key, ids) == row[0]):
                                     from .agent_task_rollback import assert_no_pending_rollback

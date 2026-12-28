@@ -33,11 +33,11 @@ For a local verified binary, `tools/install_desktop.py` requires the binary path
 
 ## Find your work
 
-Select a section in the sidebar to open its default view. The seven main sections stay at the top. Short lists such as **Home** show their views directly below. Longer lists have a **Find in this section** filter.
+Select a section in the sidebar to open its default view. The seven main sections stay at the top. Short lists such as **Home** show their views directly below. Longer lists have a **Find in this section** filter. In the expanded sidebar, press Enter to open a single match. Press Escape while typing to clear the filter. Filtering temporarily opens matching groups and preserves your previous group choices.
 
 Open **Ctrl/Cmd+K** with an empty search to revisit up to five recent views in this project. Switching projects clears this list. Type a view name, a section and view together, or a term like `git`, `vram` or `logy`. Czech searches work without accents. Use the arrow keys to select a result, Enter to open it and Esc to dismiss the list.
 
-Use **Views** beside the page title to switch within a section. **Find a view** or **Ctrl/Cmd+K** searches across the application. Open **Details → Technical data** to inspect the response. Press **Ctrl/Cmd+F** to filter the fields, then **Clear search** to see all rows again. **Close technical data** returns to the workspace, which keeps its own scroll position.
+Use **Views** beside the page title to switch within a section. **Find a view** or **Ctrl/Cmd+K** searches across the application. Search by symptom with “Hub offline”, “slow responses”, “stuck queue” or “timeout”. The search also understands Czech without accents, for example “pomalé odpovědi” or “co opravit”. If no views match, use a suggested shortcut to open health, latency or recent errors. Open **Details → Technical data** to inspect the response. Press **Ctrl/Cmd+F** to filter the fields, then **Clear search** to see all rows again. **Close technical data** returns to the workspace, which keeps its own scroll position.
 
 | Section | Main workflows |
 | --- | --- |
@@ -124,6 +124,23 @@ Home also shows the reported hardware profile and any observed health warnings. 
 
 Comparison bars show recorded counts; capacity gauges require a valid reported percentage. Live curves retain missing samples as gaps, and a missing latest observation is labeled separately from the last reported value. Latency summaries describe only the loaded valid samples. No chart substitutes zero for unavailable data. Narrow windows stack panels, while larger windows show related metrics side by side.
 The plan board groups loaded tasks by status. Select a record to read the next step and acceptance criteria. Identifiers and technical details have their own sections.
+
+### Read project progress
+
+In **Projects**, the percentage ring represents the whole job. The bar below
+the phase name uses that phase's own measured file count. Open
+**Preprocessing details** for coverage and timing. The highlighted dot
+identifies the configured step. Steps can take different amounts of time.
+
+The file bars compare each reported count with the inventory. They overlap.
+A hashed file can also have a summary and indexed symbols. RAG file references
+and documents available in search are separate measurements. Expand
+**Not reported** for missing fields. A stale snapshot hides live rates and
+phase progress. **Measure stored vectors** checks stored chunks separately.
+
+On **Plan board**, the segments show how tasks are distributed across states.
+In endpoint analytics, the marks on filters compare each count with the total.
+An endpoint can be both slow and failing.
 
 ### Choose the right project
 

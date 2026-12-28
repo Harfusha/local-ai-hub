@@ -389,6 +389,11 @@ fn model_identifier_and_display_values_do_not_invent_valid_inputs_or_measurement
     assert_eq!(model_memory_share(&json!({"gpu_fraction":0})), Some(0.0));
     assert_eq!(model_memory_share(&json!({"gpu_fraction":1.5})), None);
     assert_eq!(model_memory_share(&json!({})), None);
+    let mut resident = json!({"backend":"ollama","size_bytes":1024,"vram_bytes":768});
+    assert_eq!(model_memory_share(&resident), None);
+    resident["placement_observed"] = json!(false);
+    resident["gpu_fraction"] = json!(0.75);
+    assert_eq!(model_memory_share(&resident), None);
 }
 
 #[test]
@@ -927,6 +932,27 @@ fn running_model_displays_reason_and_cannot_stage_removal() {
     click(&mut app, &ctx, "Remove model…");
     assert!(app.pending.is_none());
     assert!(app.operations.is_empty());
+}
+
+#[test]
+fn benchmark_context_presets_change_only_the_draft_in_both_languages() {
+    for (locale, width) in [
+        (crate::settings::Locale::English, 390.0),
+        (crate::settings::Locale::Czech, 1100.0),
+    ] {
+        let ctx = context();
+        let mut app = app("Benchmark", json!({"available": false}));
+        app.locale = locale;
+        app.benchmark_operation = "Hardware benchmark".into();
+        app.benchmark_model = "exact-model:9b".into();
+        app.benchmark_prompt = "Keep this draft".into();
+        click_at_width(&mut app, &ctx, "16k", width, false);
+        assert_eq!(app.benchmark_context_tokens, 16384);
+        assert_eq!(app.benchmark_model, "exact-model:9b");
+        assert_eq!(app.benchmark_prompt, "Keep this draft");
+        assert!(app.pending.is_none());
+        assert!(app.operations.is_empty());
+    }
 }
 
 #[test]

@@ -14,7 +14,12 @@ from .command_jobs import (
     wait_windows_job_empty as _wait_windows_job_empty,
     windows_job_has_processes as _windows_job_has_processes,
 )
-from .process_utils import close_job_object, terminate_job_object, process_identity, terminate_tree
+from .process_utils import (
+    close_job_object, process_exited_without_reaping,
+    process_identity, terminate_job_object, terminate_tree,
+)
+
+_process_exited_without_reaping = process_exited_without_reaping
 
 def _daemon_process_group_alive(process_group_id: int) -> bool:
     """Return true only when a POSIX process group can be verified as present."""
@@ -148,20 +153,6 @@ def _terminate_owned_linux_daemon_group(
             return False
         time.sleep(0.025)
     return _process_group_liveness(process_group_id) is False
-def _process_exited_without_reaping(process: Any) -> bool:
-    """Observe a POSIX child without releasing its process-group identity."""
-    lock = getattr(process, "_waitpid_lock", None)
-    if (os.name == "posix" and lock is not None and
-            all(hasattr(os, name) for name in ("waitid", "P_PID", "WEXITED", "WNOHANG", "WNOWAIT"))):
-        try:
-            with lock:
-                if process.returncode is not None:
-                    return True
-                info = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-                return info is not None and info.si_pid == process.pid
-        except (OSError, ValueError, AttributeError):
-            pass
-    return process.poll() is not None
 def _process_group_liveness(process_group_id: int) -> bool | None:
     """Return True/False only when POSIX can establish process-group liveness."""
     if (

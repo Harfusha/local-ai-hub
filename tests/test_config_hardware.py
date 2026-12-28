@@ -217,7 +217,7 @@ def test_auxiliary_only_profiles_publish_same_deferred_and_full_task_surface(tmp
         assert deferred["models"][key] == full["models"][key] == ("explicit:test" if key == "general" and explicit_model else "")
     for cfg in (deferred, full):
         features = FeatureSet(cfg)
-        available = explicit_model or cfg is deferred
+        available = explicit_model
         assert features.tasks is available
         assert features.operation_enabled("local_ai_task", "assist") is available
         assert features.operation_enabled("local_ai_task", "status")

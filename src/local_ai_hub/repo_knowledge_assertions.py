@@ -44,7 +44,7 @@ def validate_source_assertion(value: Any) -> None:
 
 def _python_literal(text: str, name: str) -> tuple[bool, int, int] | None:
     tree = ast.parse(text)
-    matches = []
+    matches: list[ast.expr | None] = []
     for node in tree.body:
         if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and node.targets[0].id == name:
             matches.append(node.value)
@@ -83,7 +83,7 @@ def inspect_source_assertion(root: Path, assertion: Mapping[str, Any], expected:
                 return output
             actual, start, end = found
         else:
-            value = parse_plan_json(text.encode("utf-8")) if assertion["format"] == "json_literal" else tomllib.loads(text)
+            value: Any = parse_plan_json(text.encode("utf-8")) if assertion["format"] == "json_literal" else tomllib.loads(text)
             for part in assertion["key"]:
                 if not isinstance(value, dict) or part not in value:
                     return output
@@ -245,7 +245,7 @@ def _inspect_test_assertions(
             kind = "assert"
         elif isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute) and item.func.attr.startswith("assert"):
             kind = "assert_method_candidate"
-        if kind is not None:
+        if kind is not None and isinstance(item, (ast.stmt, ast.expr)):
             start, end = item.lineno, getattr(item, "end_lineno", None) or item.lineno
             digest = hashlib.sha256("\n".join(lines[start - 1:end]).encode("utf-8")).hexdigest()
             assertions.append({"kind": kind, "digest": digest, "source": {

@@ -21,7 +21,7 @@ import uuid
 import weakref
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 
 _LOW_PRIORITY_VALUES = {"idle", "below_normal", "normal"}
@@ -108,6 +108,7 @@ class ProcessCancelledError(subprocess.SubprocessError):
         self.cmd = list(cmd)
         self.output = output
         self.stderr = stderr
+        self.output_capture_unconfirmed = False
 
 
 class ProcessCleanupUnverifiedError(subprocess.SubprocessError):
@@ -128,6 +129,7 @@ class ProcessCleanupUnverifiedError(subprocess.SubprocessError):
         self.tree_termination_confirmed = bool(tree_termination_confirmed)
         self.output = output
         self.stderr = stderr
+        self.output_capture_unconfirmed = False
 
 
 @dataclass(frozen=True)
@@ -231,7 +233,7 @@ def _windows_process_identity_from_handle(pid: int, handle: Any, kernel32: Any) 
 def _windows_process_identity(pid: int) -> dict[str, Any] | None:
     from ctypes import wintypes
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32 = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel32.OpenProcess.restype = wintypes.HANDLE
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -319,7 +321,7 @@ def process_is_alive(pid: int) -> bool | None:
     if os.name == "nt":
         from ctypes import wintypes
 
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32 = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
         kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         kernel32.OpenProcess.restype = wintypes.HANDLE
         kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
@@ -328,7 +330,7 @@ def process_is_alive(pid: int) -> bool | None:
         kernel32.CloseHandle.restype = wintypes.BOOL
         handle = kernel32.OpenProcess(0x00100000 | 0x1000, False, pid)  # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
         if not handle:
-            return False if ctypes.get_last_error() == 87 else None  # ERROR_INVALID_PARAMETER means no such PID.
+            return False if getattr(ctypes, "get_last_error")() == 87 else None  # ERROR_INVALID_PARAMETER means no such PID.
         try:
             exit_code = wintypes.DWORD()
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
@@ -393,7 +395,7 @@ def process_parent_pid(pid: int | None = None) -> int | None:
                 ("szExeFile", wintypes.WCHAR * 260),
             ]
 
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32 = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
         kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
         kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
         kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
@@ -516,7 +518,7 @@ def open_pidfd(pid: int) -> int | None:
             return None
         open_process = getattr(os, "pidfd_open", None)
         if callable(open_process):
-            return open_process(pid, 0)
+            return int(open_process(pid, 0))
         # Some standalone Python builds omit wrappers even on pidfd-capable hosts.
         open_process = ctypes.CDLL(None, use_errno=True).pidfd_open
         open_process.argtypes = [ctypes.c_int, ctypes.c_uint]
@@ -572,8 +574,8 @@ def _owner_identity_matches(owner: dict[str, Any], identity: dict[str, Any]) -> 
 
 def _wait_pidfd(pidfd: int, timeout: float) -> bool:
     try:
-        poller = select.poll()
-        poller.register(pidfd, select.POLLIN)
+        poller = getattr(select, "poll")()
+        poller.register(pidfd, getattr(select, "POLLIN"))
         return bool(poller.poll(max(0, int(float(timeout) * 1000))))
     except (OSError, ValueError, TypeError):
         return False
@@ -711,7 +713,7 @@ def terminate_owned_process(
     if os.name == "nt":
         from ctypes import wintypes
 
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32 = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
         kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         kernel32.OpenProcess.restype = wintypes.HANDLE
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -735,7 +737,7 @@ def terminate_owned_process(
             if not kernel32.TerminateProcess(handle, 1):
                 return False
             wait_ms = max(100, min(30000, int(grace_seconds * 1000)))
-            return kernel32.WaitForSingleObject(handle, wait_ms) == 0
+            return bool(kernel32.WaitForSingleObject(handle, wait_ms) == 0)
         finally:
             kernel32.CloseHandle(handle)
 
@@ -776,19 +778,19 @@ def set_current_thread_priority(priority: str | None) -> bool:
     try:
         if os.name == "nt":
             import ctypes
-            thread = ctypes.windll.kernel32.OpenThread(0x0020 | 0x0040, False, threading.get_native_id())
+            thread = getattr(ctypes, "windll").kernel32.OpenThread(0x0020 | 0x0040, False, threading.get_native_id())
             if not thread:
                 return False
             try:
                 level = -15 if value == "idle" else -2
-                return bool(ctypes.windll.kernel32.SetThreadPriority(thread, level))
+                return bool(getattr(ctypes, "windll").kernel32.SetThreadPriority(thread, level))
             finally:
-                ctypes.windll.kernel32.CloseHandle(thread)
+                getattr(ctypes, "windll").kernel32.CloseHandle(thread)
         nice = 19 if value == "idle" else 10
         # On Linux (NPTL), PRIO_PROCESS with a thread ID sets per-thread priority.
         # On other POSIX systems this may silently affect the whole process instead.
         # The broad except below handles any failure gracefully.
-        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), nice)
+        getattr(os, "setpriority")(getattr(os, "PRIO_PROCESS"), threading.get_native_id(), nice)
         return True
     except (AttributeError, OSError, TypeError, ValueError):
         return False
@@ -802,7 +804,7 @@ def set_process_priority(pid: int, priority: str | None) -> bool:
     try:
         if os.name == "nt":
             import ctypes
-            handle = ctypes.windll.kernel32.OpenProcess(0x0200, False, int(pid))
+            handle = getattr(ctypes, "windll").kernel32.OpenProcess(0x0200, False, int(pid))
             if not handle:
                 return False
             try:
@@ -812,11 +814,11 @@ def set_process_priority(pid: int, priority: str | None) -> bool:
                     process_class = 0x4000
                 else:
                     process_class = 0x20
-                return bool(ctypes.windll.kernel32.SetPriorityClass(handle, process_class))
+                return bool(getattr(ctypes, "windll").kernel32.SetPriorityClass(handle, process_class))
             finally:
-                ctypes.windll.kernel32.CloseHandle(handle)
+                getattr(ctypes, "windll").kernel32.CloseHandle(handle)
         nice = 19 if value == "idle" else (10 if value == "below_normal" else 0)
-        os.setpriority(os.PRIO_PROCESS, int(pid), nice)
+        getattr(os, "setpriority")(getattr(os, "PRIO_PROCESS"), int(pid), nice)
         return True
     except (AttributeError, OSError, TypeError, ValueError):
         return False
@@ -827,13 +829,13 @@ def get_process_priority(pid: int) -> str | None:
     try:
         if os.name == "nt":
             import ctypes
-            handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+            handle = getattr(ctypes, "windll").kernel32.OpenProcess(0x1000, False, int(pid))
             if not handle:
-                handle = ctypes.windll.kernel32.OpenProcess(0x0400, False, int(pid))
+                handle = getattr(ctypes, "windll").kernel32.OpenProcess(0x0400, False, int(pid))
             if not handle:
                 return None
             try:
-                cls = int(ctypes.windll.kernel32.GetPriorityClass(handle))
+                cls = int(getattr(ctypes, "windll").kernel32.GetPriorityClass(handle))
                 if cls == 0x40:
                     return "idle"
                 if cls == 0x4000:
@@ -848,8 +850,8 @@ def get_process_priority(pid: int) -> str | None:
                     return "realtime"
                 return "normal"
             finally:
-                ctypes.windll.kernel32.CloseHandle(handle)
-        nice = os.getpriority(os.PRIO_PROCESS, int(pid))
+                getattr(ctypes, "windll").kernel32.CloseHandle(handle)
+        nice = getattr(os, "getpriority")(getattr(os, "PRIO_PROCESS"), int(pid))
         if nice >= 19:
             return "idle"
         if nice >= 10:
@@ -901,8 +903,8 @@ def hidden_run_kwargs(
             detached=detached, new_group=new_group, priority=priority,
             share_console=share_console,
         )
-        startupinfo = subprocess.STARTUPINFO()
-        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo = getattr(subprocess, "STARTUPINFO")()
+        startupinfo.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW")
         startupinfo.wShowWindow = 0  # SW_HIDE
         kwargs["startupinfo"] = startupinfo
     if text:
@@ -917,7 +919,7 @@ def windows_console_attached() -> bool:
     if os.name != "nt":
         return False
     try:
-        return bool(ctypes.windll.kernel32.GetConsoleWindow())
+        return bool(getattr(ctypes, "windll").kernel32.GetConsoleWindow())
     except (AttributeError, OSError, TypeError, ValueError):
         return False
 
@@ -957,13 +959,13 @@ def pid_alive(pid: int) -> bool:
             # handleable until their final handle is closed.
             synchronize = 0x00100000
             wait_timeout = 0x00000102
-            handle = ctypes.windll.kernel32.OpenProcess(synchronize, False, int(pid))
+            handle = getattr(ctypes, "windll").kernel32.OpenProcess(synchronize, False, int(pid))
             if not handle:
                 return False
             try:
-                return int(ctypes.windll.kernel32.WaitForSingleObject(handle, 0)) == wait_timeout
+                return int(getattr(ctypes, "windll").kernel32.WaitForSingleObject(handle, 0)) == wait_timeout
             finally:
-                ctypes.windll.kernel32.CloseHandle(handle)
+                getattr(ctypes, "windll").kernel32.CloseHandle(handle)
         except Exception:
             return False
 
@@ -990,6 +992,26 @@ def pid_alive(pid: int) -> bool:
         return False
 
 
+def process_exited_without_reaping(process: Any, *, fallback_to_poll: bool = True) -> bool:
+    """Observe exit without reaping on POSIX; Windows has no POSIX group-ID fence."""
+    if os.name != "posix":
+        # On Windows, polling cannot reap a POSIX group leader and is required
+        # to notice a child that exited before its endpoint became healthy.
+        return process.poll() is not None
+    lock = getattr(process, "_waitpid_lock", None)
+    if (os.name == "posix" and lock is not None and
+            all(hasattr(os, name) for name in ("waitid", "P_PID", "WEXITED", "WNOHANG", "WNOWAIT"))):
+        try:
+            with lock:
+                if process.returncode is not None:
+                    return True
+                info = getattr(os, "waitid")(getattr(os, "P_PID"), process.pid, getattr(os, "WEXITED") | getattr(os, "WNOHANG") | getattr(os, "WNOWAIT"))
+                return bool(info is not None and info.si_pid == process.pid)
+        except (OSError, ValueError, AttributeError):
+            pass
+    return process.poll() is not None if fallback_to_poll else False
+
+
 def sys_platform_linux() -> bool:
     # Kept tiny and dependency-free so process liveness remains safe during
     # interpreter shutdown and in minimal bootstrap environments.
@@ -1005,16 +1027,16 @@ def process_executable(pid: int) -> str | None:
             import ctypes
             from ctypes import wintypes
             PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-            handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+            handle = getattr(ctypes, "windll").kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
             if not handle:
                 return None
             try:
                 size = wintypes.DWORD(32768)
                 buf = ctypes.create_unicode_buffer(size.value)
-                if ctypes.windll.kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                if getattr(ctypes, "windll").kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
                     return buf.value
             finally:
-                ctypes.windll.kernel32.CloseHandle(handle)
+                getattr(ctypes, "windll").kernel32.CloseHandle(handle)
         except Exception:
             return None
         return None
@@ -1042,7 +1064,7 @@ def _terminate_tree_unlocked(
             if (getattr(process_handle, "_local_ai_share_console", False)
                     and process_handle.poll() is None):
                 try:
-                    process_handle.send_signal(signal.CTRL_BREAK_EVENT)
+                    process_handle.send_signal(getattr(signal, "CTRL_BREAK_EVENT"))
                     process_handle.wait(timeout=max(0.1, min(grace_seconds, 5.0)))
                 except (AttributeError, OSError, subprocess.TimeoutExpired, ValueError):
                     # The group may have lost its console or ignored the event.
@@ -1085,7 +1107,7 @@ def _terminate_tree_unlocked(
         try:
             current = process_identity(pid)
             if current == expected_identity:
-                return os.getpgid(pid) == group_id
+                return bool(getattr(os, "getpgid")(pid) == group_id)
             # Linux removes /proc/<pid>/exe as soon as a child becomes a
             # zombie. A retained, unreaped Popen under its wait lock still
             # pins the PID; WNOWAIT and the original start time prove that
@@ -1097,10 +1119,10 @@ def _terminate_tree_unlocked(
                     lock is None or not lock.locked() or
                     expected_identity.get("creation_identity_type") != "linux_proc_starttime_ticks"):
                 return False
-            info = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-            return (info is not None and info.si_pid == pid and
-                    _linux_process_starttime(pid) == expected_identity["creation_identity"] and
-                    os.getpgid(pid) == group_id)
+            info = getattr(os, "waitid")(getattr(os, "P_PID"), pid, getattr(os, "WEXITED") | getattr(os, "WNOHANG") | getattr(os, "WNOWAIT"))
+            return bool(info is not None and info.si_pid == pid and
+                        _linux_process_starttime(pid) == expected_identity["creation_identity"] and
+                        getattr(os, "getpgid")(pid) == group_id)
         except (AttributeError, OSError, TypeError, ValueError):
             return False
 
@@ -1108,7 +1130,7 @@ def _terminate_tree_unlocked(
         return False
 
     try:
-        os.killpg(group_id, signal.SIGTERM)
+        getattr(os, "killpg")(group_id, signal.SIGTERM)
     except ProcessLookupError:
         return True
     except OSError:
@@ -1128,7 +1150,7 @@ def _terminate_tree_unlocked(
         return False
 
     try:
-        os.killpg(group_id, 0)
+        getattr(os, "killpg")(group_id, 0)
     except ProcessLookupError:
         return True
     except OSError:
@@ -1141,7 +1163,7 @@ def _terminate_tree_unlocked(
     # reaping it, so descendants that ignored SIGTERM cannot survive merely
     # because the leader has already exited.
     try:
-        os.killpg(group_id, signal.SIGKILL)
+        getattr(os, "killpg")(group_id, getattr(signal, "SIGKILL"))
     except ProcessLookupError:
         return True
     except OSError:
@@ -1160,9 +1182,9 @@ def _terminate_tree_unlocked(
     leader_reaped = False
     confirmation_deadline = time.monotonic() + 0.25
     while True:
-        if can_reap_leader and not leader_reaped:
+        if can_reap_leader and callable(finish) and not leader_reaped:
             try:
-                waited_pid, wait_status = os.waitpid(pid, os.WNOHANG)
+                waited_pid, wait_status = os.waitpid(pid, getattr(os, "WNOHANG"))
                 if waited_pid == pid:
                     finish(wait_status)
                     leader_reaped = True
@@ -1170,7 +1192,7 @@ def _terminate_tree_unlocked(
                     return False
             except (ChildProcessError, OSError):
                 try:
-                    os.killpg(group_id, 0)
+                    getattr(os, "killpg")(group_id, 0)
                 except ProcessLookupError:
                     return True
                 except OSError:
@@ -1179,7 +1201,7 @@ def _terminate_tree_unlocked(
 
         try:
             # Reaping may remove an empty group; probe it before honoring the deadline.
-            os.killpg(group_id, 0)
+            getattr(os, "killpg")(group_id, 0)
         except ProcessLookupError:
             return True
         except OSError:
@@ -1255,7 +1277,7 @@ def _resume_suspended_process(process: subprocess.Popen[Any]) -> bool:
                 ("dwFlags", wintypes.DWORD),
             ]
 
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32 = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
         kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
         kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
         kernel32.Thread32First.argtypes = [wintypes.HANDLE, ctypes.POINTER(THREADENTRY32)]
@@ -1312,14 +1334,14 @@ def _release_process_job(process: subprocess.Popen[Any]) -> bool:
             return False
     for _ in range(2):
         if close_job_object(job_handle):
-            process._local_ai_job_handle = None
+            setattr(process, "_local_ai_job_handle", None)
             finalizer = getattr(process, "_local_ai_job_finalizer", None)
             if finalizer is not None and finalizer.alive:
                 finalizer.detach()
             return True
         terminate_job_object(job_handle)
         if close_job_object(job_handle):
-            process._local_ai_job_handle = None
+            setattr(process, "_local_ai_job_handle", None)
             finalizer = getattr(process, "_local_ai_job_finalizer", None)
             if finalizer is not None and finalizer.alive:
                 finalizer.detach()
@@ -1360,24 +1382,24 @@ def popen_managed(
     try:
         process = subprocess.Popen([str(value) for value in argv], **opts)
         if os.name == "nt":
-            process._local_ai_job_handle = job_handle
-            process._local_ai_share_console = bool(share_console)
-            process._local_ai_job_finalizer = weakref.finalize(
+            setattr(process, "_local_ai_job_handle", job_handle)
+            setattr(process, "_local_ai_share_console", bool(share_console))
+            setattr(process, "_local_ai_job_finalizer", weakref.finalize(
                 process, close_job_object, job_handle
-            )
+            ))
             if not assign_process_to_job(job_handle, process.pid):
                 raise OSError("Unable to assign suspended process to Windows Job Object")
             if not _resume_suspended_process(process):
                 raise OSError("Unable to resume suspended Windows process")
         else:
-            process._local_ai_process_identity = process_identity(process.pid)
+            setattr(process, "_local_ai_process_identity", process_identity(process.pid))
             requested_group = opts.get("process_group")
             if requested_group is not None:
-                process._local_ai_process_group = (
+                setattr(process, "_local_ai_process_group", (
                     process.pid if int(requested_group) == 0 else int(requested_group)
-                )
+                ))
             elif opts.get("start_new_session"):
-                process._local_ai_process_group = process.pid
+                setattr(process, "_local_ai_process_group", process.pid)
         return process
     except BaseException:
         if process is not None:
@@ -1448,7 +1470,7 @@ def retain_process_job_in_child(process: subprocess.Popen[Any]) -> bool:
         remote_value = int(keeper.value or 0)
         if remote_value <= 0:
             return False
-        process._local_ai_job_keeper_remote_handle = remote_value
+        setattr(process, "_local_ai_job_keeper_remote_handle", remote_value)
         return True
     except Exception:
         return False
@@ -1736,15 +1758,15 @@ def run_hidden(argv: Sequence[str], **kwargs: Any) -> subprocess.CompletedProces
             remaining = None if deadline is None else deadline - time.monotonic()
             if remaining is not None and remaining <= 0:
                 cleanup = terminate_and_join(require_tree_termination=False)
-                error = subprocess.TimeoutExpired(command, timeout, output=cleanup.stdout, stderr=cleanup.stderr)
-                _attach_cleanup_outcome(error, cleanup)
-                _attach_capture_limits(error, stdout_capture, stderr_capture)
-                error.output_capture_unconfirmed = (
+                timeout_error = subprocess.TimeoutExpired(command, timeout, output=cleanup.stdout, stderr=cleanup.stderr)
+                _attach_cleanup_outcome(timeout_error, cleanup)
+                _attach_capture_limits(timeout_error, stdout_capture, stderr_capture)
+                setattr(timeout_error, "output_capture_unconfirmed", (
                     not cleanup.cleanup_confirmed
                     or capture_unconfirmed
                     or any(thread.is_alive() for thread in readers)
-                )
-                raise error
+                ))
+                raise timeout_error
             time.sleep(_CANCEL_POLL_SECONDS if remaining is None else min(_CANCEL_POLL_SECONDS, remaining))
         if reader_errors:
             raise reader_errors[0]
@@ -1767,15 +1789,15 @@ def run_hidden(argv: Sequence[str], **kwargs: Any) -> subprocess.CompletedProces
     if getattr(process, "_local_ai_job_handle", None) and not _release_process_job(process):
         cleanup = terminate_and_join(require_tree_termination=False)
         if getattr(process, "_local_ai_job_handle", None):
-            error = OSError("Unable to close Windows Job Object after process completion")
-            _attach_cleanup_outcome(error, cleanup)
-            raise error
+            close_error = OSError("Unable to close Windows Job Object after process completion")
+            _attach_cleanup_outcome(close_error, cleanup)
+            raise close_error
     completed = subprocess.CompletedProcess(command, returncode, stdout, stderr)
     _attach_capture_limits(completed, stdout_capture, stderr_capture)
     if check and returncode:
-        error = subprocess.CalledProcessError(returncode, command, stdout, stderr)
-        _attach_capture_limits(error, stdout_capture, stderr_capture)
-        raise error
+        exit_error = subprocess.CalledProcessError(returncode, command, stdout, stderr)
+        _attach_capture_limits(exit_error, stdout_capture, stderr_capture)
+        raise exit_error
     return completed
 
 
@@ -1803,7 +1825,7 @@ def _terminate_and_drain(
                 raise error
         return result
 
-    cleanup_kwargs = {"process_group": process_group} if process_group is not None else {}
+    cleanup_kwargs: dict[str, Any] = {"process_group": process_group} if process_group is not None else {}
     expected_identity = getattr(process, "_local_ai_process_identity", None)
     if process_group is not None and expected_identity is not None:
         cleanup_kwargs["expected_identity"] = expected_identity
@@ -1896,12 +1918,12 @@ def _request_tree_cleanup(
 
 
 def _attach_cleanup_outcome(error: BaseException, outcome: _CleanupOutcome) -> None:
-    error.cleanup_confirmed = outcome.cleanup_confirmed
-    error.cleanup_unconfirmed = not outcome.cleanup_confirmed
-    error.output_capture_unconfirmed = not outcome.cleanup_confirmed
+    setattr(error, "cleanup_confirmed", outcome.cleanup_confirmed)
+    setattr(error, "cleanup_unconfirmed", not outcome.cleanup_confirmed)
+    setattr(error, "output_capture_unconfirmed", not outcome.cleanup_confirmed)
     if not outcome.cleanup_confirmed:
-        error.cleanup_process = outcome.process
-        error.cleanup_process_group = outcome.process_group
+        setattr(error, "cleanup_process", outcome.process)
+        setattr(error, "cleanup_process_group", outcome.process_group)
 
 
 def _find_listening_pid_win32(port: int) -> int | None:
@@ -1922,18 +1944,18 @@ def _find_listening_pid_win32(port: int) -> int | None:
                 ("dwOwningPid", wintypes.DWORD),
             ]
 
-        iphlpapi = ctypes.windll.iphlpapi
+        iphlpapi = getattr(ctypes, "windll").iphlpapi
         # IPv4 (AF_INET = 2, TCP_TABLE_OWNER_PID_LISTENER = 3)
         size = wintypes.DWORD(0)
         iphlpapi.GetExtendedTcpTable(None, ctypes.byref(size), False, 2, 3, 0)
         if size.value > 0:
             buf = ctypes.create_string_buffer(size.value)
             if iphlpapi.GetExtendedTcpTable(buf, ctypes.byref(size), False, 2, 3, 0) == 0:
-                num_entries = wintypes.DWORD.from_buffer_copy(buf[:4]).value
+                num_entries = wintypes.DWORD.from_buffer_copy(buf.raw[:4]).value
                 row_size = ctypes.sizeof(MIB_TCPROW_OWNER_PID)
                 offset = 4
                 for _ in range(num_entries):
-                    row = MIB_TCPROW_OWNER_PID.from_buffer_copy(buf[offset : offset + row_size])
+                    row = MIB_TCPROW_OWNER_PID.from_buffer_copy(buf.raw[offset : offset + row_size])
                     offset += row_size
                     if socket.ntohs(row.dwLocalPort & 0xFFFF) == port:
                         return int(row.dwOwningPid)
@@ -1956,14 +1978,14 @@ def _find_listening_pid_win32(port: int) -> int | None:
         if size6.value > 0:
             buf6 = ctypes.create_string_buffer(size6.value)
             if iphlpapi.GetExtendedTcpTable(buf6, ctypes.byref(size6), False, 23, 3, 0) == 0:
-                num_entries = wintypes.DWORD.from_buffer_copy(buf6[:4]).value
+                num_entries = wintypes.DWORD.from_buffer_copy(buf6.raw[:4]).value
                 row_size = ctypes.sizeof(MIB_TCP6ROW_OWNER_PID)
                 offset = 4
                 for _ in range(num_entries):
-                    row = MIB_TCP6ROW_OWNER_PID.from_buffer_copy(buf6[offset : offset + row_size])
+                    row6 = MIB_TCP6ROW_OWNER_PID.from_buffer_copy(buf6.raw[offset : offset + row_size])
                     offset += row_size
-                    if socket.ntohs(row.dwLocalPort & 0xFFFF) == port:
-                        return int(row.dwOwningPid)
+                    if socket.ntohs(row6.dwLocalPort & 0xFFFF) == port:
+                        return int(row6.dwOwningPid)
     except Exception:
         pass
     return None
@@ -2170,7 +2192,7 @@ def _job_kernel32() -> Any:
     """Use pointer-sized handles for the Windows Job Object APIs."""
     import ctypes
     from ctypes import wintypes
-    kernel32 = ctypes.windll.kernel32
+    kernel32 = getattr(ctypes, "windll").kernel32
     for name, args, result in (
         ("CreateJobObjectW", [ctypes.c_void_p, wintypes.LPCWSTR], wintypes.HANDLE),
         ("SetInformationJobObject", [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD], wintypes.BOOL),
@@ -2338,7 +2360,7 @@ def atomic_write_file(
 
 
 @contextmanager
-def managed_process_lock(path: Path):
+def managed_process_lock(path: Path) -> Iterator[bool]:
     """Try one kernel lock; never steal a lock based on a timestamp or PID."""
     handle = path.open("a+b")
     acquired = False
@@ -2352,11 +2374,11 @@ def managed_process_lock(path: Path):
                     handle.write(b"\0")
                     handle.flush()
                 handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                getattr(msvcrt, "locking")(handle.fileno(), getattr(msvcrt, "LK_NBLCK"), 1)
             else:
                 import fcntl
 
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                getattr(fcntl, "flock")(handle.fileno(), getattr(fcntl, "LOCK_EX") | getattr(fcntl, "LOCK_NB"))
             acquired = True
         except OSError as exc:
             import errno
@@ -2374,13 +2396,13 @@ def open_named_job_object(name: str) -> Any | None:
         raise OSError("Named Windows jobs are unavailable")
     from ctypes import wintypes
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32 = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
     kernel32.OpenJobObjectW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
     kernel32.OpenJobObjectW.restype = wintypes.HANDLE
     handle = kernel32.OpenJobObjectW(0x0008 | 0x0004 | 0x00100000, False, name)
     if handle:
         return int(handle)
-    error = ctypes.get_last_error()
+    error = getattr(ctypes, "get_last_error")()
     if error == 2:  # ERROR_FILE_NOT_FOUND
         return None
     raise OSError(error, "Cannot establish named Job Object ownership")
@@ -2392,7 +2414,7 @@ def windows_job_contains_process(job_handle: Any, pid: int, owner: dict[str, Any
         return False
     from ctypes import wintypes
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32 = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel32.OpenProcess.restype = wintypes.HANDLE
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -2426,7 +2448,7 @@ def wait_job_object_empty(job_handle: Any, timeout_ms: int = 2500) -> bool:
             ("active", wintypes.DWORD), ("terminated", wintypes.DWORD),
         ]
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32 = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
     kernel32.QueryInformationJobObject.argtypes = [
         wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
     ]

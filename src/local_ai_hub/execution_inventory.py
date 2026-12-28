@@ -95,6 +95,8 @@ def change_resources(root: str, base_revision: str = "") -> list[str]:
         )
         if result.returncode or getattr(result, "stdout_truncated", False):
             raise ValueError("Git change inventory unavailable or exceeds byte limit")
+        if not isinstance(result.stdout, bytes):
+            raise ValueError("Git change inventory did not return bytes")
         return result.stdout
 
     actual_root = Path(git("rev-parse", "--show-toplevel").decode("utf-8").rstrip("\r\n")).resolve()
@@ -127,7 +129,7 @@ def _semantic_impact_manifest(
 ) -> dict[str, Any]:
     available = set(available_resources)
     links: dict[tuple[str, str], dict[str, Any]] = {}
-    analysis = {
+    analysis: dict[str, Any] = {
         "status": "unavailable", "coverage_complete": False,
         "dependency_graph_complete": False, "truncated": False, "confidence": 0.0,
         "freshness": {
@@ -142,7 +144,7 @@ def _semantic_impact_manifest(
                 coverage = result.get("coverage")
                 coverage = coverage if isinstance(coverage, dict) else {}
                 confidence = result.get("confidence")
-                if type(confidence) not in {int, float} or not 0 <= confidence <= 1:
+                if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
                     confidence = 0.0
                 analysis = {
                     "status": "candidate_scan" if result.get("success") is True else "unavailable",
@@ -211,7 +213,9 @@ def _semantic_impact_manifest(
                     if not isinstance(items, list):
                         continue
                     for item in items:
-                        path = item.get("path") if isinstance(item, dict) else None
+                        if not isinstance(item, dict):
+                            continue
+                        path = item.get("path")
                         if not isinstance(path, str) or path not in available or path in changed_paths:
                             continue
                         raw_symbols = item.get("symbols", [])

@@ -8,12 +8,16 @@ def test_load_duration_distinguishes_unknown_zero_and_measured(tmp_path):
         store.record(action="generate", model="unknown", success=True)
         assert store.flush(5)
         assert store.summary()["avg_model_load_duration_ms"] is None
+        assert store.summary()["model_load_duration_observed_events"] == 0
+        assert store.summary()["model_load_duration_unknown_events"] == 1
         for value in (None, 0, 20):
             store.record(action="generate", model="fixture", success=True, load_duration_ms=value)
         assert store.flush(5)
         assert store.summary()["avg_model_load_duration_ms"] == 10
         models = {row["model"]: row for row in store.report()["by_model"]}
         assert models["fixture"]["avg_load_ms"] == 10
+        assert models["fixture"]["load_duration_observed_events"] == 2
+        assert models["fixture"]["load_duration_unknown_events"] == 1
         assert models["unknown"]["avg_load_ms"] is None
     finally:
         store.close()

@@ -628,15 +628,16 @@ class BlackboardStore:
                 result["_events"] = published
                 return result
 
-        publication_lock = (
-            self.state_store._append_publish_lock
-            if self.state_store is not None
-            else nullcontext()
-        )
+        state_store = self.state_store
+        publication_lock = state_store._append_publish_lock if state_store is not None else nullcontext()
         with publication_lock:
             result = retry_busy(_do_merge, retries=5, base_delay_seconds=0.02)
-            for event in result.pop("_events", []):
-                self.state_store._publish(event)
+            events = result.pop("_events", [])
+            if events and state_store is None:
+                raise RuntimeError("blackboard events require a state store")
+            if state_store is not None:
+                for event in events:
+                    state_store._publish(event)
         return result
 
     def delete(self, board_id: str, section: str | None = None) -> dict[str, Any]:

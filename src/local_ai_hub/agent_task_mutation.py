@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+from .agent_task_contract import TaskStoreContract
+
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 import hashlib
@@ -24,7 +28,10 @@ from .agent_task_models import (
 )
 
 
-TaskStore = None
+if TYPE_CHECKING:
+    from .agent_tasks import TaskStore
+else:
+    TaskStore = None
 
 
 def _checkpoint_revision(checkpoint: TaskCheckpoint) -> str:
@@ -85,7 +92,7 @@ def _validate_expected_task_binding(
     )
 
 
-class TaskMutationMixin:
+class TaskMutationMixin(TaskStoreContract):
     def checkpoint(
         self,
         task_id: str,
@@ -308,6 +315,8 @@ class TaskMutationMixin:
                 reviewer_public_keys=reviewer_public_keys, now=time.time(),
             )
             checkpoint = replace(checkpoint, state_data=updated_data)
+            if not isinstance(disposition, Mapping):
+                raise ValueError("execution disposition must be an object")
             actor = disposition["reviewer_id"]
         from .execution_progress import PROGRESS_STATE_KEY, observe_checkpoint
 
@@ -408,7 +417,7 @@ class TaskMutationMixin:
         # preflight first so an undersized MCP budget has no filesystem work.
         capture_requested = capture_files or checkpoint.state_data.get("capture_files")
         if capture_requested:
-            from .evidence import MAX_SOURCE_BYTES
+            from .source_slice import MAX_SOURCE_BYTES
             from .repo_plan.host_hooks import checked_root, confined_path, read_bytes
 
             root = _task_scope_root(current)
@@ -710,6 +719,8 @@ class TaskMutationMixin:
     ) -> TaskState:
         from .agent_task_rollback import rollback_task
 
+        if not isinstance(self, TaskStore):
+            raise TypeError("Task rollback requires a TaskStore")
         return rollback_task(
             self, task_id, actor=actor, idempotency_key=idempotency_key,
             reason=reason, response_budget_tokens=response_budget_tokens,
@@ -850,8 +861,28 @@ class TaskMutationMixin:
         if not current:
             raise KeyError(f"Task {task_id} not found")
 
-        now = time.time()
         ttl = float(ttl_seconds) if ttl_seconds is not None and float(ttl_seconds) > 0 else self.default_heartbeat_ttl
+        if not math.isfinite(ttl):
+            raise ValueError("heartbeat TTL must be finite")
+
+        def replay_heartbeat() -> TaskState | None:
+            if not idempotency_key:
+                return None
+            event = self.state_store.event_by_idempotency_key(f"task:{task_id}", idempotency_key)
+            if event is None:
+                return None
+            if event.kind != "task.heartbeat" or event.actor != actor or event.payload.get("ttl_seconds") != ttl:
+                raise ValueError("idempotency key was already used for a different heartbeat")
+            replayed = self.get(task_id)
+            if replayed is None:
+                raise KeyError(f"Task {task_id} not found")
+            self._preflight_response_budget(replayed, response_budget_tokens)
+            return replayed
+
+        replayed = replay_heartbeat()
+        if replayed is not None:
+            return replayed
+        now = time.time()
         new_expiry = now + ttl
 
         updated = TaskState(
@@ -873,8 +904,16 @@ class TaskMutationMixin:
             stream_id=f"task:{task_id}",
             kind="task.heartbeat",
             payload={"heartbeat_expires_at": new_expiry, "ttl_seconds": ttl},
-            idempotency_key=idempotency_key or f"hb_{task_id}_{int(now)}",
+            idempotency_key=idempotency_key or f"hb_{uuid.uuid4().hex}",
             actor=actor,
         )
-        return self._commit_update(current, updated, event)
+        try:
+            return self._commit_update(current, updated, event)
+        except ValueError as exc:
+            # Another writer may have committed the same request after our lookup.
+            if idempotency_key and str(exc).startswith("idempotency key was already used"):
+                replayed = replay_heartbeat()
+                if replayed is not None:
+                    return replayed
+            raise
 

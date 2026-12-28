@@ -7,7 +7,7 @@ import os
 import stat
 import threading
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator, NoReturn
 
 from .request_budget import BudgetExceededError
 
@@ -22,7 +22,7 @@ class ModelFileChangeTimeUnavailable(OSError):
 def model_file_stat_identity(path: Path) -> tuple[int, ...]:
     """Actual file identity, including NTFS ChangeTime instead of birth time."""
     info = path.stat()
-    change_time = info.st_ctime_ns
+    change_time: int | None = info.st_ctime_ns
     if os.name == "nt":
         # Reuse the existing Windows file-attributes reader. Python's
         # st_ctime_ns on Windows is creation time even when mtime is restored.
@@ -31,6 +31,8 @@ def model_file_stat_identity(path: Path) -> tuple[int, ...]:
         change_time = RepoToolsSearchBackendMixin._windows_change_time(path)
         if change_time is None or change_time <= 0:
             raise ModelFileChangeTimeUnavailable("native file change time unavailable")
+    if change_time is None:
+        raise ModelFileChangeTimeUnavailable("native file change time unavailable")
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, change_time)
 
 
@@ -50,11 +52,11 @@ class ProcessModelVerificationCache:
         self._verified: dict[tuple[Any, ...], tuple[Any, Any]] = {}
         self._flights = SingleFlightGroup(default_timeout_seconds=180.0)
 
-    def verify(self, key: tuple[Any, ...], *, observe, verify) -> Any:
+    def verify(self, key: tuple[Any, ...], *, observe: Callable[[], Any], verify: Callable[[], Any]) -> Any:
         result, _ = self.verify_with_observation(key, observe=observe, verify=verify)
         return result
 
-    def verify_with_observation(self, key: tuple[Any, ...], *, observe, verify,
+    def verify_with_observation(self, key: tuple[Any, ...], *, observe: Callable[[], Any], verify: Callable[[], Any],
                                 wait_check: Callable[[], None] | None = None) -> tuple[Any, Any]:
         """Return the exact observation bound to verification, or None when uncached."""
         try:
@@ -80,7 +82,7 @@ class ProcessModelVerificationCache:
             if cached is not None and cached[0] == current:
                 return cached[1], cached[0]
 
-        def execute():
+        def execute() -> tuple[Any, Any]:
             before = observe()
             with self._lock:
                 cached = self._verified.get(key)
@@ -119,7 +121,8 @@ class ProcessModelVerificationCache:
 MODEL_VERIFICATION_CACHE = ProcessModelVerificationCache()
 
 
-def _snapshot_files(snapshot: Path, *, max_bytes: int, check=None):
+def _snapshot_files(snapshot: Path, *, max_bytes: int, check: Callable[[], None] | None = None
+                    ) -> Iterator[tuple[str, Path, os.stat_result]]:
     """One traversal contract for both hashing and cheap file observations."""
     if check is not None:
         check()
@@ -133,7 +136,7 @@ def _snapshot_files(snapshot: Path, *, max_bytes: int, check=None):
         raise ValueError("model snapshot escapes allowed root")
     total_bytes = count = 0
 
-    def fail(error):
+    def fail(error: OSError) -> NoReturn:
         raise error
 
     for directory, dirs, files in os.walk(root, topdown=True, followlinks=False, onerror=fail):
@@ -162,12 +165,14 @@ def _snapshot_files(snapshot: Path, *, max_bytes: int, check=None):
         raise ValueError("empty model snapshot")
 
 
-def snapshot_digest_info(snapshot: Path, *, max_bytes: int = SNAPSHOT_MAX_BYTES, check=None, observed=None) -> tuple[str, int] | None:
+def snapshot_digest_info(snapshot: Path, *, max_bytes: int = SNAPSHOT_MAX_BYTES,
+                         check: Callable[[], None] | None = None,
+                         observed: dict[str, tuple[int, ...]] | None = None) -> tuple[str, int] | None:
     """Hash a bounded local snapshot, rejecting unsafe links and concurrent edits."""
     try:
         entries: list[dict[str, Any]] = []
         total_bytes = 0
-        observed_files = {}
+        observed_files: dict[str, tuple[int, ...]] = {}
         for relative, resolved, before in _snapshot_files(snapshot, max_bytes=max_bytes, check=check):
             total_bytes += before.st_size
             digest = hashlib.sha256()
@@ -201,14 +206,14 @@ def snapshot_digest_info(snapshot: Path, *, max_bytes: int = SNAPSHOT_MAX_BYTES,
 
 
 def snapshot_digest_info_for_load(snapshot: Path, *, max_bytes: int = SNAPSHOT_MAX_BYTES,
-                                  check=None, full_postcheck_if_unavailable: bool = False
+                                  check: Callable[[], None] | None = None, full_postcheck_if_unavailable: bool = False
                                   ) -> tuple[tuple[str, int], Callable[[], bool]] | None:
     """Reuse one verified local tree and bind a physical load to that observation.
 
     Qualified callers that formerly hashed again after loading retain that full
     post-load verification if the filesystem has no reliable change identity.
     """
-    def observe(budget_check=check):
+    def observe(budget_check: Callable[[], None] | None = check) -> tuple[tuple[str, str, tuple[int, ...]], ...]:
         entries = []
         for relative, resolved, before in _snapshot_files(snapshot, max_bytes=max_bytes, check=budget_check):
             identity = model_file_stat_identity(resolved)
@@ -217,8 +222,8 @@ def snapshot_digest_info_for_load(snapshot: Path, *, max_bytes: int = SNAPSHOT_M
             entries.append((relative, str(resolved), identity))
         return tuple(entries)
 
-    def verify():
-        observed = {}
+    def verify() -> tuple[tuple[str, int], dict[str, tuple[int, ...]]] | None:
+        observed: dict[str, tuple[int, ...]] = {}
         info = snapshot_digest_info(snapshot, max_bytes=max_bytes, check=check, observed=observed)
         return (info, observed) if info is not None else None
 
@@ -242,7 +247,7 @@ def snapshot_digest_info_for_load(snapshot: Path, *, max_bytes: int = SNAPSHOT_M
                        if strong is None else observe(check if full_postcheck_if_unavailable else None) == strong)
             if full_postcheck_if_unavailable and check is not None:
                 check()
-            return matches
+            return bool(matches)
         except BudgetExceededError:
             raise
         except (OSError, ValueError, RuntimeError):
@@ -251,13 +256,13 @@ def snapshot_digest_info_for_load(snapshot: Path, *, max_bytes: int = SNAPSHOT_M
     return info, still_matches
 
 
-def snapshot_digest_for_load(snapshot: Path, *, check=None) -> tuple[str, Callable[[], bool]] | None:
+def snapshot_digest_for_load(snapshot: Path, *, check: Callable[[], None] | None = None) -> tuple[str, Callable[[], bool]] | None:
     """Preserve the local embedding identity and post-load metadata contract."""
     result = snapshot_digest_info_for_load(snapshot, check=check)
     return (result[0][0], result[1]) if result is not None else None
 
 
-def snapshot_still_matches(snapshot: Path, observed: dict) -> bool:
+def snapshot_still_matches(snapshot: Path, observed: dict[str, tuple[int, ...]]) -> bool:
     """Check that the files hashed before loading still identify the same snapshot."""
     try:
         if not observed or snapshot.is_symlink():

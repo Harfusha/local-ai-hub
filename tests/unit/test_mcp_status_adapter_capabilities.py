@@ -175,3 +175,26 @@ def test_generated_summary_guidance_defers_to_connected_adapter_schema():
     assert features.search_summaries
     line = next(line for line in features.specialized_trigger_lines() if "summarize_results" in line)
     assert "exact search results remain authoritative" in line
+
+
+@pytest.mark.parametrize("diagnostics_enabled", [False, True])
+def test_status_freshness_metadata_is_detail_gated_over_mcp_wire(monkeypatch, diagnostics_enabled):
+    features = FeatureSet({})
+    monkeypatch.setattr(mcp_server, "FEATURES", features)
+    monkeypatch.setattr(mcp_server, "agent_diagnostics_enabled", lambda *_args: diagnostics_enabled)
+    monkeypatch.setattr(mcp_server.CLIENT, "get", lambda *_a, **_kw: {
+        "success": True, "hub_online": True, "version": "fixture", "degraded": False,
+        "capabilities": features.capability_status(),
+        "snapshot_cached": True, "snapshot_stale": False, "status_age_ms": 250,
+    })
+    monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_a, **_kw: {"success": True})
+
+    result = asyncio.run(mcp_server.mcp.call_tool("local_ai_status", {"response_profile": "compact"}))[1]
+
+    if diagnostics_enabled:
+        assert result["snapshot_cached"] is True
+        assert result["snapshot_stale"] is False
+        assert result["status_age_ms"] == 250
+    else:
+        assert result["snapshot_stale"] is False
+        assert not {"snapshot_cached", "status_age_ms"} & result.keys()

@@ -33,7 +33,12 @@ def test_default_scheduler_preserves_base_estimates_without_retired_preprocessin
     # The old specialized identities must not retain an active reservation.
     retired = {"qwen2.5-coder-prep-v3:0.5b", "qwen2.5-coder-prep-v3:1.5b", "qwen2.5-coder-prep-v4:3b"}
     assert retired.isdisjoint(config["scheduler"]["model_vram_estimates_bytes"])
-    expected_base = {"qwen2.5-coder:0.5b": 1266606406, "qwen2.5-coder:1.5b": 1266606406, "qwen2.5-coder:3b": 3075452435}
+    expected_base = {
+        "qwen2.5-coder:0.5b": 1266606406,
+        "qwen2.5-coder:1.5b": 1266606406,
+        "qwen2.5-coder:3b": 3075452435,
+        "qwen3.5:4b-q4_K_M": 12 * 1024**3,
+    }
     assert {model: scheduler._configured_model_vram_estimate(model) for model in expected_base} == expected_base
 
 

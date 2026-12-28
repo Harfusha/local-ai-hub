@@ -141,3 +141,31 @@ def test_lazy_runtime_never_downloads_a_missing_asset_on_request(tmp_path, monke
     with pytest.raises(RuntimeError,match="asset is missing"):
         runtime.provision(allow_download=False)
     assert runtime.lazy_model_listing()==[]
+
+
+def test_native_preprocessing_setup_reuses_exact_local_asset_without_download(tmp_path, monkeypatch):
+    import hashlib
+    from tools.setup import provision_native_preprocessing_models
+
+    model = "fixture-qwen4-preprocessing"
+    payload = b"synthetic preprocessing model bytes"
+    digest = hashlib.sha256(payload).hexdigest()
+    models_dir = tmp_path / "canonical-models"
+    models_dir.mkdir()
+    model_path = models_dir / "fixture-qwen4.gguf"
+    model_path.write_bytes(payload)
+    monkeypatch.setitem(MANAGED_MODEL_ASSETS, model,
+                        ("fixture", "revision", model_path.name, len(payload), digest))
+    config = {
+        "server": {"state_dir": str(tmp_path / "state")},
+        "preprocessing": {"model": model, "models_dir": str(models_dir), "cascade_enabled": False},
+        "features": {"repo": True, "preprocessing": True, "pull_models_during_setup": False},
+        "background_gpu": {"enabled": True, "cpu_fallback_enabled": True},
+        "ollama": {"enabled": False},
+    }
+
+    result = provision_native_preprocessing_models(config, skip_download=True)
+
+    assert result == {"status": "ready", "ready": [model], "skipped": [], "unavailable": []}
+    assert model_path.read_bytes() == payload
+    assert not (tmp_path / "state" / "models").exists()

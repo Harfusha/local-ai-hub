@@ -58,7 +58,9 @@ def test_decision_grade_combines_scalar_metrics_without_changing_values(tmp_path
         "failures": 0, "outcomes_observed": 0, "outcomes_unknown": 4,
     }
     assert summary["cache"] == [
-        {"layer": "uncategorized", "events": 4, "hits": 2, "coalesced": 2, "hit_rate": 0.5}
+        {"layer": "uncategorized", "events": 4, "hits": 2, "coalesced": 2,
+         "cache_hit_observed_events": 2, "cache_hit_unknown_events": 2,
+         "coalesced_observed_events": 2, "coalesced_unknown_events": 2, "hit_rate": 1.0}
     ]
     assert summary["bypass"] == [
         {"reason": "policy", "events": 1},
@@ -132,5 +134,51 @@ def test_decision_grade_excludes_events_without_cache_evidence_from_cache_rate(t
 
     assert summary["counts"]["events"] == 3
     assert summary["cache"] == [
-        {"layer": "uncategorized", "events": 2, "hits": 1, "coalesced": 1, "hit_rate": 0.5}
+        {"layer": "uncategorized", "events": 2, "hits": 1, "coalesced": 1,
+         "cache_hit_observed_events": 1, "cache_hit_unknown_events": 1,
+         "coalesced_observed_events": 1, "coalesced_unknown_events": 1, "hit_rate": 1.0}
     ]
+
+
+def test_decision_grade_cache_rate_keeps_measured_misses_and_coalescing_separate(tmp_path):
+    store = TelemetryStore(tmp_path, enabled=False)
+    store._init_db()
+    with closing(store._connect()) as con:
+        con.executemany(
+            """INSERT INTO events(created_at, cache_layer, cache_hit, cache_hit_measured,
+                                  coalesced, coalesced_measured)
+               VALUES(?, ?, ?, ?, ?, ?)""",
+            [
+                (1000.0, "memory", 0, 1, 0, 1),  # measured cache miss and no coalescing
+                (1001.0, "", 0, 0, 1, 1),  # unknown hit, measured coalesced dispatch
+                (1002.0, "", 0, 0, 0, 0),  # no cache evidence; excluded
+            ],
+        )
+        summary = store._decision_grade(con, 999.0)
+
+    assert summary["cache"] == [
+        {"layer": "uncategorized", "events": 1, "hits": 0, "coalesced": 1,
+         "cache_hit_observed_events": 0, "cache_hit_unknown_events": 1,
+         "coalesced_observed_events": 1, "coalesced_unknown_events": 0, "hit_rate": None},
+        {"layer": "memory", "events": 1, "hits": 0, "coalesced": 0,
+         "cache_hit_observed_events": 1, "cache_hit_unknown_events": 0,
+         "coalesced_observed_events": 1, "coalesced_unknown_events": 0, "hit_rate": 0.0},
+    ]
+
+
+def test_decision_grade_route_average_ignores_unknown_but_keeps_measured_zero(tmp_path):
+    store = TelemetryStore(tmp_path, enabled=False)
+    store._init_db()
+    with closing(store._connect()) as con:
+        con.executemany(
+            """INSERT INTO events(created_at, route, duration_ms, duration_measured)
+               VALUES(?, 'local', ?, ?)""",
+            [(1000.0, 0.0, 0), (1001.0, 0.0, 1), (1002.0, 80.0, 1)],
+        )
+        summary = store._decision_grade(con, 999.0)
+
+    route = summary["routes"][0]
+    assert route["events"] == 3
+    assert route["duration_observed_events"] == 2
+    assert route["duration_unknown_events"] == 1
+    assert route["avg_ms"] == 40.0

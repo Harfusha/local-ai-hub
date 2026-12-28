@@ -94,6 +94,8 @@ class TieredOllamaRuntime:
         # Only the fast runtime owns the native Basalt router. A second
         # sidecar must never start another copy of the same pack.
         cfg["basalt"] = {**cfg.get("basalt", {}), "enabled": False}
+        # Magnitude also has a single scheduler-owned service and capacity grant.
+        cfg["magnitude"] = {**cfg.get("magnitude", {}), "enabled": False}
         cfg.setdefault("server", {})["ollama_url"] = str(smart_cfg.get("url", "http://127.0.0.1:11437")).rstrip("/")
         cfg.setdefault("headless", {})["autostart_ollama"] = True
         cfg.setdefault("scheduler", {})["max_parallel"] = 1
@@ -122,6 +124,9 @@ class TieredOllamaRuntime:
         return configured_sidecar_model(self.config)
 
     def _runtime_for_model(self, model: str, task_strategy: str | None = None) -> tuple[str, Any, Any]:
+        magnitude = getattr(self.fast, "magnitude", None)
+        if magnitude is not None and magnitude.supports(model):
+            return "fast", self.fast, self.smart
         basalt = getattr(self.fast, "basalt", None)
         if basalt is not None and basalt.supports(model):
             return "fast", self.fast, self.smart
@@ -245,7 +250,7 @@ class TieredOllamaRuntime:
         if not callable(reader):
             return None
         if isinstance(runtime, OllamaRuntime):
-            return reader(model, force_refresh=True, single_attempt=True)
+            return runtime.resident_model_digest(model, task_strategy=task_strategy)
         return reader(model, force_refresh=True)
 
     def _recheck_expected_model_digest(
@@ -940,10 +945,11 @@ class TieredOllamaRuntime:
     ) -> list[dict[str, Any]]:
         """Return resident rows only from the runtime selected for this request strategy."""
         endpoint, runtime, _peer = self._runtime_for_model(model, task_strategy)
-        return [
-            {**row, "endpoint": endpoint}
-            for row in self._details(runtime, force_refresh=force_refresh)
-        ]
+        if isinstance(runtime, OllamaRuntime) and runtime._mixed_cuda_model(model):
+            rows = runtime.loaded_model_details_for_strategy(model, task_strategy=task_strategy, force_refresh=True)
+        else:
+            rows = self._details(runtime, force_refresh=force_refresh)
+        return [{**row, "endpoint": endpoint} for row in rows]
 
     def loaded_model_inventory(
         self,

@@ -4,6 +4,10 @@ model_profile = "high"
 pinned_context = ["README.md", "defaults.toml", "docs/INSTALLATION.md", "docs/CODE_INDEX.md"]
 entry_points = ["src", "tools"]
 exclude_paths = [
+    "artifacts/**",
+    ".worktrees/**",
+    ".state/**",
+    ".opencode-runtime-*/**",
     ".pytest_cache/**",
     ".merge-checks/**",
     "**/*.egg-info/**",

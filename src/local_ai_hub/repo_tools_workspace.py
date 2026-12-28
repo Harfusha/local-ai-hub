@@ -22,7 +22,10 @@ from .search_pagination import MAX_PAGE_SIZE, MAX_PAGE_WINDOW, pagination_bounds
 RepositoryTools = None
 
 
-class RepoToolsWorkspaceMixin:
+from .repo_tools_contract import RepoToolsContract
+
+
+class RepoToolsWorkspaceMixin(RepoToolsContract):
     def _search_terms(self, query: str) -> tuple[list[str], str]:
         from .search_modes import prefers_lexical_precision
 
@@ -381,7 +384,7 @@ class RepoToolsWorkspaceMixin:
                         accelerator_failed = request_failed or priority_failed
                     else:
                         candidates = []
-                        seen_matches: set[tuple[str, int]] = set()
+                        seen_matches = set()
                         for match in (*request_matches, *priority_matches, *remaining_matches):
                             if match not in seen_matches:
                                 seen_matches.add(match)
@@ -403,7 +406,7 @@ class RepoToolsWorkspaceMixin:
                     )
                     accelerator_failed = accelerator_failed or priority_failed
                 else:
-                    remaining_matches: list[tuple[str, int]] | None = []
+                    remaining_matches = []
                     remaining_failed = False
                     remaining_budget = candidate_budget - len(priority_matches)
                     if remaining_candidates and remaining_budget > 0:
@@ -417,7 +420,7 @@ class RepoToolsWorkspaceMixin:
                         accelerator_failed = False
                     else:
                         candidates = []
-                        seen_matches: set[tuple[str, int]] = set()
+                        seen_matches = set()
                         for match in (*priority_matches, *remaining_matches):
                             if match not in seen_matches:
                                 seen_matches.add(match)
@@ -460,14 +463,14 @@ class RepoToolsWorkspaceMixin:
                 resolved_info = self._resolve_under_base(base, rel)
                 if resolved_info is None:
                     continue
-                path, relative = resolved_info
-                if not self._in_search_scope(base, path, scope):
+                resolved_path, relative = resolved_info
+                if not self._in_search_scope(base, resolved_path, scope):
                     continue
                 if project_settings is None and self._is_ignored_relative_path(relative):
                     continue
-                if project_settings is not None and not self._project_file_allowed(base, path, project_settings):
+                if project_settings is not None and not self._project_file_allowed(base, resolved_path, project_settings):
                     continue
-                read_jobs.append(((rel, line_numbers), path))
+                read_jobs.append(((rel, line_numbers), resolved_path))
             # A filename nominated by a precise expansion can arrive from
             # ripgrep's bounded fallback without being in priority_relpaths.
             # Ensure a small number of these already-opened source snapshots
@@ -475,7 +478,7 @@ class RepoToolsWorkspaceMixin:
             # max-count can hide the actual identifier near EOF.
             named_file_scan_slots = 4
             for (rel, line_numbers), file_hash, lines, error in self._read_search_snapshots(read_jobs):
-                if error is not None:
+                if error is not None or lines is None:
                     read_errors += 1
                     continue
                 scanned += 1
@@ -572,13 +575,13 @@ class RepoToolsWorkspaceMixin:
                     ),
                 )
             fallback_jobs: list[tuple[str, Path]] = []
-            for path in fallback_paths:
+            for fallback_path in fallback_paths:
                 if python_fallback_scanned >= self.python_fallback_max_files:
                     truncation_reasons.append("file_limit")
                     break
                 scanned += 1
                 python_fallback_scanned += 1
-                rel = str(path.relative_to(base)).replace("\\", "/")
+                rel = str(fallback_path.relative_to(base)).replace("\\", "/")
                 resolved_info = self._resolve_under_base(base, rel)
                 if resolved_info is None:
                     continue
@@ -588,7 +591,7 @@ class RepoToolsWorkspaceMixin:
                 fallback_jobs.append((rel, resolved_path))
             for rel, file_hash, lines, error in self._read_search_snapshots(fallback_jobs):
                 path_lower = rel.lower()
-                if error is not None:
+                if error is not None or lines is None:
                     read_errors += 1
                     continue
                 full_precision_file = (
@@ -773,9 +776,9 @@ class RepoToolsWorkspaceMixin:
             "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb",
         }
         project_suffixes = {".sln", ".csproj", ".fsproj", ".vbproj"}
-        raw_files = self._git_files(base)
-        if raw_files is None:
-            raw_files = []
+        git_files = self._git_files(base)
+        raw_files: list[Path] = list(git_files) if git_files is not None else []
+        if git_files is None:
             for dirpath, dirnames, filenames in os.walk(base):
                 dirnames[:] = [d for d in dirnames if d.lower() not in self.ignore_dirs]
                 for name in filenames:

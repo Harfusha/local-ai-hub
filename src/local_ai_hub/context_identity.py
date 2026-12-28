@@ -83,7 +83,20 @@ def normalize_context_path_hints(value: object) -> tuple[ContextPathHint, ...]:
                 continue
             if len(field_value) > _MAX_CONTEXT_HINT_CHARS or not field_value.isprintable():
                 raise ValueError(f"context path hint {field} is invalid")
-            hint[field] = field_value
+            if field == "purpose":
+                hint["purpose"] = field_value
+            elif field == "scope":
+                hint["scope"] = field_value
+            elif field == "evidence_id":
+                hint["evidence_id"] = field_value
+            elif field == "provenance":
+                hint["provenance"] = field_value
+            elif field == "repository_revision":
+                hint["repository_revision"] = field_value
+            elif field == "config_digest":
+                hint["config_digest"] = field_value
+            elif field == "expires_at":
+                hint["expires_at"] = field_value
         normalized.append(hint)
 
     return tuple(normalized)
@@ -97,6 +110,8 @@ def context_path_hints_identity(value: object) -> tuple[dict[str, object], ...]:
     for hint in normalized:
         identity_hint: dict[str, object] = {}
         for field, text in hint.items():
+            if not isinstance(text, str):
+                raise TypeError("normalized context hint values must be strings")
             if len(text) <= _INLINE_IDENTITY_CHARS:
                 identity_hint[field] = text
             else:

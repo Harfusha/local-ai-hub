@@ -22,13 +22,22 @@ impl Desktop {
             return;
         }
         if self.current() == "Maintenance" {
-            ui.label(egui::RichText::new(translations::text(self.locale,
-                "Keep the Hub's stored state and running services in order.")).color(theme::muted(ui)));
-            if !MAINTENANCE_OPERATIONS.iter().all(|(_, name)| {
+            let available = MAINTENANCE_OPERATIONS.iter().filter(|(_, name)| {
                 self.operator_catalog
                     .iter()
                     .any(|operation| operation["name"] == *name)
-            }) {
+            }).count();
+            let total = MAINTENANCE_OPERATIONS.len();
+            let color = if available == total { theme::accent(ui) } else { ui.visuals().warn_fg_color };
+            ui.horizontal_wrapped(|ui| {
+                theme::badge(ui, &format!("{} · {available} / {total}",
+                    translations::text(self.locale, "Available")), color);
+                if available < total {
+                    theme::meter(ui, available as f32 / total as f32, None, 112.0, color);
+                }
+            });
+            ui.add_space(8.0);
+            if available != total {
                 theme::card(ui).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     theme::empty_state(ui, translations::text(self.locale, "Maintenance catalog needed"), translations::text(self.locale, "One or more maintenance actions are missing from the catalog. Reload it before continuing."));
@@ -38,23 +47,38 @@ impl Desktop {
                 });
                 return;
             }
-            for &(label, operation) in MAINTENANCE_OPERATIONS {
-                theme::card(ui).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        let presentation_color = theme::status_color(ui, Some(true));
-                        theme::badge(
-                            ui,
-                            translations::text(self.locale, "Available"),
-                            presentation_color,
-                        );
-                        ui.label(maintenance_description(self.locale, label));
+            let columns = if ui.available_width() >= 930.0 { total } else { 1 };
+            ui.columns(columns, |cells| {
+                for (index, &(label, operation)) in MAINTENANCE_OPERATIONS.iter().enumerate() {
+                    let cell = &mut cells[index % columns];
+                    theme::card(cell).inner_margin(14).show(cell, |ui| {
+                        ui.set_width(ui.available_width());
+                        if columns > 1 {
+                            ui.set_min_height(108.0);
+                        }
+                        ui.horizontal(|ui| {
+                            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::hover());
+                            let icon = match label {
+                                "Clean build/cache files" => 1,
+                                "Cleanup agent state and inspect ports" => 5,
+                                _ => 6,
+                            };
+                            theme::icon(ui.painter(), rect, icon, theme::series_color(ui, index));
+                            let height = if columns > 1 { 48.0 } else { 34.0 };
+                            let action = egui::Button::new(translations::text(self.locale, label))
+                                .min_size(egui::vec2(ui.available_width(), height))
+                                .wrap();
+                            if ui.add(action).clicked() {
+                                self.run_operator_operation(ctx, operation, json!({}));
+                            }
+                        });
+                        ui.add_space(4.0);
+                        let description = egui::RichText::new(maintenance_description(self.locale, label))
+                            .size(13.0).color(theme::muted(ui));
+                        ui.add(egui::Label::new(description).wrap());
                     });
-                    if ui.button(translations::text(self.locale, label)).clicked() {
-                        self.run_operator_operation(ctx, operation, json!({}));
-                    }
-                });
-            }
+                }
+            });
             return;
         }
         ui.menu_button(

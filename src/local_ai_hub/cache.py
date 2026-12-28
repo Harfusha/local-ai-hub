@@ -9,6 +9,7 @@ import json
 import math
 import os
 import sqlite3
+import sys
 import stat
 import threading
 import uuid
@@ -16,11 +17,14 @@ import time
 from collections import OrderedDict
 from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping
+from typing import Any, Callable, Iterator, Mapping, TypeVar
 
 from . import __version__
 from .sqlite_support import connect_sqlite, initialize_wal, is_busy_error, is_corruption_error, retry_busy, quick_sanity_check
 
+
+T = TypeVar("T")
+U = TypeVar("U")
 
 _SQLITE_RECOVERY_LOCK = threading.RLock()
 _SQLITE_INITIALIZED_PATHS: set[str] = set()
@@ -64,7 +68,7 @@ class _CommandCacheCoordinator:
             try:
                 if not os.path.isfile(self.lock_path):
                     raise OSError("command-cache lock is not a regular file")
-                if os.name == "nt":
+                if sys.platform == "win32":
                     import msvcrt
 
                     os.lseek(fd, 0, os.SEEK_SET)
@@ -100,7 +104,7 @@ class _CommandCacheCoordinator:
             finally:
                 if locked:
                     try:
-                        if os.name == "nt":
+                        if sys.platform == "win32":
                             import msvcrt
 
                             os.lseek(fd, 0, os.SEEK_SET)
@@ -696,7 +700,7 @@ class SQLiteCache:
                     self._recover_locked()
             _SQLITE_INITIALIZED_PATHS.add(identity)
 
-    def _safe(self, operation: Callable[[], Any], fallback: Any, *, foreground: bool = False) -> Any:
+    def _safe(self, operation: Callable[[], T], fallback: U, *, foreground: bool = False) -> T | U:
         try:
             return operation() if foreground else retry_busy(operation, retries=self.busy_retries)
         except sqlite3.DatabaseError as exc:
@@ -830,7 +834,7 @@ class SQLiteCache:
 
         def op() -> frozenset[str]:
             now = time.time()
-            evicted = frozenset()
+            evicted: frozenset[str] = frozenset()
             with self._lock, closing(self._connect(foreground=True)) as con:
                 con.execute(
                     """INSERT INTO cache_entries(namespace, cache_key, value_json, created_at, accessed_at, hits)
@@ -872,7 +876,7 @@ class SQLiteCache:
         ]
 
         def op() -> frozenset[str]:
-            evicted = frozenset()
+            evicted: frozenset[str] = frozenset()
             with self._lock, closing(self._connect(foreground=True)) as con:
                 con.executemany(
                     """INSERT INTO cache_entries(namespace, cache_key, value_json, created_at, accessed_at, hits)

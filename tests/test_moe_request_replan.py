@@ -119,7 +119,8 @@ def test_fixed_gpu_placement_can_refit_owned_ram_cache_only():
                        "managed_model_logical": "model"}
     router.config = {"ollama": {"enabled": False}}
     router.managed_runtime = SimpleNamespace(_moe_ram_cache_plan={
-        "requested_mib": 1024, "effective_mib": 1024, "reserve_mib": 4096})
+        "requested_mib": 1024, "effective_mib": 1024, "reserve_mib": 4096,
+        "capability_status": "supported"})
     router._entry = lambda model: ({"context_length": 8192, "n_cpu_moe": 11,
                                     "moe_cache_mib": 1024, "fit": "off"}, "http://owned") if model == "model" else None
     router._owned_exclusive_inventory_route = lambda url: url == "http://owned"
@@ -127,6 +128,12 @@ def test_fixed_gpu_placement_can_refit_owned_ram_cache_only():
     assert router.moe_replan_reserve_mib("model") == 2048
     assert router.moe_ram_replan_budget("model")["effective_mib"] == 1024
     assert not router.moe_gpu_replan_enabled("model")
+    router.managed_runtime._moe_ram_cache_plan = {
+        "requested_mib": 1024, "effective_mib": 0,
+        "capability_status": "unsupported", "reason": "runner_capability_unavailable",
+    }
+    assert router.moe_ram_replan_budget("model") is None
+    assert router.moe_replan_reserve_mib("model") is None
     assert router.moe_replan_reserve_mib("other") is None
     router.settings["lazy_load_models"] = False
     assert router.moe_ram_replan_budget("model") is None
@@ -302,7 +309,7 @@ def test_refit_requires_unload_then_admission_then_reload():
 def test_refit_preserves_host_pressure_cap_during_reload(previous, effective):
     runtime, router, row = make_runtime()
     managed = router.managed_runtime
-    managed._moe_ram_cache_plan = {"effective_mib": previous, "requested_mib": 1024}
+    managed._moe_ram_cache_plan = {"effective_mib": previous, "requested_mib": 1024, "capability_status": "supported"}
     managed._plan_moe_ram_cache = lambda _: {"effective_mib": effective}
     managed._moe_ram_cache_cap_mib = None
     managed.stop = Mock(return_value=True)
@@ -310,7 +317,7 @@ def test_refit_preserves_host_pressure_cap_during_reload(previous, effective):
     managed.process_identity = Mock(side_effect=[old_owner[0], new_owner[0]])
     def restart(**_kwargs):
         assert managed._moe_ram_cache_cap_mib == effective
-        managed._moe_ram_cache_plan = {"effective_mib": effective, "requested_mib": 1024}
+        managed._moe_ram_cache_plan = {"effective_mib": effective, "requested_mib": 1024, "capability_status": "supported"}
         return True
     managed.ensure_running = Mock(side_effect=restart)
     router._owned_exclusive_inventory_route = Mock(side_effect=[old_owner, old_owner, new_owner])
@@ -333,7 +340,7 @@ def test_refit_preserves_host_pressure_cap_during_reload(previous, effective):
 def test_host_refit_never_recycles_with_other_loaded_models():
     runtime, router, row = make_runtime()
     managed = router.managed_runtime
-    managed._moe_ram_cache_plan = {"effective_mib": 1024, "requested_mib": 1024}
+    managed._moe_ram_cache_plan = {"effective_mib": 1024, "requested_mib": 1024, "capability_status": "supported"}
     managed._plan_moe_ram_cache = lambda _: {"effective_mib": 0}
     managed.stop = Mock(return_value=True)
     managed.process_identity = lambda: (1, 10)
@@ -351,7 +358,7 @@ def test_host_refit_never_recycles_with_other_loaded_models():
 def test_host_refit_never_loads_after_unverified_restart():
     runtime, router, row = make_runtime()
     managed = router.managed_runtime
-    managed._moe_ram_cache_plan = {"effective_mib": 1024, "requested_mib": 1024}
+    managed._moe_ram_cache_plan = {"effective_mib": 1024, "requested_mib": 1024, "capability_status": "supported"}
     managed._plan_moe_ram_cache = lambda _: {"effective_mib": 0}
     managed.stop = Mock(return_value=True)
     managed.process_identity = lambda: (1, 10)
@@ -369,7 +376,7 @@ def test_host_refit_never_loads_after_unverified_restart():
 def test_host_refit_cancelled_after_stop_does_not_restart():
     runtime, router, row = make_runtime()
     managed = router.managed_runtime
-    managed._moe_ram_cache_plan = {"effective_mib": 1024, "requested_mib": 1024}
+    managed._moe_ram_cache_plan = {"effective_mib": 1024, "requested_mib": 1024, "capability_status": "supported"}
     managed._plan_moe_ram_cache = lambda _: {"effective_mib": 0}
     managed.process_identity = lambda: (1, 10)
     router._owned_exclusive_inventory_route = lambda _: ((1, 10), ())

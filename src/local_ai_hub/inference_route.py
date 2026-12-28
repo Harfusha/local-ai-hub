@@ -16,13 +16,13 @@ def required_inference_device() -> str | None:
     return _required_device.get()
 
 
-def set_required_inference_device(device: str | None) -> Token:
+def set_required_inference_device(device: str | None) -> Token[str | None]:
     if device is not None and (not isinstance(device, str) or not device.strip()):
         raise ValueError("required inference device must be a non-empty string or None")
     return _required_device.set(device)
 
 
-def reset_required_inference_device(token: Token) -> None:
+def reset_required_inference_device(token: Token[str | None]) -> None:
     _required_device.reset(token)
 
 

@@ -12,7 +12,7 @@ import threading
 import weakref
 from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterator, Sequence, TypeVar
+from typing import Any, Callable, Iterator, Literal, Mapping, Sequence, TypeVar, overload
 
 from .monotonic_deadline import current_deadline
 
@@ -162,7 +162,7 @@ def connect_sqlite(
     if is_uri:
         kwargs["uri"] = True
 
-    con = sqlite3.connect(target, **kwargs)
+    con: sqlite3.Connection = sqlite3.connect(target, **kwargs)
 
     try:
         if row_factory is not None:
@@ -504,10 +504,10 @@ def readonly_sqlite_connection(
 def validate_durable_schema(
     con: sqlite3.Connection,
     db_path: Path | str,
-    expected_tables: dict[str, list[str | tuple[Any, ...]]],
+    expected_tables: Mapping[str, Sequence[str | tuple[Any, ...]]],
     *,
     complete_groups: tuple[tuple[str, ...], ...] = (),
-    required_unique: dict[str, tuple[tuple[str, ...], ...]] | None = None,
+    required_unique: Mapping[str, tuple[tuple[str, ...], ...]] | None = None,
     required_if_event_kinds: dict[str, tuple[str, ...]] | None = None,
     backup_on_mismatch: bool = True,
 ) -> None:
@@ -575,10 +575,10 @@ def validate_durable_schema(
             continue
         actual_info = list(con.execute(f"PRAGMA table_info({table})"))
         actual_names = [str(row[1]) for row in actual_info]
-        expected_names = [str(item[0]) if not isinstance(item, str) else item for item in expected_columns]
-        if actual_names != expected_names:
+        expected_column_names = [str(item[0]) if not isinstance(item, str) else item for item in expected_columns]
+        if actual_names != expected_column_names:
             mismatches.append(
-                f"{table} columns differ; expected={expected_names}; actual={actual_names}"
+                f"{table} columns differ; expected={expected_column_names}; actual={actual_names}"
             )
             continue
         for expected, actual in zip(expected_columns, actual_info):
@@ -630,6 +630,22 @@ def validate_durable_schema(
     raise DurableSchemaMismatchError(db_path, mismatches, backup_path, backup_error)
 
 
+@overload
+def retry_busy(
+    operation: Callable[[], T], *, retries: int = 5, base_delay_seconds: float = 0.015,
+    max_delay_seconds: float = 2.0, jitter: bool = True,
+    fallback_degraded: Literal[False] = False, degraded_value: T | None = None,
+) -> T: ...
+
+
+@overload
+def retry_busy(
+    operation: Callable[[], T], *, retries: int = 5, base_delay_seconds: float = 0.015,
+    max_delay_seconds: float = 2.0, jitter: bool = True,
+    fallback_degraded: bool, degraded_value: T | None = None,
+) -> T | dict[str, Any]: ...
+
+
 def retry_busy(
     operation: Callable[[], T],
     *,
@@ -638,8 +654,8 @@ def retry_busy(
     max_delay_seconds: float = 2.0,
     jitter: bool = True,
     fallback_degraded: bool = False,
-    degraded_value: Any = None,
-) -> T:
+    degraded_value: T | None = None,
+) -> T | dict[str, Any]:
     """Retry only transient lock/busy errors with an exponential backoff and jitter.
 
     If fallback_degraded is True and retries are exhausted due to lock/busy error,
@@ -660,7 +676,7 @@ def retry_busy(
                 if fallback_degraded:
                     if degraded_value is not None:
                         return degraded_value
-                    return {"success": False, "degraded": True, "error": "database_locked", "error_code": "database_locked"}  # type: ignore[return-value]
+                    return {"success": False, "degraded": True, "error": "database_locked", "error_code": "database_locked"}
                 raise
             if delay:
                 backoff = min(max_delay_seconds, delay * (2 ** attempt))

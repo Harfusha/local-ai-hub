@@ -387,16 +387,55 @@ impl Desktop {
         }
         selected
     }
+    pub(crate) fn apply_plan_chart_filter(&mut self, ctx: &egui::Context, state: String) {
+        self.plan_lifecycle = state;
+        self.plan_offset = 0;
+        self.plan_page_offsets = vec![0];
+        self.clear_response();
+        self.refresh(ctx);
+    }
+
     pub(crate) fn plan_inventory_rows(
         &self,
         ui: &mut egui::Ui,
         rows: &[&Value],
+        lifecycle_choice: &mut Option<String>,
     ) -> Option<Value> {
         let mut title_counts = std::collections::HashMap::new();
         let displayed: Vec<_> = rows.iter().map(|row| inspector::sanitized_record(row)).collect();
         for display in &displayed {
             if let Some(title) = display["title"].as_str() {
                 *title_counts.entry(title.trim()).or_insert(0usize) += 1;
+            }
+        }
+        // Only summarize this filtered page. A plan's lifecycle says nothing
+        // about what fraction of its tasks have been verified.
+        if rows.len() > 1 {
+            let mut counts = std::collections::BTreeMap::new();
+            for row in rows {
+                let state = row["lifecycle"].as_str().unwrap_or_default();
+                let key = if lifecycle_label(state) == "Unknown lifecycle" { "" } else { state };
+                *counts.entry(key).or_insert(0_u64) += 1;
+            }
+            if counts.len() > 1 {
+                let parts: Vec<_> = counts.iter().map(|(state, &n)| {
+                    let key = lifecycle_label(state);
+                    (translations::text(self.locale, key), n, plan_lifecycle_color(ui, key))
+                }).collect();
+                // Never overwrite a pending choice or submit an unrecognized lifecycle.
+                let can_filter = !counts.contains_key("")
+                    && !self.repo.trim().is_empty()
+                    && self.can_edit_context()
+                    && !self.current_read_is_pending()
+                    && self.plan_query == self.plan_request_query
+                    && self.plan_lifecycle == self.plan_request_lifecycle
+                    && self.plan_limit == self.plan_request_limit;
+                if let Some(state) = theme::distribution(ui, &parts, can_filter)
+                    .and_then(|index| counts.keys().nth(index))
+                {
+                    *lifecycle_choice = Some((*state).to_owned());
+                    return None;
+                }
             }
         }
         let mut selected = None;
@@ -415,18 +454,47 @@ impl Desktop {
             let width = ui.available_width();
             ui.push_id(id, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    let response = ui.add_enabled(
-                        self.can_edit_context() && !id.is_empty(),
-                        egui::Button::new(egui::RichText::new(title).strong())
-                            .min_size(egui::vec2(if width >= 600.0 { width - 255.0 } else { width }, 36.0))
-                            .selected(!id.is_empty() && self.entity == id).wrap(),
-                    ).on_hover_text(id);
+                    let title_width = if width >= 600.0 { width - 262.0 } else { width };
+                    let response = ui.allocate_ui_with_layout(
+                        egui::vec2(title_width, 36.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(title_width);
+                            ui.spacing_mut().button_padding.x = 14.0;
+                            ui.add_enabled(
+                                self.can_edit_context() && !id.is_empty(),
+                                egui::Button::selectable(!id.is_empty() && self.entity == id, ())
+                                    .left_text(egui::RichText::new(title).strong())
+                                    .min_size(egui::vec2(title_width, 36.0))
+                                    .wrap(),
+                            )
+                        },
+                    ).inner.on_hover_text(id);
+                    if response.enabled() && title_width > 100.0 {
+                        let color = if response.hovered() || response.has_focus() {
+                            theme::accent(ui)
+                        } else {
+                            theme::muted(ui)
+                        };
+                        let tip = response.rect.right_center() - egui::vec2(4.0, 0.0);
+                        ui.painter().add(egui::Shape::line(vec![
+                            tip - egui::vec2(4.0, 4.0), tip, tip + egui::vec2(-4.0, 4.0),
+                        ], egui::Stroke::new(1.5, color)));
+                    }
                     self.restore_record_row_focus(ui, &response, "Plans", row);
                     if response.clicked() {
                         selected = Some(row.clone());
                     }
-                    theme::badge(ui, translations::text(self.locale, lifecycle),
-                        theme::state_color(ui, row["lifecycle"].as_str().unwrap_or("")));
+                    let status = translations::text(self.locale, lifecycle);
+                    let color = plan_lifecycle_color(ui, lifecycle);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(115.0_f32.min(width), 36.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(115.0_f32.min(width));
+                            theme::badge(ui, status, color);
+                        },
+                    );
                     let count = row["task_count"].as_u64().map(|n| n.to_string())
                         .unwrap_or_else(|| "—".into());
                     ui.small(translations::text(self.locale, "Tasks in plan: {}").replace("{}", &count));
@@ -434,6 +502,16 @@ impl Desktop {
             });
         }
         selected
+    }
+}
+
+fn plan_lifecycle_color(ui: &egui::Ui, key: &str) -> egui::Color32 {
+    match key {
+        "Active" => theme::series_color(ui, 2),
+        "Completed" => theme::status_color(ui, Some(true)),
+        "Draft" => theme::accent(ui),
+        "Paused" | "Cancelled" => ui.visuals().warn_fg_color,
+        _ => theme::muted(ui),
     }
 }
 
@@ -462,27 +540,26 @@ fn plan_status_label(value: &str) -> &'static str {
     }
 }
 
-fn reported_plan_progress(plan: &Value, locale: crate::settings::Locale) -> String {
+fn reported_plan_progress(plan: &Value, locale: crate::settings::Locale) -> (String, Option<f32>) {
     let Some(tasks) = plan["tasks"].as_object() else {
-        return translations::text(locale, "Progress not reported.").into();
+        return (translations::text(locale, "Progress not reported.").into(), None);
     };
     if tasks.is_empty() {
-        return translations::text(locale, "No tasks in this plan.").into();
+        return (translations::text(locale, "No tasks in this plan.").into(), None);
     }
 
     let mut completed = 0usize;
     for task in tasks.values() {
-        let Some(status) = task["work_status"].as_str() else {
-            return translations::text(locale, "Progress cannot be calculated from the reported task statuses.").into();
-        };
+        let status = task["work_status"].as_str().unwrap_or_default();
         if plan_status_label(status) == "Unknown status" {
-            return translations::text(locale, "Progress cannot be calculated from the reported task statuses.").into();
+            return (translations::text(locale, "Progress cannot be calculated from the reported task statuses.").into(), None);
         }
         completed += usize::from(matches!(status, "done" | "completed"));
     }
-    translations::text(locale, "Progress: {done} of {total} tasks complete.")
+    let label = translations::text(locale, "Progress: {done} of {total} tasks complete.")
         .replace("{done}", &completed.to_string())
-        .replace("{total}", &tasks.len().to_string())
+        .replace("{total}", &tasks.len().to_string());
+    (label, Some(completed as f32 / tasks.len() as f32))
 }
 
 fn selected_plan_response<'a>(
@@ -1138,7 +1215,7 @@ impl Desktop {
     fn render_plan_overview(&self, ui: &mut egui::Ui, plan: &Value, show_title: bool) {
         // The record header already shows the plan title and lifecycle.
         if !show_title && plan["tasks"].as_object().is_some_and(|tasks| tasks.is_empty()) {
-            ui.label(reported_plan_progress(plan, self.locale));
+            ui.label(reported_plan_progress(plan, self.locale).0);
             return;
         }
         theme::card(ui).show(ui, |ui| {
@@ -1146,12 +1223,15 @@ impl Desktop {
                 ui.strong(plan["title"].as_str().filter(|s| !s.trim().is_empty())
                     .unwrap_or(translations::text(self.locale, "Selected plan")));
             }
-            ui.horizontal_wrapped(|ui| {
-                ui.label(translations::text(self.locale, lifecycle_label(
-                    plan["lifecycle"].as_str().unwrap_or_default(),
-                )));
-            });
-            ui.small(reported_plan_progress(plan, self.locale));
+            let lifecycle = plan["lifecycle"].as_str().unwrap_or_default();
+            let label = lifecycle_label(lifecycle);
+            theme::badge(ui, translations::text(self.locale, label), plan_lifecycle_color(ui, label));
+            let (label, progress) = reported_plan_progress(plan, self.locale);
+            if let Some(fraction) = progress {
+                theme::meter(ui, fraction, Some(&label), ui.available_width(), theme::accent(ui));
+            } else {
+                ui.small(label);
+            }
 
             let Some(tasks) = plan["tasks"].as_object() else {
                 ui.small(translations::text(self.locale, "Task status, blockers and next actions are not reported."));
@@ -1213,8 +1293,8 @@ impl Desktop {
                     ui.strong(title);
                 }
                 if let Some(status) = task["work_status"].as_str() {
-                    ui.small(format!("{}: {}", translations::text(self.locale, "Work status"),
-                        translations::text(self.locale, plan_status_label(status))));
+                    theme::badge(ui, &format!("{}: {}", translations::text(self.locale, "Work status"),
+                        translations::text(self.locale, plan_status_label(status))), theme::state_color(ui, status));
                 }
                 if let Some(blocker) = blocker {
                     ui.colored_label(ui.visuals().warn_fg_color, format!("{}: {blocker}",
@@ -2244,7 +2324,7 @@ mod plan_navigation_tests {
         let plan = super::selected_plan_response(Some(&response), "plan_alpha", "", "rev1")
             .expect("matching detail");
         assert_eq!(super::reported_plan_progress(plan, crate::settings::Locale::English),
-            "Progress: 1 of 2 tasks complete.");
+            ("Progress: 1 of 2 tasks complete.".to_owned(), Some(0.5)));
         assert!(super::selected_plan_response(Some(&response), "plan_beta", "", "rev1").is_none());
         assert!(super::selected_plan_response(Some(&response), "plan_alpha", "task_a", "rev1").is_none());
         assert!(super::selected_plan_response(Some(&response), "plan_alpha", "", "").is_none());
@@ -2253,7 +2333,10 @@ mod plan_navigation_tests {
 
         let partial = json!({"tasks":{"task_a":{"work_status":"done"},"task_b":{}}});
         assert_eq!(super::reported_plan_progress(&partial, crate::settings::Locale::English),
-            "Progress cannot be calculated from the reported task statuses.");
+            ("Progress cannot be calculated from the reported task statuses.".to_owned(), None));
+        for absent in [json!({}), json!({"tasks":{}}), json!({"tasks":{"a":{"work_status":"unrecognized"}}})] {
+            assert!(super::reported_plan_progress(&absent, crate::settings::Locale::English).1.is_none());
+        }
     }
 
     #[test]
@@ -2372,7 +2455,7 @@ mod plan_navigation_tests {
             }));
             let output = crate::run_ui_frame(&ctx, egui::RawInput::default(), |ui| {
                 app.coordination(ui, &ctx);
-                app.plan_inventory_rows(ui, &rows.as_array().unwrap().iter().collect::<Vec<_>>());
+                app.plan_inventory_rows(ui, &rows.as_array().unwrap().iter().collect::<Vec<_>>(), &mut None);
             });
             let tree = output.platform_output.accesskit_update.unwrap();
             let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, node)| {
@@ -2391,6 +2474,54 @@ mod plan_navigation_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn plan_chart_filters_the_matching_lifecycle_and_respects_pending_search() {
+        let mut app = Desktop::ready_for_test();
+        app.auto_probe = false;
+        app.repo = "/repo".into();
+        (app.page, app.view) = view_destination("Plans").unwrap();
+        app.plan_limit = 25;
+        app.plan_request_limit = 25;
+        app.plan_offset = 13;
+        app.plan_page_offsets = vec![0, 13];
+        app.entity = "selected_plan".into();
+        let data = json!([
+            {"id":"p1","title":"A","lifecycle":"draft"},
+            {"id":"p2","title":"B","lifecycle":"active"}
+        ]);
+        let rows: Vec<_> = data.as_array().unwrap().iter().collect();
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.enable_accesskit();
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(&ctx, egui::RawInput { events, ..Default::default() }, |ui| {
+                let mut choice = None;
+                assert!(app.plan_inventory_rows(ui, &rows, &mut choice).is_none());
+                if let Some(state) = choice {
+                    app.apply_plan_chart_filter(&ctx, state);
+                }
+            }).platform_output.accesskit_update.unwrap().nodes.into_iter()
+                .find(|(_, node)| node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Draft · 1"))
+                .and_then(|(_, node)| node.bounds())
+        };
+        app.plan_query = "pending".into();
+        assert!(frame(&mut app, vec![]).is_none());
+        app.plan_query.clear();
+        let _ = frame(&mut app, vec![]);
+        let bounds = frame(&mut app, vec![]).expect("Draft filter in the legend");
+        let pos = egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
+        for pressed in [true, false] {
+            let _ = frame(&mut app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        assert_eq!(app.plan_lifecycle, "draft");
+        assert_eq!(app.plan_offset, 0);
+        assert_eq!(app.plan_page_offsets, vec![0]);
+        assert_eq!(app.entity, "selected_plan");
     }
 
     #[test]

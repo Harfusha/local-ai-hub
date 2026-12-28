@@ -342,7 +342,7 @@ def main(argv=None) -> int:
                         raise ValueError("Laya graph changed during compilation")
             if args.managed_prepare_cache:
                 from local_ai_hub.laya_openvino import recheck_npu_graph
-                from laya_runtime_worker import _check_parent_checkpoint, MAX_LINE_BYTES
+                from laya_runtime_worker import _check_parent_checkpoint
                 raw = sys.stdin.buffer.readline(MAX_LINE_BYTES + 1)
                 if len(raw) > MAX_LINE_BYTES:
                     raise ValueError("Managed NPU cache receipt is too large")

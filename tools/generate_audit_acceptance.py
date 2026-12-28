@@ -15,6 +15,11 @@ import time
 from pathlib import Path
 from typing import Any
 
+if __package__:
+    from .release_check import ROOT, candidate_identity
+else:
+    from release_check import ROOT, candidate_identity
+
 
 def get_git_head() -> str:
     try:
@@ -27,6 +32,37 @@ def get_git_head() -> str:
         return res.stdout.strip()
     except Exception:
         return "unknown"
+
+
+def get_candidate_sha256() -> str | None:
+    """Bind receipts to Git-visible physical contents, including dirty files."""
+    try:
+        value = candidate_identity(ROOT).get("sha256")
+        return value if isinstance(value, str) and len(value) == 64 else None
+    except (OSError, ValueError, UnicodeError, subprocess.SubprocessError):
+        return None
+
+
+def _output_preserves_candidate(output_path: Path) -> bool:
+    """Allow bound reports outside the checkout or at Git-ignored paths only."""
+    try:
+        root = ROOT.resolve()
+        target = output_path.resolve()
+        if not target.is_relative_to(root):
+            return True
+        result = subprocess.run(
+            ["git", "check-ignore", "--quiet", "--", target.relative_to(root).as_posix()],
+            cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
+        )
+        return result.returncode == 0
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def _has_assertion_evidence(receipt: dict[str, Any]) -> bool:
+    passed = receipt.get("passed_assertions")
+    total = receipt.get("assertion_count")
+    return type(passed) is int and type(total) is int and 0 < passed <= total
 
 
 AUDIT_ITEMS: list[dict[str, Any]] = [
@@ -488,6 +524,7 @@ def generate_acceptance(
     successful jobs for the exact commit.
     """
     head_sha = get_git_head()
+    candidate_sha256 = get_candidate_sha256() if receipts_dir is not None and head_sha != "unknown" else None
     now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     output_items: list[dict[str, Any]] = []
 
@@ -515,7 +552,7 @@ def generate_acceptance(
                 r_cmd = receipt.get("command") or receipt.get("verification_command")
                 is_mock = bool(receipt.get("mock", False) or receipt.get("mocked", False))
                 is_skipped = bool(receipt.get("skipped", False))
-                has_assertions = receipt.get("passed_assertions", 1) > 0 and receipt.get("assertion_count", 1) > 0
+                has_assertions = _has_assertion_evidence(receipt)
 
                 if r_sha and r_sha != head_sha:
                     item["stale"] = True
@@ -524,8 +561,10 @@ def generate_acceptance(
                 if (
                     r_item_id == item["id"]
                     and r_sha == head_sha
+                    and candidate_sha256 is not None
+                    and receipt.get("candidate_sha256") == candidate_sha256
                     and r_cmd == item["verification_command"]
-                    and receipt.get("exit_code") == 0
+                    and type(receipt.get("exit_code")) is int and receipt["exit_code"] == 0
                     and isinstance(receipt.get("timestamp_utc"), str)
                     and receipt.get("timestamp_utc")
                     and not is_mock
@@ -535,6 +574,19 @@ def generate_acceptance(
                     item["verification_status"] = "LOCAL_TESTED"
                     item["verification_receipt"] = receipt
         output_items.append(item)
+
+    if any(item["verification_status"] == "LOCAL_TESTED" for item in output_items):
+        if candidate_sha256 is None or get_candidate_sha256() != candidate_sha256 or get_git_head() != head_sha:
+            for item in output_items:
+                if item["verification_status"] == "LOCAL_TESTED":
+                    item["verification_status"] = "UNVERIFIED"
+                    item["verification_receipt"] = None
+                    item["stale"] = True
+                    item["stale_reason"] = "candidate changed or could not be verified during receipt review"
+
+    if any(item["verification_status"] == "LOCAL_TESTED" for item in output_items):
+        if not _output_preserves_candidate(output_path):
+            raise ValueError("Candidate-bound reports require an output outside the checkout or at a Git-ignored path")
 
     status_counts: dict[str, int] = {}
     for item in output_items:
@@ -549,6 +601,7 @@ def generate_acceptance(
         "audit_name": "Local AI Hub 8.1.0 Critical Audit and Completion (LAH-001–LAH-048, A01–A21, NEW-001–NEW-003, HUB-076–HUB-112)",
         "generated_at": now_iso,
         "git_head_sha": head_sha,
+        "candidate_sha256": candidate_sha256,
         "environment": {
             "platform": sys.platform,
             "os": platform.platform(),

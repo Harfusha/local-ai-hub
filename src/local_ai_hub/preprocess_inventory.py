@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import stat
 from typing import Any
 
 
@@ -38,17 +39,25 @@ class PreprocessInventoryMixin:
         deleted: set[str] = set()
         topology_changed = False
         for rel in paths:
-            target = (base / rel).resolve(strict=False)
+            relative = services_module.Path(rel)
+            if relative.is_absolute() or ".." in relative.parts:
+                return False
+            target = base / relative
             try:
-                target.relative_to(base)
-            except ValueError:
+                if self.repo_tools._inventory_path_has_link(base, target):
+                    # A link can replace a previously indexed file. A full
+                    # inventory removes its stale reference without following it.
+                    return False
+                info = target.lstat()
+            except FileNotFoundError:
+                if rel in old:
+                    deleted.add(rel)
+                    topology_changed = True
                 continue
-            if target.is_file():
-                try:
-                    stat = target.stat()
-                except OSError:
-                    continue
-                size, mtime_ns = int(stat.st_size), int(stat.st_mtime_ns)
+            except (OSError, ValueError):
+                return False
+            if stat.S_ISREG(info.st_mode):
+                size, mtime_ns = int(info.st_size), int(info.st_mtime_ns)
                 if size > int(getattr(self.repo_tools, "max_file_bytes", size)) or not self._project_path_allowed(
                     root, rel, settings, phase="preprocess", size_bytes=size,
                     path_policy=path_policy,

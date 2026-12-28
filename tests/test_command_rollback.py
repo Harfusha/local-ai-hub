@@ -88,6 +88,7 @@ def test_rollback_restore_oserror_marks_outcome_unknown_and_invalidates_caches(
 
     broker = CommandBroker({"server": {"state_dir": str(tmp_path / "state")}}, artifacts=None, repo_state=None)
     broker.set_task_store(_FakeTaskStore(str(repo)))
+    install_test_work_attempt_fence(broker, FakeFencingLeaseStore())
     classification = {"class": "validation", "allowed": True, "cacheable": True, "reason": "test"}
     monkeypatch.setattr(broker, "classify", lambda *_args, **_kwargs: classification)
     command = "pytest -q"
@@ -182,6 +183,7 @@ def test_command_rollback_on_failure_preserves_unowned_changes(tmp_path: Path, m
         repo_state=None,
     )
     broker.set_task_store(_FakeTaskStore(str(tmp_path)))
+    install_test_work_attempt_fence(broker, FakeFencingLeaseStore())
 
     def execute_in_private_tree(argv, cwd, *_args, **_kwargs):
         transaction = Path(cwd)
@@ -364,6 +366,7 @@ def test_run_uses_rollback_paths_as_write_set_without_rollback(
         repo_state=None,
     )
     broker.set_task_store(_FakeTaskStore(str(repo)))
+    install_test_work_attempt_fence(broker, FakeFencingLeaseStore())
     monkeypatch.setattr(broker, "_transaction_docker_ready", lambda: (True, ""))
     executed: list[bool] = []
 
@@ -510,6 +513,7 @@ def test_rollback_oserror_marks_outcome_unknown_invalidates_caches_and_records_i
     subprocess.run(["git", "commit", "--quiet", "-m", "initial"], cwd=repo, check=True)
     broker = CommandBroker({"server": {"state_dir": str(tmp_path / "state")}, "commands": {"allowed": True, "allow_mutating": True}}, artifacts=None, repo_state=None)
     broker.set_task_store(_FakeTaskStore(str(repo)))
+    install_test_work_attempt_fence(broker, FakeFencingLeaseStore())
 
     class _IncidentStore:
         outcome = None
@@ -889,6 +893,7 @@ def test_patch_and_verify_rollback_preserves_concurrent_foreign_changes(
     unknown = tmp_path / "unknown.tmp"
     broker = CommandBroker({"server": {"state_dir": str(tmp_path)}}, artifacts=None, repo_state=None)
     broker.set_task_store(_FakeTaskStore(str(tmp_path)))
+    install_test_work_attempt_fence(broker, FakeFencingLeaseStore())
     monkeypatch.setattr(broker, "_transaction_docker_ready", lambda: (True, ""))
 
     def fail_after_foreign_changes(*_args: object, **_kwargs: object) -> dict[str, object]:
@@ -990,6 +995,7 @@ def test_patch_rollback_conflict_uses_snapshot_and_never_overwrites_foreign_stat
 
     broker = CommandBroker({"server": {"state_dir": str(tmp_path / "state")}})
     broker.set_task_store(_FakeTaskStore(str(tmp_path)))
+    install_test_work_attempt_fence(broker, FakeFencingLeaseStore())
     monkeypatch.setattr(broker, "_transaction_docker_ready", lambda: (True, ""))
     apply_check_calls: list[str] = []
     reverse_check_failed = False
@@ -1062,6 +1068,7 @@ def test_patch_apply_timeout_returns_unknown_and_invalidates_caches(
 
     broker = CommandBroker({"server": {"state_dir": str(tmp_path / "state")}})
     broker.set_task_store(_FakeTaskStore(str(tmp_path)))
+    install_test_work_attempt_fence(broker, FakeFencingLeaseStore())
     monkeypatch.setattr(broker, "_transaction_docker_ready", lambda: (True, ""))
     invalidated: list[str] = []
     for cache_name in ("success", "failure", "suppression"):
@@ -1118,6 +1125,7 @@ def test_patch_and_verify_preserves_run_uncertainty_after_compensation_succeeds(
 
     broker = CommandBroker({"server": {"state_dir": str(tmp_path / "state")}})
     broker.set_task_store(_FakeTaskStore(str(tmp_path)))
+    install_test_work_attempt_fence(broker, FakeFencingLeaseStore())
     monkeypatch.setattr(broker, "_transaction_docker_ready", lambda: (True, ""))
 
     class IncidentStore:
@@ -1190,6 +1198,7 @@ def test_patch_validation_holds_and_releases_rollback_root_guard(
         }
     )
     broker.set_task_store(_FakeTaskStore(str(root)))
+    install_test_work_attempt_fence(broker, FakeFencingLeaseStore())
     monkeypatch.setattr(broker, "_transaction_docker_ready", lambda: (True, ""))
     rename_blocked: list[bool] = []
     moved_root = root.with_name("repo-renamed")
@@ -1342,6 +1351,7 @@ def test_mutating_run_rejects_unsafe_write_set_before_spawn(
         repo_state=None,
     )
     broker.set_task_store(_FakeTaskStore(str(tmp_path)))
+    install_test_work_attempt_fence(broker, FakeFencingLeaseStore())
     launched = False
 
     def fail_if_executed(*_args: object, **_kwargs: object) -> dict[str, object]:
@@ -2084,6 +2094,7 @@ def test_command_rollback_runs_when_execution_raises_timeout(tmp_path: Path, mon
         artifacts=None, repo_state=None,
     )
     broker.set_task_store(_FakeTaskStore(str(tmp_path)))
+    install_test_work_attempt_fence(broker, FakeFencingLeaseStore())
     monkeypatch.setattr(broker, "_transaction_docker_ready", lambda: (True, ""))
     monkeypatch.setattr(broker, "_transaction_stop_container", lambda _transaction_id: True)
 
@@ -2122,6 +2133,7 @@ def test_timeout_rollback_failure_is_unknown_invalidates_cache_and_records_write
         artifacts=None, repo_state=None,
     )
     broker.set_task_store(_FakeTaskStore(str(tmp_path)))
+    install_test_work_attempt_fence(broker, FakeFencingLeaseStore())
     monkeypatch.setattr(broker, "_transaction_docker_ready", lambda: (True, ""))
     monkeypatch.setattr(broker, "_transaction_stop_container", lambda _transaction_id: False)
 
@@ -2176,6 +2188,7 @@ def test_run_does_not_restore_while_process_tree_cleanup_is_unconfirmed(
         artifacts=None, repo_state=None,
     )
     broker.set_task_store(_FakeTaskStore(str(tmp_path)))
+    install_test_work_attempt_fence(broker, FakeFencingLeaseStore())
     monkeypatch.setattr(broker, "_transaction_docker_ready", lambda: (True, ""))
     monkeypatch.setattr(broker, "_transaction_stop_container", lambda _transaction_id: False)
 
@@ -2411,7 +2424,7 @@ def test_successful_short_command_creates_auditable_verification_evidence(tmp_pa
     state = AgentStateStore(tmp_path / "agent-state.sqlite3", enabled=True)
     tasks = TaskStore(state)
     owner = "command-test-owner"
-    task = tasks.create(
+    tasks.create(
         GoalContract(
             goal="record command evidence",
             acceptance_criteria=("tests",),
@@ -2644,6 +2657,7 @@ def test_timeout_rollback_oserror_marks_outcome_unknown(tmp_path: Path, monkeypa
     owned.write_text("before", encoding="utf-8")
     broker = CommandBroker({"server": {"state_dir": str(tmp_path / "state")}}, artifacts=None, repo_state=None)
     broker.set_task_store(_FakeTaskStore(str(repo)))
+    install_test_work_attempt_fence(broker, FakeFencingLeaseStore())
     incidents: list[object] = []
 
     class _IncidentStore:

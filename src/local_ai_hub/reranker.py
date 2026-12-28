@@ -331,17 +331,20 @@ class Reranker:
         from .gpu_sharing import capacity_guard
 
         lost = threading.Event()
+        cleanup_confirmed = True
         try:
             with capacity_guard(self._gpu_reservation_store, *reservation) as lost:
                 if lost is not None and lost.is_set():
                     return False
+                cleanup_confirmed = False
                 ready = self._ensure_model()
+                cleanup_confirmed = "cleanup unconfirmed" not in (self._load_error or "").casefold()
             if lost is not None and lost.is_set():
-                self.release()
+                cleanup_confirmed = self.release()
                 return False
             return ready
         finally:
-            if lost is not None and not lost.is_set():
+            if cleanup_confirmed and lost is not None and not lost.is_set():
                 self._release_gpu_reservation(reservation)
 
     def active_model_name(self) -> str:
@@ -1026,6 +1029,8 @@ class Reranker:
                        else "reranker_load_resource_pressure" if self._load_retry_seconds == _MEMORY_LOAD_RETRY_SECONDS
                        else "reranker_load_failed")
             self._last_load_attempt = (outcome, started, time.monotonic(), remaining)
+            from .owned_model import DrainedModelLoadTimeout
+            self._execution_local.load_drained = isinstance(exc, DrainedModelLoadTimeout)
             self._execution_local.load_failure_code = outcome
             self.active_backend = None
             self.active_device = None
@@ -1110,6 +1115,7 @@ class Reranker:
                     and str(candidates[index][1]).strip().lower().startswith("cpu")
                 ):
                     continue
+                self._execution_local.load_drained = False
                 if self._load_candidate(index, qualification=qualification):
                     return not _deadline_expired(deadline)
             return False
@@ -1637,6 +1643,7 @@ class Reranker:
             }
         result: dict[str, Any] | None = None
         lease_lost: threading.Event | None = None
+        self._execution_local.load_drained = False
         try:
             if isinstance(reservation, tuple):
                 store = getattr(self, "_gpu_reservation_store", None)
@@ -1696,7 +1703,15 @@ class Reranker:
             result = {**error.result(), "results": []}
             return result
         finally:
-            uncertain = not isinstance(result, dict) or any(result.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress"))
+            from .auxiliary_execution import auxiliary_result_is_terminal
+
+            # A failed constructor never populates self._model. Keep the caller's
+            # timeout, but release this call's capacity after verified worker exit.
+            drained_load = (getattr(self._execution_local, "load_drained", False) is True
+                            and self._model is None and isinstance(result, dict)
+                            and result.get("error_code") == "deadline_exceeded")
+            self._execution_local.load_drained = False
+            uncertain = not auxiliary_result_is_terminal(result) and not drained_load
             if isinstance(reservation, tuple) and not uncertain and not (lease_lost is not None and lease_lost.is_set()):
                 self._release_gpu_reservation(reservation)
             elif isinstance(reservation, tuple) and uncertain:

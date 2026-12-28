@@ -100,15 +100,19 @@ class HttpRequestMixin:
             services_module.apply_cors_headers(self, request_origin, methods="POST, OPTIONS")
     def _handle_db_query(self, db_name: str, sql_q: str) -> dict[str, Any]:
         sql_clean = sql_q.strip()
+        def invalid_query(message: str) -> dict[str, Any]:
+            return {"success": False, "error": message, "status_code": 400,
+                    "terminal": True, "retryable": False}
+
         if not sql_clean.upper().startswith("SELECT"):
-            return {"success": False, "error": "Only read-only SELECT queries are permitted."}
+            return invalid_query("Only read-only SELECT queries are permitted.")
         forbidden = ("INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "CREATE", "REPLACE", "VACUUM", "ATTACH")
         tokens = [t.strip().upper() for t in services_module.re.split(r"[\s,()]+", sql_clean)]
         for f in forbidden:
             if f in tokens:
-                return {"success": False, "error": f"Forbidden keyword in query: {f}"}
+                return invalid_query(f"Forbidden keyword in query: {f}")
         if ";" in sql_clean.rstrip(";"):
-            return {"success": False, "error": "Multi-statement queries are forbidden"}
+            return invalid_query("Multi-statement queries are forbidden")
 
         if services_module.APP is None:
             return {"success": False, "error": "Hub app not initialized"}

@@ -115,8 +115,12 @@ def task_private_state_projection(value: Any) -> Any:
     if isinstance(projected.get("tasks"), list):
         tasks.extend(projected["tasks"])
     for task in tasks:
-        checkpoint = task.get("checkpoint") if isinstance(task, dict) else None
-        state = checkpoint.get("state_data") if isinstance(checkpoint, dict) else None
+        if not isinstance(task, dict):
+            continue
+        checkpoint = task.get("checkpoint")
+        if not isinstance(checkpoint, dict):
+            continue
+        state = checkpoint.get("state_data")
         if not isinstance(state, dict):
             continue
         memory_projection = task_memory_projection({"task": task})
@@ -144,9 +148,15 @@ def task_memory_projection(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
     task = value.get("task")
-    checkpoint = task.get("checkpoint") if isinstance(task, dict) else None
-    state = checkpoint.get("state_data") if isinstance(checkpoint, dict) else None
-    memory = state.get("memory_context") if isinstance(state, dict) else None
+    if not isinstance(task, dict):
+        return None
+    checkpoint = task.get("checkpoint")
+    if not isinstance(checkpoint, dict):
+        return None
+    state = checkpoint.get("state_data")
+    if not isinstance(state, dict):
+        return None
+    memory = state.get("memory_context")
     if not isinstance(memory, dict):
         return None
     context = memory.get("context")
@@ -177,7 +187,7 @@ def task_memory_projection(value: Any) -> dict[str, Any] | None:
     projected_state["memory_context"] = bundle
     if "memory_audit" in state:
         projected_state["memory_audit"] = task_memory_audit_projection(state["memory_audit"])
-    checkpoint_fields = ("phase", "affected_paths", "evidence_ids", "blockers")
+    checkpoint_fields: tuple[str, ...] = ("phase", "affected_paths", "evidence_ids", "blockers")
     if task.get("status") != "failed":
         checkpoint_fields = ("phase", "next_action", "affected_paths", "evidence_ids", "blockers")
     projected_task["checkpoint"] = {

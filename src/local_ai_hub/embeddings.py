@@ -1963,6 +1963,7 @@ class EmbeddingModel:
 
                     if ready is None and gpu_gate is not None:
                         reservation = None
+                        cleanup_confirmed = True
                         try:
                             with gpu_gate.slot(priority, timeout=max(0.0, float(work.deadline) - time.monotonic())):
                                 with self._encoder_lock:
@@ -2013,13 +2014,15 @@ class EmbeddingModel:
                                                 if lost is not None and lost.is_set():
                                                     return {"success": False, "error_code": "gpu_reservation_lost",
                                                             "operation_not_started": True, "retryable": True}
+                                                cleanup_confirmed = False
                                                 ready = load_model(True)
                                                 if lost is not None and lost.is_set():
-                                                    self.release()
+                                                    cleanup_confirmed = self.release()
                                                     return {"success": False, "error_code": "gpu_reservation_lost",
                                                             "operation_not_started": True, "retryable": True}
+                                                cleanup_confirmed = "cleanup unconfirmed" not in (self._load_error or "").casefold()
                         finally:
-                            if isinstance(reservation, tuple):
+                            if isinstance(reservation, tuple) and cleanup_confirmed:
                                 self._release_embedding_gpu(reservation)
                     if work.cancel_event.is_set():
                         return {"success": False, "cancelled": True}
@@ -2385,6 +2388,10 @@ class EmbeddingModel:
         digest = reservation[0] if isinstance(reservation, tuple) else None
         self._execution_local.gpu_fence_digest = digest
         terminal_response = False
+        from .auxiliary_execution import auxiliary_result_is_terminal
+
+        def cleanup_confirmed(output: dict[str, Any]) -> bool:
+            return auxiliary_result_is_terminal(output) and not self._execution_local.ollama_gpu_fenced
         try:
             store = getattr(self, "_gpu_reservation_store", None)
             from .gpu_sharing import capacity_guard
@@ -2426,21 +2433,11 @@ class EmbeddingModel:
                         "outcome_unknown": True,
                     })
                     output.pop("embeddings", None)
-                uncertainty_flags = (
-                    "outcome_unknown", "timed_out", "cancelled", "preempted",
-                    "cleanup_unconfirmed", "_lah_partial_response", "in_progress",
-                    "output_truncated", "partial",
-                )
-                uncertain = any(key in output and output[key] is not False for key in uncertainty_flags)
-                terminal_response = (
-                    (type(output.get("success")) is bool or output.get("operation_not_started") is True)
-                    and not uncertain
-                    and not self._execution_local.ollama_gpu_fenced
-                )
+                terminal_response = cleanup_confirmed(output)
             return output
         except (AuxiliaryAdmissionError, BudgetExceededError) as error:
             output = error.result()
-            terminal_response = not any(output.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress")) and not self._execution_local.ollama_gpu_fenced
+            terminal_response = cleanup_confirmed(output)
             return output
         finally:
             self._execution_local.gpu_fence_digest = None

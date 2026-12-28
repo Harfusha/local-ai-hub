@@ -291,7 +291,7 @@ _STATUS_ACTIONS = ("brief",)
 # gates and are not made GPU-dependent by implication.
 HARDWARE_PROFILE_ORDER = ("cpu", "integrated", "low", "balanced", "medium", "high", "max")
 _HARDWARE_PROFILE_RANK = {name: rank for rank, name in enumerate(HARDWARE_PROFILE_ORDER)}
-CAPABILITY_REGISTRY = {
+CAPABILITY_REGISTRY: dict[str, dict[str, Any]] = {
     "repo.search_summary": {
         "operations": (("local_ai_repo", "search_summaries"),), "minimum_profile": "cpu",
         "backend": "local_model", "authority": "advisory",
@@ -736,7 +736,6 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "resolve_imports": ("query",),
             "validate_patch": ("query",),
             "generate_mocks": ("query", "path"),
-            "cross_project_impact": ("query",),
             "generate_dataset": ("query",),
             "explain_query": ("query",),
             "dependency_slice": ("query",),
@@ -770,7 +769,6 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "resolve_imports": ("query",),
             "validate_patch": ("query",),
             "generate_mocks": ("query", "path"),
-            "cross_project_impact": ("query",),
             "generate_dataset": ("query",),
             "explain_query": ("query",),
             "dependency_slice": ("query",),
@@ -2397,16 +2395,16 @@ def operation_tool_input_schema(
                 continue
             action_contract = contract["actions"][action]
             required = [field for field in action_contract["required"] if field in properties]
-            then = {"required": required}
+            focused_then: dict[str, Any] = {"required": required}
             if tool == "local_ai_artifact" and action == "source":
-                then["properties"] = {"max_chars": {"minimum": 512, "maximum": 12000}}
+                focused_then["properties"] = {"max_chars": {"minimum": 512, "maximum": 12000}}
             if tool == "local_ai_repo" and action == "batch_replace":
-                then["properties"] = {"staged": False}
-                then["dependentRequired"] = {"owner": ["lease_id"], "lease_id": ["owner"]}
-            if required or "properties" in then:
+                focused_then["properties"] = {"staged": False}
+                focused_then["dependentRequired"] = {"owner": ["lease_id"], "lease_id": ["owner"]}
+            if required or "properties" in focused_then:
                 constraints.append({
                     "if": {"properties": {selector: {"const": action}}, "required": [selector]},
-                    "then": then,
+                    "then": focused_then,
                 })
         if constraints:
             schema["if"], schema["then"] = {}, {"allOf": constraints}
@@ -2780,7 +2778,7 @@ def _artifact_output_variants(action: str) -> list[dict[str, Any]]:
         },
         "additionalProperties": True,
     }
-    evidence_result = {
+    evidence_result: dict[str, Any] = {
         "type": "object",
         "required": ["success", "evidence_id", "root", "path", "file_sha256", "start_line", "end_line", "text", "stale"],
         "properties": {
@@ -2807,7 +2805,7 @@ def _artifact_output_variants(action: str) -> list[dict[str, Any]]:
         },
         "additionalProperties": True,
     }
-    multi_slice_result = {
+    multi_slice_result: dict[str, Any] = {
         "type": "object",
         "required": ["success", "artifact_id", "kind", "slices", "total_chars", "sections", "truncated", "budget_limited"],
         "properties": {
@@ -3025,7 +3023,7 @@ def _schema_cache_inputs(tool: str, features: Any) -> tuple[tuple[str, ...], tup
         definition = CAPABILITY_REGISTRY.get(capability_id) if capability_id else None
         gate = definition.get("feature_gate") if isinstance(definition, dict) else None
         if gate and isinstance(gate, str):
-            requirements.add({"bounded_local_work": "bounded_work_enabled"}.get(gate, gate))
+            requirements.add("bounded_work_enabled" if gate == "bounded_local_work" else gate)
         has_profile_gates = has_profile_gates or capability_minimum_profile(tool, action) != "cpu"
     enabled = {
         name for name in requirements if _requirements_met(features, (name,))
@@ -3187,25 +3185,25 @@ def _cached_operation_parameters_schema(
     elif required_actions:
         grouped_requirements: dict[tuple[str, ...], dict[str, set[str]]] = {}
         for field in sorted({field for _, row in required_actions for field in row["required"]}):
-            field_actions = tuple(action for action, row in required_actions if field in row["required"])
-            grouped_requirements.setdefault(field_actions, {"required": set(), "non_empty": set()})["required"].add(field)
+            requirement_group = tuple(action for action, row in required_actions if field in row["required"])
+            grouped_requirements.setdefault(requirement_group, {"required": set(), "non_empty": set()})["required"].add(field)
         for field in sorted({field for _, row in required_actions for field in row.get("non_empty", ())}):
-            field_actions = tuple(action for action, row in required_actions if field in row.get("non_empty", ()))
-            grouped_requirements.setdefault(field_actions, {"required": set(), "non_empty": set()})["non_empty"].add(field)
+            requirement_group = tuple(action for action, row in required_actions if field in row.get("non_empty", ()))
+            grouped_requirements.setdefault(requirement_group, {"required": set(), "non_empty": set()})["non_empty"].add(field)
         parameters["allOf"] = []
-        for field_actions, fields in grouped_requirements.items():
-            then: dict[str, Any] = {}
+        for requirement_group, fields in grouped_requirements.items():
+            group_then: dict[str, Any] = {}
             if fields["required"]:
-                then["required"] = sorted(fields["required"])
+                group_then["required"] = sorted(fields["required"])
             constraints = non_empty_constraints(sorted(fields["non_empty"]))
             if constraints:
-                then["properties"] = constraints
+                group_then["properties"] = constraints
             parameters["allOf"].append({
                 "if": {
-                    "properties": {selector_field: {"enum": list(field_actions)}},
+                    "properties": {selector_field: {"enum": list(requirement_group)}},
                     "required": [selector_field],
                 },
-                "then": then,
+                "then": group_then,
             })
     if tool == "local_ai_work" and "submit" in available_actions:
         parameters.setdefault("allOf", []).append({
@@ -4016,8 +4014,8 @@ def validate_operation_arguments(
                 return f"approval_receipt.{field} must match its canonical format"
     if tool == "local_ai_coord" and action == "task_list":
         bounds_error = pagination_bounds_error(
-            arguments.get("limit", properties.get("limit", {}).get("default", 100)),
-            arguments.get("offset", properties.get("offset", {}).get("default", 0)),
+            arguments.get("limit", 20),
+            arguments.get("offset", 0),
         )
         if bounds_error:
             return bounds_error

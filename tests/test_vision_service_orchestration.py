@@ -130,7 +130,7 @@ def test_vision_scheduler_failure_preserves_dispatch_state(phase):
         job.done.set()
         error = SchedulerCancelledError(job, "pending")
     else:
-        error = SchedulerTimeoutError(job, phase, 0.1)
+        error = SchedulerTimeoutError(job, phase, 0.1, wait_reason="gpu_capacity_leased")
     service.scheduler.submit.side_effect = error
     result = service.run({"image": "data:image/png;base64,ZmFrZQ=="})
     service.scheduler.submit.assert_called_once()
@@ -140,8 +140,39 @@ def test_vision_scheduler_failure_preserves_dispatch_state(phase):
     assert result.get("outcome_unknown", False) is (phase == "running")
     assert result.get("operation_not_started", False) is (phase != "running")
     assert result.get("request_not_sent", False) is (phase != "running")
+    if phase in {"pending", "running"}:
+        from local_ai_hub.vision_runtime import vision_generation_error
+        assert result["wait_reason"] == "gpu_capacity_leased"
+        assert vision_generation_error(result, "fixture")["wait_reason"] == "gpu_capacity_leased"
     assert [call[0] for call in runtime.calls] == ["/api/show"]
     assert not artifacts.put_calls
+
+
+def test_vision_mcp_preserves_scheduler_wait_reason(monkeypatch):
+    import asyncio
+    from local_ai_hub import mcp_server
+    from local_ai_hub.features import FeatureSet
+
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet({
+        "features": {"tasks": True, "local_models": True, "vision": True},
+        "ollama": {"enabled": True}, "models": {"vision": ""},
+    }))
+    response = {
+        "success": False, "error_code": "scheduler_caller_timeout",
+        "timed_out": True, "terminal": True, "retryable": False,
+        "operation_not_started": True, "request_not_sent": True,
+        "scheduler_state": "pending", "scheduler_job_id": 42,
+        "wait_reason": "gpu_capacity_leased",
+    }
+    monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_a, **_kw: response)
+    monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda *_a, **_kw: None)
+    _, result = asyncio.run(mcp_server.mcp.call_tool(
+        "local_ai_task", {"action": "vision", "model": "fixture-vl",
+                          "image_artifact_id": "art_123456789012345678901234",
+                          "response_profile": "compact"}
+    ))
+    assert result["wait_reason"] == "gpu_capacity_leased"
+    assert result["operation_not_started"] is True
 
 
 def test_success_preserves_runtime_phase_order_and_output_artifact() -> None:

@@ -32,6 +32,13 @@ pub(super) struct State {
     shown: usize,
 }
 
+#[cfg(test)]
+impl State {
+    pub(super) fn loading_for_review(&self) -> bool {
+        self.running.is_some()
+    }
+}
+
 fn tr(locale: settings::Locale, en: &'static str, cs: &'static str) -> &'static str {
     if locale == settings::Locale::Czech {
         cs
@@ -213,6 +220,16 @@ impl Desktop {
             self.architecture.start(job, self.install.clone(), ctx);
         }
     }
+    pub(super) fn render_architecture_technical(&self, ui: &mut egui::Ui) {
+        if let Some(graph) = self.architecture.graph.as_ref() {
+            let safe = inspector::sanitized_record(graph);
+            let text = serde_json::to_string_pretty(&safe).unwrap_or_default();
+            ui.code(text.chars().take(100_000).collect::<String>());
+        } else {
+            ui.label(tr(self.locale, "No architecture graph loaded.", "Graf architektury není načten."));
+        }
+    }
+
     pub(super) fn render_architecture(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let locale = self.locale;
         let allowed = self.architecture_allowed();
@@ -580,14 +597,16 @@ impl Desktop {
             ));
             return;
         }
-        if ui
-            .add(egui::TextEdit::singleline(&mut state.filter).hint_text(tr(
-                locale,
-                "Filter project, package or route",
-                "Filtrovat projekt, balíček nebo trasu",
-            )))
-            .changed()
-        {
+        let filter_response = ui.add(egui::TextEdit::singleline(&mut state.filter).hint_text(tr(
+            locale,
+            "Filter project, package or route",
+            "Filtrovat projekt, balíček nebo trasu",
+        )));
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+            filter_response.request_focus();
+            filter_response.scroll_to_me(None);
+        }
+        if filter_response.changed() {
             state.shown = 16;
         }
         let filter = state.filter.to_lowercase();
@@ -737,6 +756,50 @@ mod tests {
             app.operations.last().expect("Hub connectivity probe").key,
             request_operation_key(&expected).0
         );
+    }
+
+    #[test]
+    fn populated_graph_keyboard_filter_receives_text() {
+        let ctx = egui::Context::default();
+        let mut app = Desktop::ready_for_test();
+        app.auto_probe = false;
+        app.service = Some(false);
+        app.architecture.loaded = true;
+        app.architecture.shown = 32;
+        app.architecture.graph = Some(json!({
+            "edges": [
+                {"type": "shared_package", "from": "a", "to": "b", "labels": ["needle"]},
+                {"type": "shared_package", "from": "a", "to": "c", "labels": ["other"]}
+            ]
+        }));
+        let frame = |app: &mut Desktop, events| {
+            let _ = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO, egui::vec2(900.0, 600.0),
+                    )),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let ctx = ui.ctx().clone();
+                    app.render_architecture(ui, &ctx);
+                },
+            );
+        };
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![egui::Event::Key {
+            key: egui::Key::F,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }]);
+        frame(&mut app, vec![egui::Event::Text("needle".into())]);
+        assert_eq!(app.architecture.filter, "needle");
+        assert_eq!(app.architecture.shown, 16);
     }
 
     #[test]

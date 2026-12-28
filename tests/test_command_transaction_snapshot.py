@@ -305,6 +305,7 @@ def test_mutating_run_requires_enforced_docker_boundary_before_spawn(
         artifacts=None,
     )
     broker.set_task_store(_RegisteredTaskStore(source))
+    install_test_work_attempt_fence(broker, FakeFencingLeaseStore())
     spawned: list[bool] = []
 
     def execute(*_args, **_kwargs):

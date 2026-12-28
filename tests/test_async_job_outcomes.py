@@ -35,7 +35,8 @@ def manager_factory(tmp_path, monkeypatch):
 
     def create(executor, *, artifacts=None):
         manager = AsyncJobManager(
-            {"server": {"state_dir": str(tmp_path)}, "async_jobs": {"max_attempts": 2}},
+            {"models": {"general": "test-model"}, "hardware": {"profile": "high"},
+             "server": {"state_dir": str(tmp_path)}, "async_jobs": {"max_attempts": 2}},
             scheduler=SimpleNamespace(resource_status=lambda: {
                 "available": True, "pressure_level": "nominal", "context_budget_factor": 1.0,
             }),
@@ -101,7 +102,7 @@ def _assert_budgeted_receipt(result, receipt):
         "max_output_tokens", "max_retries", "max_model_switches", "max_auxiliary_calls",
         "max_auxiliary_input_tokens",
     }
-    assert budget["limits"]["timeout_seconds"] == 15
+    assert budget["limits"]["timeout_seconds"] == 60
     assert set(budget["usage"]) == {
         "model_calls", "input_tokens", "output_tokens", "retries", "model_switches",
         "auxiliary_calls", "auxiliary_input_tokens", "physical_calls",

@@ -20,8 +20,10 @@ import time
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any, Callable, Iterator, Sequence
+from typing import Any, Callable, Iterator, Sequence, TypeVar
 from uuid import uuid4
+
+T = TypeVar("T")
 
 from .file_locks import exclusive_file_update
 from .sqlite_support import (
@@ -293,7 +295,7 @@ class FencingLeaseStore:
     def _connect(self) -> sqlite3.Connection:
         return connect_sqlite(self.path, timeout_seconds=5.0, isolation_level=None)
 
-    def _serialized_write(self, operation: Callable[[], Any]) -> Any:
+    def _serialized_write(self, operation: Callable[[], T]) -> T:
         with exclusive_file_update(self.path, timeout=5.0, reentrant=True):
             return operation()
 

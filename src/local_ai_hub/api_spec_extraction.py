@@ -83,7 +83,7 @@ def _open_api_source(root: Path, root_identity: tuple[int, int], path: Path) -> 
     # On platforms with openat/no-follow, bind every ancestor to an opened
     # directory rather than following a changed pathname between checks.
     if os.open in getattr(os, "supports_dir_fd", ()) and hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW"):
-        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+        directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         directory_fd = os.open(root, directory_flags)
         try:
             if _directory_identity(os.fstat(directory_fd)) != root_identity:
@@ -145,7 +145,7 @@ def _api_spec_source_frameworks(path: Path, source: str, *, parsed_python: ast.A
             tree = parsed_python if parsed_python is not None else ast.parse(source)
         except SyntaxError:
             return frameworks
-        modules = []
+        modules: list[str] = []
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 modules.extend(alias.name.casefold() for alias in node.names)
@@ -322,9 +322,10 @@ def extract_api_spec(
                 continue
             content, tree = registry_content, registry_tree
         else:
-            content = read(p)
-            if content is None:
+            read_content = read(p)
+            if read_content is None:
                 continue
+            content = read_content
             try:
                 tree = ast.parse(content, filename=str(p))
             except (SyntaxError, ValueError, RecursionError, MemoryError):
@@ -333,6 +334,7 @@ def extract_api_spec(
         frameworks_by_file[relative_name(p)] = _api_spec_source_frameworks(p, content, parsed_python=tree)
 
         for declaration in tree.body:
+            registry_value: ast.expr | None
             if isinstance(declaration, ast.Assign):
                 registry_names = [target.id for target in declaration.targets if isinstance(target, ast.Name)]
                 registry_value = declaration.value
@@ -403,7 +405,8 @@ def extract_api_spec(
                                 route_path = dec.args[0].value
                             for kw in dec.keywords:
                                 if kw.arg == "methods" and isinstance(kw.value, (ast.List, ast.Tuple)):
-                                    m_list = [elt.value for elt in kw.value.elts if isinstance(elt, ast.Constant)]
+                                    m_list = [elt.value for elt in kw.value.elts
+                                              if isinstance(elt, ast.Constant) and isinstance(elt.value, str)]
                                     if m_list:
                                         method = m_list[0].upper()
                     if route_path:

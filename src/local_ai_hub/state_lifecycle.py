@@ -73,24 +73,20 @@ def state_activation_lock(root: Path) -> Iterator[None]:
                 handle.flush()
             def lock_windows() -> None:
                 handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                getattr(msvcrt, "locking")(handle.fileno(), getattr(msvcrt, "LK_NBLCK"), 1)
             _acquire_state_lock(lock_windows)
         else:
             import fcntl
 
-            _acquire_state_lock(lambda: fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB))
+            _acquire_state_lock(lambda: getattr(fcntl, "flock")(handle.fileno(), getattr(fcntl, "LOCK_EX") | getattr(fcntl, "LOCK_NB")))
         try:
             yield
         finally:
             handle.seek(0)
             if os.name == "nt":
-                import msvcrt
-
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                getattr(msvcrt, "locking")(handle.fileno(), getattr(msvcrt, "LK_UNLCK"), 1)
             else:
-                import fcntl
-
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                getattr(fcntl, "flock")(handle.fileno(), getattr(fcntl, "LOCK_UN"))
 
 def read_state_version(state_dir: Path | str) -> int | None:
     """Read the current state version from state_dir, or None if absent/invalid."""

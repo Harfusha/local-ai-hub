@@ -13,6 +13,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -20,7 +21,7 @@ from itertools import islice
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Concatenate, Iterator, ParamSpec, TypeVar, Iterable
 
 from ..file_locks import exclusive_file_update, replace_with_windows_retry
 from ..process_utils import GIT_METADATA_TIMEOUT_SECONDS, clean_git_env, hidden_run_kwargs
@@ -39,10 +40,12 @@ from .schema_validation import (
 
 logger = logging.getLogger(__name__)
 MAX_JOURNAL_RECORDS = 65536
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 
 
 @contextmanager
-def _open_posix_plan_directory(root: Path, parent: Path, *, create: bool = True, root_fd: int | None = None):
+def _open_posix_plan_directory(root: Path, parent: Path, *, create: bool = True, root_fd: int | None = None) -> Iterator[int]:
     """Open each component without following links, relative to its parent fd."""
     try:
         parts = parent.relative_to(root).parts
@@ -53,7 +56,7 @@ def _open_posix_plan_directory(root: Path, parent: Path, *, create: bool = True,
     if not hasattr(os, "O_DIRECTORY") or not hasattr(os, "O_NOFOLLOW"):
         raise RepoPlanValidationError("Secure directory operations unavailable")
 
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     descriptors = []
     try:
         descriptors.append(os.open(root, flags) if root_fd is None else os.dup(root_fd))
@@ -68,6 +71,12 @@ def _open_posix_plan_directory(root: Path, parent: Path, *, create: bool = True,
     finally:
         for descriptor in reversed(descriptors):
             os.close(descriptor)
+
+
+def _secure_read_flags() -> int:
+    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_NONBLOCK"):
+        raise RepoPlanValidationError("Secure file reads are unavailable")
+    return os.O_RDONLY | int(getattr(os, "O_NOFOLLOW")) | int(getattr(os, "O_NONBLOCK"))
 
 
 def _atomic_write_posix(
@@ -90,7 +99,7 @@ def _atomic_write_posix(
         try:
             descriptor = os.open(
                 temporary,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
                 0o666,
                 dir_fd=parent_fd,
             )
@@ -115,9 +124,9 @@ def _atomic_write_posix(
 
 
 @contextmanager
-def _pin_windows_write_directories(root: Path, parent: Path, *, create: bool = True):
+def _pin_windows_write_directories(root: Path, parent: Path, *, create: bool = True) -> Iterator[None]:
     """Prevent replacement of each directory while publishing a Windows target."""
-    if os.name != "nt":
+    if sys.platform != "win32":
         yield
         return
     import ctypes
@@ -185,7 +194,7 @@ def _pin_windows_write_directories(root: Path, parent: Path, *, create: bool = T
 
 
 @contextmanager
-def _guard_storage_paths(storage):
+def _guard_storage_paths(storage: RepoPlanStorage) -> Iterator[None]:
     if getattr(storage._storage_path_guard, "active", False):
         yield
         return
@@ -220,9 +229,9 @@ def _guard_storage_paths(storage):
                 storage._storage_path_guard.active = False
 
 
-def _pin_windows_storage_paths(method):
+def _pin_windows_storage_paths(method: Callable[Concatenate[RepoPlanStorage, _P], _R]) -> Callable[Concatenate[RepoPlanStorage, _P], _R]:
     @functools.wraps(method)
-    def wrapped(self, *args, **kwargs):
+    def wrapped(self: RepoPlanStorage, /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
         if method.__name__ == "recover_pending_intents" and not self.intents_dir.exists():
             return method(self, *args, **kwargs)
         with _guard_storage_paths(self):
@@ -436,7 +445,7 @@ class RepoPlanStorage:
         self._lock_path.parent.mkdir(parents=True, exist_ok=True)
 
     @contextmanager
-    def _lock_storage(self):
+    def _lock_storage(self) -> Iterator[None]:
         if os.name == "nt":
             with exclusive_file_update(self._lock_path, reentrant=True):
                 yield
@@ -473,7 +482,7 @@ class RepoPlanStorage:
         except FileNotFoundError:
             return False
 
-    def _record_paths(self, pattern: str):
+    def _record_paths(self, pattern: str) -> Iterator[Path]:
         pinned_fd = getattr(self._storage_path_guard, "intents_fd", None)
         if pinned_fd is None:
             yield from self.intents_dir.glob(pattern)
@@ -536,7 +545,7 @@ class RepoPlanStorage:
             self._atomic_write_bytes_pinned(target_path, data)
 
     @contextmanager
-    def _target_directory(self, parent: Path, *, create: bool):
+    def _target_directory(self, parent: Path, *, create: bool) -> Iterator[int]:
         stack = getattr(self._storage_path_guard, "target_stack", None)
         root_fd = getattr(self._storage_path_guard, "root_fd", None)
         if stack is None:
@@ -557,9 +566,10 @@ class RepoPlanStorage:
             return compute_file_sha256(target)
         try:
             with self._target_directory(target.parent, create=False) as parent_fd:
-                descriptor = os.open(target.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+                descriptor: int | None = os.open(target.name, _secure_read_flags(), dir_fd=parent_fd)
         except FileNotFoundError:
             return ""
+        assert descriptor is not None
         try:
             if not stat.S_ISREG(os.fstat(descriptor).st_mode):
                 raise RepoPlanValidationError(f"Plan target is not a regular file: {rel_path}")
@@ -641,9 +651,10 @@ class RepoPlanStorage:
 
         if os.name != "nt":
             with self._target_directory(full_path.parent, create=False) as parent_fd:
-                descriptor = os.open(
-                    full_path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd
+                descriptor: int | None = os.open(
+                    full_path.name, _secure_read_flags(), dir_fd=parent_fd
                 )
+            assert descriptor is not None
             try:
                 if not stat.S_ISREG(os.fstat(descriptor).st_mode):
                     raise RepoPlanValidationError("Specification file must be a regular file")
@@ -673,9 +684,10 @@ class RepoPlanStorage:
         # Bound the read itself and avoid following a swapped final symlink on POSIX.
         if os.name != "nt":
             with self._target_directory(full_path.parent, create=False) as parent_fd:
-                descriptor = os.open(
-                    full_path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd
+                descriptor: int | None = os.open(
+                    full_path.name, _secure_read_flags(), dir_fd=parent_fd
                 )
+            assert descriptor is not None
             try:
                 if not stat.S_ISREG(os.fstat(descriptor).st_mode):
                     raise RepoPlanValidationError("Plan file must be a regular file")
@@ -722,7 +734,8 @@ class RepoPlanStorage:
             self._atomic_record(self._request_path(key), data)
 
     def _read_record_bytes(self, path: Path, *, max_record_bytes: int = 12 * 1024 * 1024) -> bytes:
-        if os.name == "nt":
+        descriptor: int | None
+        if sys.platform == "win32":
             import ctypes
             import msvcrt
             from ctypes import wintypes
@@ -763,10 +776,10 @@ class RepoPlanStorage:
             directory = (_open_posix_plan_directory(self.repo_root, path.parent, create=False)
                          if pinned_fd is None else nullcontext(pinned_fd))
             with directory as parent_fd:
-                descriptor = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+                descriptor = os.open(path.name, _secure_read_flags(), dir_fd=parent_fd)
         try:
-            info = os.fstat(descriptor)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            file_info = os.fstat(descriptor)
+            if not stat.S_ISREG(file_info.st_mode) or file_info.st_nlink != 1:
                 raise RepoPlanError("Operation record must be a regular file with exactly one link")
             with os.fdopen(descriptor, "rb") as stream:
                 descriptor = None
@@ -871,7 +884,10 @@ class RepoPlanStorage:
                 )
         if record.get("status") != "completed" or not isinstance(record.get("result"), dict):
             raise RepoPlanConflictError("Idempotent operation remains pending or requires reconciliation")
-        return record["result"]
+        result = record.get("result")
+        if not isinstance(result, dict):
+            raise RepoPlanConflictError("Idempotent result is invalid")
+        return result
 
     def save_plan_file(
         self, rel_path: str, plan_dict: dict[str, Any], *,
@@ -1397,8 +1413,9 @@ class RepoPlanStorage:
                 request = self._read_record(self._request_path(only_key))
                 if request.get("status") != "pending":
                     return []
-                paths = [self._intent_path(request["intent_id"])]
-                if not self._record_exists(paths[0]):
+                intent_path = self._intent_path(request["intent_id"])
+                paths: Iterable[Path] = [intent_path]
+                if not self._record_exists(intent_path):
                     self._restore_reserved_intent(only_key, request)
             else:
                 paths = islice(self._record_paths("*.intent.json"), MAX_JOURNAL_RECORDS)
@@ -1448,7 +1465,7 @@ class RepoPlanStorage:
                                 or any(actual != target.candidate_sha256 for target, actual in zip(intent.targets, current))):
                             raise RepoPlanConflictError("Completed intent cannot be acknowledged safely")
                         self._check_fence(intent.context, lease_check_fn)
-                        self._save_request(only_key, {"payload_sha256": intent.payload_sha256,
+                        self._save_request(intent.idempotency_key, {"payload_sha256": intent.payload_sha256,
                                                       "status": "completed", "result": intent.result})
                         if intent.operation == "save_knowledge_batch":
                             self._finish_knowledge_batch(intent.idempotency_key)
@@ -1471,7 +1488,11 @@ class RepoPlanStorage:
                         resolution, status = "recovery_material_missing", "pending"
                     else:
                         # Verify every recovery candidate before publishing any remaining file.
-                        payloads = [base64.b64decode(target.candidate_base64, validate=True) for target in intent.targets]
+                        payloads = []
+                        for target in intent.targets:
+                            if target.candidate_base64 is None:
+                                raise RepoPlanError("Recovery material missing")
+                            payloads.append(base64.b64decode(target.candidate_base64, validate=True))
                         if sum(map(len, payloads)) > 8 * 1024 * 1024:
                             raise RepoPlanError("Recovery candidate exceeds operation limit")
                         for target, data in zip(intent.targets, payloads):

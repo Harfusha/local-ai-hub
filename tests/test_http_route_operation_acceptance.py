@@ -1823,9 +1823,7 @@ def test_http_get_audit_dependencies_forwards_root(running_http_hub, monkeypatch
         calls.append(root)
         return {"success": True, "root": root, "issues": ["missing-import"]}
 
-    monkeypatch.setattr(
-        app, "deterministic", SimpleNamespace(audit_dependencies=audit_dependencies)
-    )
+    monkeypatch.setattr(app.services, "audit_dependencies", audit_dependencies)
     url = f"{base_url}/api/audit_dependencies?root={quote(str(tmp_path))}"
     request = urllib_request.Request(
         url, headers={}, method="GET"

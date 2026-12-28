@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import builtins
 import hashlib
 import math
 import ntpath
@@ -9,6 +10,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections.abc import Sequence
 from bisect import bisect_left
 from contextlib import closing
 from pathlib import Path, PureWindowsPath
@@ -309,16 +311,16 @@ class ScopeLeaseStore:
             namespace = coordination_id
             root_id = f"project:{namespace}"
         rels = sorted({_norm_rel(str(p), root=root_path) for p in paths})
-        now = time.time()
         ttl = _bounded_lease_ttl(ttl_seconds)
         if ttl is None:
             return {"success": False, "error": "ttl_seconds must be a positive integer"}
-        expires = now + ttl
         lease_id = f"lease_{uuid.uuid4().hex[:20]}"
 
         def write() -> dict[str, Any]:
             with closing(self._connect()) as con:
                 with write_transaction(con, max_duration_seconds=5.0, rollback_label="writer lease claim"):
+                    now = time.time()
+                    expires = now + ttl
                     if coordination_id is _COORDINATION_ID_UNSET:
                         existing = con.execute(
                             "SELECT lease_id,owner,path,purpose,expires_at FROM leases "
@@ -557,12 +559,11 @@ class ScopeLeaseStore:
         ttl = _bounded_lease_ttl(ttl_seconds)
         if ttl is None:
             return {"success": False, "error": "ttl_seconds must be a positive integer"}
-        now = time.time()
-        new_expires = now + ttl
-
         def write() -> dict[str, Any]:
             with closing(self._connect()) as con:
                 with write_transaction(con, max_duration_seconds=5.0, rollback_label="writer lease renew"):
+                    now = time.time()
+                    new_expires = now + ttl
                     rows = con.execute(
                         "SELECT path FROM leases WHERE lease_id=? AND owner=? AND expires_at>?",
                         (lease_id, owner, now),
@@ -591,7 +592,7 @@ class ScopeLeaseStore:
         if coordination_id is not _COORDINATION_ID_UNSET and not _is_canonical_coordination_id(coordination_id):
             return []
         now = time.time()
-        def read():
+        def read() -> Sequence[tuple[Any, ...]]:
             with closing(self._connect()) as con:
                 if root:
                     root_path, physical_root_id = self._root(root)
@@ -679,7 +680,7 @@ class ScopeLeaseStore:
         root: str = "",
         *,
         coordination_id: str | None | object = _COORDINATION_ID_UNSET,
-    ) -> list[dict[str, Any]]:
+    ) -> builtins.list[dict[str, Any]]:
         if not isinstance(root, str) or root != root.strip() or "\x00" in root:
             return []
         if coordination_id is None:
@@ -687,10 +688,11 @@ class ScopeLeaseStore:
         if coordination_id is not _COORDINATION_ID_UNSET and not _is_canonical_coordination_id(coordination_id):
             return []
         now = time.time()
-        def read():
+        def read() -> Sequence[tuple[Any, ...]]:
             with closing(self._connect()) as con:
                 if root:
                     _, physical_root_id = self._root(root)
+                    root_ids: tuple[str, ...]
                     if coordination_id is _COORDINATION_ID_UNSET:
                         root_ids = (physical_root_id,)
                     else:
@@ -788,7 +790,7 @@ class ScopeLeaseStore:
                         row[2],
                         case_insensitive=case_insensitive_paths,
                     ):
-                        return row
+                        return tuple(row)
                 return None
 
         matched = retry_busy(read, retries=3)

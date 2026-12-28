@@ -422,7 +422,20 @@ class ServiceCoordinationMixin:
     def audit_dependencies(self, root: str) -> dict[str, Any]:
         if self.deterministic is None:
             return {"success": False, "error": "deterministic engine disabled"}
-        return self.deterministic_operation("audit-dependencies", root, {}, lambda: self.deterministic.audit_dependencies(root))
+        # Audits read the manifest index. Refresh it before consulting the
+        # operation cache so a cold or changed project cannot report zero
+        # dependencies from an empty or stale index.
+        manifests = self.deterministic.refresh_manifests(root)
+        if manifests.get("success") is not True:
+            return {
+                "success": False, "error_code": "dependency_manifest_index_unavailable",
+                "error": "Dependency manifests could not be indexed",
+                "manifest_refresh": manifests, "terminal": True, "retryable": False,
+            }
+        return self.deterministic_operation(
+            "audit-dependencies", root, {"manifest_hash": manifests["manifest_hash"]},
+            lambda: self.deterministic.audit_dependencies(root),
+        )
 
     def symbol_callgraph(self, root: str, symbol: str | None = None, limit: int = 50) -> dict[str, Any]:
         bounds_error = pagination_bounds_error(limit, 0)

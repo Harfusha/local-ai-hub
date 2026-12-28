@@ -13,7 +13,7 @@ from dataclasses import dataclass, asdict, field
 import math
 import threading
 import time
-from typing import Any
+from typing import Any, Literal, overload
 import uuid
 
 from .monotonic_deadline import MonotonicDeadline, current_deadline, deadline_scope
@@ -44,6 +44,15 @@ _USAGE_FIELDS = (
 )
 _CURRENT: ContextVar[ExecutionBudget | None] = ContextVar("execution_budget", default=None)
 
+
+@overload
+def _number(value: Any, name: str, *, integer: Literal[True] = True, positive: bool = False) -> int: ...
+
+@overload
+def _number(value: Any, name: str, *, integer: Literal[False], positive: bool = False) -> float: ...
+
+@overload
+def _number(value: Any, name: str, *, integer: bool, positive: bool = False) -> int | float: ...
 
 def _number(value: Any, name: str, *, integer: bool = True, positive: bool = False) -> int | float:
     valid = type(value) is int if integer else type(value) in (int, float)
@@ -170,7 +179,7 @@ class ExecutionBudget:
         # supplied by a caller. The reservation still needs exact route evidence.
         self._ordinary_native_input_inherited = False
         self._ordinary_native_direct_ceiling = 0
-        self._ordinary_native_scoped_limit = None
+        self._ordinary_native_scoped_limit: int | None = None
         now = time.time()
         self.expires_at = float(_number(expires_at, "expires_at", integer=False)) if expires_at is not None else now + self.limits["timeout_seconds"]
         self.deadline = MonotonicDeadline.from_timeout(max(0.0, min(float(self.limits["timeout_seconds"]), self.expires_at - now)))
@@ -191,14 +200,15 @@ class ExecutionBudget:
         hardware = hardware if isinstance(hardware, Mapping) else {}
         detected = detected if isinstance(detected, Mapping) else {}
         profile = detected.get("profile", hardware.get("profile", "cpu"))
-        seconds, calls, output = PROFILE_LIMITS.get(str(profile), PROFILE_LIMITS["cpu"])
+        profile_seconds, calls, output = PROFILE_LIMITS.get(str(profile), PROFILE_LIMITS["cpu"])
+        seconds: float = profile_seconds
         server = config.get("server", {})
         server = server if isinstance(server, Mapping) else {}
         configured = config.get("execution_budget", {})
         if not isinstance(configured, Mapping):
             raise ValueError("execution_budget configuration must be an object")
+        timeout_seconds = _number(server.get("request_timeout_seconds", 300), "server.request_timeout_seconds", integer=False, positive=True)
         hard = {
-            "timeout_seconds": _number(server.get("request_timeout_seconds", 300), "server.request_timeout_seconds", integer=False, positive=True),
             "max_model_calls": 32, "max_input_tokens_per_call": DEFAULT_INPUT_PER_CALL_LIMIT,
             "max_input_tokens": DEFAULT_INPUT_TOTAL_LIMIT, "max_output_tokens": 32768,
             "max_retries": 4, "max_model_switches": 4,
@@ -270,7 +280,11 @@ class ExecutionBudget:
             hard["max_input_tokens"] = max(hard["max_input_tokens"], solve_calls * hard["max_input_tokens_per_call"])
             hard["max_output_tokens"] = max(hard["max_output_tokens"], solve_output)
         overrides = configured.get("limits", {})
-        hard.update(_validated_limits(overrides, complete=False))
+        for name, value in _validated_limits(overrides, complete=False).items():
+            if name == "timeout_seconds":
+                timeout_seconds = float(value)
+            else:
+                hard[name] = int(value)
         # A profile guess can reject a prompt that fits the selected model.
         # Keep the operator's ceiling; the runtime checks the actual context.
         per_input = hard["max_input_tokens_per_call"]
@@ -284,7 +298,7 @@ class ExecutionBudget:
                                     "async_jobs.rag_index_timeout_seconds", integer=False, positive=True)
             if index_seconds > 14400:
                 raise ValueError("async_jobs.rag_index_timeout_seconds exceeds 14400")
-            hard["timeout_seconds"] = index_seconds
+            timeout_seconds = index_seconds
             seconds = index_seconds
             for name, default in (("max_auxiliary_calls", 8192),
                                   ("max_auxiliary_input_tokens", 134217728)):
@@ -295,7 +309,7 @@ class ExecutionBudget:
                 hard[name] = value
         # A caller cannot override the server's whole-request timeout.
         if action != "rag_index":
-            hard["timeout_seconds"] = min(hard["timeout_seconds"], _number(server.get("request_timeout_seconds", 300), "server.request_timeout_seconds", integer=False, positive=True))
+            timeout_seconds = min(timeout_seconds, _number(server.get("request_timeout_seconds", 300), "server.request_timeout_seconds", integer=False, positive=True))
         # A requested generation length is an output ceiling. Do not silently
         # replace it with the smaller hardware default; the operator's hard
         # limit and any explicit execution budget still apply.
@@ -319,7 +333,7 @@ class ExecutionBudget:
             requested_output = {
                 "delegate": 4096, "reason": 4096, "review": 8192,
                 "second_opinion": 4096, "task_scaffold": 4096, "vision": 1200, "hardware_benchmark": 40,
-            }.get(action)
+            }.get(action or "")
         if type(requested_output) is int and requested_output > 0:
             output = min(hard["max_output_tokens"], requested_output)
         if action in {"chat", "generate"}:
@@ -328,18 +342,18 @@ class ExecutionBudget:
             # an unrelated hardware-profile guess of 256–3072 tokens.
             if requested_output is None:
                 output = hard["max_output_tokens"]
-            seconds = hard["timeout_seconds"]
+            seconds = timeout_seconds
         text_workflows = {"delegate", "reason", "review", "second_opinion", "task_scaffold"}
         if action in text_workflows | {"context", "vision", "tool_agent", "hardware_benchmark", "solve_repo", "generate_tests", "compress", "assist", "speculative_draft", "complete_code", "batch_delegate", "continue_conversation"}:
             # These workflows include model loading and inference. Their
             # stage-specific timeouts remain active under the server deadline.
-            seconds = hard["timeout_seconds"]
+            seconds = timeout_seconds
         if action in {"auxiliary_inference", "laya_advice"}:
             # Local encoders may wait up to 120s for their existing CPU gate.
             # Laya has a separate worker startup bound. Keep the operator
             # ceiling and explicit caller limits on the entire operation.
             phase_seconds = 300 if action == "laya_advice" else 120
-            seconds = min(hard["timeout_seconds"], phase_seconds)
+            seconds = min(timeout_seconds, phase_seconds)
         if action == "hardware_benchmark":
             calls = min(1, hard["max_model_calls"])
         if action == "transcribe":
@@ -352,7 +366,7 @@ class ExecutionBudget:
             per_chunk = per_chunk if type(per_chunk) is int and 1 <= per_chunk <= 444 else 224
             calls = min(hard["max_model_calls"], chunks)
             output = min(hard["max_output_tokens"], per_chunk * chunks)
-            seconds = hard["timeout_seconds"]
+            seconds = timeout_seconds
         if action in text_workflows and not durable:
             # Synchronous workflows may use configured fallbacks. Durable jobs
             # keep their own attempt budget across dispatches and recovery.
@@ -408,10 +422,10 @@ class ExecutionBudget:
             # The manual benchmark sends one short, non-fallback request per
             # distinct configured model, matching the benchmark runner.
             from .router import benchmark_models
-            selected = benchmark_models(config)
+            selected = benchmark_models(dict(config))
             calls = min(hard["max_model_calls"], max(1, len(selected)))
             output = min(hard["max_output_tokens"], MANUAL_BENCHMARK_OUTPUT_TOKENS * calls)
-            seconds = hard["timeout_seconds"]
+            seconds = timeout_seconds
         if action == "review_diff":
             # A diff review can require several segment calls and a synthesis.
             # Budget the bounded workflow rather than applying the single-call
@@ -430,8 +444,8 @@ class ExecutionBudget:
             calls = min(hard["max_model_calls"], workflow_calls)
             segment_output = requested_output if type(requested_output) is int and requested_output > 0 else 1800
             output = min(hard["max_output_tokens"], segment_output * calls)
-            seconds = hard["timeout_seconds"]
-        limits = {
+            seconds = timeout_seconds
+        limits: dict[str, int | float] = {
             "timeout_seconds": seconds, "max_model_calls": calls,
             "max_input_tokens_per_call": per_input,
             "max_input_tokens": min(hard["max_input_tokens"], calls * per_input),
@@ -450,15 +464,15 @@ class ExecutionBudget:
             limits["max_retries"] = 0
             limits["max_model_switches"] = 0
         for name, value in requested.items():
-            if value > hard[name]:
+            if value > (timeout_seconds if name == "timeout_seconds" else hard[name]):
                 raise ValueError(f"execution_budget.{name} exceeds the server limit")
             limits[name] = value
-        limits = {name: min(value, hard[name]) for name, value in limits.items()}
+        limits = {name: min(value, timeout_seconds if name == "timeout_seconds" else hard[name]) for name, value in limits.items()}
         started = time.time() if started_at is None else float(_number(started_at, "started_at", integer=False))
         budget = cls(limits, expires_at=started + limits["timeout_seconds"])
         explicit = config.get("_explicit_execution_budget_limits")
         known_provenance = isinstance(explicit, (list, tuple)) and all(type(key) is str for key in explicit)
-        if not durable and known_provenance and "max_input_tokens_per_call" not in explicit and "max_input_tokens_per_call" not in requested:
+        if not durable and known_provenance and isinstance(explicit, (list, tuple)) and "max_input_tokens_per_call" not in explicit and "max_input_tokens_per_call" not in requested:
             budget._ordinary_native_input_inherited = True
             if (_ordinary_native_direct is True and "max_input_tokens" not in explicit
                     and "max_input_tokens" not in requested):
@@ -583,14 +597,14 @@ class ExecutionBudget:
             self._check(stage)
 
     def _ordinary_native_per_call(self, context: int | None) -> int:
-        ordinary = self.limits["max_input_tokens_per_call"]
+        ordinary = int(self.limits["max_input_tokens_per_call"])
         if (self._ordinary_native_input_inherited and type(context) is int
                 and context in (131072, 262144)):
             return max(ordinary, context)
         return ordinary
 
     def _ordinary_native_total(self, context: int | None) -> int:
-        total = self.limits["max_input_tokens"]
+        total = int(self.limits["max_input_tokens"])
         if (self._ordinary_native_input_inherited and type(context) is int
                 and context in (131072, 262144) and self._ordinary_native_direct_ceiling > 0):
             total = max(total, min(context, self._ordinary_native_direct_ceiling))
@@ -633,14 +647,14 @@ class ExecutionBudget:
         with self._lock:
             self._check("model admission")
             per_call = (self._ordinary_native_per_call(_qualified_ordinary_native_context)
-                        if kind == "generation" else self.limits["max_input_tokens_per_call"])
+                        if kind == "generation" else int(self.limits["max_input_tokens_per_call"]))
             if generative and input_tokens > per_call:
                 raise BudgetExceededError("input_tokens_per_call", self)
             # The exact final candidate may differ from the first prepared route.
             # Admit its inherited direct aggregate atomically here, never from a
             # model-name guess or by weakening an enclosing/durable ledger.
             total = (self._ordinary_native_total(_qualified_ordinary_native_context)
-                     if kind == "generation" else self.limits["max_input_tokens"])
+                     if kind == "generation" else int(self.limits["max_input_tokens"]))
             increment = {
                 "model_calls" if generative else "auxiliary_calls": 1,
                 "input_tokens" if generative else "auxiliary_input_tokens": input_tokens,

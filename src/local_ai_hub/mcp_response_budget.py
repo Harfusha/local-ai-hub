@@ -4,6 +4,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .mcp_context_guard import get_mcp_server_module
+from .projection import EVIDENCE_PROVENANCE_FIELDS, has_evidence_provenance, mark_evidence_projection_partial
 from .token_accounting import _projection_raw_tokens
 from .batch_contract import BATCH_RECOVERY_FIELDS as _BATCH_RECOVERY_FIELDS
 
@@ -518,33 +519,35 @@ def _search_prefix_fitting(
             continue
         projected = services_module.PROJECTOR.project(item, services_module.AGENT_NAME, "search", extra_fields=extra_fields)
         if isinstance(projected, dict):
-            for exact_field in ("text", "raw", "evidence_id", "start_line", "end_line"):
-                if isinstance(item.get(exact_field), str):
+            provenance = EVIDENCE_PROVENANCE_FIELDS if has_evidence_provenance(item) else ()
+            for exact_field in ("evidence_id", "start_line", "end_line", *provenance):
+                if exact_field in item:
                     projected[exact_field] = item[exact_field]
-                elif exact_field in ("start_line", "end_line") and type(item.get(exact_field)) is int:
-                    projected[exact_field] = item[exact_field]
+            if any(isinstance(item.get(key), str) and item[key] != projected.get(key) for key in ("text", "raw")):
+                mark_evidence_projection_partial(projected, item, "evidence_projection_limit")
         projected_results.append(projected)
-    minimal_results = [
-        {
-            key: (
-                item[key][:160] + "..."
-                if key == "text" and isinstance(item.get("text"), str) and len(item[key]) > 160
-                else item[key]
-            )
-            for key in ("path", "start_line", "end_line", "score", "evidence_id", "text")
-            if key in item
+    def reduced_evidence(item: Any, *, text_limit: int) -> Any:
+        if not isinstance(item, dict):
+            return item
+        fields = {
+            "path", "start_line", "end_line", "score", "evidence_id", "partial", "truncated",
+            "content_hash", "snapshot_verified", "revision_verified", "read_at", "slice_recovery",
+            "repository_revision", "requested_end_line", "omitted_lines", "truncation_reason",
+            "projection_truncated", "projection_truncation_reason",
         }
-        if isinstance(item, dict) else item
-        for item in projected_results
-    ]
-    essential_results = [
-        {
-            key: item[key] for key in ("path", "start_line", "end_line", "score", "evidence_id")
-            if key in item
-        }
-        if isinstance(item, dict) else item
-        for item in projected_results
-    ]
+        out = {key: value for key, value in item.items() if key in fields}
+        text = item.get("text")
+        if isinstance(text, str) and text_limit:
+            out["text"] = text if len(text) <= text_limit else text[:text_limit] + "..."
+        if any(isinstance(item.get(key), str) and item[key] != out.get(key) for key in ("text", "raw")):
+            mark_evidence_projection_partial(out, item, "response_budget")
+        # In a reduced page the exact range and digest already identify this
+        # projection. Avoid duplicating the same hash and range in the receipt.
+        out.pop("projection_recovery", None)
+        return out
+
+    minimal_results = [reduced_evidence(item, text_limit=160) for item in projected_results]
+    essential_results = [reduced_evidence(item, text_limit=0) for item in projected_results]
 
     shapes = (
         (projected_results, False, False),
@@ -581,12 +584,14 @@ def _search_prefix_fitting(
                 if finalize_wire(candidate):
                     return candidate
                 continue
-            if services_module.json_tokens(candidate) > requested:
+            # Private accounting is removed before the public MCP boundary.
+            public_candidate, _ = services_module.pop_accounting(candidate)
+            if services_module.json_tokens(public_candidate) > requested:
                 continue
             if wire_budget:
                 wire = {
-                    "content": [{"type": "text", "text": services_module.json_dumps(candidate)}],
-                    "structuredContent": candidate,
+                    "content": [{"type": "text", "text": services_module.json_dumps(public_candidate)}],
+                    "structuredContent": public_candidate,
                     "isError": False,
                 }
                 if services_module.json_tokens(wire) > requested:

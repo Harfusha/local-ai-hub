@@ -6,6 +6,28 @@ use std::collections::BTreeSet;
 mod translations;
 
 const PAGE: i64 = 25;
+
+// Coverage always refers to the source projects, never to the task counts.
+// A missing project total has no fill, even if a preview contains records.
+fn catalog_metrics(ui: &mut egui::Ui, values: &[(&str, String, Option<(usize, usize)>)]) {
+    let columns = ((ui.available_width() / 170.0) as usize).clamp(1, values.len());
+    for (row, group) in values.chunks(columns).enumerate() {
+        ui.columns(columns, |cells| {
+            for (index, (cell, (label, value, coverage))) in cells.iter_mut().zip(group).enumerate() {
+                let series = row * columns + index;
+                let color = theme::series_color(cell, series);
+                theme::series_card(cell, series).inner_margin(10).show(cell, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.add(egui::Label::new(theme::title(value, 20.0).color(color)).wrap());
+                    ui.add(egui::Label::new(egui::RichText::new(*label).size(13.0)).wrap());
+                    if let Some((observed, total)) = coverage.filter(|(n, total)| *total > 0 && n <= total) {
+                        theme::meter(ui, observed as f32 / total as f32, None, ui.available_width(), color);
+                    }
+                });
+            }
+        });
+    }
+}
 const INCIDENT_PREVIEW_LIMIT: u64 = 25;
 const LEASE_PREVIEW_LIMIT: u64 = 25;
 const MAX_ROWS: usize = 250;
@@ -1622,9 +1644,12 @@ impl Desktop {
             let unknown = state.projects.values().filter(|project| project.checkout_preview.as_ref()
                 .is_none_or(|checkout| checkout.registry_stale || checkout.linked_marker.is_none())).count();
             let linked_text = if stale_registry { t("Unknown").to_owned() } else { linked.to_string() };
-            ui.label(format!("{}: {} · {}: {} · {}: {} · {}: {}", t("Registered roots shown"),
-                state.projects.len(), t("Linked markers reported"), linked_text,
-                t("Checkout classification unknown"), unknown, t("Excluded"), state.excluded.len()));
+            catalog_metrics(ui, &[
+                (t("Registered roots shown"), state.projects.len().to_string(), None),
+                (t("Linked markers reported"), linked_text, None),
+                (t("Checkout classification unknown"), unknown.to_string(), None),
+                (t("Excluded"), state.excluded.len().to_string(), None),
+            ]);
             if stale_registry { ui.small(t("Registry metadata is stale or local only.")); }
             if state.projects.is_empty() && state.excluded.is_empty() {
                 ui.label(t("No registered projects."));
@@ -1643,7 +1668,7 @@ impl Desktop {
                 state.excluded.len()
             );
             if total > 0 {
-                ui.add(egui::ProgressBar::new(done as f32 / total as f32).text(label));
+                theme::meter(ui, done as f32 / total as f32, Some(&label), ui.available_width(), theme::accent(ui));
             } else {
                 ui.label(label);
             }
@@ -1670,40 +1695,51 @@ impl Desktop {
                 let value = sum.map(|n| n.to_string()).unwrap_or_else(|| t("Unknown").to_owned());
                 format!("{value} ({roots}/{available})")
             };
-            ui.label(format!("{}: {} · {}: {}",
-                t("Observed total tasks"), observed(total),
-                t("Observed active tasks"), observed(active)));
+            catalog_metrics(ui, &[
+                (t("Observed total tasks"), observed(total), Some((total.1, available))),
+                (t("Observed active tasks"), observed(active), Some((active.1, available))),
+            ]);
             ui.small(t("Observed projects / available projects. Counts are unfiltered recorded states, not live agents."));
         }
         if state.inventory_loaded && project_config {
             let previews: Vec<_> = state.projects.values().filter_map(|project| project.config_preview.as_ref()).collect();
             let project_files = previews.iter().filter(|preview| preview.project == ConfigLayer::Present).count();
             let worktree_files = previews.iter().filter(|preview| preview.worktree == ConfigLayer::Present).count();
-            ui.label(format!("{}: {}/{} · {}: {} · {}: {}", t("Checkout metadata received"),
-                previews.len(), state.projects.len(), t("Regular project files observed"), project_files,
-                t("Regular worktree files observed"), worktree_files));
+            catalog_metrics(ui, &[
+                (t("Checkout metadata received"), format!("{}/{}", previews.len(), state.projects.len()), Some((previews.len(), state.projects.len()))),
+                (t("Regular project files observed"), project_files.to_string(), None),
+                (t("Regular worktree files observed"), worktree_files.to_string(), None),
+            ]);
         }
         if state.inventory_loaded && session_briefing {
             let previews:Vec<_>=state.projects.values().filter_map(|project| project.briefing_preview.as_ref()).collect();
             let known=previews.iter().filter(|preview|preview.known).count();
             let rows:usize=previews.iter().map(|preview|preview.rows.len()).sum();
-            ui.label(format!("{}: {}/{} · {}: {}",t("Project briefings confirmed"),known,state.projects.len(),
-                t("Loaded active-task previews"),rows));
+            catalog_metrics(ui, &[
+                (t("Project briefings confirmed"), format!("{}/{}", known, state.projects.len()), Some((known, state.projects.len()))),
+                (t("Loaded active-task previews"), rows.to_string(), None),
+            ]);
         }
         if state.inventory_loaded && task_blackboard {
             let previews:Vec<_>=state.projects.values().filter_map(|project| project.board_preview.as_ref()).collect();
             let tasks:usize=previews.iter().map(|preview|preview.tasks.len()).sum();
             let sections:usize=previews.iter().flat_map(|preview|preview.tasks.iter())
                 .map(|task|task.sections.len()).sum();
-            ui.label(format!("{}: {}/{} · {}: {} · {}: {}",t("Project board previews received"),previews.len(),
-                state.projects.len(),t("Loaded recorded task candidates"),tasks,t("Section markers loaded"),sections));
+            catalog_metrics(ui, &[
+                (t("Project board previews received"), format!("{}/{}", previews.len(), state.projects.len()), Some((previews.len(), state.projects.len()))),
+                (t("Loaded recorded task candidates"), tasks.to_string(), None),
+                (t("Section markers loaded"), sections.to_string(), None),
+            ]);
         }
         if state.inventory_loaded && agent_event_stream {
             let previews:Vec<_>=state.projects.values().filter_map(|project| project.event_preview.as_ref()).collect();
             let tasks:usize=previews.iter().map(|preview|preview.tasks.len()).sum();
             let events:usize=previews.iter().flat_map(|preview|preview.tasks.iter()).map(|task|task.events.len()).sum();
-            ui.label(format!("{}: {}/{} · {}: {} · {}: {}",t("Project event previews received"),previews.len(),
-                state.projects.len(),t("Loaded recorded task candidates"),tasks,t("Scope-proven event metadata loaded"),events));
+            catalog_metrics(ui, &[
+                (t("Project event previews received"), format!("{}/{}", previews.len(), state.projects.len()), Some((previews.len(), state.projects.len()))),
+                (t("Loaded recorded task candidates"), tasks.to_string(), None),
+                (t("Scope-proven event metadata loaded"), events.to_string(), None),
+            ]);
         }
         if state.inventory_loaded && changes {
             let observations:Vec<_>=state.projects.values().filter_map(|project|match project.change_preview.as_ref() {
@@ -1711,24 +1747,31 @@ impl Desktop {
             }).collect();
             let dirty=observations.iter().filter(|obs|obs.dirty).count();
             let clean=observations.len()-dirty;
-            ui.label(format!("{}: {}/{} · {}: {} · {}: {}",t("Recorded Git observations"),observations.len(),
-                state.projects.len(),t("Dirty when observed"),dirty,t("Clean when observed"),clean));
+            catalog_metrics(ui, &[
+                (t("Recorded Git observations"), format!("{}/{}", observations.len(), state.projects.len()), Some((observations.len(), state.projects.len()))),
+                (t("Dirty when observed"), dirty.to_string(), None),
+                (t("Clean when observed"), clean.to_string(), None),
+            ]);
         }
         if state.inventory_loaded && knowledge {
             let previews:Vec<_>=state.projects.values().filter_map(|project|project.knowledge_preview.as_ref()).collect();
             let initialized=previews.iter().filter(|preview|preview.initialized).count();
             let records:usize=previews.iter().flat_map(|preview|preview.kinds.iter())
                 .map(|kind|kind.rows.len()).sum();
-            ui.label(format!("{}: {}/{} · {}: {}",t("Project manifests verified"),initialized,
-                state.projects.len(),t("Declaration metadata loaded"),records));
+            catalog_metrics(ui, &[
+                (t("Project manifests verified"), format!("{}/{}", initialized, state.projects.len()), Some((initialized, state.projects.len()))),
+                (t("Declaration metadata loaded"), records.to_string(), None),
+            ]);
         }
         if state.inventory_loaded && managed {
             let previews:Vec<_>=state.projects.values().filter_map(|project|project.managed_preview.as_ref()).collect();
             let registry=previews.iter().filter(|preview|preview.registry_observed).count();
             let processes:usize=previews.iter().flat_map(|preview|preview.tasks.iter())
                 .map(|task|task.processes.len()).sum();
-            ui.label(format!("{}: {}/{} · {}: {}",t("Project registry previews received"),registry,state.projects.len(),
-                t("Recorded process metadata loaded"),processes));
+            catalog_metrics(ui, &[
+                (t("Project registry previews received"), format!("{}/{}", registry, state.projects.len()), Some((registry, state.projects.len()))),
+                (t("Recorded process metadata loaded"), processes.to_string(), None),
+            ]);
         }
         let mut open = None;
         let mut open_item = None;
@@ -2022,15 +2065,11 @@ impl Desktop {
                             t("Recorded structured contracts"), structured));
                         if unknown > 0 { ui.small(format!("{}: {}", t("Execution contract unknown"), unknown)); }
                     } else {
-                        ui.label(format!(
-                            "{}: {} · {}: {} · {}: {}",
-                            t("Loaded tasks"),
-                            project.rows.len(),
-                            t("Total tasks"),
-                            count(project.total),
-                            t("Active tasks"),
-                            count(project.active)
-                        ));
+                        catalog_metrics(ui, &[
+                            (t("Loaded tasks"), project.rows.len().to_string(), None),
+                            (t("Total tasks"), count(project.total), None),
+                            (t("Active tasks"), count(project.active), None),
+                        ]);
                     }
                     if project.rows.is_empty()
                         && !project.partial

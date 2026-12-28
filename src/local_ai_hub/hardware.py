@@ -8,6 +8,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -37,6 +38,8 @@ class _MemoryStatusEx(ctypes.Structure):
 
 
 def _windows_memory_status() -> _MemoryStatusEx:
+    if sys.platform != "win32":
+        raise OSError("Windows memory status unavailable")
     stat = _MemoryStatusEx()
     stat.dwLength = ctypes.sizeof(stat)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
@@ -112,16 +115,18 @@ def _memory_bytes() -> tuple[int, int]:
                 return total, 0
     if os.path.exists("/proc/meminfo"):
         try:
-            values: dict[str, int] = {}
+            meminfo: dict[str, int] = {}
             with open("/proc/meminfo", "r", encoding="utf-8") as fh:
                 for line in fh:
                     key, raw = line.split(":", 1)
                     number = raw.strip().split()[0]
                     if number.isdigit():
-                        values[key] = int(number) * 1024
-            return values.get("MemTotal", 0), values.get("MemAvailable", values.get("MemFree", 0))
+                        meminfo[key] = int(number) * 1024
+            return meminfo.get("MemTotal", 0), meminfo.get("MemAvailable", meminfo.get("MemFree", 0))
         except Exception:
             pass
+    if sys.platform == "win32":
+        return 0, 0
     try:
         page_size = os.sysconf("SC_PAGE_SIZE")
         total_pages = os.sysconf("SC_PHYS_PAGES")

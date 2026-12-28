@@ -6,6 +6,7 @@ import hashlib
 import platform
 import re
 import subprocess
+import sys
 import uuid
 from pathlib import Path
 
@@ -18,7 +19,7 @@ _DOMAIN = b"local-ai-hub:host-identity:v1\0"
 def _read_machine_id() -> str:
     system = platform.system()
     try:
-        if system == "Windows":
+        if sys.platform == "win32" and system == "Windows":
             import winreg
 
             with winreg.OpenKey(

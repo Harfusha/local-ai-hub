@@ -30,7 +30,7 @@ import uuid  # noqa: F401
 from collections import OrderedDict
 from collections.abc import Mapping  # noqa: F401
 from pathlib import Path, PureWindowsPath  # noqa: F401
-from typing import Any, Literal, TypeAlias
+from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING, TypeAlias
 from urllib.parse import quote as quote
 
 from local_ai_hub.client import CURRENT_REQUEST_CANCEL_EVENT, HubClient
@@ -62,7 +62,7 @@ from local_ai_hub.response_budget import (
 from local_ai_hub.context_ledger import ContextLedger
 from local_ai_hub.budget import RootFamilyBudget
 from local_ai_hub.projection import AgentProjector
-from local_ai_hub.config import load_config as load_config, load_mcp_config
+from local_ai_hub.config import load_config as load_config, load_mcp_config as _load_mcp_config
 from local_ai_hub.features import FeatureSet
 from local_ai_hub.operation_contracts import (
     HARDWARE_PROFILE_ORDER as HARDWARE_PROFILE_ORDER,
@@ -134,6 +134,9 @@ from local_ai_hub.operational_mode import (
     operational_mode_gate_error,
 )
 
+# Preserve the public configuration helper for callers of this module.
+load_mcp_config = _load_mcp_config
+
 try:
     from mcp.server.fastmcp import FastMCP
     import mcp.types as mcp_types
@@ -153,7 +156,7 @@ class _MissingMCP:
         self.name = name
         self.tools: list[Any] = []
 
-    def tool(self):
+    def tool(self) -> Callable[[Any], Any]:
         def decorator(fn: Any) -> Any:
             self.tools.append(fn)
             return fn
@@ -211,8 +214,7 @@ from local_ai_hub.mcp_response_budget import (
 )
 
 def _build_mcp_client(config_path: str | None, *, loaded_config: dict[str, Any] | None = None) -> _MCPHubClientAdapter:
-    options = {"_loaded_config": loaded_config} if loaded_config is not None else {}
-    client = HubClient(config_path=config_path, auto_start=True, **options)
+    client = HubClient(config_path=config_path, auto_start=True, _loaded_config=loaded_config)
     if _SHARED_HTTP_TRANSPORT:
         client.agent = "generic_mcp"
     return _MCPHubClientAdapter(client)
@@ -282,6 +284,9 @@ def _operational_mode_rejection(
     )
     return None if rejected is None else {**rejected, "operation_not_started": True, "outcome_unknown": False}
 
+
+ADOPTION_METRICS: AdoptionMetricsStore | None
+ENDPOINT_STATS: EndpointStatsStore | None
 
 try:
     owned_config = shared_http_bootstrap_config()
@@ -404,7 +409,7 @@ if FastMCP is not None:
             finally:
                 _CURRENT_MCP_CALL_ARGUMENTS.reset(token)
 
-    mcp = _LocalMCP("Local AI Hub (compact)")
+    mcp: Any = _LocalMCP("Local AI Hub (compact)")
 else:
     mcp = _MissingMCP("Local AI Hub (compact)")
 
@@ -421,7 +426,7 @@ from local_ai_hub.mcp_repo_input import (
     _validate_search_summary_citations as _validate_search_summary_citations,  # noqa: F401
 )
 
-def _actions_note(actions: list[str]) -> str:
+def _actions_note(actions: Sequence[str]) -> str:
     """Expose the action surface supported by this installation's feature gates."""
     return f" Supported actions: {', '.join(actions)}." if actions else " No actions are enabled."
 
@@ -539,7 +544,7 @@ def _reconcile_feature_catalog(fresh: FeatureSet) -> bool:
         output_schema, description = details[name]
         metadata = getattr(registered, "fn_metadata", None)
         if hasattr(metadata, "output_schema"):
-            metadata.output_schema = output_schema
+            setattr(metadata, "output_schema", output_schema)
             getattr(registered, "__dict__", {}).pop("output_schema", None)
         registered.description = description
     return True
@@ -569,7 +574,8 @@ def _read_static_surface_once() -> dict[str, Any] | None:
         if not callable(reader):
             return None
         try:
-            return reader()
+            result = reader()
+            return result if isinstance(result, dict) else None
         except Exception:
             return None
 
@@ -683,7 +689,10 @@ def _desc_artifact() -> str:
     return describe_artifact(LEAN_SCHEMAS, operation_actions, _specialized_note)
 
 
-TaskAction: TypeAlias = Literal.__getitem__(operation_actions("local_ai_task", None))
+if TYPE_CHECKING:
+    TaskAction: TypeAlias = str
+else:
+    TaskAction = Literal.__getitem__(operation_actions("local_ai_task", None))
 
 
 _REPO_ACTIONS = (
@@ -712,15 +721,24 @@ def _repo_action_type(features: Any) -> Any:
     return Literal.__getitem__(operation_actions("local_ai_repo", features))
 
 
-RepoAction: TypeAlias = _repo_action_type(None)
-RagAction: TypeAlias = Literal.__getitem__(operation_actions("local_ai_rag"))
-CoordAction: TypeAlias = Literal.__getitem__(operation_actions("local_ai_coord", None))
-StatusDetail: TypeAlias = Literal.__getitem__(operation_actions("local_ai_status"))
+if TYPE_CHECKING:
+    RepoAction: TypeAlias = str
+    RagAction: TypeAlias = str
+    CoordAction: TypeAlias = str
+    StatusDetail: TypeAlias = str
+    RepoPhase: TypeAlias = str
+    WorkAction: TypeAlias = str
+    ArtifactAction: TypeAlias = str
+else:
+    RepoAction: TypeAlias = _repo_action_type(None)
+    RagAction: TypeAlias = Literal.__getitem__(operation_actions("local_ai_rag"))
+    CoordAction: TypeAlias = Literal.__getitem__(operation_actions("local_ai_coord", None))
+    StatusDetail: TypeAlias = Literal.__getitem__(operation_actions("local_ai_status"))
+    RepoPhase: TypeAlias = Literal.__getitem__(REPO_PHASES)
+    WorkAction: TypeAlias = Literal.__getitem__(operation_actions("local_ai_work"))
+    ArtifactAction: TypeAlias = Literal[*operation_actions("local_ai_artifact")]
 STATUS_DETAILS = operation_actions("local_ai_status")
-RepoPhase: TypeAlias = Literal.__getitem__(REPO_PHASES)
 StatusScope: TypeAlias = Literal["process", "window"]
-WorkAction: TypeAlias = Literal.__getitem__(operation_actions("local_ai_work"))
-ArtifactAction: TypeAlias = Literal[*operation_actions("local_ai_artifact")]
 
 
 def _invalid_action(tool: str, action: str, valid: tuple[str, ...], guidance: str) -> dict[str, Any]:
@@ -1042,6 +1060,7 @@ def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration
         payload = result if isinstance(result, dict) else {}
         outcome = "failed" if failed else _operation_outcome(payload)
         succeeded = outcome in {"used", "fallback_used"}
+        reason: str | None
         if target is not None:
             outcome, reason = "bypassed", "explicit_client_signal"
         elif failed:
@@ -1130,7 +1149,7 @@ def _compact_endpoint_stats(value: Any) -> dict[str, Any]:
     priority = {"failing": 0, "slow": 1, "active": 2, "unknown": 3}
     items.sort(key=lambda item: (
         priority[item["status"]],
-        -(item.get("p95_ms") if isinstance(item.get("p95_ms"), (int, float)) else 0.0),
+        -(p95 if isinstance((p95 := item.get("p95_ms")), (int, float)) else 0.0),
     ))
     return {
         "available": True,
@@ -1408,7 +1427,7 @@ if hasattr(mcp, "_tool_manager") and hasattr(mcp, "_mcp_server") and mcp_types i
         _output_schema = operation_tool_output_schema(_tool_name, FEATURES)
         _fn_metadata = getattr(_registered_tool, "fn_metadata", None)
         if hasattr(_fn_metadata, "output_schema"):
-            _fn_metadata.output_schema = _output_schema
+            setattr(_fn_metadata, "output_schema", _output_schema)
             getattr(_registered_tool, "__dict__", {}).pop("output_schema", None)
 
 
@@ -1417,7 +1436,7 @@ if hasattr(mcp, "_tool_manager") and hasattr(mcp, "_mcp_server") and mcp_types i
 
 
 
-    mcp.call_tool = _compact_mcp_call_tool
+    setattr(mcp, "call_tool", _compact_mcp_call_tool)
     mcp._mcp_server.call_tool(validate_input=False)(_compact_mcp_call_tool)
 
     # Reconcile configured actions before serializing schemas. Historical
@@ -1445,7 +1464,7 @@ if hasattr(mcp, "_tool_manager") and hasattr(mcp, "_mcp_server") and mcp_types i
                         # Direct callers may not have an MCP session.
                         pass
                 return await handler(request)
-            _wrapped._assist_refresh_wrapped = True
+            setattr(_wrapped, "_assist_refresh_wrapped", True)
             return _wrapped
 
         mcp._mcp_server.request_handlers[mcp_types.ListToolsRequest] = _refresh_before_tools_list(_list_tools_handler)
@@ -1465,8 +1484,8 @@ if hasattr(mcp, "_tool_manager") and hasattr(mcp, "_mcp_server") and mcp_types i
             )
             return _create_initialization_options(enabled, experimental_capabilities)
 
-        _with_tools_changed_capability._assist_tools_changed_enabled = True
-        mcp._mcp_server.create_initialization_options = _with_tools_changed_capability
+        setattr(_with_tools_changed_capability, "_assist_tools_changed_enabled", True)
+        setattr(mcp._mcp_server, "create_initialization_options", _with_tools_changed_capability)
 
 
 def prepare_shared_http_transport(owned_config: dict[str, Any] | None = None) -> None:

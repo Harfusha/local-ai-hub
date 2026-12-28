@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterable
+from pathlib import Path
 from typing import Any
 
 from .process_utils import hidden_run_kwargs, run_hidden
@@ -9,7 +11,10 @@ from .process_utils import hidden_run_kwargs, run_hidden
 RepositoryTools = None
 
 
-class RepoToolsFilesMixin:
+from .repo_tools_contract import RepoToolsContract
+
+
+class RepoToolsFilesMixin(RepoToolsContract):
     def git_revert_file(self, root: str, path: str) -> dict[str, Any]:
         """Revert uncommitted changes to a specific file in the working tree."""
         try:
@@ -90,7 +95,7 @@ class RepoToolsFilesMixin:
         if git_inventory is not None:
             # Filter the complete Git path inventory before touching the filesystem.
             # Glob misses need no symlink, reparse-point, or file-size checks.
-            candidates = git_inventory
+            candidates: Iterable[Path] = git_inventory
             validate_candidate = True
         else:
             with self._git_files_lock:
@@ -156,7 +161,7 @@ class RepoToolsFilesMixin:
                         except OSError:
                             retained_paths.append(cached_path)
                     if len(retained_paths) != len(cached[1]):
-                        self._git_files_cache[cache_key] = (cached[0], tuple(retained_paths))
+                        self._git_files_cache[cache_key] = (cached[0], tuple(retained_paths), cached[2])
 
         if git_inventory is None and inventory_status["reasons"]:
             return {

@@ -50,6 +50,14 @@ fn endpoint_overview_distinguishes_loading_error_unknown_and_missing_counts() {
 }
 
 #[test]
+fn overview_warming_retry_waits_for_the_next_interval() {
+    assert!(!overview_warming_retry_due(10.0, None));
+    assert!(!overview_warming_retry_due(14.99, Some(15.0)));
+    assert!(overview_warming_retry_due(15.0, Some(15.0)));
+    assert!(overview_warming_retry_due(16.0, Some(15.0)));
+}
+
+#[test]
 fn overview_warming_refresh_guard_survives_a_missing_snapshot() {
     let (attempted, refresh_due) = overview_warming_refresh_state(Some(true), false);
     assert!(!attempted);

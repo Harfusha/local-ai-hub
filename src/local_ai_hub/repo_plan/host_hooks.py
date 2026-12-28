@@ -19,7 +19,7 @@ import sys
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 # The installed registration invokes this shipped file with an explicit Python,
 # so it also works before an editable install and outside the Hub's cwd.
@@ -125,7 +125,7 @@ class ManagedHostInstallation:
     groups/settings. No user/global config or trust file is modified.
     """
 
-    def __init__(self, repo_root: str | Path, host: str, *, python: str | Path | None = None):
+    def __init__(self, repo_root: str | Path, host: str, *, python: str | Path | None = None) -> None:
         if host not in HOSTS:
             raise ValueError("unsupported host; supported: codex, gemini_cli")
         self.root = checked_root(repo_root)
@@ -169,7 +169,7 @@ class ManagedHostInstallation:
         return (required <= set(groups) <= required | optional
                 and groups == self._registrations(events=list(groups)))
 
-    def _state(self) -> tuple[dict, bytes, dict | None]:
+    def _state(self) -> tuple[dict[str, Any], bytes, dict[str, Any] | None]:
         confined_path(self.root, self.config_path)
         confined_path(self.root, self.manifest)
         raw = read_bytes(self.config_path) if self.config_path.exists() else b""
@@ -193,19 +193,19 @@ class ManagedHostInstallation:
         config, raw, manifest = self._state()
         groups = self._registrations()
         revision = hashlib.sha256(raw + json.dumps([groups, manifest], sort_keys=True).encode()).hexdigest()
-        installed = bool(manifest) and all(config.get("hooks", {}).get(event, []).count(group) == 1
+        installed = manifest is not None and bool(manifest) and all(config.get("hooks", {}).get(event, []).count(group) == 1
                 for event, entries in manifest["groups"].items() for group in entries)
         return {"success": True, "host": self.host, "repo_root": str(self.root),
                 "config_path": str(self.config_path), "revision": revision,
                 "installed": installed, "registrations": groups, "support_level": "advisory",
-                "changes": [] if installed and manifest["groups"] == groups else [str(self.config_path), str(self.manifest)],
+                "changes": [] if installed and manifest is not None and manifest["groups"] == groups else [str(self.config_path), str(self.manifest)],
                 "limitations": ["Host trust review and supported host version required; trust is never modified.",
                                 "Configured hooks are advisory; authenticated host event coverage not verified.",
                                 "Cloud orchestration and Antigravity are not supported by this adapter.",
                                 "Superpowers installation/enablement must be checked separately."]}
 
     @contextmanager
-    def _locked(self):
+    def _locked(self) -> Iterator[None]:
         lock = confined_path(self.root, self.manifest.with_suffix(".lock"))
         lock.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -525,9 +525,8 @@ def _host_context_guidance() -> str:
     Hooks never inspect user prompts or trigger model/hardware probes here.
     """
     guidance = (
-        "Local AI Hub MCP: enabled actions first when applicable; host permissions and live schema govern. "
-        "Reuse results. Native fallback if unavailable or "
-        "terminal/nonretryable; never repeat uncertain writes."
+        "Local AI Hub MCP first. Host rules apply, host permissions and live schema govern. "
+        "Reuse evidence. Never repeat uncertain writes."
     )
     try:
         from local_ai_hub.config import load_config
@@ -537,6 +536,7 @@ def _host_context_guidance() -> str:
         repo = set(features.supported_repo_actions())
         artifact = set(features.supported_artifact_actions())
         coord = set(features.supported_coord_actions())
+        tasks = set(features.supported_task_actions())
     except (OSError, ValueError, TypeError):
         return guidance
     if "search" in repo:
@@ -547,10 +547,10 @@ def _host_context_guidance() -> str:
         guidance += " Read: local_ai_repo/source(root,path,line_start,line_end)."
     if "batch_replace" in repo:
         guidance += " Edit: local_ai_repo/batch_replace(root,edits[path,old,new])."
+    if "assist" in tasks:
+        guidance += " Summarize via local_ai_task/assist(task_kind,purpose,text)."
     if "laya_decision" in coord:
-        guidance += (
-            " Use typed Laya advice if laya_decision is advertised and ready; treat Laya output as advisory."
-        )
+        guidance += " If ready, use typed Laya advice. Treat Laya output as advisory."
     return guidance
 
 
@@ -714,9 +714,9 @@ def _normalize_opencode_event(payload: Any) -> Any:
             "tool_name": tool_name,
             "tool_input": tool_input,
         }
-    tool_name = payload.get("tool_name")
+    raw_tool_name = payload.get("tool_name")
     tool_input = payload.get("tool_input")
-    if not isinstance(tool_name, str) or not isinstance(tool_input, dict):
+    if not isinstance(raw_tool_name, str) or not isinstance(tool_input, dict):
         raise ValueError("invalid OpenCode tool event")
     path_value = next((tool_input[key] for key in ("file_path", "filePath", "path", "target")
                        if isinstance(tool_input.get(key), str)), None)
@@ -726,7 +726,7 @@ def _normalize_opencode_event(payload: Any) -> Any:
         "hook_event_name": "PostToolUse",
         "session_id": session_id,
         "cwd": cwd,
-        "tool_name": tool_name,
+        "tool_name": raw_tool_name,
         "tool_input": {"file_path": path_value},
     }
 
@@ -778,7 +778,7 @@ def handle_host_event(repo_root: str | Path, host: str, payload: Any) -> dict[st
     if host in {"codex", "claude"} and event in {"SessionStart", "SubagentStart"}:
         guidance = _host_context_guidance()
         if event == "SubagentStart":
-            guidance += " Respect active task lease boundaries."
+            guidance = "Respect active task lease boundaries. " + guidance
         return {"hookSpecificOutput": {
             "hookEventName": event,
             "additionalContext": guidance[:512],

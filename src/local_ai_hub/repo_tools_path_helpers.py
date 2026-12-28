@@ -172,7 +172,7 @@ def _lower_expansion_characters() -> frozenset[str]:
 
 
 @lru_cache(maxsize=1)
-def _windows_file_api():
+def _windows_file_api() -> tuple[type[Any], Any, Any, Any, Any, int | None]:
     import ctypes
     from ctypes import wintypes
 
@@ -185,7 +185,7 @@ def _windows_file_api():
             ("FileAttributes", wintypes.DWORD),
         ]
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32 = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
     create_file = kernel32.CreateFileW
     create_file.argtypes = [
         wintypes.LPCWSTR,

@@ -259,6 +259,7 @@ def test_confirmed_unstarted_preparation_is_reported_to_caller(tmp_path):
             wait_timeout=2, execution_resource=resource)
         assert result["operation_not_started"] and result["request_not_sent"]
         assert not result.get("outcome_unknown")
+        assert scheduler._last_model_preparation_failure["reason"] == "preparation_not_started"
         assert not scheduler._background_cpu_leases
     finally:
         scheduler.close()

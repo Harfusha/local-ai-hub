@@ -159,7 +159,7 @@ def transcribe_bounded(services: Any, args: dict[str, Any], path: Path, model: s
     inherited = CURRENT_REQUEST_CANCEL_EVENT.get()
     job_cancel = capture_job_cancellation()
 
-    class Cancellation:
+    class Cancellation(threading.Event):
         def is_set(self) -> bool:
             return bool((cancel_event is not None and cancel_event.is_set()) or
                 (inherited is not None and inherited.is_set()) or (job_cancel is not None and job_cancel()))

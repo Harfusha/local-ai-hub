@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import asyncio
 import json
+import logging
 import socket
 import threading
 import time
@@ -137,24 +138,18 @@ class _DisconnectCancellation:
                 await self.app(scope, replay, send)
                 return
 
-            task = asyncio.create_task(self.app(scope, replay, send))
-            disconnected = asyncio.create_task(receive())
-            try:
-                done, _ = await asyncio.wait((task, disconnected), return_when=asyncio.FIRST_COMPLETED)
-                if task in done:
-                    await task
+            cancel_notified = False
+
+            async def notify_cancel(reason):
+                nonlocal cancel_notified
+                if cancel_notified:
                     return
-                if disconnected.result()["type"] != "http.disconnect":
-                    await task
-                    return
+                cancel_notified = True
                 cancel_body = json.dumps(
                     {
                         "jsonrpc": "2.0",
                         "method": "notifications/cancelled",
-                        "params": {
-                            "requestId": request_id,
-                            "reason": "HTTP client disconnected",
-                        },
+                        "params": {"requestId": request_id, "reason": reason},
                     },
                     separators=(",", ":"),
                 ).encode()
@@ -173,7 +168,28 @@ class _DisconnectCancellation:
                 async def discard(_message):
                     pass
 
-                await asyncio.wait_for(self.app(cancel_scope, cancel_receive, discard), timeout=2)
+                try:
+                    await asyncio.wait_for(self.app(cancel_scope, cancel_receive, discard), timeout=2)
+                except Exception:
+                    # Notification is best effort. Preserve the request's original
+                    # cancellation or disconnect and always run local cleanup.
+                    logging.getLogger(__name__).warning("MCP cancellation notification failed", exc_info=True)
+
+            task = asyncio.create_task(self.app(scope, replay, send))
+            disconnected = asyncio.create_task(receive())
+            try:
+                done, _ = await asyncio.wait((task, disconnected), return_when=asyncio.FIRST_COMPLETED)
+                if task in done:
+                    await task
+                    return
+                if disconnected.result()["type"] != "http.disconnect":
+                    await task
+                    return
+                await notify_cancel("HTTP client disconnected")
+            except asyncio.CancelledError:
+                if not task.done():
+                    await notify_cancel("HTTP request cancelled")
+                raise
             finally:
                 disconnected.cancel()
                 if not task.done():

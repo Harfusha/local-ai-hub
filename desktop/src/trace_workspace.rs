@@ -630,7 +630,12 @@ fn duration_label(session: &Value) -> String {
         })
         .filter(|value| value.is_finite() && *value >= 0.0);
     match duration {
-        Some(value) if value >= 60.0 => format!("{}m {:.0}s", (value / 60.0) as u64, value % 60.0),
+        Some(value) if value >= 59.95 => {
+            let seconds = value.round() as u64;
+            format!("{}m {}s", seconds / 60, seconds % 60)
+        }
+        Some(value) if value > 0.0 && value < 0.001 => "<1 ms".into(),
+        Some(value) if value < 1.0 => format!("{:.0} ms", value * 1000.0),
         Some(value) => format!("{value:.1}s"),
         None => "—".into(),
     }
@@ -699,6 +704,8 @@ fn render_trace_summary(
     let model = trace_model_label(session);
     let duration = duration_label(session);
     let http_status = trace_http_status(session);
+    let spacious = ui.available_width() >= 710.0
+        && ui.ctx().input(|input| input.content_rect().height() >= 700.0);
     ui.scope(|ui| {
         ui.spacing_mut().interact_size.y = 20.0;
         ui.spacing_mut().item_spacing.y = 1.0;
@@ -706,13 +713,12 @@ fn render_trace_summary(
             let keep_missing_model_on_one_line = ui.available_width() >= 225.0;
             let show_model = |ui: &mut egui::Ui| {
                 if let Some((label, value)) = model {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{} · {value}",
-                            translations::text(locale, label)
-                        ))
-                        .small(),
-                    );
+                    let text = format!("{} · {value}", translations::text(locale, label));
+                    if spacious {
+                        ui.add(egui::Label::new(theme::title(text, 14.0)).wrap());
+                    } else {
+                        ui.small(text);
+                    }
                 } else {
                     let label = egui::Label::new(
                         egui::RichText::new(format!(
@@ -730,16 +736,25 @@ fn render_trace_summary(
                 }
             };
             let show_duration = |ui: &mut egui::Ui| {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{} · {duration}",
-                        translations::text(locale, "Duration")
-                    ))
-                    .small(),
-                );
+                let text = format!("{} · {duration}", translations::text(locale, "Duration"));
+                if spacious {
+                    theme::badge(ui, &text, theme::series_color(ui, 2));
+                } else {
+                    ui.small(text);
+                }
             };
             let show_http = |ui: &mut egui::Ui| {
                 if let Some(status) = http_status {
+                    if spacious {
+                        let color = match status {
+                            200..=299 => theme::accent(ui),
+                            400..=599 => ui.visuals().error_fg_color,
+                            _ => theme::muted(ui),
+                        };
+                        let text = format!("{} · {status}", translations::text(locale, "HTTP status"));
+                        theme::badge(ui, &text, color);
+                        return;
+                    }
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(format!(
@@ -888,31 +903,51 @@ fn trace_token_count(value: &Value) -> String {
 }
 
 fn render_trace_telemetry(ui: &mut egui::Ui, locale: crate::settings::Locale, metrics: &Value) {
-    ui.horizontal_wrapped(|ui| {
-        ui.small(translations::text(locale, "Cache telemetry"));
-        if metrics["available"] != true {
-            ui.small(translations::text(locale, "Telemetry unavailable"));
-            return;
+    if metrics["available"] != true {
+        ui.horizontal_wrapped(|ui| {
+            ui.small(translations::text(locale, "Cache telemetry"));
+            ui.weak(translations::text(locale, "Telemetry unavailable"));
+        });
+        return;
+    }
+    let rate = metrics["cache_hit_rate"].as_f64()
+        .filter(|value| value.is_finite() && (0.0..=1.0).contains(value));
+    let rate_text = rate.map_or_else(|| "—".into(), |value| format!("{:.1}%", value * 100.0));
+    let hits = metrics["cache_hits"].as_u64().map_or_else(|| "—".into(), |n| n.to_string());
+    let metric = |label, value: &str| format!("{} · {value}", translations::text(locale, label));
+    theme::card(ui).inner_margin(10).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(translations::text(locale, "Cache telemetry"));
+            ui.small(metric("Cache hits", &hits));
+            ui.small(metric("Cache read tokens", &trace_token_count(&metrics["cache_read_tokens"])));
+        });
+        let caption = metric("Cache hit rate", &rate_text);
+        if let Some(rate) = rate {
+            theme::meter(ui, rate as f32, Some(&caption), ui.available_width(), theme::accent(ui));
+        } else {
+            ui.small(caption);
         }
-        let count = |key: &str| {
-            metrics[key]
-                .as_u64()
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "—".into())
-        };
-        let hit_rate = metrics["cache_hit_rate"]
-            .as_f64()
-            .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
-            .map(|value| format!("{:.1}%", value * 100.0))
-            .unwrap_or_else(|| "—".into());
-        for (label, value) in [
-            ("Cache hits", count("cache_hits")),
-            ("Cache hit rate", hit_rate),
-            ("Cache read tokens", trace_token_count(&metrics["cache_read_tokens"])),
-            ("Estimated input tokens", trace_token_count(&metrics["input_tokens"])),
-            ("Estimated output tokens", trace_token_count(&metrics["output_tokens"])),
-        ] {
-            ui.small(format!("{} · {value}", translations::text(locale, label)));
+        let input = metrics["input_tokens"].as_u64().filter(|n| *n > 0);
+        let output = metrics["output_tokens"].as_u64().filter(|n| *n > 0);
+        // Compare estimated input and output on the same scale. Cache reads can overlap input.
+        let largest = input.zip(output).map(|(a, b)| a.max(b));
+        let columns = if ui.available_width() >= 440.0 { 2 } else { 1 };
+        let fields = [
+            ("Estimated input tokens", "input_tokens", input, 2),
+            ("Estimated output tokens", "output_tokens", output, 1),
+        ];
+        for row in fields.chunks(columns) {
+            ui.columns(columns, |cells| {
+                for (cell, &(label, key, count, series)) in cells.iter_mut().zip(row) {
+                    cell.small(metric(label, &trace_token_count(&metrics[key])));
+                    if let Some((count, scale)) = count.zip(largest) {
+                        theme::progress_track(cell, count as f32 / scale as f32,
+                            cell.available_width(), theme::series_color(cell, series));
+                    }
+                }
+            });
         }
         ui.small(translations::text(locale, "Savings require a matched baseline."));
     });
@@ -3472,6 +3507,9 @@ mod tests {
     #[test]
     fn trace_metrics_keep_missing_and_partial_usage_distinct_from_zero() {
         assert_eq!(duration_label(&json!({})), "—");
+        assert_eq!(duration_label(&json!({"duration_ms":0.2})), "<1 ms");
+        assert_eq!(duration_label(&json!({"duration_ms":83})), "83 ms");
+        assert_eq!(duration_label(&json!({"duration_ms":119975})), "2m 0s");
         assert_eq!(
             duration_label(&json!({"created_at":10,"updated_at":13.5})),
             "3.5s"

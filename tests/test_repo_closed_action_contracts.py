@@ -1,11 +1,12 @@
 """Registry matches exact reachable repository action payloads."""
 import asyncio
+from pathlib import Path
 import pytest
 from local_ai_hub import mcp_server
 from local_ai_hub.features import FeatureSet
 from local_ai_hub.operation_contracts import operation_input_schema,validate_operation_call
 REPO="local_ai_repo"
-ROOT="/synthetic"
+ROOT=str(Path.cwd())
 ROOT_ONLY={
     "profile":"/api/repo/profile","map":"/api/repo/map","briefing":"/api/repo/briefing",
     "audit_dependencies":"/api/audit_dependencies","topology":"/api/repo/topology",

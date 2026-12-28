@@ -127,7 +127,7 @@ class TaskStore(
         self._memory_lookup_queue: queue.Queue[Any] = queue.Queue(maxsize=1)
         self._memory_lookup_worker: threading.Thread | None = None
         self._memory_lookup_finalizer = weakref.finalize(self, self._memory_lookup_queue.put_nowait, None)
-        self._memory_lookup_finalizer.atexit = False
+        setattr(self._memory_lookup_finalizer, "atexit", False)
         self._lock = threading.RLock()
         self._idle_worktree_cursor: tuple[float, str] = (0.0, "")
         self._initialized = False
@@ -147,7 +147,7 @@ for _task_module in (
     _agent_task_plan,
     _agent_task_training,
 ):
-    _task_module.TaskStore = TaskStore
+    setattr(_task_module, "TaskStore", TaskStore)
 
 
 class _TaskStoreModuleProxy(types.ModuleType):

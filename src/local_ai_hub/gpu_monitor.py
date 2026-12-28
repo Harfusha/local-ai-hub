@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 _LOGGER = logging.getLogger(__name__)
-from typing import Any
+from typing import Any, overload
 
 from .hardware import _is_integrated_gpu, _memory_bytes, _windows_commit_available_bytes, detect_hardware
 from .process_utils import hidden_run_kwargs
@@ -45,9 +45,18 @@ _CPU_COUNTER_LOCK = threading.Lock()
 _CPU_COUNTER_BASELINES: dict[str, tuple[int, ...]] = {}
 
 
-def _safe_float(value: Any, default: float = 0.0) -> float:
+@overload
+def _safe_float(value: Any, default: float = 0.0) -> float: ...
+
+
+@overload
+def _safe_float(value: Any, default: None) -> float | None: ...
+
+
+def _safe_float(value: Any, default: float | None = 0.0) -> float | None:
     try:
-        return float(str(value).strip().replace("W", "").replace("%", "").replace("C", ""))
+        number = float(str(value).strip().replace("W", "").replace("%", "").replace("C", ""))
+        return number if math.isfinite(number) else default
     except (TypeError, ValueError):
         return default
 
@@ -303,18 +312,22 @@ def _nvidia_live() -> dict[str, Any] | None:
             identity = {"capacity_gpu_index": keys[0][0], "capacity_gpu_identity": keys[0][1]}
         if len(parts) < 7:
             return None
-        used_mb = _safe_float(parts[2])
-        total_mb = _safe_float(parts[3])
+        used_mb = _safe_float(parts[2], default=float("nan"))
+        total_mb = _safe_float(parts[3], default=float("nan"))
+        if not (math.isfinite(used_mb) and math.isfinite(total_mb)
+                and total_mb > 0 and 0 <= used_mb <= total_mb):
+            return None
         free_mb = _safe_float(parts[6], default=float("nan"))
         # Preserve an actual driver measurement, never synthesize free capacity
         # from usage, percentages or inventory. Unsupported data stays unknown.
         available_mb = free_mb if math.isfinite(free_mb) and 0 <= free_mb <= total_mb else None
         return {
             "available": True, "vendor": "nvidia", "backend": "cuda", "gpu_name": parts[0],
-            "gpu_utilization_pct": _safe_float(parts[1]), "vram_used_mb": used_mb, "vram_total_mb": total_mb,
+            "gpu_utilization_pct": _bounded_percent(parts[1]), "vram_used_mb": used_mb, "vram_total_mb": total_mb,
             "vram_available_mb": available_mb,
-            "vram_used_pct": round(100.0 * used_mb / max(1.0, total_mb), 1), "temperature_c": _safe_float(parts[4]),
-            "power_draw_w": _safe_float(parts[5]), "timestamp": time.time(), **identity,
+            "vram_used_pct": round(100.0 * used_mb / total_mb, 1),
+            "temperature_c": _safe_float(parts[4], default=None),
+            "power_draw_w": _safe_float(parts[5], default=None), "timestamp": time.time(), **identity,
         }
     except Exception:
         return None
@@ -353,7 +366,7 @@ def _rocm_live() -> dict[str, Any] | None:
 
 def _windows_shared_memory_metrics() -> dict[str, float] | None:
     """Read current system RAM capacity for integrated GPUs using shared memory."""
-    if os.name != "nt":
+    if sys.platform != "win32":
         return None
 
     class _MemoryStatusEx(ctypes.Structure):
@@ -482,7 +495,7 @@ def get_gpu_telemetry_for_hardware(hardware: dict[str, Any] | None, *, refresh: 
 def get_gpu_telemetry(*, refresh: bool = False) -> dict[str, Any]:
     """Return vendor-neutral GPU information and live metrics where available."""
     global _GPU_CACHE, _GPU_CACHE_TIME
-    now = time.time()
+    now = time.monotonic()
     if not refresh and _GPU_CACHE and now - _GPU_CACHE_TIME < GPU_TELEMETRY_CACHE_SECONDS:
         return dict(_GPU_CACHE)
     if not _GPU_LOCK.acquire(timeout=_GPU_LOCK_TIMEOUT_SECONDS):
@@ -491,10 +504,10 @@ def get_gpu_telemetry(*, refresh: bool = False) -> dict[str, Any]:
             "reason": "GPU telemetry sampler lock timed out",
             "telemetry_error": "sampling_lock_timeout",
             "telemetry_stale": True,
-            "timestamp": now,
+            "timestamp": time.time(),
         }
     try:
-        now = time.time()
+        now = time.monotonic()
         if not refresh and _GPU_CACHE and now - _GPU_CACHE_TIME < GPU_TELEMETRY_CACHE_SECONDS:
             return dict(_GPU_CACHE)
         live = _nvidia_live()
@@ -659,7 +672,7 @@ def is_battery_saver_active(power: Any) -> bool:
 
 def get_system_power_status() -> dict[str, Any]:
     """Return AC/battery state on Windows, Linux, and macOS when known."""
-    if os.name == "nt":
+    if sys.platform == "win32":
         class _PowerStatus(ctypes.Structure):
             _fields_ = [
                 ("ac_line_status", ctypes.c_ubyte), ("battery_flag", ctypes.c_ubyte),

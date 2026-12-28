@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable
 import weakref
 
 from .process_utils import popen_managed, terminate_tree
@@ -24,7 +24,7 @@ _IDLE_WORKER_SECONDS = 60.0
 OWNED_NLP_LOAD_TIMEOUT_SECONDS = 120.0
 
 
-def cuda_storage_bytes(model, device):
+def cuda_storage_bytes(model: Any, device: str) -> int:
     """Count unique tensor storage on one explicit CUDA device."""
     if not isinstance(device, str) or not re.fullmatch(r'cuda:\d+', device.casefold()):
         return 0
@@ -45,7 +45,9 @@ def cuda_storage_bytes(model, device):
     return total
 
 
-def _windows_avx512_available():
+def _windows_avx512_available() -> bool:
+    if sys.platform != "win32":
+        return True
     try:
         import ctypes
         # Windows feature 41 includes operating-system support for AVX-512F.
@@ -54,7 +56,7 @@ def _windows_avx512_available():
         return True
 
 
-def _cuda_worker_environment(kwargs):
+def _cuda_worker_environment(kwargs: dict[str, Any]) -> dict[str, str] | None:
     device = str(kwargs.get("device", "")).lower()
     if (sys.platform != "win32" or not (device == "cuda" or device.startswith("cuda:"))
             or "CUBLASLT_DISABLE_CPU_INSTRUCTIONS_MASK" in os.environ
@@ -66,7 +68,7 @@ def _cuda_worker_environment(kwargs):
     return env
 
 
-def _model_worker_environment(kwargs):
+def _model_worker_environment(kwargs: dict[str, Any]) -> dict[str, str]:
     # Set native math-library limits before the worker imports NumPy/Torch.
     # Otherwise each concurrent worker may allocate a full BLAS thread pool.
     env = _cuda_worker_environment(kwargs) or os.environ.copy()
@@ -79,27 +81,50 @@ def _model_worker_environment(kwargs):
     return env
 
 
+def _safe_worker_error(value: object) -> str:
+    """Return a fixed diagnostic category without exposing worker text."""
+    text = str(value).casefold()
+    if ("out of memory" in text or "memoryerror" in text or "cuda_error_out_of_memory" in text
+            or "os error 1455" in text):
+        return "model worker out of memory"
+    if "no module named" in text or "modulenotfounderror" in text:
+        return "model worker dependency unavailable"
+    if "e5 cuda" in text:
+        return "model worker precision contract failed"
+    if "model response is not valid json" in text:
+        return "model response is not valid JSON"
+    if "model response exceeds byte limit" in text:
+        return "model response exceeds byte limit"
+    if "permission denied" in text or "permissionerror" in text:
+        return "model worker access denied"
+    return "model worker reported an error"
+
+
 class _ModelProcess:
-    def __init__(self, argv, *, env=None):
+    def __init__(self, argv: list[str], *, env: dict[str, str] | None = None) -> None:
         self.process = popen_managed(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-        self._responses = queue.Queue(maxsize=2)
+        if self.process.stdin is None or self.process.stdout is None or self.process.stderr is None:
+            terminate_tree(self.process.pid, process_handle=self.process, grace_seconds=0.2)
+            raise RuntimeError("model process pipes unavailable")
+        self._stdin, self._stdout, self._stderr = self.process.stdin, self.process.stdout, self.process.stderr
+        self._responses: queue.Queue[Any] = queue.Queue(maxsize=2)
         self._lock = threading.Lock()
         self._close_lock = threading.Lock()
         self._sequence = 0
         self._closed = False
         self.closed_event = threading.Event()
-        self._writers = []
+        self._writers: list[threading.Thread] = []
         self._stderr_tail = bytearray()
         self._stderr_lock = threading.Lock()
         self._stderr_ready = threading.Event()
         self._reader = threading.Thread(target=self._read, daemon=True, name="model-response")
         self._stderr_reader = threading.Thread(target=self._read_stderr, daemon=True, name="model-stderr")
-        self._reader.start()
         self._stderr_reader.start()
+        self._reader.start()
 
-    def _read_stderr(self):
+    def _read_stderr(self) -> None:
         try:
-            reader = getattr(self.process.stderr, "read1", self.process.stderr.read)
+            reader = getattr(self._stderr, "read1", self._stderr.read)
             while True:
                 chunk = reader(4096)
                 if not chunk:
@@ -112,7 +137,7 @@ class _ModelProcess:
         except (OSError, ValueError):
             return
 
-    def _worker_failure_context(self):
+    def _worker_failure_context(self) -> str:
         details = []
         exit_code = self.process.poll()
         if exit_code is None:
@@ -131,13 +156,13 @@ class _ModelProcess:
         with self._stderr_lock:
             stderr = bytes(self._stderr_tail).decode("utf-8", "replace").strip()
         if stderr:
-            details.append(f"worker stderr: {stderr[-2000:]}")
+            details.append(_safe_worker_error(stderr))
         return f" ({'; '.join(details)})" if details else ""
 
-    def _read(self):
+    def _read(self) -> None:
         try:
             while True:
-                raw = self.process.stdout.readline(_OUTPUT_LIMIT + 1)
+                raw = self._stdout.readline(_OUTPUT_LIMIT + 1)
                 if not raw:
                     self._stderr_reader.join(timeout=0.2)
                     item = None
@@ -154,7 +179,7 @@ class _ModelProcess:
             except queue.Full:
                 pass
 
-    def request(self, payload, *, timeout):
+    def request(self, payload: dict[str, Any], *, timeout: float) -> dict[str, Any]:
         if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 300:
             raise ValueError("model timeout must be finite and within (0,300]")
         raw = json.dumps(payload, allow_nan=False, separators=(",", ":")).encode("utf-8")
@@ -178,10 +203,10 @@ class _ModelProcess:
                 raise ValueError("model request exceeds byte limit")
             written, failures = threading.Event(), []
 
-            def write():
+            def write() -> None:
                 try:
-                    self.process.stdin.write(raw)
-                    self.process.stdin.flush()
+                    self._stdin.write(raw)
+                    self._stdin.flush()
                 except (OSError, ValueError) as exc:
                     failures.append(exc)
                 finally:
@@ -213,7 +238,7 @@ class _ModelProcess:
                     + self._worker_failure_context()
                 )
             if response.get("success") is not True:
-                raise RuntimeError(str(response.get("error", "model operation failed"))[:2000])
+                raise RuntimeError(_safe_worker_error(response.get("error", "")))
             return response
         except BaseException:
             self.close()
@@ -221,7 +246,7 @@ class _ModelProcess:
         finally:
             self._lock.release()
 
-    def close(self):
+    def close(self) -> None:
         with self._close_lock:
             if self._closed:
                 return
@@ -235,9 +260,9 @@ class _ModelProcess:
                     thread.join(timeout=0.5)
             if any(thread.is_alive() for thread in [self._reader, self._stderr_reader, *self._writers]):
                 raise RuntimeError("model pipe cleanup unconfirmed")
-            self.process.stdin.close()
-            self.process.stdout.close()
-            self.process.stderr.close()
+            self._stdin.close()
+            self._stdout.close()
+            self._stderr.close()
             finalizer = getattr(self.process, "_local_ai_job_finalizer", None)
             if finalizer is not None:
                 finalizer()
@@ -245,18 +270,23 @@ class _ModelProcess:
             self.closed_event.set()
 
 
+class DrainedModelLoadTimeout(TimeoutError):
+    """The owned worker and its pipes were closed after a load timeout."""
+
+
 class OwnedNLPModel:
     owned_process = True
 
-    def __init__(self, kind, model_name, kwargs, *, max_length, allow_downloads=False,
-                 cuda_precision_contract=None, source_current=None):
+    def __init__(self, kind: str, model_name: str, kwargs: dict[str, Any], *, max_length: int,
+                 allow_downloads: bool = False, cuda_precision_contract: str | None = None,
+                 source_current: Callable[[], bool] | None = None) -> None:
         if kind not in ("embedding", "reranker"):
             raise ValueError("unsupported owned model kind")
         source = str(Path(__file__).resolve().parent.parent)
         code = f"import sys;sys.path.insert(0,{source!r});from local_ai_hub.owned_model import worker_main;worker_main()"
         self._argv = [sys.executable, "-u", "-c", code]
         self._env = _model_worker_environment(kwargs)
-        self._spec = {"operation": "load", "kind": kind, "model_name": model_name,
+        self._spec: dict[str, Any] = {"operation": "load", "kind": kind, "model_name": model_name,
                       "kwargs": dict(kwargs), "max_length": max_length, "allow_downloads": allow_downloads is True}
         self._source_current = source_current
         if cuda_precision_contract is not None:
@@ -265,12 +295,12 @@ class OwnedNLPModel:
                 raise ValueError("verified E5 CUDA source contract required")
             self._spec["cuda_precision_contract"] = cuda_precision_contract
         self._worker_lock = threading.RLock()
-        self._idle_timer = None
+        self._idle_timer: threading.Timer | None = None
         self._generation = 0
         self._idle_deadline = 0.0
         self._closed = False
-        self._transport = None
-        self._finalizer = None
+        self._transport: _ModelProcess | None = None
+        self._finalizer: weakref.finalize[[], Any] | None = None
         with self._worker_lock:
             metadata = self._start_worker()
             self._metadata = metadata
@@ -283,9 +313,9 @@ class OwnedNLPModel:
         self.cuda_precision_contract = metadata.get("cuda_precision_contract")
         self.cuda_device = metadata.get("cuda_device")
 
-    def _start_worker(self):
+    def _start_worker(self) -> dict[str, Any]:
         precision = self._spec.get("cuda_precision_contract")
-        if precision is not None and self._source_current() is not True:
+        if precision is not None and (self._source_current is None or self._source_current() is not True):
             raise RuntimeError("verified E5 source changed before CUDA load")
         transport = _ModelProcess(self._argv, env=self._env)
         try:
@@ -294,12 +324,15 @@ class OwnedNLPModel:
             if precision is not None and (metadata.get("cuda_precision_contract") != precision
                     or metadata.get("cuda_device") != self._spec["kwargs"]["device"]
                     or metadata.get("model_name") != self._spec["model_name"]
-                    or metadata.get("max_seq_length") != 512 or self._source_current() is not True):
+                    or metadata.get("max_seq_length") != 512 or self._source_current is None
+                    or self._source_current() is not True):
                 raise RuntimeError("E5 CUDA physical receipt or verified source changed")
             if hasattr(self, "_metadata") and metadata != self._metadata:
                 raise RuntimeError("reloaded model identity changed")
-        except BaseException:
+        except BaseException as error:
             transport.close()
+            if isinstance(error, TimeoutError) and getattr(transport, "closed_event", None) is not None and transport.closed_event.is_set():
+                raise DrainedModelLoadTimeout(str(error)) from error
             raise
         self._transport = transport
         self._resident_cuda_bytes = resident_bytes if type(resident_bytes) is int and resident_bytes > 0 else 0
@@ -316,14 +349,14 @@ class OwnedNLPModel:
         except (OSError, AttributeError):
             return False
 
-    def resident_cuda_storage(self):
+    def resident_cuda_storage(self) -> tuple[int, float | None]:
         with self._worker_lock:
             if self._transport is None or self._transport.process.poll() is not None:
                 return 0, None
             return self._resident_cuda_bytes, self._resident_since
 
     @staticmethod
-    def _expire_worker(reference, generation):
+    def _expire_worker(reference: weakref.ReferenceType[OwnedNLPModel], generation: int) -> None:
         owner = reference()
         if owner is None:
             return
@@ -337,13 +370,13 @@ class OwnedNLPModel:
                 return
             owner._stop_worker()
 
-    def _schedule_idle(self):
+    def _schedule_idle(self) -> None:
         self._idle_deadline = time.monotonic() + _IDLE_WORKER_SECONDS
         if self._idle_timer is not None:
             return
         self._start_idle_timer(_IDLE_WORKER_SECONDS)
 
-    def _start_idle_timer(self, delay):
+    def _start_idle_timer(self, delay: float) -> None:
         self._generation += 1
         timer = threading.Timer(delay, self._expire_worker,
                                 args=(weakref.ref(self), self._generation))
@@ -351,15 +384,16 @@ class OwnedNLPModel:
         self._idle_timer = timer
         timer.start()
 
-    def _stop_worker(self):
+    def _stop_worker(self) -> None:
         if self._transport is not None:
             self._transport.close()
-            self._finalizer.detach()
+            if self._finalizer is not None:
+                self._finalizer.detach()
             self._transport = None
             self._resident_cuda_bytes = 0
             self._finalizer = None
 
-    def _request(self, request, *, timeout):
+    def _request(self, request: dict[str, Any], *, timeout: float) -> dict[str, Any]:
         # Serialize expiry with inference, including lazy reload.
         with self._worker_lock:
             if self._closed:
@@ -367,6 +401,8 @@ class OwnedNLPModel:
             try:
                 if self._transport is None:
                     self._start_worker()
+                if self._transport is None:
+                    raise RuntimeError("model worker failed to start")
                 return self._transport.request(request, timeout=timeout)
             except BaseException:
                 self._stop_worker()
@@ -375,7 +411,7 @@ class OwnedNLPModel:
                 if self._transport is not None:
                     self._schedule_idle()
 
-    def encode(self, items, **kwargs):
+    def encode(self, items: Any, **kwargs: Any) -> Any:
         if not isinstance(items, (list, tuple)) or not items:
             return self._request({"operation": "encode", "items": items, "kwargs": kwargs}, timeout=60)["value"]
         base_bytes = len(json.dumps(
@@ -413,10 +449,10 @@ class OwnedNLPModel:
             )["value"])
         return values
 
-    def predict(self, items, **kwargs):
+    def predict(self, items: Any, **kwargs: Any) -> Any:
         return self._request({"operation": "predict", "items": items, "kwargs": kwargs}, timeout=60)["value"]
 
-    def close(self):
+    def close(self) -> None:
         with self._worker_lock:
             self._closed = True
             self._generation += 1
@@ -425,7 +461,7 @@ class OwnedNLPModel:
             self._stop_worker()
 
     @property
-    def cleanup_event(self):
+    def cleanup_event(self) -> threading.Event | None:
         if self._transport is None:
             event = threading.Event()
             event.set()
@@ -433,7 +469,7 @@ class OwnedNLPModel:
         return self._transport.closed_event
 
 
-def _load(spec):
+def _load(spec: dict[str, Any]) -> Any:
     from sentence_transformers import CrossEncoder, SentenceTransformer
     kind = spec["kind"]
     if kind not in ("embedding", "reranker"):
@@ -459,7 +495,7 @@ def _load(spec):
         torch.backends.cudnn.allow_tf32 = False
         kwargs["model_kwargs"] = {"dtype": torch.float32}
 
-    def construct(model_name, options):
+    def construct(model_name: str, options: dict[str, Any]) -> Any:
         try:
             return constructor(model_name, local_files_only=True, **options)
         except Exception:
@@ -560,7 +596,7 @@ def _load(spec):
     return model, receipt
 
 
-def worker_main():
+def worker_main() -> None:
     model, kind = None, None
     source, output = sys.stdin.buffer, sys.stdout
     while True:

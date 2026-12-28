@@ -1,5 +1,7 @@
 """Canonical SQLite definitions for projection snapshot invalidation."""
 import hashlib
+import sqlite3
+from collections.abc import Iterator
 
 ROW_KEYS = (
     ("task", "agent_tasks_projection", "task_id"),
@@ -8,7 +10,7 @@ ROW_KEYS = (
 )
 
 
-def guard_definitions():
+def guard_definitions() -> Iterator[tuple[str, str, str, str]]:
     yield ("index", "idx_projection_record_identity", "agent_project_projection_records",
            "CREATE INDEX IF NOT EXISTS idx_projection_record_identity ON "
            "agent_project_projection_records(record_kind, record_id, repo_root)")
@@ -36,7 +38,7 @@ def guard_definitions():
                 ); END""")
 
 
-def expected_guard_hashes():
+def expected_guard_hashes() -> dict[tuple[str, str, str], str]:
     return {
         (kind, name, table): hashlib.sha256(
             " ".join(sql.replace(" IF NOT EXISTS", "", 1).split()).casefold().encode("utf-8")
@@ -48,7 +50,7 @@ def expected_guard_hashes():
 _GUARD_HASHES = expected_guard_hashes()
 
 
-def projection_guards_current(con) -> bool:
+def projection_guards_current(con: sqlite3.Connection) -> bool:
     expected = {(kind, name, table): digest for (kind, name, table), digest in _GUARD_HASHES.items()}
     names = [name for _, name, _ in expected]
     placeholders = ",".join("?" for _ in names)

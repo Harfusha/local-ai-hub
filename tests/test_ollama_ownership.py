@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -67,6 +68,107 @@ def test_ensure_running_preserves_external_ollama_when_management_disabled(tmp_p
     assert runtime.ensure_running() is True
 
 
+def test_failed_start_cleanup_attempts_owned_tree_without_reaping_exited_posix_leader(tmp_path: Path, monkeypatch):
+    import local_ai_hub.ollama as module
+    from local_ai_hub.ollama import OllamaRuntime
+
+    runtime = OllamaRuntime({
+        "server": {"state_dir": str(tmp_path), "ollama_url": "http://127.0.0.1:11434"},
+        "ollama": {"enabled": True},
+    })
+    owner = {"pid": 9004, "creation_identity": "synthetic", "role": "ollama"}
+    runtime._managed_owner = owner
+    calls = []
+
+    class Proc:
+        pid = 9004
+        returncode = None
+
+        def __init__(self):
+            self.poll_calls = 0
+
+        def poll(self):
+            self.poll_calls += 1
+            return 1
+
+        def wait(self, timeout=None):
+            calls.append(("wait", timeout))
+            return 1
+
+        def kill(self):
+            calls.append(("kill",))
+
+    proc = Proc()
+    runtime._managed_process = proc
+    monkeypatch.setattr(module, "os", type("OS", (), {"name": "posix"})())
+    monkeypatch.setattr(
+        module, "terminate_tree",
+        lambda pid, **kwargs: calls.append(("terminate_tree", pid, kwargs.get("process_handle"))) or True,
+    )
+    monkeypatch.setattr(runtime, "_remove_managed_markers", lambda _owner: True)
+
+    assert runtime._cleanup_failed_start(proc) is True
+    assert calls[0] == ("terminate_tree", 9004, proc)
+    assert proc.poll_calls == 0
+    assert runtime._managed_process is None
+    assert runtime._managed_owner is None
+
+
+def test_ensure_running_observes_early_exit_without_reaping_before_tree_cleanup(tmp_path: Path, monkeypatch):
+    import local_ai_hub.ollama as module
+    from local_ai_hub.ollama import OllamaRuntime
+
+    runtime = OllamaRuntime({
+        "server": {"state_dir": str(tmp_path), "ollama_url": "http://127.0.0.1:11434"},
+        "headless": {"autostart_ollama": True, "manage_ollama": True},
+        "ollama": {"enabled": True, "startup_timeout_seconds": 1.0},
+    })
+    monkeypatch.setattr(runtime.llama_cpp, "is_online", lambda: False)
+    monkeypatch.setattr(runtime, "is_online", lambda: False)
+    monkeypatch.setattr(runtime, "_startup_online", lambda **_kwargs: False)
+    monkeypatch.setattr(module, "find_listening_pid", lambda _port: None, raising=False)
+    calls = []
+
+    class Proc:
+        pid = 9005
+        returncode = None
+
+        def __init__(self):
+            self.poll_calls = 0
+
+        def poll(self):
+            self.poll_calls += 1
+            return None
+
+        def wait(self, timeout=None):
+            calls.append(("wait", timeout))
+            return 1
+
+        def kill(self):
+            calls.append(("kill",))
+
+    proc = Proc()
+    owner = {"pid": proc.pid, "executable": "fixture", "creation_identity": "synthetic",
+             "creation_identity_type": "fixture", "state_dir": str(tmp_path), "role": "ollama"}
+    monkeypatch.setattr(module, "popen_managed", lambda *_args, **_kwargs: proc)
+    monkeypatch.setattr(module, "process_owner_record", lambda *_args, **_kwargs: dict(owner))
+    monkeypatch.setattr(module, "set_process_priority", lambda *_args: True)
+    monkeypatch.setattr(
+        module, "process_exited_without_reaping",
+        lambda process, **_kwargs: calls.append(("observe", process)) or True,
+    )
+    monkeypatch.setattr(
+        module, "terminate_tree",
+        lambda pid, **kwargs: calls.append(("terminate_tree", pid, kwargs.get("process_handle"))) or True,
+    )
+    monkeypatch.setattr(runtime, "_remove_managed_markers", lambda _owner: True)
+
+    assert runtime.ensure_running() is False
+    assert calls[0] == ("observe", proc)
+    assert calls[1] == ("terminate_tree", proc.pid, proc)
+    assert proc.poll_calls == 0
+
+
 @pytest.mark.parametrize("short_deadline", [False, True])
 def test_ensure_running_cleans_process_when_startup_never_becomes_healthy(tmp_path: Path, monkeypatch, short_deadline):
     import local_ai_hub.ollama as ollama_module
@@ -130,7 +232,10 @@ def test_ensure_running_cleans_process_when_startup_never_becomes_healthy(tmp_pa
         assert time.monotonic() - started < 5.0
     assert terminated == [9003]
     assert proc.waited is True
-    assert proc.poll_calls >= 1
+    if os.name == "posix":
+        assert proc.poll_calls == 0
+    else:
+        assert proc.poll_calls > 0
     assert not runtime.managed_pid_path.exists()
     assert not runtime.managed_owner_path.exists()
 

@@ -1028,7 +1028,12 @@ class PreprocessSchedulerMixin:
                 if not self._background_work_allowed():
                     # Keep one observer thread, but detach every recursive watch.
                     # Active mode rebuilds this set from current project registry.
+                    self._watched_roots = frozenset()
                     for root in list(watches):
+                        # Changes while admission is closed cannot be observed.
+                        # Recheck content on reattachment, including edits that
+                        # preserve file size and modification time.
+                        self._defer_watch_reconciliation(root, content_recheck=True)
                         watch = watches.pop(root)
                         try:
                             observer.unschedule(watch)

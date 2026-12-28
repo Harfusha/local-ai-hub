@@ -101,6 +101,16 @@ def vision_generation_error(response: Any, model: str) -> dict[str, Any] | None:
             "retryable": False,
             "error": "Vision runtime returned an invalid response.",
         }
+    if isinstance(response.get("scheduler_state"), str) and (
+        response.get("timed_out") is True or response.get("cancelled") is True
+    ):
+        return {"success": False, "model": model_name,
+                "error": str(response.get("error") or "Vision scheduler wait ended."),
+                **{key: response[key] for key in (
+                    "error_code", "terminal", "retryable", "request_not_sent", "operation_not_started",
+                    "cancelled", "timed_out", "scheduler_state", "scheduler_job_id", "wait_reason",
+                    "in_progress", "outcome_unknown", "cleanup_unconfirmed",
+                ) if key in response}}
     if response.get("operation_not_started") is True:
         # Scheduler admission is not a vision-model failure. Preserve its
         # retry decision and reason for the caller without exposing payloads.
@@ -109,7 +119,7 @@ def vision_generation_error(response: Any, model: str) -> dict[str, Any] | None:
                 "operation_not_started": True,
                 **{key: response[key] for key in (
                     "error_code", "terminal", "retryable", "admission", "job_id",
-                    "request_not_sent", "cancelled", "timed_out", "scheduler_state", "scheduler_job_id",
+                    "request_not_sent", "cancelled", "timed_out", "scheduler_state", "scheduler_job_id", "wait_reason",
                 ) if key in response}}
     if response.get("success") is False and not response.get("error"):
         return {"success": False, "model": model_name,

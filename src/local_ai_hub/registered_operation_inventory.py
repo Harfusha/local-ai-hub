@@ -9,6 +9,7 @@ import os
 import sqlite3
 import time
 from contextlib import contextmanager
+from collections.abc import Iterator
 from typing import Any
 
 from .registered_project_snapshot import MAX_REGISTRY_OFFSET, registered_project_roots
@@ -83,15 +84,16 @@ def _query_fields(query: dict[str, list[str]]) -> dict[str, Any]:
         revision = values.get(field)
         if revision is not None and (len(revision) != 64 or any(c not in "0123456789abcdef" for c in revision)):
             raise ValueError("Invalid operation inventory scope revision")
+    numbers: dict[str, int] = {}
     for field in ("scope_offset", "scope_end"):
         value = values.get(field)
         if value is not None:
             if not value.isascii() or not value.isdecimal() or len(value) > 10 or int(value) > _MAX_OFFSET:
                 raise ValueError("Invalid operation inventory scope page")
-            values[field] = int(value)
-    values.setdefault("scope_offset", 0)
-    if ((values["scope_offset"] or "scope_end" in values) and not values.get("registry_revision")
-            or "scope_end" in values and values["scope_end"] <= values["scope_offset"]):
+            numbers[field] = int(value)
+    numbers.setdefault("scope_offset", 0)
+    if ((numbers["scope_offset"] or "scope_end" in numbers) and not values.get("registry_revision")
+            or "scope_end" in numbers and numbers["scope_end"] <= numbers["scope_offset"]):
         raise ValueError("Operation scope continuation requires a registry revision and valid range")
     if kind != "async_jobs" and {"job_action", "since_seconds"}.intersection(values):
         raise ValueError("Job action and time filters apply only to async jobs")
@@ -107,8 +109,8 @@ def _query_fields(query: dict[str, list[str]]) -> dict[str, Any]:
         if (not value.isascii() or not value.isdecimal() or len(value) > 10
                 or not minimum <= int(value) <= maximum):
             raise ValueError("Invalid operation inventory page or time filter")
-        values[field] = int(value)
-    if values["since_seconds"] not in {0, 3600, 86400, 604800, 2592000}:
+        numbers[field] = int(value)
+    if numbers["since_seconds"] not in {0, 3600, 86400, 604800, 2592000}:
         raise ValueError("Invalid operation inventory time filter")
     sort = values.get("sort", "updated_at" if kind == "swarms" else "created_at")
     if sort not in ({"created_at", "updated_at", "state"} |
@@ -118,7 +120,7 @@ def _query_fields(query: dict[str, list[str]]) -> dict[str, Any]:
     if direction not in {"true", "false"}:
         raise ValueError("Operation inventory descending must be true or false")
     return {
-        **values, "sort": sort, "descending": direction == "true",
+        **values, **numbers, "sort": sort, "descending": direction == "true",
         "state": values.get("state", ""), "job_action": values.get("job_action", ""),
     }
 
@@ -148,14 +150,15 @@ def _authorized_scope(app: Any, *, deadline: float, scope_offset: int = 0,
             try:
                 canonical = authorized_repository_root(app.config, raw)
             except RepositoryScopeError as exc:
-                canonical = (authorized_missing_registration(app.config, raw)
-                             if exc.code == "invalid_root" else None)
-                if canonical is None:
+                missing = (authorized_missing_registration(app.config, raw)
+                           if exc.code == "invalid_root" else None)
+                if missing is None:
                     if exc.code != "root_not_allowed":
                         unavailable += 1
                     continue
-                missing_roots.add(canonical)
+                missing_roots.add(missing)
                 unavailable += 1
+                continue
             except (OSError, RuntimeError, TypeError, ValueError):
                 unavailable += 1
                 continue
@@ -196,7 +199,7 @@ def _authorized_scope(app: Any, *, deadline: float, scope_offset: int = 0,
 
 
 @contextmanager
-def _read_store_connection(path: Any, *, deadline: float):
+def _read_store_connection(path: Any, *, deadline: float) -> Iterator[sqlite3.Connection]:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise OperationInventoryUnavailable("Operation inventory read budget exhausted")
@@ -298,9 +301,10 @@ def _project_row(kind: str, row: sqlite3.Row, roots: frozenset[str]) -> dict[str
     created, updated = float(row["created_at"]), float(row["updated_at"])
     if not math.isfinite(created) or not math.isfinite(updated):
         raise OperationInventoryUnavailable("Operation inventory timestamps are invalid")
+    state = _identity(row["state"], maximum=32)
     item = {
         "root": root, identity: _identity(row[identity]),
-        "state": _identity(row["state"], maximum=32),
+        "state": state,
         "created_at": created, "updated_at": updated,
     }
     if kind in {"async_jobs", "work_orders"}:
@@ -308,7 +312,7 @@ def _project_row(kind: str, row: sqlite3.Row, roots: frozenset[str]) -> dict[str
         if row["task_id"]:
             item["task_id"] = _identity(row["task_id"])
     if kind == "async_jobs":
-        progress, available = job_progress(item["state"], row["progress_percent"])
+        progress, available = job_progress(state, row["progress_percent"])
         item.update(
             action=_identity(row["action"], maximum=32), attempts=int(row["attempts"]),
             progress_percent=progress if available else None, progress_available=available,

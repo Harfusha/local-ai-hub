@@ -165,6 +165,7 @@ fn store_count(
 
 fn field(ui: &mut egui::Ui, locale: crate::settings::Locale, label: &'static str, value: String) {
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
         ui.label(
             egui::RichText::new(translations::text(locale, label))
                 .size(12.0)
@@ -490,21 +491,34 @@ fn runtime_card(
             }
         }
         ui.separator();
-        ui.columns(2, |columns| {
-            metric(
-                &mut columns[0],
-                locale,
-                "Reused this run",
-                number(locale, &data["cache_hits_runtime"], ""),
-            );
-            metric(
-                &mut columns[1],
-                locale,
-                "Computed this run",
-                number(locale, &data["computed_runtime"], ""),
-            );
-        });
+        let observations = data["cache_hits_runtime"].as_u64()
+            .zip(data["computed_runtime"].as_u64())
+            .filter(|&(hits, computed)| hits > 0 || computed > 0)
+            .filter(|_| matches!(signal, Signal::Loaded | Signal::Healthy | Signal::Observed | Signal::Enabled));
+        if let Some((hits, computed)) = observations {
+            let parts = [
+                (translations::text(locale, "Reused this run"), hits, theme::series_color(ui, 0)),
+                (translations::text(locale, "Computed this run"), computed, theme::series_color(ui, 2)),
+            ];
+            let _ = theme::distribution(ui, &parts, false);
+        } else {
+            ui.columns(2, |columns| {
+                metric(
+                    &mut columns[0],
+                    locale,
+                    "Reused this run",
+                    number(locale, &data["cache_hits_runtime"], ""),
+                );
+                metric(
+                    &mut columns[1],
+                    locale,
+                    "Computed this run",
+                    number(locale, &data["computed_runtime"], ""),
+                );
+            });
+        }
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 24.0;
             field(ui, locale, "Configured batch", number(locale, &data["batch_size"], ""));
             field(ui, locale, "Configured input limit", number(
                 locale,
@@ -549,6 +563,7 @@ fn runtime_card(
         }
         if data["priority_gate"].is_object() {
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 24.0;
                 field(
                     ui,
                     locale,

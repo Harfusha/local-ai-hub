@@ -35,7 +35,7 @@ def _http_error(client, monkeypatch, status, body):
     return stream, calls
 
 
-def _assert_unknown(result, status, stream, calls, *, terminal=True):
+def _assert_unknown(result, status, stream, calls, *, terminal=False):
     assert len(calls) == 1
     assert stream.closed
     assert result["success"] is False
@@ -74,7 +74,7 @@ def test_unverified_or_uncertain_mutation_http_receipt_cannot_authorize_retry(cl
 
     _assert_unknown(
         result, 502, stream, calls,
-        terminal=receipt.get("terminal", True) is not False,
+        terminal=False,  # Unknown outcomes cannot authorize fallback.
     )
     for key, value in receipt.items():
         if key not in {"success", "outcome_unknown", "retryable", "terminal"}:

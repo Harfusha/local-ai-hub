@@ -6,6 +6,8 @@ import math
 from pathlib import PurePosixPath
 from typing import Any
 
+from .search_pagination import MAX_PAGE_WINDOW
+
 
 def _canonical_path(raw: Any, *, case_sensitive: bool) -> tuple[str, str] | None:
     if not isinstance(raw, str) or not raw or "\x00" in raw:
@@ -73,8 +75,9 @@ def fuse_search_candidates(
         raise ValueError("max_input_candidates must be a positive integer or None")
 
     combined: dict[str, dict[str, Any]] = {}
-    lex_in = lexical[:max_input_candidates] if max_input_candidates is not None else lexical
-    sem_in = semantic[:max_input_candidates] if max_input_candidates is not None else semantic
+    input_limit = min(max_input_candidates or MAX_PAGE_WINDOW, MAX_PAGE_WINDOW)
+    lex_in = lexical[:input_limit]
+    sem_in = semantic[:input_limit]
     for source, candidates in (("lexical", lex_in), ("semantic", sem_in)):
         seen_files: dict[str, int] = {}
         rank = 0

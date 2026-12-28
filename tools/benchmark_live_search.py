@@ -195,7 +195,17 @@ def run(
                     status, response, error = None, {}, type(exc).__name__
                 elapsed = (time.perf_counter() - started) * 1000
                 last_status, last_result = status, response
+                sample_result = response if isinstance(response, dict) else {}
+                sample_rows = sample_result.get("results")
+                sample_reranker = sample_result.get("reranker")
                 samples.append({
+                    "result_source": sample_result.get("result_source"),
+                    "degraded": sample_result.get("degraded"),
+                    "truncated": sample_result.get("truncated"),
+                    "read_errors": sample_result.get("read_errors"),
+                    "reranker_used": sample_reranker.get("used") if isinstance(sample_reranker, dict) else None,
+                    "quality": evaluate_case(sample_rows, case) if sample_result.get("success") is True
+                    and isinstance(sample_rows, list) else None,
                     "latency_ms": round(elapsed, 3),
                     "cache_hit": response.get("cache_hit") if isinstance(response, dict) else None,
                     "http_status": status,

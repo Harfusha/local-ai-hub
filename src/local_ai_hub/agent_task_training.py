@@ -4,11 +4,12 @@ import json
 import os
 from pathlib import Path
 import tempfile
-from typing import Any
+from typing import Any, Protocol
 
 from .agent_task_models import (
     MAX_TRAINING_DATASET_BYTES,
     TaskStatus,
+    TaskPage,
     _canonical_repository_root,
     _task_matches_scope,
 )
@@ -16,6 +17,10 @@ from .json_utils import dumps as json_dumps
 
 
 TaskStore = None
+
+
+class _TaskListing(Protocol):
+    def list_tasks(self, status: TaskStatus | None = None, limit: int = 100) -> TaskPage: ...
 
 
 def _write_atomic_text(path: Path, content: str) -> None:
@@ -38,7 +43,7 @@ def _write_atomic_text(path: Path, content: str) -> None:
 
 class TaskTrainingMixin:
     def curate_training_dataset(
-        self,
+        self: _TaskListing,
         output_path: str,
         min_receipts: int = 1,
         format: str = "jsonl",
@@ -166,7 +171,7 @@ class TaskTrainingMixin:
                 "dataset_kind": "laya_candidates",
             }
         listed = self.list_tasks(status=TaskStatus.COMPLETED, limit=5000)
-        candidate_tasks = getattr(listed, "tasks", listed)
+        candidate_tasks = listed.tasks
         tasks = [
             task for task in candidate_tasks
             if _task_matches_scope(task, str(scoped_root), task_id)

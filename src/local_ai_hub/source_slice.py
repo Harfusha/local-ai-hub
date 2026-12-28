@@ -147,6 +147,8 @@ def read_source_document(workspace: str | Path | AuthorizedSourceRoot, path: str
                 return failure("authorized source repository changed; source not read")
             root = binding.path
         else:
+            if isinstance(workspace, AuthorizedSourceRoot):
+                return failure("invalid source binding")
             root = Path(workspace).resolve(strict=True)
         if not root.is_dir():
             return failure("workspace root must be a directory")
@@ -291,11 +293,11 @@ def locate_source_quotes(
 
     locations: list[tuple[int, int] | None] = []
     for index, quote in enumerate(quotes):
-        hint = line_starts[index] if line_starts is not None else None
-        if hint is None:
+        quote_hint = line_starts[index] if line_starts is not None else None
+        if quote_hint is None:
             search_start, search_end = 0, len(content)
-        elif hint in hint_offsets:
-            search_start = hint_offsets[hint]
+        elif quote_hint in hint_offsets:
+            search_start = hint_offsets[quote_hint]
             # Keep the existing hinted window (quote line breaks plus one
             # line), but use the same CR/LF/CRLF semantics as source paging.
             quote_breaks = _line_break_count(quote, 0, len(quote))
@@ -371,7 +373,7 @@ def read_source_query_slice(workspace: str | Path | AuthorizedSourceRoot, path: 
 
     needle = query.casefold().strip()
     from collections import deque
-    previous = deque(maxlen=20)
+    previous: deque[tuple[int, int]] = deque(maxlen=20)
     match_line = None
     if needle:
         with io.StringIO(document["_content"], newline="") as stream:

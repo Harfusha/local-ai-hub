@@ -43,17 +43,17 @@ def _parse(text: str) -> _Node:
             raise ValueError
         start = pos
         if text[pos] == "{":
-            value = {}
+            object_value: dict[str, _Node] = {}
             pos += 1
             whitespace()
             if pos < len(text) and text[pos] == "}":
                 pos += 1
-                return _Node(value, start, pos)
+                return _Node(object_value, start, pos)
             while True:
                 whitespace()
                 key_start = pos
                 key, pos = decoder.raw_decode(text, pos)
-                if not isinstance(key, str) or key in value:
+                if not isinstance(key, str) or key in object_value:
                     raise ValueError
                 key.encode("utf-8")
                 whitespace()
@@ -62,7 +62,7 @@ def _parse(text: str) -> _Node:
                 pos += 1
                 child = node(depth + 1)
                 child.start = key_start
-                value[key] = child
+                object_value[key] = child
                 whitespace()
                 if pos >= len(text):
                     raise ValueError
@@ -72,15 +72,16 @@ def _parse(text: str) -> _Node:
                     break
                 if token != ",":
                     raise ValueError
+            return _Node(object_value, start, pos)
         elif text[pos] == "[":
-            value = []
+            array_value: list[_Node] = []
             pos += 1
             whitespace()
             if pos < len(text) and text[pos] == "]":
                 pos += 1
-                return _Node(value, start, pos)
+                return _Node(array_value, start, pos)
             while True:
-                value.append(node(depth + 1))
+                array_value.append(node(depth + 1))
                 whitespace()
                 if pos >= len(text):
                     raise ValueError
@@ -90,6 +91,7 @@ def _parse(text: str) -> _Node:
                     break
                 if token != ",":
                     raise ValueError
+            return _Node(array_value, start, pos)
         else:
             value, pos = decoder.raw_decode(text, pos)
             if isinstance(value, (dict, list)) or isinstance(value, float) and not math.isfinite(value):
@@ -147,7 +149,7 @@ def json_schema_constraint_evidence(
         starts.append(starts[-1] + len(line))
     from bisect import bisect_right
 
-    result = []
+    result: list[dict[str, Any]] = []
 
     def visit(schema: _Node, pointer: str) -> None:
         if not isinstance(schema.value, dict) or (limit is not None and len(result) >= limit):

@@ -54,7 +54,8 @@ def test_registry_contains_all_default_adapters():
         "gemini_cli", "generic_mcp"
     }
     assert expected.issubset(set(clients))
-    assert VSCodeCopilotAdapter.capabilities.hook_support.value == "pre_post_tool"
+    assert VSCodeCopilotAdapter.capabilities.hook_support.value == "session_start"
+    assert VSCodeCopilotAdapter.capabilities.hook_events == ("sessionStart",)
 
 
 def test_detect_client_from_header():

@@ -43,8 +43,9 @@ def sharing_budget(resource: dict[str, Any], config: dict[str, Any]) -> tuple[in
     if resource.get("available") is not True or _gpu_telemetry_freshness_reason(resource):
         return None
     total, free = resource.get("vram_total_mb"), resource.get("vram_available_mb")
-    if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
-           for v in (total, free)) or total <= 0 or not 0 <= free <= total:
+    if (isinstance(total, bool) or not isinstance(total, (int, float)) or not math.isfinite(total)
+            or isinstance(free, bool) or not isinstance(free, (int, float)) or not math.isfinite(free)
+            or total <= 0 or not 0 <= free <= total):
         return None
     scheduler = config.get("scheduler", {}) if isinstance(config, dict) else {}
     fraction = scheduler.get("opencode_gpu_headroom_fraction", 0.20)
@@ -136,8 +137,9 @@ def claim_shared_capacity(store: Any, requested: int | None, config: dict[str, A
         def covers_residency(resource: dict[str, Any]) -> bool:
             timestamp = resource.get("timestamp")
             return (type(resident_bytes) is int and resident_bytes > 0
-                    and type(resident_since) in (int, float) and math.isfinite(resident_since)
-                    and type(timestamp) in (int, float) and math.isfinite(timestamp)
+                    and isinstance(resident_since, (int, float)) and not isinstance(resident_since, bool)
+                    and math.isfinite(resident_since)
+                    and isinstance(timestamp, (int, float)) and not isinstance(timestamp, bool) and math.isfinite(timestamp)
                     and timestamp >= resident_since)
 
         def capacity_budget(resource: dict[str, Any]) -> tuple[int, int] | None:
@@ -174,27 +176,27 @@ def claim_shared_capacity(store: Any, requested: int | None, config: dict[str, A
             # A resident credit needs an actual post-residency sample. Reuse
             # the monitor's existing <=1.5s sample only when it already proves
             # that occupancy, otherwise refresh once without weakening admission.
-            recent = (type(timestamp) in (int, float) and math.isfinite(timestamp)
+            recent = (isinstance(timestamp, (int, float)) and not isinstance(timestamp, bool) and math.isfinite(timestamp)
                       and 0 <= time.time() - timestamp <= 1.5)
             if budget is None or not recent or not covers_residency(resource):
                 resource = get_gpu_telemetry(refresh=True)
                 budget = capacity_budget(resource)
         initial_requested = requested
         owner_kind = "auxiliary-share" if ordinary_cuda else "opencode-share"
-        def attempt(current: dict[str, Any], current_budget: tuple[int, int] | None):
+        def attempt(current: dict[str, Any], current_budget: tuple[int, int] | None) -> tuple[tuple[str, str] | bool, int]:
             effective = max(0, initial_requested - resident_bytes) if covers_residency(current) else initial_requested
             floor = native_floor() if ordinary_cuda and callable(native_floor) else 0
             if (current_budget is None or type(floor) is not int or floor < 0
                     or effective + floor > current_budget[1]):
                 return False, effective
             timestamp = current.get("timestamp")
-            measured = ordinary_cuda and type(timestamp) in (int, float) and math.isfinite(timestamp)
+            measured = ordinary_cuda and isinstance(timestamp, (int, float)) and not isinstance(timestamp, bool) and math.isfinite(timestamp)
             lease = store.acquire_capacity_lease(owner=f"{owner_kind}:{kind}:{uuid.uuid4().hex}",
                 requested_bytes=effective, total_bytes=current_budget[0] if measured else min(current_budget),
                 available_bytes=current_budget[1], **({"require_unreserved": True} if ordinary_cuda else {}),
                 **({"free_sample_timestamp": timestamp} if measured else {}),
                 **({"protected_free_bytes": floor} if floor else {}))
-            if not isinstance(lease, dict):
+            if not isinstance(lease, dict) or not isinstance(lease.get("generation"), str):
                 return False, effective
             return (f"{_PREFIX}{lease['lease_id']}:{lease['owner']}", lease["generation"]), effective
         claim, effective = attempt(resource, budget)

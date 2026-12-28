@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from functools import lru_cache
 import hashlib
 import json
@@ -8,6 +9,7 @@ from pathlib import Path
 import stat
 import subprocess
 import uuid
+from typing import Any
 
 _GIT_PROJECT_ID_KEY = "local-ai-hub.project-id"
 MAX_SOURCE_PATH_INVENTORY_BYTES = 8_000_000
@@ -57,6 +59,8 @@ def read_git_project_id(repo_root: str | Path) -> str | None:
     try:
         values = result.stdout.splitlines()
         if len(values) != 1:
+            raise ValueError
+        if not isinstance(values[0], str):
             raise ValueError
         project_id = values[0].strip()
         if str(uuid.UUID(project_id)) != project_id.lower():
@@ -210,7 +214,7 @@ def unavailable_task_scope(repo_root: str | Path) -> dict[str, str | int]:
     }
 
 
-def _read_small_sources(batch):
+def _read_small_sources(batch: list[tuple[bytes, Path]]) -> list[tuple[bytes, Path, os.stat_result | None, bytes | None]]:
     """Overlap Windows file I/O. Large files and special entries stay streaming."""
     from .repo_plan.schema_validation import RepoPlanValidationError
 
@@ -234,13 +238,13 @@ def _read_small_sources(batch):
     return results
 
 
-def _same_source_file(before, after):
+def _same_source_file(before: os.stat_result, after: os.stat_result) -> bool:
     return (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_mode) == (
         after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_mode
     )
 
 
-def _snapshot_entries(paths):
+def _snapshot_entries(paths: list[tuple[bytes, Path]]) -> Iterator[tuple[bytes, Path, tuple[os.stat_result, bytes] | None]]:
     if os.name != "nt" or len(paths) < 256:
         for raw, path in paths:
             yield raw, path, None
@@ -254,13 +258,13 @@ def _snapshot_entries(paths):
             wave = paths[start:start + 64]
             for batch in pool.map(_read_small_sources, [wave[i:i + 8] for i in range(0, len(wave), 8)]):
                 for raw, path, before, data in batch:
-                    yield raw, path, (before, data) if data is not None else None
+                    yield raw, path, (before, data) if before is not None and data is not None else None
 
 
 def repository_snapshot_id(repo_root: str | Path) -> str:
     """Return a local fence identity for HEAD and dirty source content."""
     root = Path(repo_root).expanduser().resolve(strict=True)
-    from .repo_knowledge import _git_checkout_generation
+    from .repo_plan.storage import _git_checkout_generation
     from .repo_git_identity import cached_git_checkout_generation
     from .process_utils import clean_git_env, hidden_run_kwargs, run_hidden
     from .repo_plan.schema_validation import RepoPlanValidationError
@@ -274,7 +278,7 @@ def repository_snapshot_id(repo_root: str | Path) -> str:
     canonical_state_exclusions = CANONICAL_PROGRESS_GIT_EXCLUSIONS
     untracked_exclusions = [*canonical_state_exclusions, ":(exclude).serena/**"]
 
-    def run_path_inventory(args: list[str]):
+    def run_path_inventory(args: list[str]) -> subprocess.CompletedProcess[Any]:
         return run_hidden(
             args, capture_output=True, timeout=10.0,
             max_output_bytes=MAX_SOURCE_PATH_INVENTORY_BYTES,

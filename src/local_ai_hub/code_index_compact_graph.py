@@ -31,6 +31,7 @@ _SCHEMA = (
         root TEXT NOT NULL,path TEXT NOT NULL,content_id INTEGER NOT NULL,
         PRIMARY KEY(root,path)) WITHOUT ROWID""",
     "CREATE INDEX IF NOT EXISTS compact_graph_file_content ON compact_graph_files(content_id)",
+    "CREATE INDEX IF NOT EXISTS compact_graph_content_counts ON compact_graph_contents(id,ref_count,edge_count)",
     """CREATE TABLE IF NOT EXISTS compact_graph_terms(
         term TEXT NOT NULL,content_id INTEGER NOT NULL,roles INTEGER NOT NULL,
         PRIMARY KEY(term,content_id)) WITHOUT ROWID""",
@@ -57,10 +58,12 @@ class CompactCodeGraph:
         if not all(isinstance(value, str) and value for value in (root, path, content_hash, analyzer_version, language)):
             raise ValueError("file and content identities must be nonempty strings")
         # Preserve source order for SQL queries that sort only by line.
-        ref_rows = [tuple(row) for row in refs]
-        edge_rows = [tuple(row) for row in edges]
+        ref_rows = list(refs)
+        edge_rows = list(edges)
         if any(len(row) != 3 for row in ref_rows) or any(len(row) != 6 for row in edge_rows):
             raise ValueError("invalid relation row")
+        ref_rows = [(row[0], row[1], row[2]) for row in ref_rows]
+        edge_rows = [(row[0], row[1], row[2], row[3], row[4], row[5]) for row in edge_rows]
         raw = json.dumps([ref_rows, edge_rows], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(raw) > self.max_payload_bytes:
             raise ValueError("relation payload exceeds configured limit")
@@ -80,11 +83,14 @@ class CompactCodeGraph:
                             or sorted(map(tuple, previous_edges)) != sorted(edge_rows)):
                         raise ValueError("conflicting relations for the same content identity")
             else:
-                content_id = con.execute(
+                inserted_id = con.execute(
                     "INSERT INTO compact_graph_contents(content_hash,analyzer_version,language,digest,payload,ref_count,edge_count) "
                     "VALUES(?,?,?,?,?,?,?)", (content_hash, analyzer_version, language, digest, zlib.compress(raw, 6),
                                             len(ref_rows), len(edge_rows)),
                 ).lastrowid
+                if inserted_id is None:
+                    raise RuntimeError("insert did not return a content ID")
+                content_id = inserted_id
                 terms: dict[str, int] = {}
                 for name, _line, _kind in ref_rows:
                     terms[name] = terms.get(name, 0) | REF_NAME
@@ -153,10 +159,16 @@ class CompactCodeGraph:
         self.connection.create_function("compact_graph_json", 2, self._payload_text, deterministic=True)
 
     def counts(self, root: str | None = None) -> tuple[int, int]:
-        where = " WHERE f.root=?" if root is not None else ""
+        # For global totals pin the join order so SQLite scans the compact
+        # covering index instead of looking up every row beside its payload.
+        # Each mapping still contributes separately, including shared content.
+        source = (
+            "FROM compact_graph_contents c CROSS JOIN compact_graph_files f ON c.id=f.content_id"
+            if root is None else
+            "FROM compact_graph_files f JOIN compact_graph_contents c ON c.id=f.content_id WHERE f.root=?"
+        )
         row = self.connection.execute(
-            "SELECT COALESCE(SUM(c.ref_count),0),COALESCE(SUM(c.edge_count),0) "
-            "FROM compact_graph_files f JOIN compact_graph_contents c ON c.id=f.content_id" + where,
+            "SELECT COALESCE(SUM(c.ref_count),0),COALESCE(SUM(c.edge_count),0) " + source,
             (root,) if root is not None else (),
         ).fetchone()
         return int(row[0]), int(row[1])

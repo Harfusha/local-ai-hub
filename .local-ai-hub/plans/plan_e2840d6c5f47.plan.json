@@ -47,7 +47,7 @@
         "Native Ollama compatibility business results: /api/show must use installed provider metadata and digest evidence; /api/ps must expose only observed resident identity/context/placement and preserve unknown or incomplete values. Synthetic route tests do not prove live provider or inference behavior.",
         "Business-level Ollama loopback: one local HTTP flow must exercise GET /api/tags and /api/ps, POST /api/show and POST /api/chat, then assert a completed assistant result and usage fields. Synthetic proxy fixtures do not prove live provider dispatch or model inference."
       ],
-      "blocker": "No native Ollama model is resident. Do not load/infer solely to manufacture a warm alias proof. Installed source identity, native UI lifecycle, hosted CI and remaining audit findings remain unverified.",
+      "blocker": "Grouped gate ran 111 selectors successfully as diagnostics, covering 137 operations, but concurrent checkout changes invalidated all accepted evidence. 342 confirmed operations lack reviewed bindings; 25 are excluded. A short 17-test gate/benchmark preflight run passed on stable candidate 892f4dbe7cec1113e900b4bcf9dcb3bd108fd218ad38a5edd9715db7b584d603. Broader focused run 57 passed, 1 skipped but candidate changed.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -65,7 +65,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030, 031–048, 049–075, 076–112, 113–140, audit rounds 3–6, plans and handoffs. Carry forward only current items. Preserve authentic history and receipts; report every remaining NOT_VERIFIED or fail-closed state with its evidence and resolution condition.\n\nCurrent user steering is authoritative over historical publication/release text in the broader plan: work only in the existing master checkout, preserve dirty and staged work, and do not create branches/worktrees/stashes, commit, push, release, install, restart services, pull models, or read/change real user data. Core owns backend, shared contracts, instructions, docs and tests; do not edit desktop-owned paths. Run targeted tests serially and use source/test/runtime evidence labels. Keep model role separate from model identity; preserve fine-tuned embeddings/preprocessing/reranker. Integrate adaptive hardware-aware model selection and actual runner capabilities without unqualified model promotion, silent context/modality reduction, or fabricated resource telemetry. Record concrete scenario, cause, changed paths, targeted verification, actual wiring and remaining boundary in Core00-integrace.md. No live adoption, user data, running installation or qualified model comparison without permitted direct evidence.",
       "kind": "code",
-      "next_action": "Revalidated both local Ollama compatibility cases after sync on current master HEAD 36fcb9d9aa477209e6487c1102a2c50189729d8d: `python -B -m pytest -n 0 -q --tb=short tests/unit/test_http_ollama_compat.py::test_ollama_compat_routes_work_over_local_http tests/unit/test_http_ollama_compat.py::test_alias_tags_show_ps_rebind_execution_identity_by_digest` = 2 passed in 4.00s. Current test SHA256 c395517f0723c78ffec80518964b44fcff0fa89efd347096c28e967e824d51b7; current source SHAs http_ollama_compat.py 33a5186554117cb54ea01d076f8621f3fac9571fa866df107b2f3e0833c0fa46, http_routes_post.py 165bb3ce8ad42fba8a2984fb78dc422586334ad04cd7037c9450dab03ea3a029, http_server.py d6e0de63b0c7fc8583608a01b4b8ed9be57e69cea24534bc50f83faa1f0afdd5, ollama.py 4f2469aa8c051f59812e11c72a24d25a1dc493b2115f3b1586d59a5896fbb077. Synthetic route/alias flow only. Live metadata read found native Ollama 14/14 digest tags and zero residents; Hub 17 rows with 14 digests and zero residents. Runtime is 8.2.1, not proven bound to HEAD; warm alias execution and inference remain open.",
+      "next_action": "Coordinate a stable checkout window for full candidate acceptance; continue remaining audit and installed gates when available.",
       "results": [
         {
           "evidence_id": "d0e6b367e510f9469cd7cb79d54646c4e8f9f5613e667b9257e6ee6bd7865c89",
@@ -97,12 +97,12 @@
         "Final integrated revision passes release, focused migration/contract/generator/provider checks, with live runtime/provider acceptance recorded separately."
       ],
       "accountable_role": "primary-agent",
-      "blocker": "RELEASE.json is release-candidate; strict release requires production-ready. Workspace release check also reports 939 runtime/build payloads. Native rendering, hosted CI, complete 19-path bundle and operator deployment remain unverified.",
+      "blocker": "Exhaustive native pointer sweep passed in 289.01s on unchanged candidate 6577e71be738e171748e9750a0ca3e201774924aae625b124ddd597c9cb2860d. All 73 native route fixture captures passed on 0c03c2fb8494236677fca2790afed9e600c9310e6fa18141a9ae8890bcdf6573. Installed upgrade/rollback and hosted CI remain unverified.",
       "clarifications": [],
       "depends_on": [],
       "description": "New user-approved scope (2026-11-24): remove obsolete runtime compatibility and repository ballast; upgrades convert supported prior state through explicit versioned migrations; unify MCP/provider/skill/instruction surfaces and docs. Execute from docs/superpowers/plans/2026-11-24-local-ai-hub-canonical-cleanup.md; initial source findings in docs/audits/2026-11-24-local-ai-hub-canonical-cleanup.md. Preserve current user work and reconcile active scoped plans before overlapping edits.",
       "kind": "code",
-      "next_action": "Verify native desktop build/rendering and installed inference when shared resources permit. Python compileall passed. A stable 4348-file source snapshot failed strict release status only.",
+      "next_action": "Verify installed upgrade/rollback and hosted exact-candidate CI; native fixture evidence does not establish installed behavior.",
       "order": 8,
       "results": [
         {
@@ -172,7 +172,7 @@
         "Each client has separate dynamic handshake evidence.",
         "Shadow evaluation has representative labels and adjudication; identity/quality limits remain explicit."
       ],
-      "blocker": "Native accessibility state unavailable; installed runtime is 8.2.1 and not proven to match current source candidate. Need supported UI state access and candidate-bound native flow evidence.",
+      "blocker": "Minimal MCP search provenance and reauthorized source recovery passed real stdio regression. Joint model HTTP, Laya HTTP/MCP and MCP recovery tests passed 12/12. Desktop source changed after earlier fixture proof; installed acceptance remains open.",
       "clarifications": [],
       "depends_on": [
         {
@@ -182,7 +182,7 @@
       ],
       "description": "Verify login persistence and scheduled-task registration without duplicate Hub; restart Codex/Antigravity separately and prove live MCP handshake. Compare preserved instructions and inspect plugins through supported management. Close endpoint-routing shadow gaps with representative proposed/not_proposed data, double independent review and adjudication. Concrete IDE/client adapters remain deferred.",
       "kind": "code",
-      "next_action": "Read-only native UI check: Local AI Hub window was present, but CUA getApp returned `Accessibility state unavailable for window 2239044`. CIM identifies running PID 69900 at bin/desktop/8.2.1/local-ai-hub-desktop.exe, created 2026-12-27 00:30:12; binary SHA256 C7D8B979E5EB453F68B89EE096E6A72C17EBDE2DF16296B2F6B66BA4C8298B98. One live local_ai_status read returned HTTP 200, version 8.2.1, hub_online=true, degraded=false, active_model=null, mcp_accounting queue_depth=0, request_id=req_ea5ec558ff7e. VRAM telemetry remained stale/sample_pending. Runtime is 8.2.1, not proven bound to source HEAD 2d4087b0; native UI state remains unavailable. No UI action, install, restart or inference.",
+      "next_action": "Revalidate updated desktop candidate and separately verify installed native UI and host-neutral acceptance.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -217,12 +217,12 @@
         "Measure integrity-hash checks at process start, genuine same-role weight replacement, and ordinary model switching. Ordinary switching must not repeat checks; use isolated counters/fixtures without modifying model files.",
         "For every claim distinguish current-source review, isolated test, installed runtime, real desktop UI, and production evidence. Preserve other owners' dirty WIP. No old patch replay, unattended deployment, destructive change, restart, model pull, training, or heavy benchmark without separate authorization and coordination."
       ],
-      "blocker": "Installed source-candidate identity, full native UI pagination/selection/error-state parity, runtime lifecycle and hosted CI remain unverified.",
+      "blocker": "Crosswalk HUB-001–140 reconciled against available historical handoffs and generator in docs/PLAN_TASK_RECONCILIATION_2026-12-16.md. Original individual criteria for HUB-003/004/030 remain unknown; historical claims and conflicting numbering are explicitly separated from current proof. Live and cross-platform gates remain open.",
       "clarifications": [],
       "depends_on": [],
       "description": "Crosswalk all current design specs (16 files at this checkout, including the 2026-11-19 managed-autoupdates spec), docs/superpowers/plans, audit rounds 1-6 and HUB-001-140, status/missing-work documents, all persisted plan records, and handoffs. Compare every claim with current HEAD and live task evidence. Mark DONE/OPEN/BLOCKED/SUPERSEDED with source and exact evidence. Preserve original task criteria and deduplicate overlap, especially HUB-001-030 across plan_8a8d211b8ccc and plan_a543955bee5d.\n\nF7 checkpoints are recorded in docs/REPO_WIDE_END_TO_END_AUDIT_2026-12-16.md and task_ops_release. Current isolated wheel smoke validates packaged source plus real local HTTP readiness; it does not prove a prior operator installation upgrade, service-manager registration or hosted CI. Prior service start and readiness now gate rollback confirmation.",
       "kind": "code",
-      "next_action": "Current candidate real loopback coverage on HEAD 2d4087b0 passed the All Projects MCP-over-HTTP two-page/cursor invalidation flow, response-budget continuation and membership-fence cases 3/3 in 6.36 s. This proves backend/MCP route behavior for a synthetic two-root inventory, not installed desktop pagination or 64-root UI selection. Keep source identity and native UI parity open.",
+      "next_action": "Recover original individual requirements for HUB-003/004/030 if available; validate remaining acceptance against current candidate and installed native/host evidence.",
       "results": [
         {
           "evidence_id": "2efbd29a9751e011906d430f5d7b4257e779f0b7ee571f9b998cc62c2236c6bb",
@@ -285,7 +285,7 @@
         "Evaluation reports candidate evidence without implicitly activating or promoting a model.",
         "Model/category promotion and training occur only through their explicit approved workflow."
       ],
-      "blocker": "Independent paired labels and verified live runtime evidence remain unavailable. Operator review required; no rollout.",
+      "blocker": "Seven scoped Laya HTTP/MCP behavior tests passed with explicit curation defaults. Independent paired labels and verified live runtime remain unavailable; no rollout.",
       "clarifications": [],
       "depends_on": [
         {
@@ -295,7 +295,7 @@
       ],
       "description": "Verify explicit candidate inventory, authentic example/outcome links, provenance, independent labels, and group-safe paired evaluation. Ordinary configured Laya advisory remains available without candidate evaluation receipts. Model/category promotion or training remains a separate explicit decision; evaluation results describe evidence and do not silently promote.",
       "kind": "code",
-      "next_action": "F5 promotion review now requires predeclared languages as well as categories and verified runtime. Descriptive threshold results remain available. Policy and focused runtime identity tests passed 17/17; protocol updated.",
+      "next_action": "Verify candidate promotion with independent paired labels and verified live runtime when available.",
       "results": [
         {
           "evidence_id": "1c3b025609175089a25aa84cac62758cdf9dee8afd2aded32bf4a27ae77bf217",
@@ -322,7 +322,7 @@
         "External platform/model/browser/GPU/host gates pass or name concrete unblock conditions.",
         "Published/release status follows required gates; no false green."
       ],
-      "blocker": "Hosted exact-candidate CI and operator-installed upgrade/service rollback remain unverified.",
+      "blocker": "Latest source snapshot failed closed while copying tests/unit/test_repository_analysis_mcp_http.py because it changed. Earlier unchanged source c8334118ca30f8a0da9ae24fd07a061368fe31e765dfaa30872d0c715e266352 passed all source checks except release-status. RELEASE.json remains release-candidate. Stable current release, hosted CI/signing and installed upgrade/rollback remain unverified; no deployment authorized.",
       "clarifications": [],
       "depends_on": [
         {
@@ -348,7 +348,7 @@
       ],
       "description": "Inspect fresh logs/statuses; validate quarantine database metadata only; keep detailed telemetry Off; use audit APIs for lease status and release nothing without exact new consent. Resolve trusted receipt bridge limitations. After all fixes settle, run targeted fresh tests and required release_check, compileall, critical suite, selftest, platform/CI/package/wheel/sdist provenance gates for exact final SHA.",
       "kind": "code",
-      "next_action": "Installer rejects duplicate targets and caller-supplied ownership manifests before stopping runtime. Isolated recovery tests 58/58; audit records hashes. Validate installed upgrade and rollback on approved candidate.",
+      "next_action": "Verify hosted exact-candidate CI/signing and operator-approved disposable installed upgrade/rollback.",
       "results": [
         {
           "evidence_id": "44282561286",
@@ -386,11 +386,12 @@
         "Service cap and project state return to intended values after evidence.",
         "Effective AdamPC role routing is verified: MiniCPM5 15B for fast, draft, background and context relevance; Basalt STQ3 for heavy/general/reasoning/OpenCode; Qwen9B NVFP4 for vision; Qwen3.5 4B for preprocessing. Configured values, installed route and successful provider execution are separate gates.",
         "AdamPC must not implicitly select, pull or benchmark retired qwen2.5-coder:3b; explicit requests fail before backend dispatch. Other hardware profiles retain only capability-qualified routes.",
+        "Qwen3.5 4B preprocessing inference on AdamPC runs on GPU; do not route this model to CPU. Verify actual placement from runtime evidence.",
         "STQ3 path and runtime identity are rechecked before native use. Never substitute STQ4 without same-role workload qualification. Existing fine-tuned embeddings and reranker stay unchanged.",
         "Laya device preference follows NPU, GPU, iGPU, CPU where the exact provider supports each device. Embedding/reranker NPU routes and fallback require real capability and same-workload quality evidence; no silent CPU/iGPU promotion.",
         "Hash model/runtime assets at process start or actual same-role artifact replacement, not during ordinary model switching. Process-bound evidence must prove runtime identity and actual device placement."
       ],
-      "blocker": "No native Ollama model is resident. Warm alias/context execution cannot be proved without model load/inference. Installed source identity remains unproven; show verbose/context projection is a current concrete gap. Native UI candidate binding and hosted CI remain open.",
+      "blocker": "Read-only Hub status req_ace159426c9e reports online, active qwen3-vl:4b-instruct-q4_K_M, nominal VRAM. Six selected installed on-disk modules match checkout SHA256 (HTTP server, scheduler, Magnitude, tiered, MCP, Agent OS); process started after their current mtimes. In-memory/full candidate identity and requested Qwen preprocessing workload remain unproven. No restart or inference performed.",
       "clarifications": [],
       "depends_on": [
         {
@@ -400,7 +401,7 @@
       ],
       "description": "Resolve the release-copy/source mismatch using the supported service update path. Preserve state/config/provider and Active mode. Verify actual Hub process identity, background progress, file-card enrichment, RAG embedding space and a fresh query; restore cap 7 only after progress. Recheck Klinika SQLite write-budget/selector findings and endpoint reliability on current runtime.",
       "kind": "code",
-      "next_action": "Current source review found `show_response(runtime, model, ...)` accepts no `verbose` argument and always sends `/api/show` payload with only `model` (http_ollama_compat.py SHA256 33a5186554117cb54ea01d076f8621f3fac9571fa866df107b2f3e0833c0fa46). In one read-only live comparison, native POST /api/show with verbose=true returned `minicpm5_moe.context_length`; Hub POST /api/show with same model and verbose=true returned matching digest but no model_info context key. Route caller must preserve explicit verbose option and have candidate-bound regression before closing metadata parity. Separate 2026-12-28 live snapshot: native tags 14/14 digest, Hub tags 17 rows/14 digests; both ps responses 0 residents. No inference, load, pull or restart. Source test flow and alias tests passed 2/2 on HEAD 36fcb9d9aa477209e6487c1102a2c50189729d8d.",
+      "next_action": "Verify managed runtime with authorized real Qwen3.5 4B Q4 GPU preprocessing; retain actual placement and completed workload evidence.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -413,6 +414,17 @@
       "title": "Align managed Hub runtime with current preprocessing source",
       "work_phase": "verification",
       "work_status": "in_progress"
+    },
+    "task_visual_hub": {
+      "acceptance_criteria": [],
+      "blocker": null,
+      "clarifications": [],
+      "depends_on": [],
+      "description": "",
+      "kind": "code",
+      "next_action": "Scoped native fixture proof: desktop source SHA256 b8988657e0b2a2c88396f5d4178d5bb7caa223441ce9abc2019c74fe6d020492, binary SHA256 562811f8d6c48757535b9a85fca8e97d7204eb724de249a285354bc28df82127. Offline build, 10 focused tests, 73-route render and pointer sweep passed. Report desktop/target/final-route-proof-a1fc30383a2e4fa99bb3d6783ad95631/report.json. Whole checkout changed outside desktop; installed/live acceptance remains separate.",
+      "title": "Native Hub visual hierarchy and interaction redesign across all areas",
+      "work_status": "completed"
     }
   },
   "title": "Unified Local AI Hub completion plan"

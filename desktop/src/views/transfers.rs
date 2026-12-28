@@ -320,6 +320,7 @@ fn render_export_index(
         _ => theme::muted(ui),
     };
     ui.horizontal_wrapped(|ui| {
+        ui.label(theme::title(translations::text(locale, "Project export readiness"), 18.0));
         theme::badge(ui, translations::text(locale, label), color);
         if matches!(
             index.state,
@@ -361,7 +362,19 @@ fn render_export_index(
         .wrap(),
     );
     let Some(project) = index.project else { return };
-    ui.add_space(6.0);
+    if let Some(progress) = export_progress(project) {
+        let caption = format!("{} · {progress:.0}%",
+            translations::text(locale, "Last observed index progress"));
+        if ui.available_width() >= 440.0 {
+            ui.horizontal(|ui| {
+                ui.small(caption);
+                theme::meter(ui, progress / 100.0, None, ui.available_width(), color);
+            });
+        } else {
+            theme::meter(ui, progress / 100.0, Some(&caption), ui.available_width(), color);
+        }
+    }
+    ui.add_space(4.0);
     let metrics = [
         (
             translations::text(locale, "File references"),
@@ -400,23 +413,45 @@ fn render_export_index(
                 ui.add(
                     egui::Label::new(theme::title(export_count(project, key, locale), 18.0)).wrap(),
                 );
+                // Chunks are not files. Only file-based counts share this denominator.
+                if matches!(*key, "file_cards" | "rag_files") {
+                    let coverage = project[*key].as_u64().zip(project["files"].as_u64())
+                        .filter(|&(done, total)| total > 0 && done <= total);
+                    if let Some((done, total)) = coverage {
+                        let fraction = (done as f64 / total as f64) as f32;
+                        let tint = if index.state == ExportIndexState::Stale {
+                            theme::muted(ui)
+                        } else {
+                            theme::series_color(ui, if *key == "file_cards" { 2 } else { 0 })
+                        };
+                        let percentage = format!("{:.1}%", fraction * 100.0);
+                        ui.horizontal(|ui| {
+                            let track_width = (ui.available_width() - 66.0).max(0.0);
+                            theme::progress_track(ui, fraction, track_width, tint)
+                                .on_hover_text(format!("{label} · {done} / {total}"));
+                            ui.label(egui::RichText::new(percentage).color(tint).size(12.0).strong());
+                        });
+                    }
+                }
             }
         });
-    }
-    if let Some(progress) = export_progress(project) {
-        ui.add_space(4.0);
-        ui.small(format!(
-            "{} · {progress:.0}%",
-            translations::text(locale, "Last observed index progress")
-        ));
-        theme::meter(ui, progress / 100.0, None, ui.available_width(), color);
     }
     let explanation = (index.state != ExportIndexState::Stale)
         .then(|| crate::records::project_current_detail(project))
         .flatten()
         .map(|(_, detail)| detail);
     if let Some(explanation) = explanation {
-        let text: String = explanation.chars().take(320).collect();
+        // The localized queue badge already states this. Keep other backend
+        // details, including queue explanations carrying additional context.
+        let text: String = if explanation == "Queued for worker execution" {
+            if records::project_state(project) == "queued"
+                && !snapshot.is_some_and(|s| s["enabled"] == false || s["paused"] == true) {
+                return;
+            }
+            translations::text(locale, "Queued to index").to_owned()
+        } else {
+            explanation.chars().take(320).collect()
+        };
         ui.add(
             egui::Label::new(egui::RichText::new(text).size(12.0).color(theme::muted(ui))).wrap(),
         );
@@ -936,12 +971,9 @@ impl Desktop {
                     translations::text(self.locale, "Maintenance"),
                     translations::text(self.locale, "Review cleanup and database maintenance in the dedicated Maintenance view."),
                 );
-                if ui
-                    .add_enabled(
-                        self.can_navigate(),
-                        egui::Button::new(translations::text(self.locale, "Open maintenance")),
-                    )
-                    .clicked()
+                if ui.add_enabled_ui(self.can_navigate(), |ui| {
+                    theme::primary_button(ui, translations::text(self.locale, "Open maintenance"))
+                }).inner.clicked()
                 {
                     if let Some((page, view)) = view_destination("Maintenance") {
                         self.open_destination(ctx, page, view);
@@ -1116,7 +1148,7 @@ impl Desktop {
             } else {
                 "Choose ZIP to import…"
             };
-            let field_label = ui.strong(translations::text(self.locale, path_label));
+            let field_label = ui.label(theme::title(translations::text(self.locale, path_label), 18.0));
             let picker_text = translations::text(self.locale, picker_label);
             let mut selected_path = None;
             let mut picker_opened = false;
@@ -1197,44 +1229,52 @@ impl Desktop {
                 ));
             }
             if is_export {
-                ui.horizontal_wrapped(|ui| {
-                    let project_title = translations::text(self.locale, "Export project");
-                    let project = ui
-                        .add_enabled_ui(
-                            file_selected && project_selected,
-                            |ui| theme::primary_button(ui, project_title),
-                        )
-                        .inner
-                        .on_hover_text(translations::text(self.locale, "Save the selected project's indexes and cards. Requires a project and a new ZIP destination; existing files are never overwritten."));
-                    if project.clicked() {
-                        ctx.data_mut(|data| data.remove::<bool>(picker_status_id));
-                        self.confirm(
-                            project_title,
-                            request("bundle_export", json!({"file": archive_path, "root": self.repo, "confirmed": true})),
-                        );
-                    }
-                    if !project_selected {
-                        ui.label(translations::text(self.locale, "Choose a project to export its indexes and cards."));
-                    }
-                    ui.label(translations::text(
-                        self.locale,
-                        "Diagnostics export covers the entire Hub installation and all registered projects.",
-                    ));
-                    ui.small(translations::text(
-                        self.locale,
-                        "This encrypted archive may contain sensitive traces, paths, tasks, and memories. Store it privately and share it only with trusted recipients.",
-                    ));
-                    let diagnostics_title = translations::text(self.locale, "Export encrypted diagnostics");
-                    let diagnostics = ui
-                        .add_enabled(file_selected, egui::Button::new(diagnostics_title))
-                        .on_hover_text(translations::text(self.locale, "Save an encrypted support archive to a new ZIP path. No project is required; the password is shown in the result."));
-                    if diagnostics.clicked() {
-                        ctx.data_mut(|data| data.remove::<bool>(picker_status_id));
-                        self.confirm(
-                            diagnostics_title,
-                            request("diagnostics_export", json!({"file": archive_path, "root": self.repo, "confirmed": true})),
-                        );
-                    }
+                let columns = if ui.available_width() >= 700.0 { 2 } else { 1 };
+                ui.columns(columns, |areas| {
+                    let project = &mut areas[0];
+                    theme::series_card(project, 0).inner_margin(12).show(project, |ui| {
+                        ui.set_width(ui.available_width());
+                        let title = translations::text(locale, "Export project");
+                        if project_selected {
+                            ui.strong(project_context_name(&self.repo)).on_hover_text(&self.repo);
+                            ui.small(translations::text(locale, "Create a new archive at the selected ZIP path. Existing files are never overwritten."))
+                                .on_hover_text(translations::text(locale, "Save the selected project's indexes and cards. Requires a project and a new ZIP destination; existing files are never overwritten."));
+                        } else {
+                            ui.label(translations::text(locale, "Choose a project to export its indexes and cards."));
+                        }
+                        if ui.add_enabled_ui(file_selected && project_selected, |ui| {
+                            theme::primary_button(ui, title)
+                        }).inner.clicked() {
+                            ctx.data_mut(|data| data.remove::<bool>(picker_status_id));
+                            self.confirm(
+                                title,
+                                request("bundle_export", json!({"file": archive_path, "root": self.repo, "confirmed": true})),
+                            );
+                        }
+                    });
+                    let diagnostics = &mut areas[columns - 1];
+                    theme::series_card(diagnostics, 1).inner_margin(12).show(diagnostics, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.add(egui::Label::new(egui::RichText::new(translations::text(
+                            locale,
+                            "Diagnostics export covers the entire Hub installation and all registered projects.",
+                        )).strong()).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(translations::text(
+                            locale,
+                            "This encrypted archive may contain sensitive traces, paths, tasks, and memories. Store it privately and share it only with trusted recipients.",
+                        )).color(ui.visuals().warn_fg_color).size(12.0)).wrap());
+                        let title = translations::text(locale, "Export encrypted diagnostics");
+                        let action = ui.add_enabled(file_selected, egui::Button::new(title))
+                            .on_hover_text(translations::text(locale, "Save an encrypted support archive to a new ZIP path. No project is required; the password is shown in the result."));
+                        if action.clicked() {
+                            ctx.data_mut(|data| data.remove::<bool>(picker_status_id));
+                            self.confirm(
+                                title,
+                                request("diagnostics_export", json!({"file": archive_path, "root": self.repo, "confirmed": true})),
+                            );
+                        }
+                    });
                 });
             } else {
                 ui.label(translations::text(self.locale, "ZIP restores saved index data (file references, cards, search records), not source files. Keep source files in the target folder."));
@@ -1295,7 +1335,6 @@ impl Desktop {
         if is_export && project_selected {
             theme::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.strong(translations::text(self.locale, "Project export readiness"));
                 let snapshot = match self.snapshot_view.as_str() {
                     "Project and diagnostics archives" => self.snapshot.as_ref(),
                     "Export project" if self.service != Some(false) => self

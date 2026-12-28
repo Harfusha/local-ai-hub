@@ -10,10 +10,10 @@ def test_generated_guidance_does_not_require_routine_hub_rituals():
     skill = generate_skill_markdown({})
     assert "MANDATORY LOCAL AI HUB PRIORITIZATION" not in policy
     assert "MUST prioritize" not in policy
-    assert "Ordinary local work may use authorized native tools directly" in policy
+    assert "Use authorized native tools for inherently native" in policy
     assert "After edits, run the applicable indexed" not in skill
     assert "Before native discovery or validation" not in skill
-    assert "Focused native reads and checks may run directly" in skill
+    assert "native source reads only for unavailable or inherently native operations" in skill
     assert "call `local_ai_repo(action=\"context\", mode=\"adaptive\")` once" not in context_pack_guidance()
     assert "terminal=true" in policy and "retryable=false" in policy
 

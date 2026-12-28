@@ -49,14 +49,19 @@ def _status_capability_projections(owner: Any, *, light: bool) -> tuple[dict, di
         assist = config.get("_assist_manifest")
         return configured, assist if isinstance(assist, dict) else {}, "loaded_snapshot"
 
+    from .model_file_identity import model_file_stat_identity
+    cacheable = True
     try:
-        stat = path.stat() if path is not None else None
-        stamp = (str(path), stat.st_mtime_ns, stat.st_size) if stat else (str(path), None, None)
+        stamp = (str(path), model_file_stat_identity(path)) if path is not None else (None, None)
+    except FileNotFoundError:
+        stamp = (str(path), "missing")
     except OSError:
-        stamp = (str(path), None, None)
+        # Without a reliable change identity, refresh rather than reuse stale evidence.
+        stamp = None
+        cacheable = False
     cached = getattr(owner, "_status_capability_projections_cache", None)
     now = time()
-    if (cached is not None and cached[0] == stamp and cached[1] == projection_config
+    if (cacheable and cached is not None and cached[0] == stamp and cached[1] == projection_config
             and cached[4] <= now < cached[5]):
         return cached[2], cached[3], "loaded_snapshot"
 
@@ -86,7 +91,8 @@ def _status_capability_projections(owner: Any, *, light: bool) -> tuple[dict, di
         config_snapshot = deepcopy(projection_config)
     except (TypeError, ValueError, RecursionError):
         return manifest, assist, "refreshed"
-    owner._status_capability_projections_cache = (stamp, config_snapshot, manifest, assist, now, expires)
+    if cacheable:
+        owner._status_capability_projections_cache = (stamp, config_snapshot, manifest, assist, now, expires)
     return manifest, assist, "refreshed"
 
 
@@ -673,45 +679,23 @@ class AppStatusMixin:
                 resident_handle, resident_fallback, resident_diagnostic, deadline
             )
 
-            runtime_diagnostic: dict[str, Any] = {}
-            runtime_probe_started = time.monotonic()
-            online, runtime_healthy = dependency("runtime.online", self.runtime.is_online, False, runtime_diagnostic)
-            degraded = degraded or not runtime_healthy
-            dependency_status["runtime.online"] = {
-                "degraded": not runtime_healthy,
-                "deadline_ms": max(0, int(_STATUS_DEPENDENCY_TIMEOUT_SECONDS * 1000)),
-                "duration_ms": max(0, int((time.monotonic() - runtime_probe_started) * 1000)),
-                **runtime_diagnostic,
-            }
-            ollama_status = _online_probe_status(online, runtime_healthy)
-            version = read("runtime.version", self.runtime.version, None) if online else None
             native_settings = self.config.get("basalt", {})
             native_enabled = isinstance(native_settings, dict) and native_settings.get("enabled") is True
             native_owner = getattr(getattr(self.runtime, "fast", self.runtime), "basalt", None) if native_enabled else None
-            installed_snapshot = None
-            installed_available = None
-            if native_owner is not None and callable(getattr(self.runtime, "model_listing_inventory", None)):
-                # This replaces the existing installed-model probe, including
-                # on native-only systems whose legacy runtime is offline.
-                installed_snapshot = read("runtime.model_listing_inventory", self.runtime.model_listing_inventory,
-                                          {"complete": False, "models": []})
-                rows = installed_snapshot.get("models") if isinstance(installed_snapshot, dict) else None
-                installed_available = (isinstance(rows, list) and installed_snapshot.get("complete") is True
-                                       and all(isinstance(row, dict) and isinstance(row.get("name"), str)
-                                               and row["name"].strip() for row in rows))
-                installed = [row["name"] for row in rows] if installed_available else []
-            else:
-                installed = read("runtime.installed_models", self.runtime.installed_models, []) if online else []
-            resident = read("runtime.loaded_model_details", lambda: resident_model_snapshot(self.runtime, deadline=deadline), resident_fallback)
-            native_status = native_backend_summary(self.config, self.runtime, installed_snapshot, resident) if native_enabled else None
-            loaded_details = resident["loaded_model_details"]
-            loaded = [row["name"] for row in loaded_details]
-            # Every full-snapshot probe shares the deadline created at entry.
-            # Runtime availability cannot silently grant later probes a fresh budget.
+            native_inventory = native_owner is not None and callable(getattr(self.runtime, "model_listing_inventory", None))
+
+            # Submit independent probes before waiting. A slow inventory must
+            # not consume the shared deadline before local stats even start.
             from .preprocess_project_page import has_repository_scope
             preprocessing_stats = ((lambda: {"scope": "authorized_registered", "available": False})
                                    if has_repository_scope(self.config) else self.preprocessor.stats)
-            status_probes = {
+            runtime_probe_started = time.monotonic()
+            status_probes = {"runtime.online": (self.runtime.is_online, False)}
+            if native_inventory:
+                status_probes["runtime.model_listing_inventory"] = (
+                    self.runtime.model_listing_inventory, {"complete": False, "models": []}
+                )
+            status_probes.update({
                 "accelerators": (lambda: accelerator_status(self.config), _accelerator_status_fallback(self.config)),
                 "telemetry.summary": (lambda: self.telemetry.summary(scope=scope, _flush=False, session_limit=5), {}),
                 "model_execution": (self.services.model_policy.summary, {}),
@@ -738,11 +722,11 @@ class AppStatusMixin:
                 "code_intelligence": (self.external_tools.status, {}),
                 "debug_traces": (self.debug_traces.stats, {}),
                 "agent_state": (self._agent_state_summary, {"enabled": None, "status": "unavailable"}),
-            }
+            })
             for key, (callback, fallback) in status_probes.items():
                 diagnostic: dict[str, Any] = {}
                 dependency_deadline = deadline
-                if key in {"telemetry.summary", "ollama_profile", "agent_state", "recovery", "preprocessing"}:
+                if key in {"runtime.online", "telemetry.summary", "ollama_profile", "agent_state", "recovery", "preprocessing"}:
                     dependency_deadline = time.monotonic() + _status_dependency_timeout_seconds(key)
                 handle = _schedule_status_dependency(
                     callback,
@@ -757,6 +741,33 @@ class AppStatusMixin:
                     diagnostic=diagnostic,
                 )
                 pending_dependencies[key] = (handle, fallback, diagnostic, dependency_deadline)
+
+            online = read("runtime.online", self.runtime.is_online, False)
+            runtime_healthy = not dependency_status["runtime.online"]["degraded"]
+            dependency_status["runtime.online"]["duration_ms"] = max(
+                0, int((time.monotonic() - runtime_probe_started) * 1000)
+            )
+            degraded = degraded or not runtime_healthy
+            ollama_status = _online_probe_status(online, runtime_healthy)
+            version = read("runtime.version", self.runtime.version, None) if online else None
+            installed_snapshot = None
+            installed_available = None
+            if native_inventory:
+                # This replaces the existing installed-model probe, including
+                # on native-only systems whose legacy runtime is offline.
+                installed_snapshot = read("runtime.model_listing_inventory", self.runtime.model_listing_inventory,
+                                          {"complete": False, "models": []})
+                rows = installed_snapshot.get("models") if isinstance(installed_snapshot, dict) else None
+                installed_available = (isinstance(rows, list) and installed_snapshot.get("complete") is True
+                                       and all(isinstance(row, dict) and isinstance(row.get("name"), str)
+                                               and row["name"].strip() for row in rows))
+                installed = [row["name"] for row in rows] if installed_available else []
+            else:
+                installed = read("runtime.installed_models", self.runtime.installed_models, []) if online else []
+            resident = read("runtime.loaded_model_details", lambda: resident_model_snapshot(self.runtime, deadline=deadline), resident_fallback)
+            native_status = native_backend_summary(self.config, self.runtime, installed_snapshot, resident) if native_enabled else None
+            loaded_details = resident["loaded_model_details"]
+            loaded = [row["name"] for row in loaded_details]
             scheduler = read("scheduler", self.scheduler.status, {})
             accelerators = read(
                 "accelerators",

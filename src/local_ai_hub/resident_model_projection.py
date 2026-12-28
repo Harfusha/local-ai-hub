@@ -36,7 +36,7 @@ def resident_model_snapshot(runtime: Any, *, deadline: float | None = None) -> d
                 "placement_source": (
                     placement_source
                     if placement_observed and isinstance(placement_source, str) and placement_source in {
-                        "runner_memory_effective", "ollama_loaded_inventory",
+                        "runner_memory_effective", "ollama_loaded_inventory", "magnitude_native_lifecycle",
                     }
                     else "unknown"
                 ),
@@ -85,7 +85,7 @@ def resident_model_snapshot(runtime: Any, *, deadline: float | None = None) -> d
                     "in_place_context_resize": resize_capabilities["in_place_context_resize"],
                     "in_place_moe_placement_resize": resize_capabilities["in_place_moe_placement_resize"],
                 }
-            if backend in ("ollama", "llama.cpp-cpu", "llama.cpp-cuda", "llama.cpp-sycl", "llama.cpp-vulkan", "basalt-cuda"):
+            if backend in ("ollama", "llama.cpp-cpu", "llama.cpp-cuda", "llama.cpp-sycl", "llama.cpp-vulkan", "basalt-cuda", "magnitude"):
                 row["backend"] = backend
             details = entry.get("details")
             details = details if isinstance(details, dict) else {}

@@ -307,8 +307,9 @@ class BasaltProvider:
 
     @resident_relevance_stage("provider_request")
     def request_stream(self, endpoint: str, payload: dict[str, Any], *, deadline: float,
-                       should_stop: Callable[[], bool] | None = None, on_chunk=None,
-                       on_thinking=None, on_dispatch=None, effort: str | None = None) -> dict[str, Any]:
+                       should_stop: Callable[[], bool] | None = None, on_chunk: Callable[..., Any] | None = None,
+                       on_thinking: Callable[..., Any] | None = None, on_dispatch: Callable[..., Any] | None = None,
+                       effort: str | None = None) -> dict[str, Any]:
         if not self.supports(str(payload.get("model", ""))) or self.runtime.ready is None:
             return _native_request_failure({"error": "Basalt model is not scheduler-resident", "_lah_provider": PROVIDER}, sent=False)
         binding = self._loaded_proof_binding
@@ -406,9 +407,10 @@ class BasaltProviderRouter:
                 raise ValueError("Basalt model mapping identity mismatch")
             merged = {**common, **model_settings, "model": logical}
             if experimental_mini(logical):
-                merged = configured_basalt_routes(config).get(logical)
-                if merged is None:
+                mini_route = configured_basalt_routes(config).get(logical)
+                if mini_route is None:
                     raise ValueError("Invalid experimental MiniCPM route")
+                merged = mini_route
             if detected is None:
                 profile = config.get("hardware", {})
                 requested = str(profile.get("profile", "auto")) if isinstance(profile, dict) else "auto"
@@ -531,7 +533,7 @@ class BasaltProviderRouter:
     def request_stream(self, endpoint: str, payload: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
         model = payload.get("model")
         provider = self.provider_for_model(model) if isinstance(model, str) else None
-        if provider is None or not self.ready_for_model(model):
+        if provider is None or not isinstance(model, str) or not self.ready_for_model(model):
             return _native_request_failure({"error": "Basalt model is not scheduler-resident", "_lah_provider": PROVIDER}, sent=False)
         return provider.request_stream(endpoint, payload, **kwargs)
 
