@@ -231,11 +231,18 @@ def test_shared_alias_reuses_same_recovery_and_rejects_conflicting_context(tmp_p
     assert router.unload_model("other") and not router._active_recoveries
     config = {"server": {"state_dir": str(tmp_path)}, "llama_cpp": router.settings}
     runtime = LlamaCppManagedRuntime(config)
+    # The router may refer to an external shared alias, but writing a managed
+    # preset must reject duplicate registrations even at identical context.
+    with pytest.raises(ValueError, match="Duplicate managed llama.cpp served alias"):
+        runtime._write_preset()
+    assert not (runtime.runtime_dir / "hub.models.ini").exists()
+    router.settings["models"]["other"]["served_model"] = "other"
     runtime._write_preset()
-    assert runtime._recovery_routes["fake"]["served_model"] == runtime._recovery_routes["other"]["served_model"]
+    assert runtime._recovery_routes["fake"]["served_model"] != runtime._recovery_routes["other"]["served_model"]
     original_preset = (runtime.runtime_dir / "hub.models.ini").read_bytes()
+    router.settings["models"]["other"]["served_model"] = "original"
     router.settings["models"]["other"]["context_length"] = 16384
-    with pytest.raises(ValueError, match="Conflicting context_length"):
+    with pytest.raises(ValueError, match="Duplicate managed llama.cpp served alias"):
         runtime._write_preset()
     assert (runtime.runtime_dir / "hub.models.ini").read_bytes() == original_preset
 
@@ -261,6 +268,10 @@ def test_multimodal_alias_never_gets_text_only_recovery(tmp_path):
     })
     runtime.model_dir.mkdir(parents=True)
     (runtime.model_dir / "projector.gguf").write_bytes(b"GGUF-fixture")
+    with pytest.raises(ValueError, match="Duplicate managed llama.cpp served alias"):
+        runtime._write_preset()
+    assert not (runtime.runtime_dir / "hub.models.ini").exists()
+    del runtime.llama_config["models"]["shared-text"]
     runtime._write_preset()
     preset = (runtime.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
     assert "[image]" in preset and "mmproj = " in preset
