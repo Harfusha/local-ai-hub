@@ -1020,17 +1020,44 @@ def _switch_return_observations(statement: Any, name: Any, source_bytes: bytes) 
         return []
     results: list[dict[str, Any]] = []
     flow_complete = True
+    comment_types = {"comment", "line_comment", "block_comment"}
+    label_types = {"switch_label", "case_switch_label", "default_switch_label", "case_label", "default_label"}
+
+    def direct_literal_return(children: list[Any]) -> bool:
+        if len(children) != 1 or children[0].type != "return_statement":
+            return False
+        values = [child for child in children[0].named_children if child.type not in comment_types]
+        if len(values) != 1:
+            return False
+        value = values[0]
+        for _ in range(8):
+            if value.type not in {"expression_list", "parenthesized_expression"}:
+                break
+            if len(value.named_children) != 1:
+                return False
+            value = value.named_children[0]
+        if value.type in {"true", "false", "null", "null_literal", "boolean", "boolean_literal", "nil",
+                          "number", "number_literal", "integer", "integer_literal", "decimal_integer_literal",
+                          "hex_integer_literal", "octal_integer_literal", "binary_integer_literal", "int_literal",
+                          "float", "float_literal", "real_literal", "decimal_floating_point_literal",
+                          "hex_floating_point_literal"}:
+            return not value.named_children
+        return (value.type in {"string", "string_literal", "encapsed_string", "interpreted_string_literal",
+                               "raw_string_literal", "character_literal", "char_literal"}
+                and all(child.type in {"string_content", "string_fragment", "string_literal_content",
+                                       "interpreted_string_literal_content", "raw_string_literal_content",
+                                       "character_literal_content", "escape_sequence"}
+                        for child in value.named_children))
+
     case_types = {"switch_case", "switch_default", "switch_section", "switch_block_statement_group",
                   "expression_case", "default_case", "case_statement", "default_statement"}
     for arm in (child for child in block.named_children if child.type in case_types):
         before_arm = len(results)
-        label_count = sum(
-            child.type in {"switch_label", "case_switch_label", "default_switch_label", "case_label", "default_label"}
-            for child in arm.named_children
-        )
+        label_count = sum(child.type in label_types for child in arm.named_children)
         if label_count > 1:
             flow_complete = False
         quote = _node_text(arm, source_bytes)
+        label_node = None
         if re.match(r"^default\s*:", quote):
             pattern = "default"
         else:
@@ -1049,6 +1076,20 @@ def _switch_return_observations(statement: Any, name: Any, source_bytes: bytes) 
             if not re.match(r"^case\s+" + re.escape(pattern) + r"\s*:", quote):
                 flow_complete = False
                 continue
+        statements = []
+        for child in arm.named_children:
+            if child == label_node or child.type in label_types | comment_types:
+                continue
+            if child.type == "statement_list":
+                statements.extend(grandchild for grandchild in child.named_children
+                                  if grandchild.type not in comment_types)
+            else:
+                statements.append(child)
+        # A visible return somewhere in a case is still a literal source
+        # observation. It is not a complete branch if another statement could
+        # execute first, change control flow, or make the return unreachable.
+        if not direct_literal_return(statements):
+            flow_complete = False
         children = list(arm.named_children)
         children.extend(grandchild for child in arm.named_children if child.type == "statement_list"
                         for grandchild in child.named_children)
