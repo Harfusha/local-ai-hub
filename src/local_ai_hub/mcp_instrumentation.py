@@ -382,6 +382,7 @@ def _record_tool_accounting(
     event_id: str = "", duration_ms: float = 0.0, call_success: bool | None = None,
     include_request_id: bool = False, attribution_request_id: str = "",
     record_agent_diagnostics: bool = False,
+    _wire_response_receipt: tuple[Any, int] | None = None,
 ) -> None:
     services_module = _get_services_module()
     if not telemetry_mode_settings(services_module.CFG)[1]:
@@ -395,6 +396,7 @@ def _record_tool_accounting(
         event = services_module.finalize_tool_accounting(
             tool_name=tool_name, arguments=arguments, response=response, measured=measured,
             schema_tokens_est=services_module._CATALOG_ACCOUNTING_ESTIMATE, metadata=metadata,
+            **({"_wire_response_receipt": _wire_response_receipt} if _wire_response_receipt is not None else {}),
         )
         # Token estimation above uses the actual submitted names/arguments;
         # only canonical low-cardinality labels leave this accounting boundary.

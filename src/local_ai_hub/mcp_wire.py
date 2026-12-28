@@ -814,6 +814,17 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
                 ):
                     return bounded
         arguments = {**arguments, "max_response_tokens": None}
+    request_token_estimate: int | None = None
+
+    def estimate_request_once() -> int:
+        # Prefix fitting is synchronous and changes response candidates, not
+        # the bound request. Estimate that one request only when accounting
+        # actually needs it, independently for each fitter invocation.
+        nonlocal request_token_estimate
+        if request_token_estimate is None:
+            request_token_estimate = services_module.tool_request_tokens(name, arguments)
+        return request_token_estimate
+
     original_value = value
     if name == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_"):
         value = services_module._task_private_state_projection(value)
@@ -1622,7 +1633,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
         name == "local_ai_repo" and action in {"code_index", "search"} and isinstance(value, dict)
     ) else None
     if isinstance(items, list) and value.get("success") is True:
-        request_tokens = services_module.tool_request_tokens(name, arguments)
+        request_tokens = estimate_request_once()
 
         def finalize_page_wire(candidate: dict[str, Any]) -> bool:
             # Select the prefix using the stabilized wire, including its accounting fields.
@@ -1718,7 +1729,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
                 candidate["response_budget"]["truncated"] = returned < original_tokens
                 accounting = candidate.get("token_efficiency")
                 if isinstance(accounting, dict):
-                    accounting["protocol_tokens_est"] = services_module.tool_request_tokens(name, arguments) + returned
+                    accounting["protocol_tokens_est"] = estimate_request_once() + returned
                     baseline = accounting.get("baseline_tokens_est")
                     if isinstance(baseline, int) and not isinstance(baseline, bool):
                         signed_delta = baseline - returned
@@ -1903,7 +1914,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
             if isinstance(candidate, dict):
                 accounting = candidate.get("token_efficiency")
                 if isinstance(accounting, dict):
-                    accounting["protocol_tokens_est"] = services_module.tool_request_tokens(name, arguments) + returned_tokens
+                    accounting["protocol_tokens_est"] = estimate_request_once() + returned_tokens
                     baseline = accounting.get("baseline_tokens_est")
                     if isinstance(baseline, int) and not isinstance(baseline, bool):
                         signed_delta = baseline - returned_tokens
@@ -2884,6 +2895,7 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
     # Task-memory responses can have a short human-readable text companion.
     # Keep that companion; JSON mirrors must match the structured result.
     budget = safe.get("response_budget")
+    request_token_estimate = None
     for _ in range(16):
         if mirror:
             text_payload = (
@@ -2901,7 +2913,9 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
             budget["returned_tokens"] = returned
         accounting = safe.get("token_efficiency")
         if isinstance(accounting, dict):
-            accounting["protocol_tokens_est"] = services_module.tool_request_tokens(name, arguments) + returned
+            if request_token_estimate is None:
+                request_token_estimate = services_module.tool_request_tokens(name, arguments)
+            accounting["protocol_tokens_est"] = request_token_estimate + returned
             baseline = accounting.get("baseline_tokens_est")
             if isinstance(baseline, int) and not isinstance(baseline, bool):
                 accounting["token_savings_delta_est"] = baseline - returned
@@ -3019,6 +3033,7 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
         # Reconcile the complete emitted envelope here, never the inner JSON
         # token count produced by the ordinary Python response projector.
         budget = candidate_value.get("response_budget") if isinstance(candidate_value, dict) else None
+        emitted_tokens = services_module.json_tokens(emitted_response)
         if isinstance(budget, dict):
             text_payloads = []
             raw_source_text = (
@@ -3037,7 +3052,7 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
                     if isinstance(payload, dict) and isinstance(payload.get("response_budget"), dict):
                         text_payloads.append((index, payload))
             for _ in range(16):
-                returned = services_module.json_tokens(emitted_response)
+                returned = emitted_tokens
                 budget["returned_tokens"] = returned
                 for index, payload in text_payloads:
                     payload["response_budget"]["returned_tokens"] = returned
@@ -3045,10 +3060,10 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
                         type="text", text=services_module.json_dumps(payload),
                     )
                 emitted_response["content"] = [item.model_dump(mode="json", exclude_none=True) for item in contents]
-                if services_module.json_tokens(emitted_response) == returned:
+                emitted_tokens = services_module.json_tokens(emitted_response)
+                if emitted_tokens == returned:
                     break
             result = (contents, candidate_value)
-        emitted_tokens = services_module.json_tokens(emitted_response)
         requested, _, _, enabled = services_module._response_budget(str(arguments.get("action") or name), {
             "max_response_tokens": arguments.get("max_response_tokens", 0),
             "response_profile": arguments.get("response_profile", ""), "tool": name,
@@ -3063,6 +3078,9 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
                 "structuredContent": candidate_value, "isError": False,
             }
             emitted_tokens = services_module.json_tokens(emitted_response)
+        # No further changes to this private wire occur below. The same final
+        # token receipt supplies quota and every pending accounting event.
+        wire_response_receipt = (emitted_response, emitted_tokens)
         adoption_items = pending_adoption.close()
         wire_duration_ms = (services_module.time.monotonic() - call_started) * 1000
         outcome = services_module._operation_outcome(candidate_value)
@@ -3085,8 +3103,10 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
                 else:
                     measured["gross_cloud_tokens_avoided_est"] = output_saved
                     measured["savings_breakdown"] = {"response_compaction": output_saved} if output_saved else {}
+            # finalize_tool_accounting computes the actual item request cost
+            # from its own arguments. A separate raw-outer protocol estimate
+            # in metadata was discarded by token_efficiency_metadata.
             metadata = dict(item["metadata"])
-            metadata["protocol_tokens_est"] = services_module.tool_request_tokens(name, arguments) + emitted_tokens
             item_response = item["response"]
             services_module._record_tool_accounting(
                 tool_name=item["tool_name"], arguments=item["arguments"], response=emitted_response,
@@ -3096,6 +3116,7 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
                 include_request_id=item.get("include_request_id", False),
                 record_agent_diagnostics=item.get("record_agent_diagnostics", False),
                 attribution_request_id=item.get("attribution_request_id", ""),
+                _wire_response_receipt=wire_response_receipt,
                 result_id_value=item_response["result_id"] if isinstance(item_response, dict) and "result_id" in item_response else "",
             )
         if not pending_accounting:
@@ -3108,7 +3129,7 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
                                                  event_id=event_id)
             services_module._record_tool_accounting(
                 tool_name=name, arguments=arguments, response=emitted_response, measured={},
-                metadata={"protocol_tokens_est": services_module.tool_request_tokens(name, arguments) + emitted_tokens},
+                metadata={}, _wire_response_receipt=wire_response_receipt,
                 event_id=event_id, duration_ms=wire_duration_ms, call_success=wire_success,
             )
         if pending_context_reuse:
