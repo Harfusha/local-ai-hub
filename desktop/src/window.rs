@@ -931,7 +931,8 @@ impl Desktop {
             && self.pending.is_none()
             && !self.installation_open
         {
-            if self.last_probe.elapsed() >= Duration::from_secs(30) {
+            let interval = refresh::health_probe_interval(self.health_probe_failures);
+            if self.last_probe.elapsed() >= interval {
                 self.last_probe = Instant::now();
                 if matches!(self.current(), "Overview" | "Runtime health") {
                     self.refresh(ctx);
@@ -944,7 +945,7 @@ impl Desktop {
                 }
             } else {
                 ctx.request_repaint_after(
-                    Duration::from_secs(30).saturating_sub(self.last_probe.elapsed()),
+                    interval.saturating_sub(self.last_probe.elapsed()),
                 );
             }
         }

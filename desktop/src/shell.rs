@@ -247,6 +247,16 @@ fn section_views(page: usize, query: &str, locale: crate::settings::Locale) -> V
         .collect()
 }
 
+fn section_search_target(query: &str, matches: &[usize]) -> Option<usize> {
+    if query.trim().is_empty() {
+        return None;
+    }
+    match matches {
+        [index] => Some(*index),
+        _ => None,
+    }
+}
+
 fn navigation_group_heading(
     locale: crate::settings::Locale,
     view: &str,
@@ -411,6 +421,7 @@ fn sync_navigation_search(
 impl Desktop {
     pub(super) fn shell_shortcuts(&mut self, ctx: &egui::Context) {
         if self.can_navigate()
+            && !ctx.egui_wants_keyboard_input()
             && !self.shell.command_open
             && !self.shell.project_open
             && !self.shell.results_open
@@ -1171,6 +1182,18 @@ impl Desktop {
                 localized(self.locale, "Find in this section"),
             )
         });
+        if query_response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+            let matches = section_views(self.page, &self.shell.navigation_query, self.locale);
+            if let Some(index) = section_search_target(&self.shell.navigation_query, &matches) {
+                self.shell.navigation_query.clear();
+                self.shell.navigation_reveal_pending = true;
+                self.open_destination(ctx, self.page, index);
+                if close_on_select {
+                    ui.close();
+                }
+                return;
+            }
+        }
         if !self.shell.navigation_query.is_empty()
             && ui
                 .small_button(localized(self.locale, "Clear section filter"))
@@ -1359,11 +1382,11 @@ impl Desktop {
             .filter(|&view| !self.shell.navigation_query.trim().is_empty()
                 || !is_duplicate_default_section_view(self.page, view, self.locale))
             .collect();
-        if submit_search && !self.shell.navigation_query.trim().is_empty() {
-            if let [index] = matches.as_slice() {
+        if submit_search {
+            if let Some(index) = section_search_target(&self.shell.navigation_query, &matches) {
                 self.shell.navigation_query.clear();
                 self.shell.navigation_reveal_pending = true;
-                self.open_destination(ctx, self.page, *index);
+                self.open_destination(ctx, self.page, index);
                 ctx.request_repaint();
                 return;
             }

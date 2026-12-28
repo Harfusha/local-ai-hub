@@ -1066,6 +1066,7 @@ struct Desktop {
     transfer_progress: Arc<Mutex<BTreeMap<u64, TransferProgress>>>,
     service: Option<bool>,
     probe_failed: bool,
+    health_probe_failures: u8,
     last_probe: Instant,
     auto_probe: bool,
     window_wake_health_check_due: bool,
@@ -1384,6 +1385,7 @@ impl Desktop {
             transfer_progress: Arc::new(Mutex::new(BTreeMap::new())),
             service: None,
             probe_failed: false,
+            health_probe_failures: 0,
             last_probe: Instant::now() - Duration::from_secs(30),
             auto_probe: true,
             window_wake_health_check_due: false,
@@ -1455,10 +1457,20 @@ impl Desktop {
         }
     }
 
+    fn record_health_result(&mut self, online: Option<bool>) {
+        self.health_probe_failures = if online == Some(true) {
+            0
+        } else {
+            self.health_probe_failures.saturating_add(1).min(4)
+        };
+    }
+
     fn confirm_overview_connection(&mut self, value: &Value) {
-        if let Some(online) = value["hub_online"].as_bool() {
+        let online = value["hub_online"].as_bool();
+        if let Some(online) = online {
             self.service = Some(online);
         }
+        self.record_health_result(online);
         self.probe_failed = false;
     }
 
@@ -1468,6 +1480,7 @@ impl Desktop {
             self.reconnect_refresh_due = true;
         }
         self.service = value["online"].as_bool();
+        self.record_health_result(self.service);
     }
 
     fn current(&self) -> &'static str {
@@ -2343,6 +2356,7 @@ impl Desktop {
             }
             Err(error) if done.probe => {
                 self.probe_failed = true;
+                self.record_health_result(None);
                 if error.starts_with("Hub installation not found.") {
                     self.report_missing_install(&error);
                 } else {
@@ -2419,9 +2433,11 @@ impl Desktop {
                     summary::observe_live_telemetry(&mut self.live_telemetry_samples, &value);
                 }
                 if done.label == "Runtime health" {
-                    if let Some(online) = value["hub_online"].as_bool() {
+                    let online = value["hub_online"].as_bool();
+                    if let Some(online) = online {
                         self.service = Some(online);
                     }
+                    self.record_health_result(online);
                 }
                 if done.label == "Project config" {
                     self.observe_project_settings(&value);
@@ -2737,6 +2753,10 @@ impl Desktop {
                 }
             }
             Err(error) => {
+                if !operation.mutating && matches!(done.label.as_str(), "Overview" | "Runtime health") {
+                    self.record_health_result(None);
+                    self.last_probe = Instant::now();
+                }
                 if error.starts_with("Hub installation not found.") {
                     self.report_missing_install(&error);
                     return;

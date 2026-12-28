@@ -8,6 +8,52 @@ fn memory_record_enabled(scope: &str, repository_root: &str) -> bool {
     !matches!(scope, "repository" | "worktree") && !repository_root.trim().is_empty()
 }
 
+fn memory_record_ready(scope: &str, root: &str, scope_id: &str, key: &str, value: &str) -> bool {
+    let valid_text = |text: &str, limit: usize| {
+        !text.trim().is_empty() && text.chars().count() <= limit
+    };
+    let scope_ready = match scope {
+        "task" | "session" | "clone" | "branch" => valid_text(scope_id, 200),
+        "global" => true,
+        _ => false,
+    };
+    memory_record_enabled(scope, root) && scope_ready
+        && valid_text(key, 200) && valid_text(value, 12000)
+}
+
+fn incident_confidence_input(ui: &mut egui::Ui, locale: crate::settings::Locale, value: &mut f64) -> bool {
+    let label = ui.label(translations::text(locale, "Confidence"));
+    ui.add(egui::DragValue::new(value).range(0.0..=1.0).speed(0.01))
+        .labelled_by(label.id)
+        .changed()
+}
+
+#[cfg(test)]
+#[test]
+fn incident_confidence_has_accessible_label() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut value = 0.5;
+    let output = crate::run_ui_frame(&ctx, egui::RawInput::default(), |ui| {
+        ui.horizontal(|ui| incident_confidence_input(ui, crate::settings::Locale::English, &mut value));
+    });
+    let tree = output.platform_output.accesskit_update.expect("accessible UI");
+    assert!(tree.nodes.iter().any(|(_, node)| node.labelled_by().iter().any(|label_id| {
+        tree.nodes.iter().any(|(id, label)| id == label_id && label.value() == Some("Confidence"))
+    })));
+}
+
+#[cfg(test)]
+#[test]
+fn memory_record_requires_complete_scoped_fields() {
+    assert!(memory_record_ready("global", "/repo", "", "key", "value"));
+    assert!(memory_record_ready("task", "/repo", "task-1", "key", "value"));
+    assert!(!memory_record_ready("task", "/repo", "", "key", "value"));
+    assert!(!memory_record_ready("global", "/repo", "", " ", "value"));
+    assert!(!memory_record_ready("global", "/repo", "", "key", " "));
+    assert!(!memory_record_ready("repository", "/repo", "", "key", "value"));
+}
+
 fn memory_status_label(locale: crate::settings::Locale, status: &str) -> &'static str {
     let label = match status {
         "" => "Any status",
@@ -3657,7 +3703,10 @@ impl Desktop {
                         ui.small(translations::text(self.locale, "Worktree mutations require an independently verified scope and are not supported here."));
                     }
                     if ui
-                        .add_enabled(memory_record_enabled(&self.memory_scope, &self.repo), egui::Button::new(translations::text(self.locale, "Record memory")))
+                        .add_enabled(
+                            memory_record_ready(&self.memory_scope, &self.repo, &self.memory_scope_id, &self.memory_key, &self.memory_value),
+                            egui::Button::new(translations::text(self.locale, "Record memory")),
+                        )
                         .clicked()
                     {
                         self.confirm(translations::text(self.locale, "Record memory"), request("memory_record", self.memory_args("memory_record")));
@@ -3777,14 +3826,7 @@ impl Desktop {
                     changed |= ui
                         .checkbox(&mut self.incident_resolved, tr("Resolved"))
                         .changed();
-                    ui.label(tr("Confidence"));
-                    changed |= ui
-                        .add(
-                            egui::DragValue::new(&mut self.incident_confidence)
-                                .range(0.0..=1.0)
-                                .speed(0.01),
-                        )
-                        .changed();
+                    changed |= incident_confidence_input(ui, self.locale, &mut self.incident_confidence);
                 });
                 let mut details = |ui: &mut egui::Ui| {
                     let mut field = |ui: &mut egui::Ui, key, value: &mut String| {

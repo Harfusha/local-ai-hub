@@ -48,6 +48,20 @@ fn labelled_multiline(
         .labelled_by(label.id)
 }
 
+fn worktree_release_ready(root: &str, target: &str, receipt: &str) -> bool {
+    let (root, target, receipt) = (root.trim(), target.trim(), receipt.trim());
+    !root.is_empty() && !target.is_empty() && !receipt.is_empty()
+        && std::path::Path::new(target) != std::path::Path::new(root)
+}
+
+#[cfg(test)]
+#[test]
+fn worktree_release_rejects_the_main_checkout_even_with_spaces() {
+    assert!(!worktree_release_ready("/repo", " /repo ", "receipt"));
+    assert!(!worktree_release_ready("/repo", "/worktree", " "));
+    assert!(worktree_release_ready("/repo", "/worktree", "receipt"));
+}
+
 impl Desktop {
     pub(super) fn operations(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         match self.current() {
@@ -112,10 +126,11 @@ impl Desktop {
                 ("Release worktree", "worktree_release"),
             ] {
                 let title = translations::text(self.locale, title);
-                let ready = !self.repo.trim().is_empty() && (op == "worktree_prune"
-                    || (!self.entity.trim().is_empty()
-                        && !self.release_worktree_id.trim().is_empty()
-                        && std::path::Path::new(&self.entity) != std::path::Path::new(&self.repo)));
+                let ready = if op == "worktree_prune" {
+                    !self.repo.trim().is_empty()
+                } else {
+                    worktree_release_ready(&self.repo, &self.entity, &self.release_worktree_id)
+                };
                 if ui.add_enabled(ready, egui::Button::new(title)).clicked() {
                     self.confirm(
                         title,

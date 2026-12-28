@@ -39,6 +39,42 @@ fn shortcuts_do_not_open_over_another_dialog() {
 }
 
 #[test]
+fn section_search_only_opens_a_single_explicit_match() {
+    assert_eq!(section_search_target("queue", &[3]), Some(3));
+    assert_eq!(section_search_target(" ", &[3]), None);
+    assert_eq!(section_search_target("queue", &[]), None);
+    assert_eq!(section_search_target("queue", &[3, 4]), None);
+}
+
+#[test]
+fn history_shortcuts_leave_text_editing_keys_available() {
+    let mut app = Desktop::ready_for_test();
+    let ctx = egui::Context::default();
+    let mut text = String::new();
+    let _ = crate::run_ui_frame(&ctx, egui::RawInput::default(), |ui| {
+        ui.text_edit_singleline(&mut text).request_focus();
+    });
+    for key in [egui::Key::ArrowLeft, egui::Key::ArrowRight] {
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::ALT,
+            }],
+            ..Default::default()
+        };
+        let _ = crate::run_ui_frame(&ctx, input, |ui| {
+            assert!(ctx.egui_wants_keyboard_input());
+            app.shell_shortcuts(&ctx);
+            assert!(ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, key)));
+            ui.text_edit_singleline(&mut text);
+        });
+    }
+}
+
+#[test]
 fn shortcuts_open_and_toggle_only_when_available() {
     let mut app = Desktop::ready_for_test();
     press(&mut app, egui::Key::K);

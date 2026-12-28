@@ -366,12 +366,14 @@ fn work_item_request(job: bool, id: &str, action: &str, answer: &str) -> Option<
 }
 
 fn async_job_retry_request(job_id: &str, root: &str) -> Option<Value> {
-    if job_id.trim().is_empty() || job_id.trim() != job_id || job_id.chars().count() > 200 {
+    if root.trim().is_empty()
+        || job_id.trim().is_empty() || job_id.trim() != job_id || job_id.chars().count() > 200
+    {
         return None;
     }
     Some(request(
         "async_job",
-        json!({"action":"retry","job_id":job_id,"root":root}),
+        json!({"action":"retry","id":job_id,"root":root,"confirmed":true}),
     ))
 }
 
@@ -2015,7 +2017,7 @@ impl Desktop {
                                 if exact_retry_id && records::can_retry_async_job(&job)
                                     && ui
                                         .add_enabled(
-                                            self.can_edit_context(),
+                                            self.can_edit_context() && !self.repo.trim().is_empty(),
                                             egui::Button::new(translations::text(
                                                 self.locale,
                                                 "Retry safe review",
@@ -2043,9 +2045,12 @@ impl Desktop {
                 }
                 if let Some(job_id) = retry_job {
                     if let Some(payload) = async_job_retry_request(&job_id, &self.repo) {
-                        self.submit(
-                            ctx,
-                            translations::text(self.locale, "Retry safe review").into(),
+                        self.confirm(
+                            &format!(
+                                "{} · {}",
+                                translations::text(self.locale, "Retry safe review"),
+                                job_id
+                            ),
                             payload,
                         );
                     }
@@ -2951,10 +2956,11 @@ mod task_link_tests {
     }
 
     #[test]
-    fn safe_async_job_retry_uses_backend_contract_without_confirmation() {
+    fn safe_async_job_retry_requires_confirmed_id_and_repository() {
         let payload = super::async_job_retry_request("job-1", "/repo").unwrap();
         assert_eq!(payload["op"], "async_job");
-        assert_eq!(payload["args"], json!({"action":"retry","job_id":"job-1","root":"/repo"}));
+        assert_eq!(payload["args"], json!({"action":"retry","id":"job-1","root":"/repo","confirmed":true}));
+        assert!(super::async_job_retry_request("job-1", "").is_none());
         assert!(super::async_job_retry_request(" job-1", "/repo").is_none());
         assert!(super::async_job_retry_request("   ", "/repo").is_none());
     }

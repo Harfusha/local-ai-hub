@@ -2,6 +2,10 @@
 
 use super::*;
 
+pub(super) fn health_probe_interval(failures: u8) -> std::time::Duration {
+    std::time::Duration::from_secs((30_u64 << failures.min(4)).min(300))
+}
+
 pub(super) struct DeferredReadRefresh {
     request_id: u64,
     scope_id: u64,
@@ -131,6 +135,19 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn health_polling_backs_off_and_resets_after_recovery() {
+        let mut app = Desktop::new();
+        for seconds in [30, 60, 120, 240, 300, 300] {
+            assert_eq!(health_probe_interval(app.health_probe_failures).as_secs(), seconds);
+            app.record_health_result(Some(false));
+        }
+        app.record_health_result(None);
+        assert_eq!(health_probe_interval(app.health_probe_failures).as_secs(), 300);
+        app.record_health_result(Some(true));
+        assert_eq!(health_probe_interval(app.health_probe_failures).as_secs(), 30);
+    }
 
     fn running_read(app: &mut Desktop) -> mpsc::Sender<Completed> {
         app.auto_probe = false;

@@ -386,6 +386,7 @@ impl Draft {
             return observed;
         }
         current.detected_profile = observed.detected_profile;
+        current.saved_telemetry = observed.saved_telemetry;
         // A fresh observation may renew authority only if the draft's exact
         // baseline is unchanged. Otherwise keep the user's edits for review.
         if current.original == observed.original {
@@ -720,6 +721,21 @@ mod tests {
         for locale in [Locale::English, Locale::Czech] {
             assert_eq!(Locale::from_storage(Some(locale.storage_value())), locale);
         }
+    }
+
+    #[test]
+    fn dirty_settings_refresh_updates_saved_telemetry_without_losing_edits() {
+        let response = |saved: &str| {
+            json!({"success":true,"config":{"preprocessing":{"enabled":true}},
+                "settings_provenance":{"revision":"a".repeat(64),"entries":[
+                    {"key":"telemetry.mode","default":"minimal","effective":"minimal",
+                     "source":"runtime overrides","saved_override":saved}]}})
+        };
+        let mut draft = Draft::from_response(&response("full"));
+        draft.edited.insert("preprocessing.enabled".into(), json!(false));
+        let refreshed = Draft::merge_observed(draft, Draft::from_response(&response("off")));
+        assert_eq!(refreshed.pending_telemetry_mode(), Some("off"));
+        assert_eq!(refreshed.patch()["preprocessing.enabled"], false);
     }
 
     #[test]

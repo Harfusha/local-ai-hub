@@ -12,6 +12,10 @@ fn root_key(path: &std::path::Path) -> String {
         .to_owned()
 }
 
+fn projects_readable(projects: &Value) -> bool {
+    projects["success"] == true && projects["projects"].is_array()
+}
+
 pub(crate) fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
     let args: Vec<_> = args.into_iter().map(PathBuf::from).collect();
     if args.len() != 1 && args.len() != 3 {
@@ -35,12 +39,11 @@ pub(crate) fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
         let probe = call("probe", json!({}))?;
         report["checks"]["hub_online"] = probe["online"].clone();
         if probe["online"] != true {
-            return Err("Hub is offline".into());
+            return Err("Hub readiness was not confirmed".into());
         }
         let projects = call("read", json!({"view": "Projects"}))?;
-        report["checks"]["projects_read"] =
-            json!(projects.is_object() && projects["success"] != false);
-        if projects["success"] == false || !projects.is_object() {
+        report["checks"]["projects_read"] = json!(projects_readable(&projects));
+        if !projects_readable(&projects) {
             return Err("Projects could not be read".into());
         }
         if args.len() == 3 {
@@ -140,5 +143,21 @@ pub(crate) fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
         0
     } else {
         1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_read_requires_an_inventory() {
+        assert!(!projects_readable(&json!({"projects": []})));
+        assert!(projects_readable(&json!({"success": true, "projects": []})));
+        assert!(!projects_readable(&json!({})));
+        assert!(!projects_readable(
+            &json!({"success": false, "projects": []})
+        ));
+        assert!(!projects_readable(&json!({"projects": null})));
     }
 }

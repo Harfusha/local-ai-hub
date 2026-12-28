@@ -30,14 +30,9 @@ const CATALOG: &[(&str, &str)] = &[
     ("Client status check completed.", "Kontrola klienta byla dokončena."),
     ("Client status check failed.", "Kontrola klienta selhala."),
     ("Client status outcome needs checking.", "Výsledek kontroly klienta je třeba ověřit."),
-    (
-        "Client instructions are integrated.",
-        "Pokyny klienta jsou integrovány.",
-    ),
-    (
-        "Client instructions are not integrated.",
-        "Pokyny klienta nejsou integrovány.",
-    ),
+    ("Repository Hub instructions found.", "Pokyny Hubu v repozitáři nalezeny."),
+    ("Repository Hub instructions not found.", "Pokyny Hubu v repozitáři nenalezeny."),
+    ("Host session unverified.", "Relace klienta není ověřena."),
     (
         "Hub returned no concise client status fields.",
         "Hub nevrátil stručné údaje o stavu klienta.",

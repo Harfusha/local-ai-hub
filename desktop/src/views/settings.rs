@@ -502,6 +502,7 @@ impl Desktop {
                     ui.small(failure.detail());
                 } else if let Some(result) = client_status_result {
                     theme::badge(ui, translations::text(self.locale, "Client status check completed."), theme::accent(ui));
+                    ui.small(translations::text(self.locale, "Host session unverified."));
                     if let Some(summary) = Self::client_status_summary(self.locale, result) {
                         ui.label(summary);
                     } else {
@@ -551,9 +552,9 @@ impl Desktop {
             summary.push_str(translations::text(
                 locale,
                 if integrated {
-                    "Client instructions are integrated."
+                    "Repository Hub instructions found."
                 } else {
-                    "Client instructions are not integrated."
+                    "Repository Hub instructions not found."
                 },
             ));
         }
@@ -1792,7 +1793,8 @@ mod activity_mode_tests {
             .filter_map(|(_, node)| node.label().or_else(|| node.value()))
             .collect();
         assert!(labels.contains(&"Kontrola klienta byla dokončena."));
-        assert!(labels.contains(&"Codex · advisory · Pokyny klienta jsou integrovány."));
+        assert!(labels.contains(&"Codex · advisory · Pokyny Hubu v repozitáři nalezeny."));
+        assert!(labels.contains(&"Relace klienta není ověřena."));
         assert!(!labels.contains(&"View result"));
     }
 

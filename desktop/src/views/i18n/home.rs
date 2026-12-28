@@ -15,6 +15,8 @@ const CATALOG: &[(&str, &str)] = &[
     ("HTTP events in selected period", "Požadavky HTTP ve zvoleném období"),
     ("Total HTTP events in selected period", "Celkem událostí HTTP ve zvoleném období"),
     ("Total HTTP events since Hub restart", "Celkem událostí HTTP od restartu Hubu"),
+    ("HTTP events since Hub restart", "Události HTTP od restartu Hubu"),
+    ("HTTP counts and latency exclude policy rejections.", "Počty a latence HTTP nezahrnují odmítnutí zásadami."),
     ("Response time · p95", "Doba odezvy · p95"),
     ("Average queue wait", "Průměrné čekání ve frontě"),
     ("Sample history", "Historie vzorků"),

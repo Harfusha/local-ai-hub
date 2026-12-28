@@ -1146,12 +1146,32 @@ fn overview_cached_and_stale_zero_counts_are_last_report_not_current_idle() {
         let mut desktop = app(snapshot);
         let output = frame(&mut desktop, &context(), egui::vec2(1000.0, 1000.0), vec![], false);
         let text = labels(&output);
-        assert!(text.contains(&"No work in last report"));
+        assert!(text.contains(&"No API or scheduler work in last report"));
         assert!(!text.contains(&"No current work reported"));
         if let Some(note) = expected_note {
             assert!(text.contains(&note));
         }
     }
+}
+
+#[test]
+fn overview_global_idle_requires_a_reported_background_count() {
+    let mut snapshot = observed();
+    snapshot["observability"]["active_request_count"] = json!(0);
+    snapshot["observability"]["active_requests"] = json!([]);
+    snapshot["scheduler"]["inflight"] = json!(0);
+    snapshot["scheduler"]["inflight_jobs"] = json!([]);
+    snapshot["scheduler"]["pending_jobs_total"] = json!(0);
+    snapshot["scheduler"]["pending_jobs"] = json!([]);
+    snapshot["background_gpu"] = json!({"active":0});
+    let mut desktop = app(snapshot.clone());
+    let output = frame(&mut desktop, &context(), egui::vec2(1000.0, 1000.0), vec![], false);
+    assert!(labels(&output).contains(&"No current work reported"));
+    snapshot["background_gpu"]["active"] = Value::Null;
+    let mut desktop = app(snapshot);
+    let output = frame(&mut desktop, &context(), egui::vec2(1000.0, 1000.0), vec![], false);
+    assert!(labels(&output).contains(&"No API or scheduler work reported"));
+    assert!(!labels(&output).contains(&"No current work reported"));
 }
 
 #[test]
@@ -1171,7 +1191,8 @@ fn overview_distinguishes_an_empty_queue_from_unavailable_work_data() {
         vec![],
         false,
     );
-    assert!(labels(&output).contains(&"No current work reported"));
+    assert!(labels(&output).contains(&"No API or scheduler work reported"));
+    assert!(!labels(&output).contains(&"No current work reported"));
 
     let mut partial_failure = observed();
     partial_failure["dependency_status"]["scheduler"]["degraded"] = json!(true);
@@ -1444,6 +1465,39 @@ fn overview_keeps_source_counts_visible_when_work_rows_are_missing() {
 }
 
 #[test]
+fn overview_complete_request_list_supplies_missing_count() {
+    let mut snapshot = observed();
+    snapshot["observability"]["active_request_count"] = Value::Null;
+    snapshot["observability"]["active_requests"] = json!([
+        {"request_id":"first"}, {"request_id":"second"}
+    ]);
+    snapshot["observability"]["active_requests_has_more"] = json!(false);
+    let source = snapshot.get("observability");
+    assert_eq!(scheduler_count_value(source, "active_request_count", None, "active_requests", "active_requests_has_more"), Some(2));
+    snapshot["observability"]["active_requests_has_more"] = json!(true);
+    assert_eq!(scheduler_count_value(snapshot.get("observability"), "active_request_count", None, "active_requests", "active_requests_has_more"), None);
+}
+
+#[test]
+fn overview_ignores_stale_work_rows_from_disabled_sources() {
+    let mut snapshot = observed();
+    snapshot["observability"]["enabled"] = json!(false);
+    snapshot["observability"]["active_requests"] = json!([{"request_id":"stale", "action":"local_ai_repo"}]);
+    snapshot["observability"]["active_request_count"] = json!(42);
+    snapshot["scheduler"]["enabled"] = json!(false);
+    snapshot["scheduler"]["inflight"] = json!(43);
+    snapshot["scheduler"]["pending_jobs_total"] = json!(44);
+    snapshot["scheduler"]["inflight_jobs"] = json!([{"source":"stale-worker"}]);
+    let mut desktop = app(snapshot);
+    let output = frame(&mut desktop, &context(), egui::vec2(1000.0, 1000.0), vec![], false);
+    let visible = labels(&output);
+    assert!(!visible.contains(&"API request"));
+    assert!(!visible.contains(&"Scheduler running"));
+    assert!(!visible.iter().any(|label| label.contains(": 42") || label.contains(": 43") || label.contains(": 44")));
+    assert!(!visible.contains(&"No current work reported"));
+}
+
+#[test]
 fn overview_does_not_claim_idle_when_zero_counts_conflict_with_rows_or_pagination() {
     for case in 0..4 {
         let mut snapshot = observed();
@@ -1507,7 +1561,7 @@ fn overview_queued_count_uses_queued_fallback_but_preserves_explicit_zero() {
     let zero_output = frame(&mut zero_app, &context(), egui::vec2(1000.0, 1000.0), vec![], false);
     let zero_labels = labels(&zero_output);
     assert!(zero_labels.contains(&"Queued jobs · 0"));
-    assert!(zero_labels.contains(&"No current work reported"));
+    assert!(zero_labels.contains(&"No API or scheduler work reported"));
 }
 
 #[test]
@@ -1787,6 +1841,16 @@ fn recent_requests_without_roots_align_the_row_at_535pt_and_keep_missing_root_in
 }
 
 #[test]
+fn recent_request_trace_links_require_a_server_trace_id() {
+    assert_eq!(recent_debug_trace_id(&json!({"request_id":"0123456789abcdef0123456789abcdef"})), None);
+    for id in ["", "../invalid", "0123456789abcdef0123456789abcdeg", "0123456789abcdef"] {
+        assert_eq!(recent_debug_trace_id(&json!({"debug_trace_id":id})), None);
+    }
+    let id = "0123456789abcdef0123456789abcdef";
+    assert_eq!(recent_debug_trace_id(&json!({"debug_trace_id":id})), Some(id));
+}
+
+#[test]
 fn recent_request_trace_controls_require_exact_unmasked_ids() {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1795,8 +1859,8 @@ fn recent_request_trace_controls_require_exact_unmasked_ids() {
     let observability = json!({
         "enabled":true,
         "recent_http":[
-            {"request_id":"req-exact-123", "request_id_exact":true, "action":"local_ai_repo", "created_at":now, "success":true, "status_code":200},
-            {"request_id":"req-inexact-456", "request_id_exact":false, "action":"local_ai_repo", "created_at":now - 60, "success":true, "status_code":200},
+            {"request_id":"req-exact-123", "request_id_exact":true, "debug_trace_id":"0123456789abcdef0123456789abcdef", "action":"local_ai_repo", "created_at":now, "success":true, "status_code":200},
+            {"request_id":"req-inexact-456", "request_id_exact":false, "debug_trace_id":"../invalid", "action":"local_ai_repo", "created_at":now - 60, "success":true, "status_code":200},
             {"request_id":"<redacted>", "action":"local_ai_repo", "created_at":now - 120, "success":true, "status_code":200}
         ]
     });
@@ -1832,7 +1896,7 @@ fn recent_request_trace_controls_require_exact_unmasked_ids() {
         .filter_map(|(_, node)| node.label())
         .filter(|label| label.starts_with("Find request trace · "))
         .collect::<Vec<_>>();
-    assert_eq!(trace_buttons, ["Find request trace · req-exact-123"]);
+    assert_eq!(trace_buttons, ["Find request trace · 0123456789abcdef0123456789abcdef"]);
     let details_count = nodes
         .iter()
         .filter(|(_, node)| node.label().or_else(|| node.value()) == Some("Technical details"))
@@ -2955,10 +3019,65 @@ fn home_navigation_shortcuts_have_accessible_button_names() {
 }
 
 #[test]
+fn unavailable_home_history_opens_unfiltered_requests() {
+    let mut snapshot = observed();
+    snapshot["observability"]["recent_http_status"] = json!("unavailable");
+    let mut desktop = app(snapshot);
+    desktop.installation_prompted = true;
+    desktop.filter = "old filter".into();
+    desktop.request_status = "failed".into();
+    desktop.request_action = "old.action".into();
+    desktop.telemetry_before = 250;
+    let ctx = context();
+    open_panel(&mut desktop, &ctx, "Requests");
+    click(&mut desktop, &ctx, "Open request history", 0);
+    assert_eq!(desktop.current(), "Requests");
+    assert!(desktop.filter.is_empty() && desktop.request_action.is_empty());
+    assert_eq!(desktop.request_status, "all");
+    assert_eq!(desktop.telemetry_before, 0);
+}
+
+#[test]
+fn recent_requests_respect_backend_history_availability_and_staleness() {
+    for (status, records, expected) in [
+        ("unavailable", json!([]), "Request history not reported"),
+        ("available", json!([]), "No recent records in this snapshot"),
+        ("stale", json!([{"request_id":"old"}]), "Last reported · Request history is stale."),
+    ] {
+        let mut snapshot = observed();
+        snapshot["observability"]["recent_http_status"] = json!(status);
+        snapshot["observability"]["recent_http"] = records;
+        let mut desktop = app(snapshot);
+        let ctx = context();
+        open_panel(&mut desktop, &ctx, "Requests");
+        let output = frame(&mut desktop, &ctx, egui::vec2(1200.0, 1800.0), vec![], false);
+        assert!(labels(&output).contains(&expected), "{status}: {:?}", labels(&output));
+    }
+}
+
+#[test]
+fn recent_requests_report_malformed_snapshot_rows() {
+    for (records, expected) in [
+        (json!([null]), "Request history not reported"),
+        (json!([{"request_id":"valid"}, null]), "1 of 2 received HTTP records"),
+    ] {
+        let mut snapshot = observed();
+        snapshot["observability"]["recent_http"] = records;
+        let mut desktop = app(snapshot);
+        let ctx = context();
+        open_panel(&mut desktop, &ctx, "Requests");
+        let output = frame(&mut desktop, &ctx, egui::vec2(1200.0, 1800.0), vec![], false);
+        assert!(labels(&output).contains(&expected), "{:?}", labels(&output));
+    }
+}
+
+#[test]
 fn recent_request_actions_are_humanized_until_technical_details_expand() {
     let mut snapshot = observed();
     snapshot["observability"]["recent_http"][0]["request_id"] =
         json!("req_0123456789abcdef0123456789abcdef0123456789abcdef");
+    snapshot["observability"]["recent_http"][0]["debug_trace_id"] =
+        json!("0123456789abcdef0123456789abcdef");
     snapshot["observability"]["recent_http"][2]["action"] = json!("future_internal_action");
     snapshot["observability"]["recent_http"][0]["action"] = json!("<path>");
     snapshot["observability"]["recent_http"][0]["route"] = json!("/api/reason");
@@ -2983,23 +3102,8 @@ fn recent_request_actions_are_humanized_until_technical_details_expand() {
     ));
     assert!(!visible_labels.contains(&"/api/reason"));
     assert!(!visible_labels.contains(&"<path>"));
-    for request_id in [
-        "req_0123456789abcdef0123456789abcdef0123456789abcdef",
-        "request-common-prefix-bbbbbbbb",
-        "request-unknown",
-    ] {
-        let trace_name = format!("Find request trace · {request_id}");
-        assert!(visible_labels.contains(&trace_name.as_str()));
-        assert_eq!(
-            visible_labels
-                .iter()
-                .filter(|label| label.contains(request_id))
-                .copied()
-                .collect::<Vec<_>>(),
-            [trace_name.as_str()],
-            "request ID should appear only in its exact trace action before details expand"
-        );
-    }
+    assert!(visible_labels.contains(&"Find request trace · 0123456789abcdef0123456789abcdef"));
+    assert!(!visible_labels.iter().any(|label| label.starts_with("Find request trace · req_")));
     assert!(!visible_labels.iter().any(|label| {
         label.contains("fallback:1797283596.297664")
             || label.contains("/api/reason")
@@ -3097,6 +3201,8 @@ fn recent_request_route_fallback_and_details_are_bilingual() {
 
         let tree = output.platform_output.accesskit_update.as_ref().unwrap();
         let technical_details = translations::text(locale, "Technical details");
+        assert!(tree.nodes.iter().any(|(_, node)| node.label() == Some(technical_details)
+            && node.is_expanded() == Some(false)));
         let details = tree
             .nodes
             .iter()
@@ -3127,6 +3233,8 @@ fn recent_request_route_fallback_and_details_are_bilingual() {
             );
         }
         let expanded = frame(&mut app, &ctx, size, vec![], false);
+        assert!(expanded.platform_output.accesskit_update.as_ref().unwrap().nodes.iter()
+            .any(|(_, node)| node.label() == Some(technical_details) && node.is_expanded() == Some(true)));
         assert!(labels(&expanded).contains(&route_detail), "{route_detail}: {:?}", labels(&expanded));
     }
 }
@@ -3843,8 +3951,8 @@ fn global_home_pages_reported_roots_without_leaving_home_or_fetching() {
         .nodes
         .iter()
         .any(|(_, node)| {
-            node.label() == Some("Open project · /local/unavailable · Folder was last reported missing. Refresh projects to check again.")
-                && node.is_disabled()
+            node.label() == Some("Browse projects · /local/unavailable · Folder was last reported missing. Refresh projects to check again.")
+                && !node.is_disabled()
         }));
 
     click(&mut app, &ctx, "Next projects", 0);
@@ -3863,6 +3971,19 @@ fn global_home_pages_reported_roots_without_leaving_home_or_fetching() {
     assert_eq!(app.repo, "/worktrees/atlas-c");
     assert_eq!(app.operations.len(), 1);
     assert_eq!(app.operations[0].conflict_scope, "/worktrees/atlas-c");
+}
+
+#[test]
+fn missing_project_opens_global_inventory_without_selecting_missing_root() {
+    let mut snapshot = observed();
+    snapshot["preprocessing"]["projects"] = json!([{"root":"/missing", "root_available":false}]);
+    let mut desktop = app(snapshot);
+    desktop.installation_prompted = true;
+    let ctx = context();
+    open_panel(&mut desktop, &ctx, "Projects");
+    click(&mut desktop, &ctx, "Browse projects · /missing · This registered folder is missing.", 0);
+    assert_eq!(desktop.current(), "Projects");
+    assert!(desktop.repo.is_empty());
 }
 
 #[test]
@@ -4279,8 +4400,10 @@ fn global_project_drilldown_keeps_duplicate_names_distinct_and_preserves_drafts(
 }
 
 #[test]
-fn recent_request_link_preserves_full_identity_and_clears_unrelated_trace_filters() {
-    let mut app = app(observed());
+fn recent_request_link_opens_exact_retained_trace_and_restores_focus() {
+    let mut snapshot = observed();
+    snapshot["observability"]["recent_http"][1]["debug_trace_id"] = json!("0123456789abcdef0123456789abcdef");
+    let mut app = app(snapshot);
     // Keep this synthetic navigation focused on route history; the fixture's
     // nonexistent install path must not open the first-run installation modal.
     app.installation_prompted = true;
@@ -4292,12 +4415,11 @@ fn recent_request_link_preserves_full_identity_and_clears_unrelated_trace_filter
     click(
         &mut app,
         &ctx,
-        "Find request trace · request-common-prefix-bbbbbbbb",
+        "Find request trace · 0123456789abcdef0123456789abcdef",
         0,
     );
     assert_eq!(app.current(), "Trace index");
-    assert_eq!(app.trace_request_id, "request-common-prefix-bbbbbbbb");
-    assert!(app.trace_kind.is_empty() && app.trace_query.is_empty());
+    assert_eq!(app.entity, "0123456789abcdef0123456789abcdef");
     assert!(app.repo.is_empty());
 
     let _ = frame(
@@ -4330,7 +4452,7 @@ fn recent_request_link_preserves_full_identity_and_clears_unrelated_trace_filter
         .expect("focus returns to the selected recent request");
     assert_eq!(
         focused.label(),
-        Some("Find request trace · request-common-prefix-bbbbbbbb")
+        Some("Find request trace · 0123456789abcdef0123456789abcdef")
     );
 }
 

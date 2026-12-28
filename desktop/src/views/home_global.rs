@@ -191,14 +191,6 @@ pub(crate) fn component<'a>(
         .filter(|value| value.is_object() && value["success"] != false)
 }
 
-fn count(component: Option<&Value>, field: &str) -> String {
-    component
-        .filter(|value| value["enabled"] != false)
-        .and_then(|value| value[field].as_u64())
-        .map(|value| value.to_string())
-        .unwrap_or_else(|| "—".into())
-}
-
 fn scheduler_count_value(
     scheduler: Option<&Value>,
     primary: &str,
@@ -1290,6 +1282,9 @@ pub(super) fn current_work(
     save_ctx: Option<(&egui::Context, u64)>,
 ) -> Option<Action> {
     let t = |label| translations::text(locale, label);
+    // Disabled sources can retain cached rows and counts. Treat both as unknown.
+    let observability = observability.filter(|source| source["enabled"] != false);
+    let scheduler = scheduler.filter(|source| source["enabled"] != false);
     let mut rows = Vec::new();
     let mut known_total = 0usize;
     let mut source_available = false;
@@ -1342,7 +1337,7 @@ pub(super) fn current_work(
     let last_reported = snapshot_stale || source_stale || snapshot.is_some_and(|value| {
         value["snapshot_cached"] == true || value["hub_online"] == false
     });
-    if let Some(obs) = observability {
+    if let Some(obs) = observability.filter(|obs| obs["enabled"] != false) {
         source_available = true;
         let requests = obs["active_requests"]
             .as_array()
@@ -1382,7 +1377,7 @@ pub(super) fn current_work(
             }
         }));
     }
-    if let Some(queue) = scheduler {
+    if let Some(queue) = scheduler.filter(|queue| queue["enabled"] != false) {
         source_available = true;
         let running = queue["inflight_jobs"]
             .as_array()
@@ -1452,7 +1447,9 @@ pub(super) fn current_work(
     let count_metrics = [
         (
             "Active requests",
-            count(observability, "active_request_count"),
+            display(scheduler_count_value(
+                observability, "active_request_count", None, "active_requests", "active_requests_has_more",
+            )),
             "Active requests",
         ),
         (
@@ -1471,13 +1468,16 @@ pub(super) fn current_work(
         ("Models used · calls in period", used, "Model statistics"),
     ];
     let background = background_worker_parts(locale, snapshot);
-    if api_reports_zero && scheduler_reports_zero && background.as_ref().is_none_or(|(_, active)| *active == Some(0)) {
+    let background_idle = background.as_ref().is_some_and(|(_, active)| *active == Some(0));
+    let background_unknown = background.as_ref().is_none_or(|(_, active)| active.is_none());
+    if api_reports_zero && scheduler_reports_zero && (background_idle || background_unknown) {
         ui.horizontal_wrapped(|ui| {
             ui.label(theme::title(t("Current work"), 19.0));
-            let (label, color) = if last_reported {
-                (t("No work in last report"), ui.visuals().warn_fg_color)
-            } else {
-                (t("No current work reported"), theme::status_color(ui, Some(true)))
+            let (label, color) = match (last_reported, background_idle) {
+                (true, true) => (t("No work in last report"), ui.visuals().warn_fg_color),
+                (true, false) => (t("No API or scheduler work in last report"), ui.visuals().warn_fg_color),
+                (false, true) => (t("No current work reported"), theme::status_color(ui, Some(true))),
+                (false, false) => (t("No API or scheduler work reported"), theme::muted(ui)),
             };
             theme::badge(ui, label, color);
         });
@@ -2354,6 +2354,8 @@ pub(super) enum Action {
     View(&'static str),
     Project(String),
     Trace(String),
+    LinkedTrace(String),
+    RequestHistory,
 }
 
 fn directory_column(ui: &mut egui::Ui, width: f32, draw: impl FnOnce(&mut egui::Ui)) {
@@ -2380,6 +2382,7 @@ fn project_row_columns(
     status_stale: bool,
 ) -> ProjectRowColumns {
     let open_label = translations::text(locale, "Open project");
+    let browse_label = translations::text(locale, "Browse projects");
     let open_text_width = ui.fonts_mut(|fonts| {
         fonts
             .layout_no_wrap(
@@ -2390,7 +2393,13 @@ fn project_row_columns(
             .size()
             .x
     });
-    let open = (open_text_width + ui.spacing().button_padding.x * 2.0)
+    let browse_text_width = if projects.iter().any(|project| crate::records::project_state(project) == "missing") {
+        ui.fonts_mut(|fonts| fonts.layout_no_wrap(
+            browse_label.to_owned(), ui.style().text_styles[&egui::TextStyle::Button].clone(),
+            ui.visuals().text_color(),
+        ).size().x)
+    } else { 0.0 };
+    let open = (open_text_width.max(browse_text_width) + ui.spacing().button_padding.x * 2.0)
         .max(ui.spacing().interact_size.x)
         + 6.0;
     let status = projects
@@ -2564,7 +2573,8 @@ fn project_row(
         };
         let mut draw_open = |ui: &mut egui::Ui| {
             let missing = crate::records::project_state(project) == "missing";
-            let enabled = can_navigate && !missing;
+            let enabled = can_navigate;
+            let button_label = if missing { translations::text(locale, "Browse projects") } else { open_label };
             let disabled_reason = translations::text(
                 locale,
                 if missing && status_stale {
@@ -2578,18 +2588,20 @@ fn project_row(
             let response = ui
                 .add_enabled(
                     enabled,
-                    egui::Button::new(open_label).min_size(egui::vec2(
+                    egui::Button::new(button_label).min_size(egui::vec2(
                         open_button_width,
                         open_button_height,
                     )),
                 )
-                .on_hover_text(root)
+                .on_hover_text(if missing { format!("{root}\n{disabled_reason}") } else { root.to_owned() })
                 .on_disabled_hover_text(disabled_reason);
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(
                     egui::Role::Button,
                     enabled,
-                    if enabled {
+                    if missing {
+                        format!("{button_label} · {root} · {disabled_reason}")
+                    } else if enabled {
                         format!("{} · {root}", translations::text(locale, "Open project"))
                     } else {
                         format!(
@@ -2600,7 +2612,7 @@ fn project_row(
                 )
             });
             if response.clicked() {
-                action = Some(Action::Project(root.to_owned()));
+                action = Some(if missing { Action::View("Projects") } else { Action::Project(root.to_owned()) });
             }
         };
         // Egui may round allocated column widths by a fraction of a point;
@@ -2892,7 +2904,8 @@ fn recent_requests(
 ) -> Option<Action> {
     let mut action = None;
     let records = observability
-        .filter(|value| value["enabled"] != false && value["mode"] != "minimal")
+        .filter(|value| value["enabled"] != false && value["mode"] != "minimal"
+            && value["recent_http_status"] != "unavailable")
         .and_then(|value| value["recent_http"].as_array());
     let Some(records) = records else {
         if loading
@@ -2928,8 +2941,26 @@ fn recent_requests(
             translations::text(locale, title),
             translations::text(locale, detail),
         );
+        let history_available = observability.is_none_or(|value| value["enabled"] != false && value["mode"] != "minimal");
+        if can_navigate && history_available
+            && theme::quiet_button(ui, translations::text(locale, "Open request history")).clicked()
+        {
+            return Some(Action::RequestHistory);
+        }
         return None;
     };
+    let malformed_records = records.iter().any(|record| !record.is_object());
+    if malformed_records && !records.iter().any(Value::is_object) {
+        theme::empty_state(
+            ui,
+            translations::text(locale, "Request history not reported"),
+            translations::text(locale, "Refresh the overview or open request history to inspect its availability."),
+        );
+        if can_navigate && theme::quiet_button(ui, translations::text(locale, "Open request history")).clicked() {
+            return Some(Action::RequestHistory);
+        }
+        return None;
+    }
     let preview_records = records
         .iter()
         .filter(|record| record.is_object())
@@ -2949,7 +2980,8 @@ fn recent_requests(
         );
     }
     if observability
-        .is_some_and(|value| value["stale"] == true || value["summary_cache_stale"] == true)
+        .is_some_and(|value| value["stale"] == true || value["summary_cache_stale"] == true
+            || value["recent_http_status"] == "stale")
     {
         ui.colored_label(
             ui.visuals().warn_fg_color,
@@ -2977,7 +3009,7 @@ fn recent_requests(
     let shared_actions_width = measure_button(ui, translations::text(locale, "Details"))
         + if preview_records
             .iter()
-            .any(|record| records::recovery_request_id(record).is_some())
+            .any(|record| recent_debug_trace_id(record).is_some())
         {
             action_gap + measure_button(ui, translations::text(locale, "Trace"))
         } else {
@@ -3037,7 +3069,7 @@ fn recent_requests(
             record["route"].as_str().filter(|value| !value.is_empty()),
         )
             .unwrap_or(translations::text(locale, "Hub request"));
-        let request_id = records::recovery_request_id(record);
+        let trace_id = recent_debug_trace_id(record);
         let key_base = recent_request_key(record, &safe, index);
         let stable_key = unique_recent_request_key(&key_base, &mut row_keys);
         ui.push_id(("global_request", stable_key.clone()), |ui| {
@@ -3114,7 +3146,7 @@ fn recent_requests(
                 response.on_hover_text(age_display);
             };
             let mut draw_actions = |ui: &mut egui::Ui| {
-                if let Some(id) = request_id {
+                if let Some(id) = trace_id {
                     let response = ui
                         .add_enabled(
                             can_navigate,
@@ -3140,7 +3172,7 @@ fn recent_requests(
                         if let Some((ctx, scope_id)) = save_ctx {
                             let id_count = records
                                 .iter()
-                                .filter(|item| records::recovery_request_id(item) == Some(id))
+                                .filter(|item| recent_debug_trace_id(item) == Some(id))
                                 .count();
                             if id_count == 1 {
                                 save_overview_restore_target(
@@ -3153,7 +3185,7 @@ fn recent_requests(
                                 clear_overview_restore_target(ctx, scope_id);
                             }
                         }
-                        action = Some(Action::Trace(id.to_owned()));
+                        action = Some(Action::LinkedTrace(id.to_owned()));
                     }
                 }
                 let details = ui.selectable_label(expanded, translations::text(locale, "Details"));
@@ -3164,6 +3196,7 @@ fn recent_requests(
                     expanded = !expanded;
                     ui.data_mut(|data| data.insert_temp(details_id, expanded));
                 }
+                ui.ctx().accesskit_node_builder(details.id, |node| node.set_expanded(expanded));
             };
             let width = ui.available_width();
             let gap = 6.0;
@@ -3263,7 +3296,7 @@ fn recent_requests(
         });
         ui.add_space(4.0);
     }
-    if records.len() > REQUEST_PREVIEW {
+    if records.len() > REQUEST_PREVIEW || malformed_records {
         let shown = records.iter().filter(|row| row.is_object()).take(REQUEST_PREVIEW).count();
         ui.small(translations::text(locale, "{} of {} received HTTP records")
             .replacen("{}", &shown.to_string(), 1)
@@ -3278,7 +3311,16 @@ fn project_request_label(root: &str) -> &str {
         .unwrap_or(root)
 }
 
+fn recent_debug_trace_id(record: &Value) -> Option<&str> {
+    record["debug_trace_id"].as_str().filter(|id| {
+        id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
 fn recent_request_key(record: &Value, safe: &Value, index: usize) -> String {
+    if let Some(id) = recent_debug_trace_id(record) {
+        return format!("debug-trace:{id}");
+    }
     let created_at = record["created_at"].to_string();
     if let Some(id) = records::recovery_request_id(record) {
         return format!("request:{}", serde_json::json!([id, created_at]));
@@ -3717,6 +3759,10 @@ impl Desktop {
             Some(Action::Trace(request_id)) => {
                 self.open_request_trace_search(ctx, request_id);
             }
+            Some(Action::LinkedTrace(id)) => {
+                self.open_linked_trace(ctx, id);
+            }
+            Some(Action::RequestHistory) => self.open_home_request_history(ctx),
             None => {}
         }
         let refresh_safe = snapshot_warming

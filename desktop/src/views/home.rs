@@ -195,10 +195,19 @@ fn home_latency_values(samples: &[summary::LiveTelemetrySample]) -> Vec<Option<f
         .collect()
 }
 
+#[cfg(test)]
+#[test]
+fn home_http_labels_describe_the_reported_cohort() {
+    assert_eq!(home_http_event_label("process"), "HTTP events since Hub restart");
+    assert_eq!(home_http_event_label("window"), "HTTP events in selected period");
+    assert_eq!(translations::text(settings::Locale::Czech, "HTTP counts and latency exclude policy rejections."),
+        "Počty a latence HTTP nezahrnují odmítnutí zásadami.");
+}
+
 fn home_http_event_label(scope: &str) -> &'static str {
     match scope {
-        "process" => "Total HTTP events since Hub restart",
-        "window" => "Total HTTP events in selected period",
+        "process" => "HTTP events since Hub restart",
+        "window" => "HTTP events in selected period",
         _ => "HTTP events in selected period",
     }
 }
@@ -404,6 +413,7 @@ pub(super) fn home_live_charts(
             };
             ui.small(caption);
         }
+        ui.small(translations::text(locale, "HTTP counts and latency exclude policy rejections."));
         home_sample_history(ui, locale, samples, &sample_ages);
     }
 }
@@ -2301,7 +2311,7 @@ mod tests {
         );
         let nodes = output.platform_output.accesskit_update.unwrap();
         for expected in [
-            "Celkem událostí HTTP od restartu Hubu",
+            "Události HTTP od restartu Hubu",
             "7",
             "Doba odezvy · p95",
             "12.5 ms",
@@ -2326,22 +2336,22 @@ mod tests {
             (
                 "process",
                 settings::Locale::English,
-                "Total HTTP events since Hub restart",
+                "HTTP events since Hub restart",
             ),
             (
                 "window",
                 settings::Locale::English,
-                "Total HTTP events in selected period",
+                "HTTP events in selected period",
             ),
             (
                 "process",
                 settings::Locale::Czech,
-                "Celkem událostí HTTP od restartu Hubu",
+                "Události HTTP od restartu Hubu",
             ),
             (
                 "window",
                 settings::Locale::Czech,
-                "Celkem událostí HTTP ve zvoleném období",
+                "Požadavky HTTP ve zvoleném období",
             ),
         ] {
             let samples = [summary::LiveTelemetrySample {

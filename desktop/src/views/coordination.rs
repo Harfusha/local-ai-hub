@@ -618,6 +618,12 @@ fn new_plan_identity(prefix: &str) -> String {
     format!("{prefix}_desktop_{timestamp:x}_{sequence:x}")
 }
 
+const PLAN_TASK_CRITERIA_LIMIT: usize = 12_000;
+
+fn plan_task_criteria_fits(criteria: &str) -> bool {
+    criteria.chars().count() <= PLAN_TASK_CRITERIA_LIMIT
+}
+
 fn create_plan_request(root: &str, id: &str, form: &NewPlanItem) -> Value {
     request(
         "plan_create",
@@ -673,7 +679,7 @@ impl NewPlanItem {
             ));
             ui.add(
                 egui::TextEdit::multiline(&mut self.criteria)
-                    .char_limit(16_000)
+                    .char_limit(PLAN_TASK_CRITERIA_LIMIT)
                     .desired_rows(3)
                     .hint_text(translations::text(
                         locale,
@@ -1679,7 +1685,8 @@ impl Desktop {
                             !self.repo.trim().is_empty()
                                 && !self.revision.is_empty()
                                 && !task.title.trim().is_empty()
-                                && task.title.trim().chars().count() <= 240,
+                                && task.title.trim().chars().count() <= 240
+                                && plan_task_criteria_fits(&task.criteria),
                             egui::Button::new(translations::text(self.locale, "Add plan task")),
                         )
                         .clicked()
@@ -2669,6 +2676,12 @@ mod plan_navigation_tests {
                 assert!(seen.insert(id));
             }
         }
+    }
+
+    #[test]
+    fn plan_task_criteria_respects_the_dispatch_limit() {
+        assert!(plan_task_criteria_fits(&"ž".repeat(12_000)));
+        assert!(!plan_task_criteria_fits(&"ž".repeat(12_001)));
     }
 
     #[test]
