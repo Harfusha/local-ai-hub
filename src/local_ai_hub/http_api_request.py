@@ -211,6 +211,7 @@ class HttpRequestMixin:
         self._telemetry_finished = False
         self._trace_context_token = services_module.set_context(request_id=request_id, trace_id=trace_id, agent=self._agent())
         self._debug_trace_id = ""
+        self._debug_trace_terminal_absent = False
         self._debug_observer_token = None
         try:
             if services_module.APP is not None:
@@ -248,7 +249,8 @@ class HttpRequestMixin:
     def _finish_debug_trace(self, status: int, data: Any, *, error: str = "") -> None:
         trace_id = str(getattr(self, "_debug_trace_id", "") or "")
         store = getattr(services_module.APP, "debug_traces", None) if services_module.APP is not None else None
-        if not trace_id or store is None or getattr(self, "_debug_trace_finished", False):
+        if (not trace_id or store is None or getattr(self, "_debug_trace_finished", False)
+                or getattr(self, "_debug_trace_terminal_absent", False)):
             return
         try:
             server_write_status = None
@@ -293,24 +295,29 @@ class HttpRequestMixin:
                     detail = "request failed"
             state = "failed" if failed else "outcome_unknown" if server_write_status == "unknown" else "done"
             update = getattr(store, "update", None)
-            if callable(update):
-                update(trace_id, response=trace_response)
-                finished = store.finish(trace_id, state=state, error=detail)
-            else:
-                finished = store.finish(trace_id, state=state, response=trace_response, error=detail)
-            if not finished:
-                # A concurrent event writer can briefly hold SQLite's write lock.
-                # Do not mark the trace finished until the terminal write is real;
-                # one bounded second attempt prevents successful requests from
-                # being left visibly running without creating retry loops.
-                services_module.time.sleep(0.02)
+            finish_receipt = getattr(store, "finish_receipt", None)
+
+            def finish_once() -> str:
+                fields: dict[str, Any] = {"state": state, "error": detail}
                 if callable(update):
                     update(trace_id, response=trace_response)
-                    finished = store.finish(trace_id, state=state, error=detail)
                 else:
-                    finished = store.finish(trace_id, state=state, response=trace_response, error=detail)
-            if finished:
+                    fields["response"] = trace_response
+                if callable(finish_receipt):
+                    return finish_receipt(trace_id, **fields)
+                # Retain the legacy boolean contract for older trace stores.
+                return "retained" if store.finish(trace_id, **fields) else "unavailable"
+
+            outcome = finish_once()
+            if outcome not in ("retained", "absent_or_evicted"):
+                # A concurrent event writer can briefly hold SQLite's write lock.
+                # Retry transient failure once, never a definitive missing/evicted trace.
+                services_module.time.sleep(0.02)
+                outcome = finish_once()
+            if outcome == "retained":
                 self._debug_trace_finished = True
+            elif outcome == "absent_or_evicted":
+                self._debug_trace_terminal_absent = True
         except Exception:
             pass
 
