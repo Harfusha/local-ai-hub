@@ -1258,7 +1258,13 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         # expected digest until the actual transport is selected.
         config = getattr(self, "config", {})
         llama_cfg = config.get("llama_cpp", {}) if isinstance(config, dict) else {}
-        mixed = isinstance(llama_cfg, dict) and llama_cfg.get("managed_with_ollama") is True
+        mixed = isinstance(llama_cfg, dict) and (
+            llama_cfg.get("managed_with_ollama") is True
+            or (llama_cfg.get("lazy_load_models") is True
+                and llama_cfg.get("managed_with_ollama") is not True
+                and llama_cfg.get("fallback_to_ollama") is False
+                and config.get("ollama", {}).get("enabled") is True)
+        )
         basalt = getattr(self, "basalt", None)
         model = payload.get("model", "") if isinstance(payload, dict) else ""
         basalt_selected = not force_ollama and basalt is not None and basalt.supports(str(model))
@@ -1494,12 +1500,21 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         llama_selected = not force_ollama and not bool(self.config.get("ollama", {}).get("enabled", False))
         llama_config = self.config.get("llama_cpp", {})
         lazy_selected = llama_selected and isinstance(llama_config, dict) and llama_config.get("lazy_load_models") is True
-        if force_ollama and isinstance(llama_config, dict) and llama_config.get("lazy_load_models") is True:
-            return {"error": "Ollama fallback is disabled for managed native-only CUDA", "operation_not_started": True,
+        if (force_ollama and isinstance(llama_config, dict) and llama_config.get("lazy_load_models") is True
+                and isinstance(payload, dict) and payload.get("model") in managed_model_names(llama_config)):
+            return {"error": "Ollama fallback is disabled for this managed native CUDA model", "operation_not_started": True,
                     "_lah_provider": "llama.cpp-cuda"}
+        independent_lazy_route = (
+            not force_ollama and isinstance(llama_config, dict)
+            and llama_config.get("lazy_load_models") is True
+            and llama_config.get("managed_with_ollama") is not True
+            and llama_config.get("fallback_to_ollama") is False
+            and self.config.get("ollama", {}).get("enabled") is True
+        )
         mixed_selected = (
             not force_ollama and isinstance(llama_config, dict)
-            and (lazy_selected or (not llama_selected and llama_config.get("managed_with_ollama") is True))
+            and (lazy_selected or independent_lazy_route
+                 or (not llama_selected and llama_config.get("managed_with_ollama") is True))
             and llama_config.get("mode") == "on" and llama_config.get("backend") == "cuda"
             and isinstance(payload, dict) and payload.get("model") in managed_model_names(llama_config)
         )

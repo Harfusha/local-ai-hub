@@ -451,6 +451,12 @@ def validate_config(data: dict[str, Any]) -> None:
                 raise ConfigError("llama_cpp.managed_model_sha256 must be a lowercase SHA-256 digest")
         _number(llama_cpp, "model_load_timeout_seconds", minimum=1, maximum=3600)
         _number(llama_cpp, "startup_timeout_seconds", minimum=1, maximum=3600)
+        configured_model_dir = llama_cpp.get("model_dir")
+        if configured_model_dir is not None and (
+            not isinstance(configured_model_dir, str) or not configured_model_dir.strip()
+            or not Path(configured_model_dir).is_absolute()
+        ):
+            raise ConfigError("llama_cpp.model_dir must be an absolute local model directory")
         model_filename = str(llama_cpp.get("managed_model_filename", "hub-managed.gguf")).strip()
         if not model_filename or Path(model_filename).name != model_filename or not model_filename.lower().endswith(".gguf"):
             raise ConfigError("llama_cpp.managed_model_filename must be a .gguf filename inside the managed model directory")
@@ -487,10 +493,9 @@ def validate_config(data: dict[str, Any]) -> None:
         if llama_cpp.get("lazy_load_models") is True:
             if (mode != "on" or backend != "cuda" or not selected_models
                     or llama_cpp.get("managed_with_ollama") is True
-                    or data.get("ollama", {}).get("enabled") is True
                     or llama_cpp.get("fallback_to_ollama") is not False
                     or llama_cpp.get("allow_cpu_fallback") is not False):
-                raise ConfigError("llama_cpp.lazy_load_models requires exclusively managed CUDA, explicit models, and no CPU/Ollama fallback")
+                raise ConfigError("llama_cpp.lazy_load_models requires explicit managed CUDA routes and no CPU/Ollama fallback")
             if any(not models[name].get("model_filename") or not models[name].get("model_sha256") for name in selected_models):
                 raise ConfigError("Lazy managed CUDA routes require exact per-model asset filename and digest")
         if llama_cpp.get("explicit_model_loads") is True:

@@ -224,7 +224,7 @@ class FeatureSet:
             route = basalt_models.get(vision_model, {}) if isinstance(basalt_models, dict) else {}
             basalt_vision = route.get("allow_images", basalt_cfg.get("allow_images")) is True
         native_vision = vision_model_is_valid and vision_model in llama_routes
-        if (native_vision and not self.ollama and llama.get("lazy_load_models") is True
+        if (native_vision and llama.get("lazy_load_models") is True
                 and managed_cuda_admission(llama)):
             # The exclusive managed CUDA runtime requires a pinned local model
             # and projector. External routes still establish capability at use;

@@ -157,7 +157,15 @@ def llama_cpp_managed_selected(config: dict[str, Any]) -> bool:
     llama = config.get("llama_cpp", {})
     ollama = ollama if isinstance(ollama, dict) else {}
     llama = llama if isinstance(llama, dict) else {}
-    return not bool(ollama.get("enabled", False)) and str(llama.get("mode", "auto")).strip().lower() == "on"
+    separate_lazy_routes = (
+        llama.get("lazy_load_models") is True
+        and llama.get("managed_with_ollama") is not True
+        and llama.get("fallback_to_ollama") is False
+        and llama.get("allow_cpu_fallback") is False
+        and bool(managed_model_names(llama))
+    )
+    return (str(llama.get("mode", "auto")).strip().lower() == "on"
+            and (not bool(ollama.get("enabled", False)) or separate_lazy_routes))
 
 
 def llama_cpp_backend_selection(config: dict[str, Any]) -> str:
@@ -170,6 +178,8 @@ def llama_cpp_backend_selection(config: dict[str, Any]) -> str:
     if bool(ollama.get("enabled", False)):
         if mode == "on" and llama.get("backend") == "cuda" and llama.get("managed_with_ollama") is True:
             return "ollama + llama.cpp (managed)"
+        if llama_cpp_managed_selected(config):
+            return "ollama + llama.cpp (resident CUDA routes)"
         return "ollama"
     if mode == "on":
         return "llama.cpp (managed)"
@@ -236,7 +246,12 @@ class LlamaCppManagedRuntime:
         runtime_name = (f"llama.cpp-{CUDA_VERSION}-cuda" if self.cuda_selected else
                         f"llama.cpp-{VULKAN_VERSION}-vulkan" if self.vulkan_selected else f"llama.cpp-{LLAMA_VERSION}")
         self.runtime_dir = self.state_dir / "runtime" / runtime_name
-        self.model_dir = self.state_dir / "models" / "llama.cpp"
+        configured_model_dir = llama.get("model_dir")
+        self.model_dir = (
+            Path(configured_model_dir).expanduser().resolve()
+            if isinstance(configured_model_dir, str) and configured_model_dir.strip()
+            else self.state_dir / "models" / "llama.cpp"
+        )
         if self._preprocessing_igpu is not None:
             self.runtime_dir = self.runtime_dir.with_name(f"llama.cpp-{SYCL_PREPROCESSING_VERSION}-preprocessing")
             self.model_dir = Path(self._preprocessing_igpu["model_dir"]).resolve()
@@ -1523,7 +1538,7 @@ class LlamaCppManagedRuntime:
         return bool(llama.get("lazy_load_models") is True and llama.get("mode") == "on" and llama.get("backend") == "cuda"
                     and llama.get("managed_with_ollama") is not True
                     and llama.get("fallback_to_ollama") is False and llama.get("allow_cpu_fallback") is False
-                    and not getattr(self, "config", {}).get("ollama", {}).get("enabled", False)
+                    and llama.get("managed_with_ollama") is not True
                     and all(getattr(self, key, None) is None for key in ("_preprocessing_igpu", "_preprocessing_cuda", "_preprocessing_cpu"))
                     and model in managed_model_names(llama) and isinstance(entry, dict)
                     and all(entry.get(key) for key in ("model_filename", "model_sha256", "mmproj_filename", "mmproj_sha256")))
