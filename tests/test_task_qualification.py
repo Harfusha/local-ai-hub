@@ -337,6 +337,7 @@ def recorded_run(count=40):
                    "expected": {"label": "ERROR"}, "output": {"label": "ERROR"},
                    "execution": identity(), "measurement_kind": "live", "success": True,
                    "source_shape_valid": True, "executed_tools": [], "input_tokens": 256,
+                   "transport_dispatches": {"status": "observed", "count": 1},
                    "output_limit": 128, "num_ctx": 4096, "label_count": 2}
                   for i in range(count)],
         "host_measurements": [{**perf(), "latency_budget_ms": 1800,
@@ -697,8 +698,8 @@ def test_magnitude_qualification_requires_owned_identity_and_cold_jobs(tmp_path)
         path.write_bytes(b"fixture")
     digest = hashlib.sha256(b"fixture").hexdigest()
     route = SimpleNamespace(model=runtime.model_name, model_path=files[0], executable=files[1],
-                            installation=files[2], sha256=digest, context=4096)
-    runtime.config["magnitude"] = {"enabled": True, "model": runtime.model_name, "context_tokens": 4096}
+                            installation=files[2], sha256=digest, context=131072)
+    runtime.config["magnitude"] = {"enabled": True, "model": runtime.model_name, "context_tokens": 131072}
     runtime.magnitude = SimpleNamespace(route=route, _check_model_unchanged=lambda: None,
         _candidate={"model_sha256": digest, "executable_sha256": digest, "manifest_sha256": digest},
         verify_candidate=lambda **kw: {"schema": "magnitude-candidate/1", "model": str(files[0]),
@@ -706,7 +707,7 @@ def test_magnitude_qualification_requires_owned_identity_and_cold_jobs(tmp_path)
             "executable": str(files[1]), "executable_sha256": digest,
             "manifest": str(files[2]), "manifest_sha256": digest, "native_build": "fixture"},
         owned_process_identity=lambda: None,
-        inventory=lambda: {"complete": True, "models": [{"name": runtime.model_name, "context_length": 4096,
+        inventory=lambda: {"complete": True, "models": [{"name": runtime.model_name, "context_length": 131072,
                            "placement_observed": True, "vram_bytes": 100}]})
     proof = {"model_digest": digest, "provider": "magnitude", "quantization": "GGUF:1",
              "tokenizer_digest": "b" * 64, "template_digest": "c" * 64,
@@ -721,6 +722,9 @@ def test_magnitude_qualification_requires_owned_identity_and_cold_jobs(tmp_path)
     assert report["inventory"]["provider"] == "magnitude"
     assert report["inventory"]["model_digest"] == digest
     assert report["cases"][0]["measurement"]["vram_required_bytes"] == 100
+    assert report["cases"][0]["num_ctx"] == 131072
+    assert report["cases"][0]["allocated_context_tokens"] == 131072
+    assert report["cases"][0]["requested_context_tokens"] < 131072
     assert report["cases"][0]["transport_dispatches"]["status"] == "observed"
     runtime.execution_identity = lambda *a, **k: None
     failed = run_task_cases(engine, suite(1), model=runtime.model_name, timeout_seconds=30,
@@ -763,6 +767,28 @@ def test_model_cannot_approve_its_own_outputs_or_turn_simulation_into_live_evide
     result = evaluate_task_qualification(report, reviewed=True)
     assert result["quality_eligible"] is False
     assert result["qualification"]["evaluation_kind"] == "simulation"
+
+
+@pytest.mark.parametrize("dispatch", [None, {"status": "unknown", "count": None},
+                                      {"status": "observed", "count": 0},
+                                      {"status": "observed", "count": True}])
+def test_live_qualification_requires_observed_transport_dispatch(dispatch):
+    report = recorded_run()
+    report["cases"][0]["transport_dispatches"] = dispatch
+    result = evaluate_task_qualification(report, reviewed=True)
+    assert result["quality_eligible"] is False
+    assert "transport_dispatch_unverified" in result["ineligibility_reasons"]
+
+
+@pytest.mark.parametrize("mode", ["simulation", None])
+def test_run_mode_must_agree_with_live_case_labels(mode):
+    report = recorded_run()
+    report["measurement_mode"] = mode
+    assert all(row["measurement_kind"] == "live" for row in report["cases"])
+    result = evaluate_task_qualification(report, reviewed=True)
+    assert result["quality_eligible"] is False
+    assert result["qualification"]["evaluation_kind"] == "simulation"
+    assert "live_measurements_required" in result["ineligibility_reasons"]
 
 
 def test_wrong_execution_and_critical_fabrication_reject_qualification():
@@ -879,6 +905,7 @@ def test_initial_cpu_calibration_produces_actual_measured_host_bucket(tmp_path, 
     monkeypatch.setattr(module, "BackendMemorySampler", lambda url, **kwargs:
                         actual_class(url, psutil_module=process_api()))
     engine = runner(tmp_path)
+    engine.runtime._supports_http_attempt_telemetry = True
     report = run_task_cases(engine, suite(20), model="small:1.5b", timeout_seconds=30, max_calls=20)
     assert report["complete"] is True
     assert len(report["host_measurements"]) == 1
@@ -1111,6 +1138,24 @@ def test_forcing_profile_name_on_one_host_never_counts_as_another_physical_tier(
     assert rows["max"]["actual_host_count"] == 0
     assert rows["max"]["evidence_status"] == "profile_override_or_hardware_unverified"
     assert rows["max"]["observations"][0]["observed_hardware_profile"] == "cpu"
+
+
+@pytest.mark.parametrize("change", ["model", "execution", "dataset", "output"])
+def test_profile_report_rejects_stale_or_mismatched_review(change):
+    raw = recorded_run()
+    receipt = evaluate_task_qualification(raw, reviewed=True)["qualification"]
+    if change == "model":
+        receipt["model"] = "different-model"
+    elif change == "execution":
+        receipt["template_digest"] = "different-template"
+    elif change == "dataset":
+        raw["cases"][0]["source_hash"] = "changed-source"
+    else:
+        raw["cases"][0]["output"]["label"] = "WRONG"
+    rows = profile_evidence_rows([raw], qualifications=[receipt])
+    observation = rows[0]["observations"][0]
+    assert observation["quality_state"] == "receipt_mismatch"
+    assert observation["quality_metrics"] is None
 
 
 def test_profile_report_keeps_quality_review_and_sample_denominators_explicit():

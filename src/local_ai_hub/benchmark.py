@@ -3,6 +3,7 @@ from __future__ import annotations
 from .json_utils import dumps as json_dumps
 from .file_locks import exclusive_file_update, replace_with_windows_retry
 
+import hashlib
 import json
 import math
 import os
@@ -975,6 +976,13 @@ class HardwareBenchmarkRunner:
                 "inference_attempts": result.get("inference_attempts"),
                 "inference_attempts_status": result.get("inference_attempts_status", "unknown"),
             }
+            if result.get("scheduler_state") in ("pending", "dispatching", "running"):
+                record["scheduler_state"] = result["scheduler_state"]
+            for key in ("wait_reason", "job_id"):
+                value = result.get(key)
+                if (isinstance(value, str) and value.isascii() and 0 < len(value) <= 80
+                        and all(char.isalnum() or char in "_-" for char in value)):
+                    record[key] = value
             self._persist_record(record)
             return {**result, "attempt_recorded": True}
         return result
@@ -1022,12 +1030,30 @@ class HardwareBenchmarkRunner:
         # Hash large local candidates before acquiring a GPU lease or starting the load timer.
         owner = getattr(self.runtime, "fast", self.runtime)
         magnitude = getattr(owner, "magnitude", None)
+        magnitude_config = self.config.get("magnitude", {})
+        configured_magnitude = (isinstance(magnitude_config, Mapping) and magnitude_config.get("enabled") is True
+                                and magnitude_config.get("model") == target_model)
+        if ((configured_magnitude or (magnitude is not None and magnitude.supports(target_model)))
+                and not callable(getattr(self.scheduler, "submit", None))):
+            return {"success": False, "model": target_model,
+                    "error": "Scheduler required for Magnitude benchmark admission",
+                    "operation_not_started": True, "terminal": True, "retryable": False}
+        if configured_magnitude and (magnitude is None or not magnitude.supports(target_model)):
+            return {"success": False, "model": target_model, "error": "Magnitude route unavailable",
+                    "operation_not_started": True, "terminal": True, "retryable": False}
+        magnitude_candidate = None
+        magnitude_identity = None
         if magnitude is not None and magnitude.supports(target_model):
             budget = current_deadline()
             deadline = (budget.deadline if budget is not None else time.monotonic() +
                         float(self.config.get("server", {}).get("request_timeout_seconds", 30)))
             try:
-                magnitude.verify_candidate(deadline=deadline)
+                magnitude_candidate = magnitude.verify_candidate(deadline=deadline)
+                if (not isinstance(magnitude_candidate, Mapping)
+                        or not isinstance(magnitude_candidate.get("model_sha256"), str)
+                        or len(magnitude_candidate["model_sha256"]) != 64
+                        or any(char not in "0123456789abcdef" for char in magnitude_candidate["model_sha256"])):
+                    raise ValueError("Invalid Magnitude candidate identity")
             except Exception as exc:
                 return {"success": False, "model": target_model, "error": "Magnitude candidate verification failed",
                         "failure_type": type(exc).__name__, "operation_not_started": True,
@@ -1213,7 +1239,7 @@ class HardwareBenchmarkRunner:
             nonlocal thinking_chars, generation_duration_ns, load_duration_ns, streaming
             nonlocal prompt_eval_count, prompt_eval_duration_ns
             nonlocal context_recovery
-            nonlocal backend_provider
+            nonlocal backend_provider, magnitude_identity
             dispatch_started = False
 
             def incomplete_result(value: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -1235,7 +1261,29 @@ class HardwareBenchmarkRunner:
                     failure["context_recovery"] = context_recovery
                 return failure
 
+            def observe_magnitude_identity() -> dict[str, Any] | None:
+                reader = getattr(self.runtime, "execution_identity", None)
+                if not callable(reader) or not isinstance(magnitude_candidate, Mapping):
+                    return None
+                identity = reader(target_model, provider="magnitude")
+                if (not isinstance(identity, Mapping) or identity.get("model") != target_model
+                        or identity.get("provider") != "magnitude" or identity.get("device_kind") != "gpu"
+                        or identity.get("model_digest") != magnitude_candidate.get("model_sha256")
+                        or not identity.get("model_digest") or not identity.get("device")
+                        or not isinstance(identity.get("runtime_version"), str)
+                        or not isinstance(magnitude_candidate.get("executable_sha256"), str)
+                        or not identity["runtime_version"].endswith(":sha256:" + magnitude_candidate["executable_sha256"])
+                        or not identity.get("template_digest")
+                        or not identity.get("tokenizer_digest") or not identity.get("quantization")):
+                    return None
+                return dict(identity)
+
             try:
+                before_identity = observe_magnitude_identity() if magnitude_candidate is not None else None
+                if magnitude_candidate is not None and before_identity is None:
+                    return {"success": False, "error": "Magnitude execution identity unavailable",
+                            "operation_not_started": True, "request_not_sent": True,
+                            "terminal": True, "retryable": False}
                 t0 = time.perf_counter()
                 if not cpu_route and callable(getattr(self.vram_balancer, "sample_vram", None)):
                     sampler_thread = threading.Thread(
@@ -1460,6 +1508,12 @@ class HardwareBenchmarkRunner:
                 sampler_stop.set()
                 if sampler_thread is not None:
                     sampler_thread.join(timeout=0.5)
+            if magnitude_candidate is not None:
+                after_identity = observe_magnitude_identity()
+                if after_identity != before_identity or backend_provider != "magnitude":
+                    return {"success": False, "error": "Magnitude execution identity changed or provider unverified",
+                            "terminal": True, "retryable": False, **attempt_observation()}
+                magnitude_identity = after_identity
             # Observe after generation while the scheduler still owns execution.
             # Cold qualification can supply its in-stream snapshot here.
             observe_loaded_model_vram()
@@ -1526,6 +1580,7 @@ class HardwareBenchmarkRunner:
                 if isinstance(exc, TimeoutError):
                     result.update(timed_out=True, outcome_unknown=True, retryable=False)
                     if isinstance(exc, SchedulerTimeoutError):
+                        result["error_code"] = exc.error_code
                         result["scheduler_state"] = exc.state
                         if isinstance(exc.wait_reason, str):
                             result["wait_reason"] = exc.wait_reason
@@ -1560,10 +1615,7 @@ class HardwareBenchmarkRunner:
                         result["outcome_unknown"] = True
                 return result
         else:
-            magnitude_config = self.config.get("magnitude", {})
-            if ((magnitude is not None and magnitude.supports(target_model)) or
-                    (isinstance(magnitude_config, Mapping) and magnitude_config.get("enabled") is True
-                     and magnitude_config.get("model") == target_model)):
+            if (magnitude is not None and magnitude.supports(target_model)) or configured_magnitude:
                 return {"success": False, "model": target_model,
                         "error": "Scheduler required for Magnitude benchmark admission",
                         "operation_not_started": True, "terminal": True, "retryable": False}
@@ -1631,7 +1683,10 @@ class HardwareBenchmarkRunner:
         model_digest = None
         model_digest_status = "unavailable"
         digest_provider = getattr(self.runtime, "model_digest", None)
-        if callable(digest_provider):
+        if magnitude_identity is not None:
+            model_digest = magnitude_identity["model_digest"]
+            model_digest_status = "owned_magnitude_verified"
+        elif callable(digest_provider):
             try:
                 candidate_digest = digest_provider(target_model)
             except Exception:
@@ -1647,6 +1702,12 @@ class HardwareBenchmarkRunner:
         record: dict[str, Any] = {
             "timestamp": time.time(),
             "model": target_model,
+            "request_identity": {
+                "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+                "max_output_tokens": generation_options["num_predict"],
+                "requested_context_tokens": context_tokens,
+                "thinking": False,
+            },
             "model_digest": model_digest,
             "model_digest_status": model_digest_status,
             "loaded_model_vram_bytes": loaded_model_vram_bytes,
@@ -1680,6 +1741,14 @@ class HardwareBenchmarkRunner:
             ),
             **attempt_observation({"success": True}),
         }
+        if magnitude_identity is not None:
+            record["execution_identity"] = {key: magnitude_identity.get(key) for key in (
+                "model", "model_digest", "provider", "quantization", "tokenizer_digest", "template_digest",
+                "runtime_version", "device_kind", "device", "device_observation", "max_context_tokens", "identity_source",
+            )}
+            record["candidate_provenance"] = {key: magnitude_candidate.get(key) for key in (
+                "schema", "declared_revision", "model_sha256", "executable_sha256", "manifest_sha256", "native_build",
+            )}
         if context_tokens is not None:
             record["requested_context_tokens"] = context_tokens
             context_qualified = (

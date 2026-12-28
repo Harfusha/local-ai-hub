@@ -191,10 +191,14 @@ def claim_shared_capacity(store: Any, requested: int | None, config: dict[str, A
                 return False, effective
             timestamp = current.get("timestamp")
             measured = ordinary_cuda and isinstance(timestamp, (int, float)) and not isinstance(timestamp, bool) and math.isfinite(timestamp)
+            identity = current.get("capacity_gpu_identity") if measured else None
+            if not (isinstance(identity, str) and len(identity) == 64 and all(c in "0123456789abcdef" for c in identity)):
+                identity = None
             lease = store.acquire_capacity_lease(owner=f"{owner_kind}:{kind}:{uuid.uuid4().hex}",
                 requested_bytes=effective, total_bytes=current_budget[0] if measured else min(current_budget),
                 available_bytes=current_budget[1], **({"require_unreserved": True} if ordinary_cuda else {}),
                 **({"free_sample_timestamp": timestamp} if measured else {}),
+                **({"capacity_gpu_identity": identity} if identity is not None else {}),
                 **({"protected_free_bytes": floor} if floor else {}))
             if not isinstance(lease, dict) or not isinstance(lease.get("generation"), str):
                 return False, effective

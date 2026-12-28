@@ -187,6 +187,24 @@ def _export_label_provenance(candidate: Mapping[str, Any], targets: Mapping[str,
     }
 
 
+def _require_bound_label(con: sqlite3.Connection, scope: str, task_id: str, candidate_id: str,
+                         candidate: Mapping[str, Any]) -> None:
+    """Require the current label to match an explicit persisted operator confirmation."""
+    category = candidate.get("category")
+    targets = candidate.get("targets")
+    if not isinstance(category, str) or not isinstance(targets, Mapping) or category not in targets:
+        raise ValueError("verified candidate has no valid Laya label")
+    provenance = _export_label_provenance(candidate, {category: targets[category]})
+    row = con.execute(
+        "SELECT metadata_json FROM laya_candidate_events WHERE repository_scope=? AND task_id=? "
+        "AND candidate_id=? AND action='label' ORDER BY rowid DESC LIMIT 1",
+        (scope, task_id, candidate_id),
+    ).fetchone()
+    event = json.loads(row["metadata_json"]) if row is not None else None
+    if not isinstance(event, dict) or any(event.get(key) != value for key, value in provenance.items() if key != "status"):
+        raise ValueError("Laya label requires explicit operator re-review to bind its target")
+
+
 def _human_label_locked(candidate: Mapping[str, Any], status: str) -> bool:
     if status not in {"verified", "exported"}:
         return False
@@ -1081,6 +1099,7 @@ class LayaCandidateStore:
             out_file = out_dir / f"laya-{snapshot_id}.train.jsonl"
             with self._lock, closing(self._connect(task_store)) as con:
                 con.execute("BEGIN")
+                self._validated_snapshot(con, scope, snapshot_id)
                 snapshot = con.execute(
                     "SELECT status,manifest_json FROM laya_dataset_snapshots WHERE snapshot_id=? AND repository_scope=?",
                     (snapshot_id, scope),
@@ -1090,7 +1109,8 @@ class LayaCandidateStore:
                 if snapshot["status"] == "invalidated":
                     raise ValueError("dataset snapshot is invalidated")
                 assignments = con.execute(
-                    "SELECT a.candidate_id,a.group_id,a.content_hash,c.candidate_json,c.status,c.task_id,c.session_id "
+                    "SELECT a.candidate_id,a.group_id,a.content_hash,c.candidate_json,c.status,c.task_id,c.session_id,"
+                    "c.content_hash AS current_hash "
                     "FROM laya_dataset_assignments a JOIN laya_candidates c ON c.candidate_id=a.candidate_id "
                     "WHERE a.snapshot_id=? AND a.split_name='train' AND c.repository_scope=? "
                     "ORDER BY c.created_at,c.candidate_id LIMIT ?",
@@ -1100,6 +1120,9 @@ class LayaCandidateStore:
                     raise ValueError("dataset snapshot contains a candidate no longer verified")
                 if any(hashlib.sha256(row["candidate_json"].encode("utf-8")).hexdigest() != row["content_hash"] for row in assignments):
                     raise ValueError("dataset snapshot candidate content changed")
+                if any(not _candidate_hash_matches(row["current_hash"], scope, str(row["task_id"]),
+                                                   str(row["session_id"]), row["candidate_json"]) for row in assignments):
+                    raise ValueError("dataset snapshot candidate scope changed")
                 rows = []
                 for row in assignments:
                     candidate = json.loads(row["candidate_json"])
@@ -1115,6 +1138,7 @@ class LayaCandidateStore:
                             task_id=str(row["task_id"]),
                             session_id=str(row["session_id"]),
                         )
+                    _require_bound_label(con, scope, str(row["task_id"]), str(row["candidate_id"]), candidate)
                     question_id = candidate["category"]
                     target = candidate.get("targets", {}).get(question_id)
                     if not isinstance(target, str) or target not in candidate["questions"][question_id]["criteria"]:
@@ -1189,6 +1213,7 @@ class LayaCandidateStore:
                                 session_id=str(row["session_id"]),
                             )
                     with write_transaction(con, max_duration_seconds=5.0, rollback_label="Laya candidate export"):
+                        self._validated_snapshot(con, scope, snapshot_id)
                         current_snapshot = con.execute(
                             "SELECT status FROM laya_dataset_snapshots WHERE snapshot_id=? AND repository_scope=?",
                             (snapshot_id, scope),
@@ -1196,7 +1221,8 @@ class LayaCandidateStore:
                         if current_snapshot is None or current_snapshot["status"] == "invalidated":
                             raise ValueError("dataset snapshot changed during export")
                         current_assignments = con.execute(
-                            "SELECT a.candidate_id,a.content_hash,c.status,c.task_id "
+                            "SELECT a.candidate_id,a.content_hash,c.status,c.task_id,c.session_id,"
+                            "c.candidate_json,c.content_hash AS current_hash "
                             "FROM laya_dataset_assignments a JOIN laya_candidates c ON c.candidate_id=a.candidate_id "
                             "WHERE a.snapshot_id=? AND a.split_name='train' AND c.repository_scope=? "
                             "ORDER BY c.created_at,c.candidate_id",
@@ -1210,6 +1236,13 @@ class LayaCandidateStore:
                         ):
                             raise ValueError("train candidate changed during export")
                         for row in current_assignments:
+                            encoded = str(row["candidate_json"])
+                            if (hashlib.sha256(encoded.encode("utf-8")).hexdigest() != row["content_hash"]
+                                    or not _candidate_hash_matches(row["current_hash"], scope, str(row["task_id"]),
+                                                                   str(row["session_id"]), encoded)):
+                                raise ValueError("train candidate changed during export")
+                            _require_bound_label(con, scope, str(row["task_id"]), str(row["candidate_id"]),
+                                                 json.loads(encoded))
                             changed = con.execute(
                                 "UPDATE laya_candidates SET status='exported',updated_at=? "
                                 "WHERE candidate_id=? AND status IN ('verified','exported')",
@@ -1457,6 +1490,7 @@ class LayaCandidateStore:
         snapshot_id = _identity(op["snapshot_id"], "snapshot_id")
         with self._lock, closing(self._connect(task_store)) as con:
             con.execute("BEGIN")
+            self._validated_snapshot(con, scope, snapshot_id)
             snapshot = con.execute(
                 "SELECT status FROM laya_dataset_snapshots WHERE snapshot_id=? AND repository_scope=?",
                 (snapshot_id, scope),
@@ -1466,7 +1500,8 @@ class LayaCandidateStore:
             if snapshot["status"] == "invalidated":
                 raise ValueError("dataset snapshot is invalidated")
             assignments = con.execute(
-                    "SELECT a.candidate_id,a.group_id,a.content_hash,c.candidate_json,c.status,c.task_id,c.session_id "
+                    "SELECT a.candidate_id,a.group_id,a.content_hash,c.candidate_json,c.status,c.task_id,c.session_id,"
+                    "c.content_hash AS current_hash "
                 "FROM laya_dataset_assignments a JOIN laya_candidates c ON c.candidate_id=a.candidate_id "
                 "WHERE a.snapshot_id=? AND a.split_name='train' AND c.repository_scope=? "
                 "ORDER BY c.created_at,c.candidate_id LIMIT ?",
@@ -1483,6 +1518,9 @@ class LayaCandidateStore:
                     raise ValueError("dataset snapshot contains a candidate no longer verified")
                 if hashlib.sha256(row["candidate_json"].encode("utf-8")).hexdigest() != row["content_hash"]:
                     raise ValueError("dataset snapshot candidate content changed")
+                if not _candidate_hash_matches(row["current_hash"], scope, str(row["task_id"]),
+                                               str(row["session_id"]), row["candidate_json"]):
+                    raise ValueError("dataset snapshot candidate scope changed")
                 task = self._find_task(task_store, canonical_root, row["task_id"])
                 if self._session_for_task(task) != row["session_id"]:
                     raise ValueError("candidate session identity no longer matches its task")
@@ -1500,6 +1538,7 @@ class LayaCandidateStore:
                         task_id=str(row["task_id"]),
                         session_id=str(row["session_id"]),
                     )
+                _require_bound_label(con, scope, str(row["task_id"]), str(row["candidate_id"]), candidate)
                 question_id = candidate["category"]
                 target = candidate.get("targets", {}).get(question_id)
                 if not isinstance(target, str) or target not in candidate["questions"][question_id]["criteria"]:
@@ -1637,6 +1676,7 @@ class LayaCandidateStore:
             runtime_bindings = []
             for row in rows:
                 candidate = json.loads(row["candidate_json"])
+                _require_bound_label(con, scope, str(row["task_id"]), str(row["candidate_id"]), candidate)
                 group_root = group_roots[row["group_id"]]
                 split_name = _split_for_group(group_root)
                 record_hash = hashlib.sha256(row["candidate_json"].encode("utf-8")).hexdigest()
@@ -1774,6 +1814,93 @@ class LayaCandidateStore:
                 "reused": False,
             }
 
+    def _validated_snapshot(self, con: sqlite3.Connection, scope: str, snapshot_id: str) -> tuple[Any, ...]:
+        """Verify the frozen identity before evaluation or either training export."""
+        snapshot = con.execute(
+            "SELECT status,manifest_json,snapshot_hash FROM laya_dataset_snapshots "
+            "WHERE snapshot_id=? AND repository_scope=?",
+            (snapshot_id, scope),
+        ).fetchone()
+        if snapshot is None:
+            raise ValueError("snapshot_id is outside the authorized repository scope")
+        if snapshot["status"] == "invalidated":
+            raise ValueError("dataset snapshot is invalidated")
+        if snapshot["status"] not in {"prepared", "exported"}:
+            raise ValueError("dataset snapshot status is invalid")
+        manifest = json.loads(snapshot["manifest_json"])
+        if type(manifest) is not dict:
+            raise ValueError("dataset snapshot manifest is invalid")
+        assignments = con.execute(
+            "SELECT a.candidate_id,a.group_id,a.split_name,a.content_hash,"
+            "c.group_id AS candidate_group_id,c.task_id,c.session_id,c.candidate_json,"
+            "c.content_hash AS current_hash,c.status "
+            "FROM laya_dataset_assignments a JOIN laya_candidates c ON c.candidate_id=a.candidate_id "
+            "WHERE a.snapshot_id=? AND c.repository_scope=? ORDER BY a.candidate_id",
+            (snapshot_id, scope),
+        ).fetchall()
+        if not assignments:
+            # prepare_splits never persists an empty snapshot.
+            raise ValueError("dataset snapshot assignments are missing")
+        split_counts = {name: 0 for name in ("train", "calibration", "test")}
+        for row in assignments:
+            split_name = str(row["split_name"])
+            if split_name not in split_counts:
+                raise ValueError("snapshot contains an invalid split")
+            split_counts[split_name] += 1
+        if (
+            manifest.get("candidate_count") != len(assignments)
+            or manifest.get("split_counts") != split_counts
+        ):
+            raise ValueError("dataset snapshot assignments do not match its manifest")
+        if manifest.get("runtime_bindings_version") != 1:
+            raise ValueError("snapshot lacks frozen runtime bindings; prepare a new snapshot")
+        bindings = con.execute(
+            "SELECT candidate_id,event_id,metadata_sha256 FROM laya_snapshot_runtime_bindings "
+            "WHERE snapshot_id=? ORDER BY candidate_id", (snapshot_id,),
+        ).fetchall()
+        runtime_bindings = [(row["candidate_id"], row["event_id"], row["metadata_sha256"]) for row in bindings]
+        if manifest.get("runtime_binding_count") != len(runtime_bindings):
+            raise ValueError("snapshot runtime bindings do not match its manifest")
+        bound_events = {candidate_id: (event_id, digest) for candidate_id, event_id, digest in runtime_bindings}
+        snapshot_material = {
+            "schema_version": _SCHEMA_VERSION,
+            "split_policy": manifest.get("split_policy"),
+            "entries": sorted(
+                (
+                    str(row["candidate_id"]),
+                    str(row["content_hash"]),
+                    str(row["candidate_group_id"]),
+                    str(row["group_id"]),
+                    str(row["split_name"]),
+                )
+                for row in assignments
+            ),
+            "runtime_bindings": sorted(runtime_bindings),
+        }
+        policy = None
+        policy_order = None
+        if "evaluation_policy" in manifest:
+            policy = validate_evaluation_policy(manifest["evaluation_policy"])
+            snapshot_material["evaluation_policy"] = policy
+            policy_id = _identity(manifest.get("evaluation_policy_id"), "evaluation_policy_id")
+            stored_policy, policy_order = self._load_evaluation_policy(con, scope, policy_id)
+            if policy != stored_policy:
+                raise ValueError("snapshot evaluation policy does not match its declaration")
+            snapshot_material["evaluation_policy_id"] = policy_id
+        recomputed_snapshot_hash = hashlib.sha256(_canonical_json(snapshot_material).encode("utf-8")).hexdigest()
+        if (
+            recomputed_snapshot_hash != snapshot["snapshot_hash"]
+            or manifest.get("snapshot_hash") != recomputed_snapshot_hash
+            or snapshot_id != "laya_snapshot_" + recomputed_snapshot_hash[:32]
+        ):
+            raise ValueError("dataset snapshot fingerprint does not match its assignments")
+        group_splits: dict[str, set[str]] = {}
+        for row in assignments:
+            group_splits.setdefault(str(row["group_id"]), set()).add(str(row["split_name"]))
+        if any(len(splits) != 1 for splits in group_splits.values()):
+            raise ValueError("snapshot group leakage detected")
+        return snapshot, manifest, assignments, bound_events, policy, policy_order
+
     def _evaluate_snapshot(
         self,
         operation: dict[str, Any],
@@ -1788,89 +1915,9 @@ class LayaCandidateStore:
         snapshot_id = _identity(op["snapshot_id"], "snapshot_id")
         with self._lock, closing(self._connect(task_store)) as con:
             con.execute("BEGIN")
-            snapshot = con.execute(
-                "SELECT status,manifest_json,snapshot_hash FROM laya_dataset_snapshots "
-                "WHERE snapshot_id=? AND repository_scope=?",
-                (snapshot_id, scope),
-            ).fetchone()
-            if snapshot is None:
-                raise ValueError("snapshot_id is outside the authorized repository scope")
-            if snapshot["status"] == "invalidated":
-                raise ValueError("dataset snapshot is invalidated")
-            if snapshot["status"] not in {"prepared", "exported"}:
-                raise ValueError("dataset snapshot status is invalid")
-            manifest = json.loads(snapshot["manifest_json"])
-            if type(manifest) is not dict:
-                raise ValueError("dataset snapshot manifest is invalid")
-            assignments = con.execute(
-                "SELECT a.candidate_id,a.group_id,a.split_name,a.content_hash,"
-                "c.group_id AS candidate_group_id,c.task_id,c.session_id,c.candidate_json,"
-                "c.content_hash AS current_hash,c.status "
-                "FROM laya_dataset_assignments a JOIN laya_candidates c ON c.candidate_id=a.candidate_id "
-                "WHERE a.snapshot_id=? AND c.repository_scope=? ORDER BY a.candidate_id",
-                (snapshot_id, scope),
-            ).fetchall()
-            if not assignments:
-                # prepare_splits never persists an empty snapshot.
-                raise ValueError("dataset snapshot assignments are missing")
-            split_counts = {name: 0 for name in ("train", "calibration", "test")}
-            for row in assignments:
-                split_name = str(row["split_name"])
-                if split_name not in split_counts:
-                    raise ValueError("snapshot contains an invalid split")
-                split_counts[split_name] += 1
-            if (
-                manifest.get("candidate_count") != len(assignments)
-                or manifest.get("split_counts") != split_counts
-            ):
-                raise ValueError("dataset snapshot assignments do not match its manifest")
-            if manifest.get("runtime_bindings_version") != 1:
-                raise ValueError("snapshot lacks frozen runtime bindings; prepare a new snapshot")
-            bindings = con.execute(
-                "SELECT candidate_id,event_id,metadata_sha256 FROM laya_snapshot_runtime_bindings "
-                "WHERE snapshot_id=? ORDER BY candidate_id", (snapshot_id,),
-            ).fetchall()
-            runtime_bindings = [(row["candidate_id"], row["event_id"], row["metadata_sha256"]) for row in bindings]
-            if manifest.get("runtime_binding_count") != len(runtime_bindings):
-                raise ValueError("snapshot runtime bindings do not match its manifest")
-            bound_events = {candidate_id: (event_id, digest) for candidate_id, event_id, digest in runtime_bindings}
-            snapshot_material = {
-                "schema_version": _SCHEMA_VERSION,
-                "split_policy": manifest.get("split_policy"),
-                "entries": sorted(
-                    (
-                        str(row["candidate_id"]),
-                        str(row["content_hash"]),
-                        str(row["candidate_group_id"]),
-                        str(row["group_id"]),
-                        str(row["split_name"]),
-                    )
-                    for row in assignments
-                ),
-                "runtime_bindings": sorted(runtime_bindings),
-            }
-            policy = None
-            policy_order = None
-            if "evaluation_policy" in manifest:
-                policy = validate_evaluation_policy(manifest["evaluation_policy"])
-                snapshot_material["evaluation_policy"] = policy
-                policy_id = _identity(manifest.get("evaluation_policy_id"), "evaluation_policy_id")
-                stored_policy, policy_order = self._load_evaluation_policy(con, scope, policy_id)
-                if policy != stored_policy:
-                    raise ValueError("snapshot evaluation policy does not match its declaration")
-                snapshot_material["evaluation_policy_id"] = policy_id
-            recomputed_snapshot_hash = hashlib.sha256(_canonical_json(snapshot_material).encode("utf-8")).hexdigest()
-            if (
-                recomputed_snapshot_hash != snapshot["snapshot_hash"]
-                or manifest.get("snapshot_hash") != recomputed_snapshot_hash
-                or snapshot_id != "laya_snapshot_" + recomputed_snapshot_hash[:32]
-            ):
-                raise ValueError("dataset snapshot fingerprint does not match its assignments")
-            group_splits: dict[str, set[str]] = {}
-            for row in assignments:
-                group_splits.setdefault(str(row["group_id"]), set()).add(str(row["split_name"]))
-            if any(len(splits) != 1 for splits in group_splits.values()):
-                raise ValueError("snapshot group leakage detected")
+            snapshot, manifest, assignments, bound_events, policy, policy_order = self._validated_snapshot(
+                con, scope, snapshot_id,
+            )
 
             # The frozen identity covers every split. Validate non-test content
             # too, even though only test rows contribute to paired metrics.
@@ -1883,6 +1930,7 @@ class LayaCandidateStore:
                         or not _candidate_hash_matches(row["current_hash"], scope, str(row["task_id"]),
                                                        str(row["session_id"]), encoded)):
                     raise ValueError("non-test candidate content changed since snapshot")
+                _require_bound_label(con, scope, str(row["task_id"]), str(row["candidate_id"]), json.loads(encoded))
 
             category_rows: dict[str, list[dict[str, Any]]] = {}
             category_tests: dict[str, int] = {}
@@ -1907,6 +1955,7 @@ class LayaCandidateStore:
                 ):
                     raise ValueError("test candidate content changed since snapshot")
                 candidate = json.loads(encoded)
+                _require_bound_label(con, scope, str(row["task_id"]), str(row["candidate_id"]), candidate)
                 category = candidate.get("category")
                 if type(category) is not str or type(candidate.get("targets")) is not dict:
                     raise ValueError("test candidate label is malformed")
@@ -1980,6 +2029,11 @@ class LayaCandidateStore:
                     expected_method = _RUNTIME_BASELINE_METHODS.get(category)
                     allowed_baseline = {"ready", "not_ready"} if category == DecisionCategory.COMPLETION_GAP.value else set(options)
                     expected_baseline = baseline_method == expected_method and baseline_suggestion in allowed_baseline
+                # A completion gate predicts readiness; Laya predicts which action to take.
+                # These labels have different meanings and cannot support paired accuracy.
+                if category == DecisionCategory.COMPLETION_GAP.value and expected_baseline:
+                    excluded_reasons["baseline_task_mismatch"] = excluded_reasons.get("baseline_task_mismatch", 0) + 1
+                    continue
                 if (
                     output.get("success") is not True
                     or type(suggestion) is not str
@@ -2057,6 +2111,8 @@ class LayaCandidateStore:
                 "laya_accuracy": accuracy(rows, "laya"),
                 "deterministic_accuracy": accuracy(rows, "baseline"),
                 "accuracy_delta": accuracy(rows, "laya") - accuracy(rows, "baseline"),
+                "laya_errors": sum(item["laya"] != item["target"] for item in rows),
+                "deterministic_errors": sum(item["baseline"] != item["target"] for item in rows),
                 "paired_correctness": correctness,
                 "confusion": {"laya": confusion(rows, "laya"), "deterministic": confusion(rows, "baseline")},
                 "measurement_counts": {"latency": len(end_to_end_latencies),
@@ -2107,6 +2163,8 @@ class LayaCandidateStore:
                     "test_groups": len({item["group_id"] for item in rows}),
                     "laya_accuracy": accuracy(rows, "laya") if rows else None,
                     "deterministic_accuracy": accuracy(rows, "baseline") if rows else None,
+                    "laya_errors": sum(item["laya"] != item["target"] for item in rows),
+                    "deterministic_errors": sum(item["baseline"] != item["target"] for item in rows),
                     "paired_correctness": paired_correctness(rows),
                     "confusion": {"laya": confusion(rows, "laya"), "deterministic": confusion(rows, "baseline")},
                 }
@@ -2115,6 +2173,14 @@ class LayaCandidateStore:
         return {
             "success": True,
             "snapshot_status": snapshot["status"],
+            "evaluation_provenance": {
+                "split_policy": manifest["split_policy"],
+                "verified_test_labels": test_count,
+                "label_method": "local_operator_confirmation" if test_count else None,
+                "label_rubric_version": _LABEL_RUBRIC_VERSION if test_count else None,
+                "independent_review": "NOT_VERIFIED",
+            },
+            "unmeasured_fields": ["protocol_schema_tokens", "cache_state"],
             "evaluation_status": "DESCRIPTIVE_ONLY" if paired_count else "INSUFFICIENT DATA",
             "promotion_status": "NOT_EVALUATED",
             "threshold_status": assessment["status"] if assessment else "NOT_PREDECLARED",
@@ -2126,6 +2192,8 @@ class LayaCandidateStore:
             "excluded_reasons": excluded_reasons,
             "category_coverage": {
                 category: {"test_rows": count, "paired_rows": len(category_rows.get(category, [])),
+                           "unpaired_rows": count - len(category_rows.get(category, [])),
+                           "abstentions": sum(language_abstentions.get(category, {}).values()),
                            "pair_coverage": len(category_rows.get(category, [])) / count}
                 for category, count in sorted(category_tests.items())
             },
@@ -2332,6 +2400,15 @@ class LayaCandidateStore:
                 current = row["status"]
                 now = time.time()
                 if action == "label":
+                    if current in {"verified", "exported"}:
+                        target = _identity(op["target"], "review target")
+                        if (candidate.get("targets") != {candidate["category"]: target}
+                                or target not in candidate["questions"][candidate["category"]]["criteria"]):
+                            raise ValueError("re-review must confirm the existing allowed label")
+                        provenance = _export_label_provenance(candidate, {candidate["category"]: target})
+                        self._event(con, candidate_id, scope, row["task_id"], action,
+                                    {key: value for key, value in provenance.items() if key != "status"}, now)
+                        return {"success": True, "candidate_id": candidate_id, "status": current}
                     if current not in {"pending", "reviewed", "ambiguous"}:
                         raise ValueError("candidate cannot be labeled in current state")
                     target = _identity(op["target"], "review target")
@@ -2354,7 +2431,8 @@ class LayaCandidateStore:
                     )
                     self._event(
                         con, candidate_id, scope, row["task_id"], action,
-                        {"method": "local_operator_confirmation", "rubric_version": _LABEL_RUBRIC_VERSION}, now,
+                        {"method": "local_operator_confirmation", "rubric_version": _LABEL_RUBRIC_VERSION,
+                         "target_sha256": targets_sha256}, now,
                     )
                     return {"success": True, "candidate_id": candidate_id, "status": "verified"}
                 if action == "reject":

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextvars
+from contextlib import contextmanager
 import copy
 import hashlib
 import json
@@ -35,6 +36,7 @@ from .trace_context import observer
 _INVALID_EXTERNAL_RESERVATION = "invalid"
 _MAX_GPU_CAPACITY_SAMPLE_AGE_SECONDS = 5.0
 _MAX_HOST_RESOURCE_SAMPLE_AGE_SECONDS = 8.0
+_HOST_MEMORY_HEADROOM_BYTES = 256 * 1024**2
 _FOREGROUND_GPU_SAMPLE_WAIT_SECONDS = 1.5
 # Background admission can wait for the bounded Windows GPU probe outside
 # the queue lock without imposing a short foreground response budget.
@@ -204,6 +206,14 @@ def _host_resource_pressure_level(resource: Mapping[str, Any]) -> str | None:
             and isinstance(available, int) and not isinstance(available, bool)
             and 0 <= available <= total):
         pressures.append(100.0 * (total - available) / total)
+
+    # Windows commit can be exhausted even with ample physical RAM. Use the
+    # same minimum reserve as cold CPU admission when limiting background work.
+    commit = resource.get("host_commit_available_bytes")
+    if (resource.get("host_commit_sample_state") == "available"
+            and fresh_timestamp(resource.get("host_commit_sample_timestamp"))
+            and type(commit) is int and 0 <= commit < _HOST_MEMORY_HEADROOM_BYTES):
+        pressures.append(100.0)
 
     cpu = resource.get("host_cpu_utilization_pct")
     if (resource.get("host_cpu_sample_state") == "available"
@@ -870,6 +880,62 @@ class AffinityScheduler:
         if not isinstance(rows, list):
             return None
         return self._record_profile_vram(rows).get(model_key) or None
+
+    def _make_room_for_managed_load(self, model: str, resource: dict[str, Any],
+                                    deadline: float) -> None:
+        """Reclaim only idle auxiliary memory before normal foreground admission."""
+        from .managed_routes import managed_model_names
+
+        expire = getattr(self, "expire_idle_reranker", None)
+        settings = self.config.get("llama_cpp", {})
+        if (not callable(expire) or model == self._active_model
+                or settings.get("managed_with_ollama") is not True
+                or model not in managed_model_names(settings)
+                or _gpu_telemetry_freshness_reason(resource) is not None):
+            return
+        capacity = _gpu_capacity_bytes(resource)
+        required = self._configured_model_vram_estimate(model)
+        balancer = getattr(self.runtime, "vram_balancer", None)
+        from .vram_balancer import VRAMBalancer
+        if (not capacity or not required or required > capacity[0]
+                or not isinstance(balancer, VRAMBalancer) or time.monotonic() >= deadline):
+            return
+        try:
+            idle_model = getattr(self, "_idle_owned_model", None)
+            if (capacity[1] < required and isinstance(idle_model, str)
+                    and idle_model == getattr(self, "_active_model", None) and idle_model != model):
+                # The existing release path verifies ownership, idle state and
+                # provider inventory. Never credit an unconfirmed unload.
+                released = self.unload_idle_model(
+                    idle_model, timeout=min(5.0, max(0.0, deadline - time.monotonic())),
+                )
+                if released.get("success") is True and time.monotonic() < deadline:
+                    resource = balancer.status(force=True, after_unload=True,
+                                              max_wait_seconds=max(0.0, deadline - time.monotonic()))
+                    capacity = _gpu_capacity_bytes(resource)
+                    if not capacity:
+                        return
+            if capacity[1] >= required:
+                # A warm reranker's lease can exceed its physical footprint.
+                # Apply the same ceiling as post-unload admission before
+                # deciding that no idle worker needs to be reclaimed.
+                store = getattr(self, "_external_gpu_store", None)
+                if store is None:
+                    return
+                snapshot, _ = store.capacity_snapshot_with_reason(
+                    expected_internal_digest=self._owned_internal_gpu_digest(),
+                )
+                if snapshot is None or snapshot["reservation"] is not None:
+                    return
+                leased = sum(item["requested_bytes"] for item in snapshot["leases"])
+                if capacity[0] - leased >= required or time.monotonic() >= deadline:
+                    return
+            if expire():
+                # No speculative memory credit. Admission uses a new device sample.
+                balancer.status(force=True, after_unload=True,
+                                max_wait_seconds=max(0.0, deadline - time.monotonic()))
+        except (OSError, RuntimeError, ValueError):
+            logging.getLogger(__name__).warning("Idle reranker reclamation not confirmed")
 
     def _configured_model_vram_estimate(self, model_key: str) -> int | None:
         config = getattr(self, "config", {})
@@ -1590,7 +1656,7 @@ class AffinityScheduler:
             lease.get("required_memory_bytes", 0) for lease in self._background_cpu_leases.values()
             if type(lease.get("required_memory_bytes")) is int
         )
-        headroom = 256 * 1024**2
+        headroom = _HOST_MEMORY_HEADROOM_BYTES
         fields = {"cpu_memory_required_bytes": model_bytes,
                   "cpu_memory_available_bytes": available,
                   "cpu_memory_physical_available_bytes": physical_available,
@@ -2001,6 +2067,14 @@ class AffinityScheduler:
             if request_budget_remaining <= 0:
                 raise SchedulerAdmissionTimeoutError("async request completion reserve exhausted before scheduler admission")
             effective_wait_timeout = min(effective_wait_timeout, request_budget_remaining)
+        from .service_cancellation import create_linked_cancel_event, resolve_request_cancel_event
+
+        # A scheduler timeout signals only its own event. The linked parent
+        # still propagates caller and request cancellation into the worker.
+        parent_cancel = resolve_request_cancel_event(cancel_event)
+        cancel_event = create_linked_cancel_event(
+            threading.Event(), parent_stop=parent_cancel.is_set if parent_cancel is not None else None
+        )
         request_deadline = time.monotonic() + effective_wait_timeout
         relevance_deadline = current_resident_relevance_deadline()
         if relevance_deadline is not None:
@@ -2026,11 +2100,14 @@ class AffinityScheduler:
                 resource = self._resource_status()
                 resource = self._wait_for_pending_gpu_sample(
                     resource, max(0.0, request_deadline - time.monotonic()), cancel_event=cancel_event,
+                    refresh_stale=not background,
                 )
                 # A stale sample can only reject GPU admission. Reuse it instead
                 # of probing again immediately while holding the queue lock.
                 if resource.get("telemetry_stale") is True:
                     stale_resource = resource
+                elif not background and not (cancel_event and cancel_event.is_set()):
+                    self._make_room_for_managed_load(model, resource, request_deadline)
         preempt_hook: Callable[[], bool | None] | None = None
         with self._cond:
             relevance_deadline = current_resident_relevance_deadline()
@@ -2048,15 +2125,9 @@ class AffinityScheduler:
                     result.update(resident_dispatch_stage="admission", resident_dispatch_reason=reason)
                 return result
             try:
-                from .service_cancellation import resolve_request_cancel_event
-
-                # The scheduler owns a cancellation signal even when the caller
-                # supplied none (for example a benchmark). Link parent signals
-                # without setting the caller's event on scheduler timeout.
-                job_cancel_event = resolve_request_cancel_event(cancel_event) or threading.Event()
                 job = self._queue_job_locked(
                     model, source=source, execute=execute, priority=priority,
-                    background=background, cancel_event=job_cancel_event, deadline=request_deadline,
+                    background=background, cancel_event=cancel_event, deadline=request_deadline,
                                     execution_resource=execution_resource,
                     cpu_memory_estimate=cpu_memory_estimate,
                     request_context_tokens=request_context_tokens,
@@ -2247,10 +2318,50 @@ class AffinityScheduler:
         with self._cond:
             job = self._queue_job_locked(
                 model, source=source, execute=execute, priority=priority, background=background,
-                cpu_memory_estimate=cpu_memory_estimate,
+                cpu_memory_estimate=cpu_memory_estimate, cancel_event=threading.Event(),
             )
             self._cond.notify_all()
             return job
+
+    @contextmanager
+    def auxiliary_foreground(self, deadline: float):
+        """Give foreground retrieval the same cooperative GPU priority as generation."""
+        hook = None
+        with self._cond:
+            self._auxiliary_foreground_count = getattr(self, "_auxiliary_foreground_count", 0) + 1
+            self._last_foreground_activity = time.monotonic()
+            self._foreground_generation += 1
+            if self._foreground_preempt_hook is not None and not self._foreground_preempting:
+                hook = self._foreground_preempt_hook
+                self._foreground_preempting = True
+                self._background_gpu_lease = True
+            self._cond.notify_all()
+        try:
+            if hook is not None:
+                try:
+                    threading.Thread(target=self._run_foreground_preempt_hook, args=(hook,),
+                                     name="local-ai-preempt", daemon=True).start()
+                except Exception:
+                    with self._cond:
+                        self._foreground_preempting = False
+                        self._cond.notify_all()
+            with self._cond:
+                def draining_shared_preprocessing():
+                    return (getattr(self, "_shared_preprocessing_yield_requested", False)
+                            and bool(getattr(self, "_shared_preprocessing_gpu_lease", None)))
+                while self._foreground_preempting or draining_shared_preprocessing():
+                    remaining = deadline - time.perf_counter()
+                    if remaining <= 0:
+                        break
+                    self._cond.wait(remaining)
+                ready = (not self._foreground_preempting and not self._background_gpu_lease
+                         and not draining_shared_preprocessing())
+            yield ready
+        finally:
+            with self._cond:
+                self._auxiliary_foreground_count -= 1
+                self._last_foreground_activity = time.monotonic()
+                self._cond.notify_all()
 
     def set_foreground_preempt_hook(self, hook: Callable[[], bool | None] | None) -> None:
         with self._cond:
@@ -2339,64 +2450,11 @@ class AffinityScheduler:
                 # it must not authorize clearing a later, unrelated lease.
                 self._external_gpu_operator_release_marker = release_marker
         if getattr(self, "_internal_gpu_uncertain", False):
-            with self._cond:
-                active = bool(
-                    self._inflight or self._switching or self._gpu_prepare_in_progress
-                    or self._background_gpu_lease
-                )
-                since = getattr(self, "_internal_gpu_uncertain_since", None)
-                ttl = float(getattr(store, "ttl_seconds", 60.0)) if store is not None else 60.0
-                uncertainty_expired = (
-                    since is not None and time.monotonic() - since >= max(0.0, ttl)
-                )
-                reservation_absent = (
-                    path is None
-                    or (
-                        current is None
-                        and not path.exists()
-                        and not path.is_symlink()
-                        and (store is None or (
-                            not store.metadata_path.exists()
-                            and not store.metadata_path.is_symlink()
-                        ))
-                    )
-                )
-                internal_digest = getattr(self, "_internal_gpu_digest", None)
-                if reservation_absent and store is not None and internal_digest is None:
-                    # A native shared job can own a capacity lease without an
-                    # exclusive fence. Expiry alone cannot prove its provider
-                    # stopped while that exact class of lease remains durable.
-                    try:
-                        capacity = store.capacity_snapshot()
-                    except OSError:
-                        capacity = None
-                    if capacity is None or any(
-                        item["owner"].startswith("scheduler-job:") for item in capacity["leases"]
-                    ):
-                        reservation_absent = False
-                if (
-                    not active
-                    and uncertainty_expired
-                    and path is not None
-                    and store is not None
-                    and isinstance(internal_digest, str)
-                    and current in {None, internal_digest}
-                ):
-                    # A digest-only fence is ours only when the store can match
-                    # and safely remove that exact digest under its file lock.
-                    try:
-                        reservation_absent = store.release_internal(internal_digest)
-                    except OSError:
-                        reservation_absent = False
-                    if reservation_absent:
-                        current = None
-                if not active and uncertainty_expired and reservation_absent:
-                    self._internal_gpu_uncertain = False
-                    self._internal_gpu_uncertain_since = None
-                    self._internal_gpu_digest = None
-                    self._cond.notify_all()
-                else:
-                    return True
+            # A timeout and an expired lease do not prove that a remote
+            # operation stopped. Keep ownership fenced until an authorized
+            # release marker or a verified backend lifecycle resolves it.
+            return True
+
         if getattr(self, "_external_gpu_token", None) and getattr(self, "_external_gpu_owned", False):
             if current is not None:
                 return True
@@ -2536,6 +2594,58 @@ class AffinityScheduler:
                    and getattr(job, "admission", {}).get("native_reserved_free_bytes") == floor for job in jobs):
                 return 0
             return floor
+
+    def prepare_reranker_capacity(self, requested_bytes: int) -> dict[str, Any] | None:
+        """Make room for pinned CUDA reranking only after failed capacity admission."""
+        from .managed_routes import managed_model_names
+        from .gpu_monitor import get_gpu_telemetry
+        from .monotonic_deadline import current_deadline
+        from .request_budget import remaining_request_seconds
+        from .client import CURRENT_REQUEST_CANCEL_EVENT
+
+        if type(requested_bytes) is not int or requested_bytes <= 0:
+            return None
+        settings = self.config.get("llama_cpp", {})
+        with self._cond:
+            model = self._active_model
+            managed = (model and settings.get("managed_with_ollama") is True
+                       and settings.get("fallback_to_ollama") is False
+                       and model in managed_model_names(settings))
+        if not managed:
+            return self.prepare_native_auxiliary_capacity(requested_bytes)
+
+        # A failed lease can also mean stale telemetry or a competing owner.
+        # Release only on measured shortage. unload_idle_model rechecks
+        # ownership, queued/inflight work and all fences under the condition.
+        # Use the same monitor as the capacity claim. The balancer may
+        # only have a pending sample after an idle period.
+        resource = get_gpu_telemetry()
+        timestamp = resource.get("timestamp")
+        if type(timestamp) not in (int, float) or not math.isfinite(timestamp):
+            return None
+        resource = dict(resource, sample_age_seconds=time.time() - timestamp)
+        capacity = _gpu_capacity_bytes(resource)
+        if (not capacity or _gpu_telemetry_freshness_reason(resource) is not None
+                or type(resource.get("capacity_gpu_index")) is not int
+                or resource["capacity_gpu_index"] != 0
+                or not capacity[1] < requested_bytes <= capacity[0]):
+            return None
+        limit = 5.0
+        deadline = current_deadline()
+        if deadline is not None:
+            limit = min(limit, deadline.remaining_seconds)
+        remaining = remaining_request_seconds()
+        if remaining is not None:
+            limit = min(limit, remaining)
+        cancel = CURRENT_REQUEST_CANCEL_EVENT.get()
+        if limit < 1.0 or (cancel is not None and cancel.is_set()):
+            return None
+        result = self.unload_idle_model(model, cancel_event=cancel, timeout=limit)
+        if result.get("unload_verified") is not True:
+            logging.getLogger(__name__).info("Idle model release for reranking deferred: %s",
+                                             result.get("error_code", "unconfirmed"))
+            return None
+        return get_gpu_telemetry(refresh=True)
 
     def prepare_native_auxiliary_capacity(self, requested_bytes: int) -> dict[str, Any] | None:
         """Resize only an idle owned elastic native model when real CUDA headroom is short."""
@@ -2693,7 +2803,8 @@ class AffinityScheduler:
         leases = snapshot["leases"]
         leased = sum(item["requested_bytes"] for item in leases)
         credit = sum(item.get("resident_bytes", 0) for item in leases
-                     if item.get("resident_observed_at", math.inf) <= sampled_at)
+                     if item.get("capacity_gpu_identity") == admission["capacity_gpu_identity"]
+                     and item.get("resident_observed_at", math.inf) <= sampled_at)
         if credit > total - available:
             credit = 0
         reserve = cfg.vram_reserve_mib * 1024**2
@@ -2705,7 +2816,8 @@ class AffinityScheduler:
         try:
             lease = store.acquire_capacity_lease(owner=f"scheduler-job:{job.id}",
                 requested_bytes=bound, total_bytes=total, available_bytes=available,
-                require_unreserved=True, free_sample_timestamp=sampled_at)
+                require_unreserved=True, free_sample_timestamp=sampled_at,
+                capacity_gpu_identity=admission["capacity_gpu_identity"])
         except (OSError, ValueError):
             return False
         if lease is None:
@@ -2747,7 +2859,8 @@ class AffinityScheduler:
                 try:
                     updated = store.bind_scheduler_native_capacity_lease(lease, model_bytes + startup_headroom_bytes + reserve,
                         total_bytes=sample.vram_total_bytes, available_bytes=sample.vram_free_bytes,
-                        free_sample_timestamp=time.time() - age)
+                        free_sample_timestamp=time.time() - age,
+                        capacity_gpu_identity=gpu_capacity_identity(sample.gpu_uuid))
                 except (OSError, ValueError):
                     return False
                 if updated is None:
@@ -3138,6 +3251,23 @@ class AffinityScheduler:
                 denial_reason = "opencode_gpu_headroom"
         native_floor = (max(0, self.native_auxiliary_capacity_floor() - (device_available_bytes - available_bytes))
                         if owner.startswith(("preprocess-runtime:", "laya-runtime:")) else 0)
+        sample_timestamp = resource.get("sample_timestamp")
+        if sample_timestamp is not None and (
+            isinstance(sample_timestamp, bool) or not isinstance(sample_timestamp, (int, float))
+            or not math.isfinite(sample_timestamp)
+            or not 0 <= time.time() - sample_timestamp <= _MAX_GPU_CAPACITY_SAMPLE_AGE_SECONDS
+        ):
+            return {"state": "rejected", "reason": "vram_telemetry_stale"}
+        bound_sample = (
+            not opencode_shared and isinstance(resource.get("capacity_gpu_identity"), str)
+            and bool(resource["capacity_gpu_identity"]) and sample_timestamp is not None
+        )
+        if not bound_sample:
+            # Without a device-bound sample, residency credit cannot be trusted.
+            # Conservatively bound all outstanding leases by measured free memory.
+            total_bytes = min(total_bytes, available_bytes)
+        if available_bytes <= 0 or native_floor > available_bytes:
+            return {"state": "rejected", "reason": "insufficient_capacity"}
         try:
             internal = self._owned_internal_gpu_digest()
             snapshot, detail = store.capacity_snapshot_with_reason(expected_internal_digest=internal)
@@ -3153,19 +3283,22 @@ class AffinityScheduler:
                 if requested_bytes > fit_budget:
                     return {"state": "rejected", "reason": denial_reason,
                             "fit_budget_bytes": fit_budget, "device_available_bytes": device_available_bytes}
-            lease = store.acquire_capacity_lease(
-                owner=owner.strip(), requested_bytes=requested_bytes,
-                total_bytes=total_bytes, available_bytes=available_bytes,
-                expected_reservation_generation=(
-                    reservation["generation"] if reservation is not None else None
-                ),
-                expected_internal_digest=internal,
-                **({"protected_free_bytes": native_floor} if native_floor else {}),
-                **({"free_sample_timestamp": resource["sample_timestamp"]} if not opencode_shared
-                   and owner.startswith(("preprocess-runtime:", "laya-runtime:"))
-                   and isinstance(resource.get("capacity_gpu_identity"), str)
-                   and type(resource.get("sample_timestamp")) in (int, float) else {}),
-            )
+            with self._cond:
+                # An owned fence can still represent an unconfirmed worker. Never
+                # grant another consumer capacity while its outcome is unknown.
+                if self._internal_gpu_uncertain:
+                    return {"state": "rejected", "reason": "gpu_outcome_unknown"}
+                lease = store.acquire_capacity_lease(
+                    owner=owner.strip(), requested_bytes=requested_bytes,
+                    total_bytes=total_bytes, available_bytes=available_bytes,
+                    expected_reservation_generation=(
+                        reservation["generation"] if reservation is not None else None
+                    ),
+                    expected_internal_digest=internal,
+                    **({"protected_free_bytes": native_floor} if native_floor else {}),
+                    **({"free_sample_timestamp": sample_timestamp,
+                        "capacity_gpu_identity": resource["capacity_gpu_identity"]} if bound_sample else {}),
+                )
         except (OSError, ValueError):
             return {"state": "rejected", "reason": "gpu_capacity_unknown", "detail": "capacity_store_error"}
         if lease is None:
@@ -3242,6 +3375,8 @@ class AffinityScheduler:
                 return None
             # Keep the original scheduler metadata and release authority.
             self._shared_preprocessing_gpu_lease = {**lease, **updated}
+            if "capacity_gpu_identity" not in updated:
+                self._shared_preprocessing_gpu_lease.pop("capacity_gpu_identity", None)
             self._cond.notify_all()
             return self._shared_preprocessing_gpu_lease
 
@@ -3284,6 +3419,9 @@ class AffinityScheduler:
         with self._cond:
             if not getattr(self, "_shared_preprocessing_gpu_lease", None):
                 return False
+            if getattr(self, "_auxiliary_foreground_count", 0):
+                self._shared_preprocessing_yield_requested = True
+                return True
             for job in self._pending:
                 if job.background or job.execution_resource is not None:
                     continue
@@ -3407,7 +3545,7 @@ class AffinityScheduler:
                 not j.background and j.capacity_retry_at <= time.monotonic()
                 for j in self._pending
             )
-            return bool(self._external_gpu_reserved() or self._capacity_sharing_active() or foreground_inflight > 0 or foreground_ready or self._switching)
+            return bool(getattr(self, "_auxiliary_foreground_count", 0) or self._external_gpu_reserved() or self._capacity_sharing_active() or foreground_inflight > 0 or foreground_ready or self._switching)
 
     def background_allowed(
         self, *, require_switch_idle: bool = False,
@@ -3446,6 +3584,8 @@ class AffinityScheduler:
             try:
                 commit_available = _windows_commit_available_bytes()
             except Exception:
+                return {**result, "available": False, "telemetry_error": "memory_commit_unavailable"}
+            if os.name == "nt" and commit_available is None:
                 return {**result, "available": False, "telemetry_error": "memory_commit_unavailable"}
             available_memory = result.get("memory_available_bytes")
             if commit_available is not None:
@@ -3500,6 +3640,8 @@ class AffinityScheduler:
         try:
             commit_available_memory = _windows_commit_available_bytes()
         except Exception:
+            return {"available": False, "telemetry_error": "memory_commit_unavailable"}
+        if os.name == "nt" and commit_available_memory is None:
             return {"available": False, "telemetry_error": "memory_commit_unavailable"}
         if commit_available_memory is not None:
             if type(commit_available_memory) is not int or commit_available_memory < 0:
@@ -3706,7 +3848,7 @@ class AffinityScheduler:
             if type(commit_available) is not int or commit_available < 0:
                 return {**denied, "reason": "cpu_memory_telemetry_unavailable"}
             available = min(available, commit_available)
-        memory_headroom = 256 * 1024**2
+        memory_headroom = _HOST_MEMORY_HEADROOM_BYTES
         measured = {
             "cpu_usage_percent": float(usage), "memory_total_bytes": total,
             "memory_available_bytes": available, "reserved_memory_bytes": reserved_memory,
@@ -3970,6 +4112,16 @@ class AffinityScheduler:
                 )
                 if inventory_verified:
                     self._release_cpu_model_leases_locked(model)
+                else:
+                    cpu_records = [record for record in getattr(self, "_cpu_model_leases", {}).values()
+                                   if record["model"] == model]
+                    if cpu_records:
+                        for record in cpu_records:
+                            record["outcome_unknown"] = True
+                    elif getattr(self, "_internal_gpu_digest", None):
+                        # A stop request or incomplete inventory cannot prove that
+                        # GPU ownership ended. Keep the fence for reconciliation.
+                        self._mark_internal_gpu_uncertain_locked()
                 self._active_execution_resource = None
                 counter = "idle_unloads" if released else "idle_unload_failures"
                 self._stats[counter] = int(self._stats.get(counter, 0)) + 1
@@ -4867,7 +5019,15 @@ class AffinityScheduler:
                 ]
                 for job in abandoned:
                     self._pending.remove(job)
+                    self._release_unstarted_gpu_capacity_locked(job)
+                    job.gpu_outcome_unknown = bool(
+                        job is getattr(self, "_preparing_gpu_job", None) and self._internal_gpu_uncertain
+                    )
+                    job.error = "model preparation cancelled before inference"
+                    job.finished_at = now
+                    job.done.set()
                     self._stats["cancelled_pending"] += 1
+                self._cond.notify_all()
                 self._stats["model_switch_cancellations"] = int(self._stats.get("model_switch_cancellations", 0)) + 1
                 # Preparation may already have unloaded the old model. Force the next
                 # dispatch to re-check residency instead of trusting a stale affinity.
@@ -5157,7 +5317,9 @@ class AffinityScheduler:
                     self._last_foreground_activity = time.monotonic()
         finally:
             job.finished_at = time.monotonic()
-            owner = getattr(self.runtime, "fast", self.runtime) if self._task_strategy_routing() else self.runtime
+            owner = getattr(self, "runtime", None)
+            if owner is not None and self._task_strategy_routing():
+                owner = getattr(owner, "fast", owner)
             magnitude = getattr(owner, "magnitude", None)
             magnitude_closed = magnitude_cleanup_failed = False
             if (magnitude is not None and magnitude.supports(job.model) and magnitude.service is not None

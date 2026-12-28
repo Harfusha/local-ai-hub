@@ -63,7 +63,8 @@ class MagnitudeRoute:
             return Path(value)
         model, revision, sha = (settings.get(key) for key in ("model", "revision", "sha256"))
         import re
-        if (not isinstance(model, str) or not model.strip() or not isinstance(revision, str)
+        if (not isinstance(model, str) or not model or model != model.strip() or "\x00" in model
+                or not isinstance(revision, str)
                 or not re.fullmatch(r"[a-fA-F0-9]{40}", revision) or not isinstance(sha, str)
                 or not re.fullmatch(r"[a-fA-F0-9]{64}", sha)):
             raise ValueError("Magnitude requires exact model identity")
@@ -73,7 +74,7 @@ class MagnitudeRoute:
         if (type(host_reserve) is not int or host_reserve <= 0
                 or type(port) is not int or not 1 <= port <= 65535 or type(context) is not int or context < 1
                 or type(cap) is not int or cap <= 0 or type(reserve) is not int or reserve <= 0
-                or settings.get("gpu_index", 0) != 0):
+                or type(settings.get("gpu_index", 0)) is not int or settings.get("gpu_index", 0) != 0):
             raise ValueError("Invalid Magnitude capacity configuration")
         model_path, model_store = path("model_path"), path("model_store")
         if not model_path.resolve().is_relative_to(model_store.resolve()):
@@ -102,6 +103,22 @@ class MagnitudeProvider:
 
     def supports(self, model: str) -> bool:
         return model == self.route.model
+
+    def model_digest(self, model: str) -> str | None:
+        """Return the verified digest only while the candidate files remain unchanged."""
+        with self._lock:
+            if not self.supports(model) or self._candidate is None or self._candidate_files_stat is None:
+                return None
+            try:
+                if not self.route.model_path.resolve().is_relative_to(self.route.model_store.resolve()):
+                    return None
+                paths = (self.route.model_path, self.route.executable, self.route.installation)
+                if tuple(model_file_stat_identity(path) for path in paths) != self._candidate_files_stat:
+                    return None
+            except (OSError, ValueError):
+                return None
+            digest = self._candidate.get("model_sha256")
+            return digest if isinstance(digest, str) and digest == self.route.sha256 else None
 
     def verify_candidate(self, *, deadline: float, should_stop: Any = None) -> dict[str, Any]:
         """Verify local bytes before acquiring GPU capacity when possible."""
@@ -281,33 +298,45 @@ class MagnitudeProvider:
                     if context is not None and (type(context) is not int or not 1 <= context <= self.route.context):
                         return None
                 self._check_model_unchanged()
+                deadline = current_deadline() or MonotonicDeadline.from_timeout(2.0)
                 if self._execution_proof is None:
-                    deadline = current_deadline() or MonotonicDeadline.from_timeout(2.0)
                     def verified_digest(path: Path, identity: tuple[int, ...]) -> str:
                         if identity != self._model_stat:
                             raise ValueError("Magnitude model identity changed")
                         return self.route.sha256
                     artifact = _file_identity(self.route.model_path, deadline, gguf=True,
-                                             verified_digest=verified_digest)
-                    props = self.service.model_properties(self.native_id, deadline=deadline.deadline)
-                    device = self.instance.get("lifecycle", {}).get("device", {})
-                    if (Path(props.get("model_path", "")).resolve() != self.route.model_path.resolve()
-                            or props.get("model_size_bytes") != self._candidate["model_bytes"]
-                            or not isinstance(props.get("chat_template"), str) or not props["chat_template"]
-                            or not isinstance(props.get("build_info"), str) or not props["build_info"]
-                            or device.get("backend") != "cuda" or not isinstance(device.get("id"), str)
-                            or artifact["digest"] != self.route.sha256):
-                        return None
-                    self._execution_proof = {
-                        "model": model, "model_digest": artifact["digest"], "provider": "magnitude",
-                        "quantization": artifact["quantization"], "tokenizer_digest": artifact["tokenizer_digest"],
-                        "template_digest": hashlib.sha256(props["chat_template"].encode()).hexdigest(),
-                        "runtime_version": props["build_info"] + ":sha256:" + self._candidate["executable_sha256"],
-                        "device_kind": "gpu", "device": device["id"],
-                        "max_context_tokens": self.route.context, "model_path": str(self.route.model_path.resolve()),
-                        "size_bytes": artifact["size_bytes"], "served_model": self.native_id,
-                        "identity_source": "owned_magnitude_native_properties_and_verified_gguf",
-                    }
+                                              verified_digest=verified_digest)
+                else:
+                    # GGUF metadata is immutable while the checked file identity holds.
+                    artifact = {"digest": self._execution_proof["model_digest"],
+                                "quantization": self._execution_proof["quantization"],
+                                "tokenizer_digest": self._execution_proof["tokenizer_digest"],
+                                "size_bytes": self._execution_proof["size_bytes"]}
+                # Native properties can change within the same owned process.
+                props = self.service.model_properties(self.native_id, deadline=deadline.deadline)
+                if (self.service.guard is not guard or not self.grant.valid()
+                        or not guard(("127.0.0.1", self.route.port))):
+                    return None
+                self._check_model_unchanged()
+                device = self.instance.get("lifecycle", {}).get("device", {})
+                if (Path(props.get("model_path", "")).resolve() != self.route.model_path.resolve()
+                        or props.get("model_size_bytes") != self._candidate["model_bytes"]
+                        or not isinstance(props.get("chat_template"), str) or not props["chat_template"]
+                        or not isinstance(props.get("build_info"), str) or not props["build_info"]
+                        or device.get("backend") != "cuda" or not isinstance(device.get("id"), str)
+                        or artifact["digest"] != self.route.sha256):
+                    return None
+                self._execution_proof = {
+                    "model": model, "model_digest": artifact["digest"], "provider": "magnitude",
+                    "quantization": artifact["quantization"], "tokenizer_digest": artifact["tokenizer_digest"],
+                    "template_digest": hashlib.sha256(props["chat_template"].encode()).hexdigest(),
+                    "runtime_version": props["build_info"] + ":sha256:" + self._candidate["executable_sha256"],
+                    "device_kind": "gpu", "device": device["id"],
+                    "device_observation": "owned_ready_instance_at_creation",
+                    "max_context_tokens": self.route.context, "model_path": str(self.route.model_path.resolve()),
+                    "size_bytes": artifact["size_bytes"], "served_model": self.native_id,
+                    "identity_source": "owned_magnitude_native_properties_and_verified_gguf",
+                }
                 return dict(self._execution_proof)
             except (OSError, ValueError, RuntimeError, TimeoutError, KeyError, TypeError):
                 return None

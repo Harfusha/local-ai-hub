@@ -9,6 +9,96 @@ from local_ai_hub.scheduler import AffinityScheduler
 from tests.scheduler_fixture_support import fresh_gpu_resource
 
 
+def test_auxiliary_foreground_preempts_and_releases_priority() -> None:
+    import time
+    scheduler = _scheduler(object())
+    scheduler._foreground_generation = 0
+    scheduler._foreground_preempting = False
+    scheduler._background_gpu_lease = False
+    observed = []
+    scheduler._foreground_preempt_hook = lambda: observed.append(
+        scheduler._auxiliary_foreground_count) or True
+    with scheduler.auxiliary_foreground(time.perf_counter() + 2) as ready:
+        assert ready
+        assert scheduler._auxiliary_foreground_count == 1
+        with scheduler.auxiliary_foreground(time.perf_counter() + 2) as nested_ready:
+            assert nested_ready
+            assert scheduler._auxiliary_foreground_count == 2
+    assert scheduler._auxiliary_foreground_count == 0
+    assert observed == [1, 2]
+
+
+def test_auxiliary_foreground_waits_for_shared_preprocessing_to_drain() -> None:
+    import threading
+    import time
+    scheduler = _scheduler(object())
+    scheduler._foreground_generation = 0
+    scheduler._foreground_preempting = False
+    scheduler._background_gpu_lease = False
+    scheduler._shared_preprocessing_gpu_lease = {"lease_id": "test"}
+    draining = threading.Event()
+
+    def preempt() -> bool:
+        assert scheduler.foreground_shared_capacity_needs_drain()
+        draining.set()
+        return True
+
+    def finish_step() -> None:
+        assert draining.wait(2)
+        with scheduler._cond:
+            scheduler._shared_preprocessing_gpu_lease = None
+            scheduler._cond.notify_all()
+
+    scheduler._foreground_preempt_hook = preempt
+    worker = threading.Thread(target=finish_step)
+    worker.start()
+    try:
+        with scheduler.auxiliary_foreground(time.perf_counter() + 2) as ready:
+            assert ready
+            assert scheduler._shared_preprocessing_gpu_lease is None
+    finally:
+        worker.join(2)
+
+
+def test_managed_load_releases_only_owned_idle_model(monkeypatch) -> None:
+    import time
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import local_ai_hub.scheduler as scheduler_module
+    from local_ai_hub.vram_balancer import VRAMBalancer
+
+    balancer = Mock(spec=VRAMBalancer)
+    balancer.status.return_value = {"free": 800}
+    monkeypatch.setattr(scheduler_module, "_gpu_telemetry_freshness_reason", lambda _r: None)
+    monkeypatch.setattr(scheduler_module, "_gpu_capacity_bytes", lambda r: (1000, r["free"]))
+    scheduler = _scheduler(SimpleNamespace(vram_balancer=balancer))
+    scheduler.config = {"llama_cpp": {"managed_with_ollama": True, "managed_model_logical": "new"}}
+    scheduler._active_model = "old"
+    scheduler._idle_owned_model = "old"
+    scheduler._configured_model_vram_estimate = lambda _m: 500
+    scheduler.expire_idle_reranker = lambda: False
+    scheduler.unload_idle_model = Mock(return_value={"success": True})
+    scheduler._make_room_for_managed_load("new", {"free": 200}, time.monotonic() + 5)
+    scheduler.unload_idle_model.assert_called_once()
+    assert scheduler.unload_idle_model.call_args.args == ("old",)
+    scheduler.unload_idle_model.reset_mock()
+    scheduler._idle_owned_model = None
+    scheduler._make_room_for_managed_load("new", {"free": 200}, time.monotonic() + 5)
+    scheduler.unload_idle_model.assert_not_called()
+
+
+def test_auxiliary_foreground_rejects_unconfirmed_preemption() -> None:
+    import time
+    scheduler = _scheduler(object())
+    scheduler._foreground_generation = 0
+    scheduler._foreground_preempting = False
+    scheduler._background_gpu_lease = False
+    scheduler._foreground_preempt_hook = lambda: False
+    with scheduler.auxiliary_foreground(time.perf_counter() + 2) as ready:
+        assert not ready
+    assert scheduler._auxiliary_foreground_count == 0
+
+
 SCENARIOS = ("scheduler", "batch", "deadline", "overload", "cancel", "fallback")
 _FRESH_GPU_TELEMETRY = {"available": True, "telemetry_stale": False, "sample_age_seconds": 0.0}
 

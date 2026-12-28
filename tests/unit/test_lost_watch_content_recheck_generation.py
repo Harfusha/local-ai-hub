@@ -1,10 +1,12 @@
 import hashlib
 import os
 import sqlite3
+
+import pytest
 from contextlib import closing
 from unittest.mock import MagicMock
 
-from local_ai_hub.preprocess import ProjectPreprocessor
+from local_ai_hub.preprocess import ProjectPreprocessor, _RetryablePreprocessingError
 from local_ai_hub.repo_tools import RepositoryTools
 
 
@@ -70,6 +72,72 @@ def test_known_lost_event_hashes_same_stat_changed_and_preserves_unchanged_cards
     finally:prep.close()
 
 
+@pytest.mark.parametrize("error", [PermissionError, FileNotFoundError])
+def test_hash_read_failure_keeps_pending_refs(tmp_path, monkeypatch, error):
+    root, prep = _prep(tmp_path)
+    try:
+        _seed(prep, root)
+        assert prep.request_project_inventory(str(root), content_recheck=True)
+        assert prep._step_inventory(_row(prep, root))
+
+        def fail_hash(path):
+            raise error("injected read failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(prep.repo_tools, "_hash_file_only", fail_hash)
+            with pytest.raises(_RetryablePreprocessingError):
+                prep._step_hash(_row(prep, root))
+        assert all(ref["needs_hash"] == 1 for ref in _refs(prep, root).values())
+        if error is FileNotFoundError:
+            row = _row(prep, root)
+            assert row["inventory_request_generation"] > row["inventory_completed_generation"]
+            assert prep._step_inventory(row)
+        _hash_all(prep, root)
+        assert all(ref["needs_hash"] == 0 for ref in _refs(prep, root).values())
+    finally:
+        prep.close()
+
+
+def test_pending_metadata_request_preserves_same_stat_watcher_edit(tmp_path):
+    root, prep = _prep(tmp_path)
+    try:
+        before = _seed(prep, root)
+        prep._background_work_allowed = lambda: True
+        path = root / "a.py"
+        stat = path.stat()
+        path.write_text("value = 2\n", encoding="utf-8")
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        assert path.stat().st_size == stat.st_size
+        assert path.stat().st_mtime_ns == stat.st_mtime_ns
+        assert prep.notify_path_changed(str(path), root_hint=str(root), watcher_event="modified")
+        assert prep.request_project_inventory(str(root))
+        assert prep._step_inventory(_row(prep, root))
+        _hash_all(prep, root)
+        after = _refs(prep, root)
+        assert after["a.py"]["content_hash"] == hashlib.sha256(path.read_bytes()).hexdigest()
+        assert after["a.py"]["content_hash"] != before["a.py"]["content_hash"]
+        assert after["b.py"]["content_hash"] == before["b.py"]["content_hash"]
+        assert after["b.py"]["card_key"] == before["b.py"]["card_key"]
+    finally:
+        prep.close()
+
+
+def test_failed_full_inventory_preserves_consumed_watcher_evidence(tmp_path, monkeypatch):
+    root, prep = _prep(tmp_path)
+    try:
+        _seed(prep, root)
+        prep._background_work_allowed = lambda: True
+        assert prep.notify_path_changed(str(root / "a.py"), root_hint=str(root), watcher_event="modified")
+        assert prep.request_project_inventory(str(root))
+        monkeypatch.setattr(prep.repo_tools, "file_inventory",
+                            lambda *args, **kwargs: {"success": True, "complete": False})
+        assert not prep._step_inventory(_row(prep, root))
+        assert prep._missed_watch_events.get(str(root), 0) > 0
+        assert str(root) in prep._missed_watch_content
+    finally:
+        prep.close()
+
+
 def test_generic_pending_redirect_does_not_turn_into_force_all(tmp_path):
     root,prep=_prep(tmp_path)
     try:
@@ -107,7 +175,15 @@ def test_old_db_one_additive_recheck_column_preserves_registry_and_refs(tmp_path
     root,reopened=_prep(tmp_path,create=False)
     try:
         after=_row(reopened,root)
-        assert after['inventory_content_recheck_generation']==0 and {k:v for k,v in after.items() if k!='inventory_content_recheck_generation'}=={k:v for k,v in project_before.items() if k!='inventory_content_recheck_generation'}
+        assert after['inventory_content_recheck_generation'] == 0
+        # Startup schedules a metadata refresh while retaining the registry.
+        assert after['status'] == 'queued' and after['phase'] == 'inventory'
+        assert after['inventory_request_generation'] > project_before['inventory_request_generation']
+        refresh_fields = {'inventory_content_recheck_generation', 'status', 'phase',
+                          'inventory_request_generation', 'next_check_at', 'updated_at'}
+        assert {k: v for k, v in after.items() if k not in refresh_fields} == {
+            k: v for k, v in project_before.items() if k not in refresh_fields
+        }
         assert _refs(reopened,root)==before
         with closing(reopened._connect()) as con:
             assert len([r for r in con.execute('PRAGMA table_info(projects)') if r[1]=='inventory_content_recheck_generation'])==1

@@ -904,6 +904,11 @@ class OllamaModelsMixin:
                         startup_error = str(self.llama_cpp_managed.status().get("last_error", ""))
                     except Exception:
                         startup_error = "managed runtime status unavailable"
+                    import logging
+                    logging.getLogger(__name__).warning(
+                        "Managed llama.cpp startup rejected reason=%s detail=%s",
+                        getattr(self.llama_cpp_managed, "_startup_failure_reason", None), startup_error,
+                    )
                     admission = {
                         "state": "rejected",
                         "reason": "mixed_managed_backend_unavailable",

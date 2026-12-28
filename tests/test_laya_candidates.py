@@ -2662,6 +2662,133 @@ def test_runtime_evaluation_identity_requires_checkpoint_and_route():
     assert candidates_module._runtime_evaluation_identity({**identity, "model_digest": "mutable-tag"}) is None
 
 
+@pytest.mark.parametrize(("minimum_groups", "expected"), [(2, "THRESHOLDS_MET"), (3, "THRESHOLDS_NOT_MET")])
+def test_paired_evaluation_counts_independent_groups(candidate_env, monkeypatch, minimum_groups, expected):
+    repo, _state, original_store, store = candidate_env
+    specs = [
+        ("task-1", "session-1", "Compiler reports a missing symbol in the source module near line twelve."),
+        ("task-2", "session-2", "Compiler reports a missing symbol in the source module near line twelve."),
+        ("task-3", "session-3", "Database connection exhausted its transaction retry budget."),
+    ]
+    tasks = {
+        task_id: SimpleNamespace(task_id=task_id, is_stale=False, context=SimpleNamespace(session_id=session_id))
+        for task_id, session_id, _ in specs
+    }
+    task_store = SimpleNamespace(get=tasks.get, state_store=original_store.state_store)
+    candidates = [
+        _capture_and_verify(store, repo, task_store, task_id, session_id, state, task_id)
+        for task_id, session_id, state in specs
+    ]
+    policy = {
+        "min_test_groups": minimum_groups, "min_pair_coverage": 1.0, "min_accuracy_delta": 1.0,
+        "required_languages": ["en"], "required_categories": ["model_route"],
+    }
+    policy_id = store.handle({"action": "declare_evaluation_policy", "evaluation_policy": policy},
+                             root=str(repo), task_store=task_store)["evaluation_policy_id"]
+    scope = store._repo_scope(str(repo))
+    identity = {
+        "model_id": "fixture-model", "revision": "fixture-revision",
+        "model_digest": "a" * 64, "tokenizer_digest": "b" * 64,
+        "provider": "fixture-provider", "runtime_version": "fixture-runtime",
+        "device": "cuda:0", "device_class": "gpu", "parameter_device": "cuda:0",
+        "execution_verification": "VERIFIED",
+    }
+    with closing(store._connect(task_store)) as con:
+        for cid, (task_id, _, _) in zip(candidates, specs):
+            store._event(con, cid, scope, task_id, "runtime_output", {
+                "success": True, "suggestion": "fast",
+                "baseline": {"status": "recorded", "method": "model_router_classify",
+                             "suggestion": "smart", "evidence_id": "ev-1"},
+                "runtime": identity,
+            }, 2.0)
+        con.commit()
+    monkeypatch.setattr(candidates_module, "_split_for_group", lambda _group: "test")
+    snapshot = store.handle({"action": "prepare_splits", "evaluation_policy_id": policy_id},
+                            root=str(repo), task_store=task_store)
+    report = store.handle({"action": "evaluate_snapshot", "snapshot_id": snapshot["snapshot_id"]},
+                          root=str(repo), task_store=task_store, evidence_store=_current_laya_evidence_store())
+    assert snapshot["independent_group_counts"]["test"] == 2
+    assert report["paired_rows"] == 3
+    assert report["categories"]["model_route"]["test_groups"] == 2
+    assert report["threshold_status"] == expected
+    assert report["threshold_assessment"]["promotion_review"]["status"] == (
+        "REVIEW_REQUIRED" if minimum_groups == 2 else "NOT_READY"
+    )
+
+
+def test_training_exports_reject_rebound_task_session(candidate_env, monkeypatch):
+    repo, _state, original_store, store = candidate_env
+    task = SimpleNamespace(task_id="task-1", is_stale=False, context=SimpleNamespace(session_id="session-1"))
+    task_store = SimpleNamespace(get=lambda _task_id: task, state_store=original_store.state_store)
+    cid = _capture_and_verify(store, repo, task_store, "task-1", "session-1", "Scoped export fixture", "one")
+    monkeypatch.setattr(candidates_module, "_split_for_group", lambda _group: "train")
+    snapshot = store.handle({"action": "prepare_splits"}, root=str(repo), task_store=task_store)
+    task.context.session_id = "session-2"
+    with closing(store._connect(task_store)) as con:
+        con.execute("UPDATE laya_candidates SET session_id='session-2' WHERE candidate_id=?", (cid,))
+        con.commit()
+    with pytest.raises(ValueError, match="candidate scope changed"):
+        store.handle({"action": "export", "snapshot_id": snapshot["snapshot_id"]},
+                     root=str(repo), task_store=task_store)
+    with pytest.raises(ValueError, match="candidate scope changed"):
+        store.export_train_payload({"snapshot_id": snapshot["snapshot_id"]},
+                                   root=str(repo), task_store=task_store)
+
+
+def test_training_exports_reject_swapped_holdout_assignments(candidate_env, monkeypatch):
+    repo, _state, original_store, store = candidate_env
+    tasks = {
+        f"task-{i}": SimpleNamespace(task_id=f"task-{i}", is_stale=False,
+                                     context=SimpleNamespace(session_id=f"session-{i}"))
+        for i in (1, 2)
+    }
+    task_store = SimpleNamespace(get=tasks.get, state_store=original_store.state_store)
+    first = _capture_and_verify(store, repo, task_store, "task-1", "session-1",
+                                "Compiler missing symbol in source module.", "first")
+    _capture_and_verify(store, repo, task_store, "task-2", "session-2",
+                        "Database transaction retry budget exhausted.", "second")
+    with closing(store._connect(task_store)) as con:
+        first_group = con.execute("SELECT group_id FROM laya_candidates WHERE candidate_id=?",
+                                  (first,)).fetchone()["group_id"]
+    monkeypatch.setattr(candidates_module, "_split_for_group", lambda group: "train" if group == first_group else "test")
+    snapshot = store.handle({"action": "prepare_splits"}, root=str(repo), task_store=task_store)
+    assert snapshot["split_counts"] == {"train": 1, "calibration": 0, "test": 1}
+    with closing(store._connect(task_store)) as con:
+        con.execute("UPDATE laya_dataset_assignments SET split_name=CASE split_name "
+                    "WHEN 'train' THEN 'test' WHEN 'test' THEN 'train' ELSE split_name END "
+                    "WHERE snapshot_id=?", (snapshot["snapshot_id"],))
+        con.commit()
+    with pytest.raises(ValueError, match="snapshot fingerprint"):
+        store.handle({"action": "export", "snapshot_id": snapshot["snapshot_id"]},
+                     root=str(repo), task_store=task_store)
+    with pytest.raises(ValueError, match="snapshot fingerprint"):
+        store.export_train_payload({"snapshot_id": snapshot["snapshot_id"]},
+                                   root=str(repo), task_store=task_store)
+    assert not list(store.state_dir.rglob("*.train.jsonl"))
+
+
+def test_snapshot_excludes_model_only_review_and_rejects_forged_verified_status(candidate_env):
+    repo, _state, task_store, store = candidate_env
+    captured = store.handle(_capture(state="Unlabeled model review fixture"),
+                            root=str(repo), task_store=task_store)
+    cid = captured["candidate_id"]
+    with closing(store._connect(task_store)) as con:
+        row = con.execute("SELECT candidate_json FROM laya_candidates WHERE candidate_id=?", (cid,)).fetchone()
+        candidate = json.loads(row["candidate_json"])
+        candidate["label_status"] = "model_reviewed"
+        candidate["targets"] = {candidate["category"]: "fast"}
+        con.execute("UPDATE laya_candidates SET candidate_json=?,status='reviewed' WHERE candidate_id=?",
+                    (json.dumps(candidate), cid))
+        con.commit()
+    snapshot = store.handle({"action": "prepare_splits"}, root=str(repo), task_store=task_store)
+    assert snapshot["snapshot_id"] is None
+    with closing(store._connect(task_store)) as con:
+        con.execute("UPDATE laya_candidates SET status='verified' WHERE candidate_id=?", (cid,))
+        con.commit()
+    with pytest.raises(ValueError, match="model review is not a human-confirmed"):
+        store.handle({"action": "prepare_splits"}, root=str(repo), task_store=task_store)
+
+
 def test_evaluate_snapshot_rejects_unknown_or_out_of_scope_snapshot(candidate_env):
     repo, _state, task_store, store = candidate_env
 
@@ -2677,6 +2804,8 @@ def test_evaluate_snapshot_rejects_unknown_or_out_of_scope_snapshot(candidate_en
     ("category", "laya_suggestion", "baseline_suggestion", "target"),
     [
         (DecisionCategory.MODEL_ROUTE, "smart", "fast", "smart"),
+        (DecisionCategory.MODEL_ROUTE, "abstain", "fast", "smart"),
+        (DecisionCategory.COMPLETION_GAP, "missing_verification", "not_ready", "missing_verification"),
         (
             DecisionCategory.WATCHDOG,
             "recommend_continue",
@@ -2746,6 +2875,37 @@ def test_evaluate_snapshot_reports_paired_test_metrics_without_example_identifie
         root=str(repo), task_store=task_store, evidence_store=evidence_store,
     )
 
+    assert report["evaluation_provenance"] == {
+        "split_policy": "group_hash_80_10_10_near_duplicate_jaccard_0.80_v1",
+        "verified_test_labels": 1,
+        "label_method": "local_operator_confirmation",
+        "label_rubric_version": candidates_module._LABEL_RUBRIC_VERSION,
+        "independent_review": "NOT_VERIFIED",
+    }
+    assert report["unmeasured_fields"] == ["protocol_schema_tokens", "cache_state"]
+    if laya_suggestion == "abstain":
+        assert report["paired_rows"] == 0
+        assert report["category_coverage"][category.value] == {
+            "test_rows": 1, "paired_rows": 0, "unpaired_rows": 1, "abstentions": 1, "pair_coverage": 0.0,
+        }
+        language = report["language_coverage"][category.value]["en"]
+        assert language["abstentions"] == 1
+        assert language["laya_errors"] == language["deterministic_errors"] == 0
+        return
+
+    if category is DecisionCategory.COMPLETION_GAP:
+        assert report["evaluation_status"] == "INSUFFICIENT DATA"
+        assert report["paired_rows"] == 0
+        assert report["test_rows"] == 1
+        assert report["excluded_reasons"] == {"baseline_task_mismatch": 1}
+        assert report["threshold_status"] == "NOT_PREDECLARED"
+        frozen = store.handle({"action": "prepare_splits", "evaluation_policy_id": declared},
+                              root=str(repo), task_store=task_store)
+        assessed = store.handle({"action": "evaluate_snapshot", "snapshot_id": frozen["snapshot_id"]},
+                                root=str(repo), task_store=task_store, evidence_store=evidence_store)
+        assert assessed["threshold_status"] == "THRESHOLDS_NOT_MET"
+        return
+
     assert report["evaluation_status"] == "DESCRIPTIVE_ONLY"
     assert report["promotion_status"] == "NOT_EVALUATED"
     assert report["threshold_status"] == "NOT_PREDECLARED"
@@ -2757,11 +2917,15 @@ def test_evaluate_snapshot_reports_paired_test_metrics_without_example_identifie
     assert metrics["laya_accuracy"] == 1.0
     assert metrics["deterministic_accuracy"] == 0.0
     assert metrics["accuracy_delta"] == 1.0
+    assert metrics["laya_errors"] == 0
+    assert metrics["deterministic_errors"] == 1
     assert metrics["paired_correctness"] == {"both_correct": 0, "laya_only_correct": 1,
                                              "baseline_only_correct": 0, "neither_correct": 0}
     assert metrics["confusion"]["laya"] == {target: {laya_suggestion: 1}}
     assert metrics["confusion"]["deterministic"] == {target: {baseline_suggestion: 1}}
     language = report["language_coverage"][category.value]["en"]
+    assert language["laya_errors"] == 0
+    assert language["deterministic_errors"] == 1
     assert language["paired_rows"] == 1 and language["test_groups"] == 1
     assert language["paired_correctness"] == metrics["paired_correctness"]
     assert metrics["measurement_counts"]["input_tokens"] == 1

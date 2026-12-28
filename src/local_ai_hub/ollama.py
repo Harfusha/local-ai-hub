@@ -1470,7 +1470,12 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                             and (vision is None or (row.get("model") == vision["model"]
                                                    and row.get("served_model") == vision["alias"])))
                 if any(not expected(row) for row in rows) and not all(isinstance(row, dict) and row.get("backend") == "ollama" for row in rows):
-                    return {"error": "mixed-provider model residency is not exclusive", "_lah_provider": "llama.cpp"}
+                    # Inventory rejected this request before provider dispatch.
+                    # No inference is running that could require an uncertainty fence.
+                    return {"error": "mixed-provider model residency is not exclusive",
+                            "error_code": "model_residency_conflict", "_lah_provider": "llama.cpp",
+                            "operation_not_started": True, "request_not_sent": True,
+                            "outcome_unknown": False, "retryable": True, "status_code": 503}
                 mixed_ready = len(rows) == 1 and expected(rows[0])
         if lazy_selected and not mixed_ready:
             return {"error": "Managed CUDA model residency is not verified; prepare the selected model first",
@@ -2674,7 +2679,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         if not native_ollama:
             magnitude = getattr(self, "magnitude", None)
             if magnitude is not None and magnitude.supports(model):
-                return str(magnitude.route.sha256) if magnitude._candidate is not None else None
+                return magnitude.model_digest(model)
             basalt = getattr(self, "basalt", None)
             if basalt is not None and basalt.supports(model):
                 digest = basalt.model_digest(model)

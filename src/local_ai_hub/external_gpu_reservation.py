@@ -334,6 +334,15 @@ class ExternalGpuReservationStore:
             self._remove_preparing_metadata_unlocked(record["generation"], token_digest)
             return None
 
+    def reap_dead_auxiliary_capacity_leases(self) -> None:
+        """Run acquisition's orphan cleanup at startup, outside exclusive reservations."""
+        with self._locked():
+            if any(path.exists() or path.is_symlink() for path in (self.path, self.metadata_path)):
+                return
+            capacity = self._read_capacity_leases_unlocked()
+            if capacity is not None and self._reap_dead_auxiliary_capacity_leases_unlocked(capacity) is None:
+                raise RuntimeError("auxiliary capacity cleanup unconfirmed")
+
     def acquire_capacity_lease(
         self,
         *,
@@ -345,6 +354,7 @@ class ExternalGpuReservationStore:
         expected_internal_digest: str | None = None,
         require_unreserved: bool = False,
         free_sample_timestamp: float | None = None,
+        capacity_gpu_identity: str | None = None,
         protected_free_bytes: int = 0,
     ) -> dict[str, Any] | None:
         """Atomically reserve residency budget without unloading another model."""
@@ -360,6 +370,9 @@ class ExternalGpuReservationStore:
             raise ValueError("expected_reservation_generation must be a non-empty string or None")
         if expected_internal_digest is not None:
             _validate_digest(expected_internal_digest)
+        if capacity_gpu_identity is not None and (
+                not isinstance(capacity_gpu_identity, str) or not _DIGEST_RE.fullmatch(capacity_gpu_identity)):
+            raise ValueError("capacity_gpu_identity must be an opaque GPU identity")
         if type(require_unreserved) is not bool:
             raise ValueError("require_unreserved must be a boolean")
         if type(protected_free_bytes) is not int or not 0 <= protected_free_bytes <= total_bytes:
@@ -419,7 +432,9 @@ class ExternalGpuReservationStore:
                         or not 0 <= self._clock() - free_sample_timestamp <= 5.0):
                     return None
                 credit = sum(item.get("resident_bytes", 0) for item in capacity["leases"]
-                             if item.get("resident_observed_at", math.inf) <= free_sample_timestamp)
+                             if capacity_gpu_identity is not None
+                             and item.get("capacity_gpu_identity") == capacity_gpu_identity
+                             and item.get("resident_observed_at", math.inf) <= free_sample_timestamp)
                 if credit > total_bytes - available_bytes:
                     credit = 0  # The device sample cannot account for this residency.
                 if lease_total - credit + requested_bytes + protected_free_bytes > available_bytes:
@@ -432,6 +447,8 @@ class ExternalGpuReservationStore:
                 "reservation_generation": reservation_generation,
                 "created_at": self._clock(),
             }
+            if capacity_gpu_identity is not None:
+                lease["capacity_gpu_identity"] = capacity_gpu_identity
             if owner.strip().startswith("auxiliary-share:"):
                 identity = self._current_process_identity()
                 if identity is not None:
@@ -512,7 +529,7 @@ class ExternalGpuReservationStore:
 
     def bind_scheduler_native_capacity_lease(
         self, lease: dict[str, Any], required_bytes: int, *, total_bytes: int,
-        available_bytes: int, free_sample_timestamp: float,
+        available_bytes: int, free_sample_timestamp: float, capacity_gpu_identity: str | None = None,
     ) -> dict[str, Any] | None:
         """Shrink an exact unreserved scheduler planning bound, never release another owner."""
         if (not isinstance(lease, dict) or not str(lease.get("owner", "")).startswith("scheduler-job:")
@@ -536,10 +553,16 @@ class ExternalGpuReservationStore:
             if len(matches) != 1 or any(item["reservation_generation"] is not None for item in rows):
                 return None
             previous = matches[0]
+            if capacity_gpu_identity is not None and (
+                    not isinstance(capacity_gpu_identity, str) or not _DIGEST_RE.fullmatch(capacity_gpu_identity)
+                    or previous.get("capacity_gpu_identity") != capacity_gpu_identity):
+                return None
             others = [item for item in rows if item is not previous]
             leased = sum(item["requested_bytes"] for item in others)
             credit = sum(item.get("resident_bytes", 0) for item in others
-                         if item.get("resident_observed_at", math.inf) <= free_sample_timestamp)
+                         if capacity_gpu_identity is not None
+                         and item.get("capacity_gpu_identity") == capacity_gpu_identity
+                         and item.get("resident_observed_at", math.inf) <= free_sample_timestamp)
             if credit > total_bytes - available_bytes:
                 credit = 0
             if leased + required_bytes > total_bytes or leased - credit + required_bytes > available_bytes:
@@ -549,7 +572,8 @@ class ExternalGpuReservationStore:
             return dict(updated) if self._write_capacity_leases({"schema_version": 1, "leases": rows}) else None
 
     def reconcile_preprocessing_capacity_lease(
-        self, lease: dict[str, Any], resident_bytes: int, observed_at: float,
+        self, lease: dict[str, Any], resident_bytes: int, observed_at: float, *,
+        capacity_gpu_identity: str | None = None,
     ) -> dict[str, Any] | None:
         """Publish the owned fixed CUDA allocation once after explicit native load.
 
@@ -574,8 +598,15 @@ class ExternalGpuReservationStore:
                     or not matches[0]["created_at"] <= observed_at <= self._clock()):
                 return None
             previous = matches[0]
+            if capacity_gpu_identity is not None and (
+                    not isinstance(capacity_gpu_identity, str) or not _DIGEST_RE.fullmatch(capacity_gpu_identity)
+                    or previous.get("capacity_gpu_identity") != capacity_gpu_identity):
+                return None
             updated = {**previous, "requested_bytes": resident_bytes + margin,
                        "resident_bytes": resident_bytes, "resident_observed_at": observed_at}
+            # A CUDA ordinal alone does not establish a physical GPU identity.
+            if capacity_gpu_identity is None:
+                updated.pop("capacity_gpu_identity", None)
             rows = [updated if item is previous else item for item in capacity["leases"]]
             return dict(updated) if self._write_capacity_leases({"schema_version": 1, "leases": rows}) else None
 
@@ -1294,6 +1325,10 @@ class ExternalGpuReservationStore:
                     or isinstance(lease.get("created_at"), bool)
                     or not isinstance(lease.get("created_at"), (int, float))
                     or not math.isfinite(lease["created_at"])):
+                return None
+            if "capacity_gpu_identity" in lease and (
+                    not isinstance(lease["capacity_gpu_identity"], str)
+                    or not _DIGEST_RE.fullmatch(lease["capacity_gpu_identity"])):
                 return None
             if "resident_bytes" in lease or "resident_observed_at" in lease:
                 resident, observed = lease.get("resident_bytes"), lease.get("resident_observed_at")

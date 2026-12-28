@@ -70,7 +70,7 @@ def test_scheduler_reaps_external_reservation_when_opencode_owner_pid_is_dead(tm
     assert not reservation_path.exists()
 
 
-def test_expired_unknown_internal_state_clears_when_lease_was_already_reaped(tmp_path):
+def test_expired_unknown_internal_state_remains_fenced_without_proof(tmp_path):
     reservation_path = tmp_path / "external-gpu-reservation"
     store = ExternalGpuReservationStore(reservation_path, ttl_seconds=1)
 
@@ -87,9 +87,9 @@ def test_expired_unknown_internal_state_clears_when_lease_was_already_reaped(tmp
     scheduler._internal_gpu_uncertain_since = time.monotonic() - 2
     scheduler._internal_gpu_digest = "a" * 64
 
-    assert scheduler._external_gpu_reserved() is False
-    assert scheduler._internal_gpu_uncertain is False
-    assert scheduler._internal_gpu_digest is None
+    assert scheduler._external_gpu_reserved() is True
+    assert scheduler._internal_gpu_uncertain is True
+    assert scheduler._internal_gpu_digest == "a" * 64
 
 
 pytestmark = pytest.mark.slow

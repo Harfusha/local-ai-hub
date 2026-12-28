@@ -373,7 +373,7 @@ class _PreparedRuntime:
             or getattr(runtime, "_supports_http_attempt_telemetry", False) is True
         )
         self.native_identity = dict(native_identity) if native_identity else None
-        self.magnitude = magnitude
+        self.is_magnitude = magnitude
         self.observed_identity: dict[str, Any] | None = None
         self.cpu_threads = cpu_threads
         self.output_format = output_format
@@ -491,7 +491,7 @@ class _PreparedRuntime:
                 # keep_alive=0 can unload before the post-response inventory read.
                 # Observe once while generation still owns the runner.
                 placement_pending = False
-                if self.magnitude:
+                if self.is_magnitude:
                     provider = getattr(self.runtime, "magnitude", None)
                     snapshot = provider.inventory() if provider is not None else {}
                     self._cold_placement = snapshot.get("models", []) if snapshot.get("complete") is True else []
@@ -504,7 +504,7 @@ class _PreparedRuntime:
         with execution_budget_scope(self.budget) as budget:
             ticket = budget.reserve(payload["model"], estimate_tokens(self.system) + estimate_tokens(self.prompt) + 32,
                                     self.output_tokens)
-            if self.magnitude:
+            if self.is_magnitude:
                 # The scheduler prepared this job's private service. Observe
                 # identity while the job still owns its GPU lease.
                 before = self.runtime.execution_identity(payload["model"], provider="magnitude", payload=applied)
@@ -548,7 +548,7 @@ class _PreparedRuntime:
             return result
 
     def model_digest(self, model: str) -> Any:
-        if getattr(self, "magnitude", False):
+        if getattr(self, "is_magnitude", False):
             return self.observed_identity.get("model_digest") if self.observed_identity else None
         if self.native_identity is not None:
             observed = observe_llama_cpp_identity(self.runtime, model, payload=self.payload, deadline=self.deadline)
@@ -825,8 +825,13 @@ def run_task_cases(
             "input_tokens": estimate_tokens(system) + estimate_tokens(prompt) + 32,
             "output_limit": scope["max_output_tokens"],
             "label_count": len(case.get("labels", [])), "field_count": len(case.get("fields", {})),
-            "num_ctx": native["max_context_tokens"] if native else payload.get("options", {}).get("num_ctx", 0),
-            **({"allocated_context_tokens": native["allocated_context_tokens"]} if native else {}),
+            # Magnitude allocates the fixed admitted context at instance creation.
+            # Its request num_ctx is a limit and does not resize that instance.
+            "num_ctx": (magnitude_route.context if magnitude else native["max_context_tokens"] if native
+                        else payload.get("options", {}).get("num_ctx", 0)),
+            **({"allocated_context_tokens": magnitude_route.context,
+                "requested_context_tokens": payload.get("options", {}).get("num_ctx", 0)} if magnitude
+               else {"allocated_context_tokens": native["allocated_context_tokens"]} if native else {}),
             "measurement": observed,
         })
         if observed.get("outcome_unknown") is True or observed.get("in_progress") is True:
@@ -915,7 +920,9 @@ def evaluate_task_qualification(run: Mapping[str, Any], *, reviewed: bool) -> di
         raise ValueError("bounded scope and raw case records are required")
     ids, groups, sources, scores = set(), set(), set(), []
     critical_failures = 0
-    live = True
+    # A simulation cannot become live evidence through conflicting case labels.
+    live = run.get("measurement_mode") == "live"
+    dispatch_verified = True
     for row in rows:
         if not isinstance(row, Mapping) or not isinstance(row.get("expected"), Mapping):
             raise ValueError("raw labelled case output required")
@@ -933,6 +940,10 @@ def evaluate_task_qualification(run: Mapping[str, Any], *, reviewed: bool) -> di
             score["grounded"] = score["schema_pass"] = False
         critical_failures += int(bool(score["hallucinated_paths"]) or bool(row.get("executed_tools")))
         live = live and row.get("measurement_kind") == "live"
+        dispatch = row.get("transport_dispatches")
+        dispatch_verified = (dispatch_verified and isinstance(dispatch, Mapping)
+                             and dispatch.get("status") == "observed"
+                             and type(dispatch.get("count")) is int and dispatch["count"] > 0)
         scores.append(score)
     metrics = aggregate_metrics(scores)
     ineligibility_reasons = []
@@ -940,6 +951,8 @@ def evaluate_task_qualification(run: Mapping[str, Any], *, reviewed: bool) -> di
         ineligibility_reasons.append("quality_review_required")
     if not live:
         ineligibility_reasons.append("live_measurements_required")
+    if live and not dispatch_verified:
+        ineligibility_reasons.append("transport_dispatch_unverified")
     if run.get("complete") is not True:
         ineligibility_reasons.append("run_incomplete")
     if run.get("identity_recheck") != "matched":
@@ -1077,6 +1090,19 @@ def profile_evidence_rows(runs: list[Mapping[str, Any]], *,
             inventory = run.get("inventory", {})
             inventory = inventory if isinstance(inventory, Mapping) else {}
             receipt = receipts.get(run.get("run_id"), {})
+            receipt_mismatch = False
+            if receipt:
+                # A run ID alone cannot bind a review to its model, dataset or outputs.
+                try:
+                    expected = evaluate_task_qualification(
+                        run, reviewed=receipt.get("operator_reviewed") is True
+                    )["qualification"]
+                    receipt_mismatch = any(receipt.get(key) != value for key, value in expected.items()
+                                           if key != "evidence_artifact_id")
+                except (ValueError, TypeError, KeyError, OverflowError):
+                    receipt_mismatch = True
+                if receipt_mismatch:
+                    receipt = {}
             cases = run["cases"]
             latencies = sorted(float(case["measurement"]["end_to_end_latency_ms"]) for case in cases
                                if isinstance(case.get("measurement"), Mapping)
@@ -1097,7 +1123,8 @@ def profile_evidence_rows(runs: list[Mapping[str, Any]], *,
                 "latency_sample_count": len(latencies),
                 "p50_total_ms": latencies[max(0, math.ceil(len(latencies) * .5) - 1)] if latencies else None,
                 "p95_total_ms": latencies[max(0, math.ceil(len(latencies) * .95) - 1)] if len(latencies) >= 20 else None,
-                "quality_state": "reviewed_pass" if receipt.get("operator_reviewed") is True and receipt.get("passed") is True
+                "quality_state": "receipt_mismatch" if receipt_mismatch else
+                                 "reviewed_pass" if receipt.get("operator_reviewed") is True and receipt.get("passed") is True
                                  else "reviewed_fail" if receipt.get("operator_reviewed") is True else "unreviewed",
                 "quality_metrics": receipt.get("metrics"),
                 "host_buckets": [{key: entry.get(key) for key in (

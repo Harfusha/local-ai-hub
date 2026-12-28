@@ -7,6 +7,22 @@ from local_ai_hub.benchmark import HardwareBenchmarkRunner
 from local_ai_hub import task_qualification
 
 
+def test_magnitude_qualification_uses_exact_configured_logical_name():
+    from tools.qualify_task_model import _evaluation_provider
+
+    alias = "magnitude:nemochonk-nano-95b-a7b-iq2-xxs"
+    config = {"magnitude": {"enabled": True, "model": alias,
+        "model_path": "C:/AI/models/drd-os-text/NemoChonk-Nano-95B-A7B-Preview-IQ2_XXS.gguf",
+        "revision": "b99721efdfe499cb2bd82ef70085ea26277194a2",
+        "sha256": "94871ab5ac1f5dee757dd244dbf304eb9788f3568918d660b581b0c8ea8a5988"}}
+    args = SimpleNamespace(provider="magnitude", model=alias, ollama_url=None, llama_cpp_url=None)
+    assert _evaluation_provider(config, args) == "magnitude"
+    args.model = "NemoChonk-Nano-95B-A7B-Preview-IQ2_XXS"
+    import pytest
+    with pytest.raises(ValueError, match="exact explicitly configured route"):
+        _evaluation_provider(config, args)
+
+
 def test_explicit_case_deadline_obeys_scheduler_cap_without_changing_default(tmp_path, monkeypatch):
     calls = []
 

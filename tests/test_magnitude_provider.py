@@ -222,6 +222,12 @@ def test_route_requires_explicit_complete_configuration(route):
               "cache_root": str(route.cache_root), "port": route.port, "context_tokens": route.context,
               "vram_cap_bytes": route.vram_cap_bytes, "vram_reserve_mib": route.vram_reserve_mib}
     assert provider.MagnitudeRoute.from_config({"magnitude": config}) == route
+    for invalid_model in (" fixture", "fixture ", "fixture\x00"):
+        with pytest.raises(ValueError, match="exact model identity"):
+            provider.MagnitudeRoute.from_config({"magnitude": {**config, "model": invalid_model}})
+    for invalid_index in (False, 0.0, "0", 1):
+        with pytest.raises(ValueError, match="capacity configuration"):
+            provider.MagnitudeRoute.from_config({"magnitude": {**config, "gpu_index": invalid_index}})
     config["model_store"] = str(route.model_path.parent / "other-store")
     with pytest.raises(ValueError, match="configured model store"):
         provider.MagnitudeRoute.from_config({"magnitude": config})
@@ -247,7 +253,12 @@ def test_execution_identity_requires_native_properties_and_owned_ready_device(ro
     identity = instance.execution_identity(route.model)
     assert identity["model_digest"] == route.sha256 and identity["device"] == "cuda:abc"
     assert instance.execution_identity(route.model, {"options": {"num_ctx": 99999}}) is None
-    instance._execution_proof = None
+    assert identity["device_observation"] == "owned_ready_instance_at_creation"
+    properties["chat_template"] = "changed template"
+    changed = instance.execution_identity(route.model)
+    assert changed["template_digest"] != identity["template_digest"]
+    properties["build_info"] = "changed build"
+    assert instance.execution_identity(route.model)["runtime_version"] != changed["runtime_version"]
     properties["model_path"] = str(route.model_path.parent / "other.gguf")
     assert instance.execution_identity(route.model) is None
 
@@ -312,12 +323,15 @@ def test_cached_execution_identity_requires_live_grant(route):
     instance = provider.MagnitudeProvider(route)
     live = [True]
     instance.grant = grant(route, valid=lambda: live[0])
-    instance.service = SimpleNamespace(guard=lambda peer: True)
-    instance.instance = {"lifecycle": {}}
+    properties = {"model_path": str(route.model_path), "model_size_bytes": 8,
+                  "chat_template": "template", "build_info": "build"}
+    instance.service = SimpleNamespace(guard=lambda peer: True, model_properties=lambda *a, **k: properties)
+    instance.instance = {"lifecycle": {"device": {"backend": "cuda", "id": "cuda:abc"}}}
     instance.native_id = "local:test"
-    instance._candidate = {"model_sha256": route.sha256}
+    instance._candidate = {"model_sha256": route.sha256, "model_bytes": 8, "executable_sha256": "c" * 64}
     instance._model_stat = model_file_stat_identity(route.model_path)
-    instance._execution_proof = {"model": route.model, "model_digest": route.sha256}
+    instance._execution_proof = {"model_digest": route.sha256, "quantization": "GGUF:1",
+                                 "tokenizer_digest": "d" * 64, "size_bytes": 8}
     assert instance.execution_identity(route.model)["model_digest"] == route.sha256
     live[0] = False
     assert instance.execution_identity(route.model) is None
