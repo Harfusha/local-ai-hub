@@ -996,6 +996,8 @@ def build_knowledge_context(
         selected: list[dict[str, Any]] = []
         text = ""
         excluded_stale = 0
+        review_marked_stale_count = 0
+        review_marked_stale_records: list[dict[str, Any]] = []
         source_status_cache: dict[str, str] = {}
         candidates = query_result["records"]
         conflict_candidates: set[str] = set()
@@ -1050,6 +1052,21 @@ def build_knowledge_context(
             # They remain available through the explicit knowledge inspection API.
             if freshness == "stale":
                 excluded_stale += 1
+                from .business_logic_record_pages import is_business_record
+
+                provenance = record["provenance"]
+                review_marker = ("human_review_declared" if provenance["origin_kind"] == "human_review"
+                                 else "review_link_present" if provenance.get("review_ref") else "")
+                if review_marker and is_business_record(record):
+                    review_marked_stale_count += 1
+                    if len(review_marked_stale_records) < 4:
+                        review_marked_stale_records.append({
+                            "kind": record["kind"], "id": record["id"], "record_revision": item["revision"],
+                            "review_marker": review_marker,
+                            "reason": ("source_and_dependency_stale"
+                                       if "stale" in statuses and item.get("dependency_status") == "stale"
+                                       else "source_stale" if "stale" in statuses else "dependency_stale"),
+                        })
                 continue
             payload = record["payload"]
             projection = {
@@ -1130,6 +1147,11 @@ def build_knowledge_context(
                       row["freshness"] != "matching_sources"
                       or row.get("source_assertion", {}).get("status", "matches") != "matches"
                       for row in selected)}
+        if review_marked_stale_count:
+            # A bounded observation, not a complete project inventory or
+            # authenticated review. Do not copy obsolete statements or quotes.
+            result.update(review_marked_stale_count=review_marked_stale_count,
+                          review_marked_stale_records=review_marked_stale_records)
         if prioritize_reviewed:
             result.update(context_records=selected, declared_conflict_candidate_count=len(conflict_candidates))
             result["needs_revalidation"] = result["needs_revalidation"] or bool(conflict_candidates)
@@ -1193,6 +1215,10 @@ def attach_knowledge_context(packed: dict[str, Any], knowledge: Mapping[str, Any
     retrieval = dict(result.get("retrieval") or {})
     retrieval["knowledge_context_status"] = status
     retrieval["knowledge_needs_revalidation"] = status == "budget_omitted" or bool(knowledge.get("needs_revalidation"))
+    stale_count = knowledge.get("review_marked_stale_count", 0)
+    if type(stale_count) is int and stale_count > 0:
+        retrieval["knowledge_review_marked_stale_count"] = stale_count
+        retrieval["knowledge_review_marked_stale_records"] = knowledge.get("review_marked_stale_records", [])
     result["retrieval"] = retrieval
     return result
 
